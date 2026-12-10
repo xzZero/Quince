@@ -31,6 +31,7 @@ foreach(_s IN ITEMS
     add_test(NAME ${_name} COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/${_test}" "${PROJECT_SOURCE_DIR}/${_script}")
 endforeach()
 add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/porting-map-check-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/porting-map-check.sh")
+add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
 
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
