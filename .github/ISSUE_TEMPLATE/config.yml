@@ -1,11 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: WSM Discord community
-    url: https://discord.gg/xYSAg4SfAJ
-    about: Community help, discussion and testing feedback. Use issue forms for reproducible bugs.
   - name: Report a security vulnerability privately
-    url: https://github.com/xzZero/WSMac/security/advisories/new
+    url: https://github.com/xzZero/Quince/security/advisories/new
     about: Do not post vulnerabilities, credentials or exploit details publicly.
   - name: Diagnostic instructions and support
-    url: https://github.com/xzZero/WSMac/blob/main/SUPPORT.md
-    about: Find the setup logs, optional PPM screens and WSM diagnostic report.
+    url: https://github.com/xzZero/Quince/blob/main/SUPPORT.md
+    about: Find the setup logs and diagnostics to attach to a report.

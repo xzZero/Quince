@@ -8,7 +8,7 @@ body:
       value: |
         Search existing reports first. Preserve logs/screens before retrying if possible.
         Review attachments for private data. Never upload passwords, tokens, SSH keys or runtime disks.
-        See [diagnostic instructions](https://github.com/xzZero/WSMac/blob/main/SUPPORT.md).
+        See [diagnostic instructions](https://github.com/xzZero/Quince/blob/main/SUPPORT.md).
   - type: checkboxes
     id: searched
     attributes:
@@ -19,15 +19,15 @@ body:
   - type: input
     id: version
     attributes:
-      label: WSM version and download source
-      placeholder: "Example: 0.2.5, GitHub release installer"
+      label: Quince version and source
+      placeholder: "Example: commit abc1234, built from source"
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
-      label: Windows and hardware
-      description: Include Windows version/build, CPU, GPU, total/available RAM, runtime drive type and free space. Is Windows itself inside a VM?
+      label: Linux and hardware
+      description: Include `uname -r`, `ls -l /dev/kvm`, CPU, GPU, total/available RAM, drive type and free space. Is the host itself a VM?
     validations:
       required: true
   - type: dropdown
@@ -37,7 +37,7 @@ body:
       options:
         - Fresh macOS setup
         - Retry or resume after a failed setup
-        - Upgrade of an existing WSM installation
+        - Upgrade of an existing Quince installation
         - Other or unsure
     validations:
       required: true
@@ -58,19 +58,19 @@ body:
   - type: textarea
     id: provision
     attributes:
-      label: provision.log
-      description: Attach <WSM root>/logs/provision.log, paste relevant text, or explain why the log is unavailable. Do not just paste a screenshot of the progress percentage.
+      label: Service log
+      description: Paste relevant `journalctl --user -u quinced` output, or explain why it is unavailable.
     validations:
       required: true
   - type: textarea
     id: screen
     attributes:
-      label: PPM screen — optional, strongly recommended
-      description: Attach the corresponding installer-error-screen.ppm, last-installer-screen.ppm, last-signin-screen.ppm or prov_screen.ppm if present. ZIP the PPM if needed. A matching screen greatly helps diagnosis.
+      label: Installer screen — optional, strongly recommended
+      description: Attach the installer screen capture from the Quince data directory if present. ZIP it if needed. A matching screen greatly helps diagnosis.
     validations:
       required: false
   - type: textarea
     id: diagnostics
     attributes:
-      label: Additional WSM diagnostic report or screenshots
-      description: Attach WSMac-diagnostics-*.txt and related images if available. Review private information first.
+      label: Additional diagnostics or screenshots
+      description: Attach any diagnostic report and related images if available. Review private information first.
