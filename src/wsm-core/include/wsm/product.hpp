@@ -1,6 +1,8 @@
 #pragma once
 // Every externally visible identifier of Quince. Quince may run beside WSM or WSMac, so nothing
-// here may equal their values (ports, names, VM name, host-key alias).
+// here may equal their values (ports, names, VM name, host-key alias). Constants that still hold
+// WSMac values (kFallbackRoot, window classes, kCliExe, kPathToolName) are dead until their
+// consumers are ported (P1-P3).
 #include <cstdint>
 
 namespace wsm::product {
@@ -26,7 +28,7 @@ inline constexpr const wchar_t* kDaemonExe = L"quinced";
 inline constexpr const wchar_t* kManagerExe = L"quince-manager";
 inline constexpr const wchar_t* kLauncherExe = L"quince-launch";
 inline constexpr const wchar_t* kCliExe = L"wsmacdbg.exe";
-// The user CLI (P2). src/wsmac-cli/CMakeLists.txt reads its output name from this line.
+// The user CLI. The CLI CMakeLists regex that reads this line is ported in P2.
 inline constexpr const wchar_t* kUserCliExe = L"quince";
 inline constexpr const char* kPathToolName = "wsmacpath";
 
