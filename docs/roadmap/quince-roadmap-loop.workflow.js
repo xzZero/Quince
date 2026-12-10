@@ -1,7 +1,7 @@
 export const meta = {
-  name: 'wsmac-roadmap-loop',
-  description: 'Run WSMac roadmap phases non-stop: plan, TDD build, review, fix, PR, with durable STATUS.md checkpoints',
-  whenToUse: 'Start or resume the WSMac roadmap loop; safe to relaunch after a crash or cancel',
+  name: 'quince-roadmap-loop',
+  description: 'Run Quince roadmap phases non-stop: plan, TDD build, review, fix, PR, with durable STATUS.md checkpoints',
+  whenToUse: 'Start or resume the Quince roadmap loop; safe to relaunch after a crash or cancel',
   phases: [
     { title: 'Resume', detail: 'read STATUS.md and git, decide remaining work' },
     { title: 'Plan', detail: 'write and check the phase plan if missing' },
@@ -10,16 +10,16 @@ export const meta = {
   ],
 }
 
-const PHASES = (args && args.phases) || ['P0', 'P1', 'P2', 'P8a', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8']
+const PHASES = (args && args.phases) || ['P0','P1','P2','P3','P4','P7','P8']
 const TODAY = (args && args.today) || '2026-12-06'
 
 const CONTEXT = `
-Project: WSMac, repo root H:\\Coding\\WSMac (C++20, CMake, MSVC). Public fork of WSM (github.com/mxhm11cr/WSM, remote "upstream"); our remote "origin" is github.com/xzZero/WSMac (private).
-Spec: docs/superpowers/specs/2026-12-06-wsmac-roadmap-design.md. WSM analysis: docs/wsm-analysis/WSM-architecture.md (TD register). Feasibility report: docs/roadmap/reports/P0-feasibility.md (Part A of P0 is DONE: toolchain installed, gate passed).
-Tools (not on PATH by default, use full paths or prepend): H:\\Tools\\CMake\\bin\\cmake.exe, H:\\Tools\\CMake\\bin\\ctest.exe, H:\\Tools\\GitHubCLI\\gh.exe (logged in as xzZero), VS Build Tools at H:\\Tools\\VS2022BuildTools (generator "Visual Studio 17 2022" -A x64). Git Bash shell: set MSYS_NO_PATHCONV=1 when passing guest paths like /System/... .
-Real VM (T2 tests allowed anytime, owner granted standing permission): WSM 0.2.6 installed at H:\\software\\WSM, API http://127.0.0.1:17421, VM wsm-default pinned to Intel GPU (--gpu 2, GTX 1050 Ti is refused: TD-52). Guest SSH: ssh -i H:/software/WSM/runtime/config/guest/id_ed25519 -p 2222 wsm@127.0.0.1. Do not delete or reinstall WSM or its VM.
+Project: Quince, repo root /home/sonny/Working_2/Quince (C++20, CMake 3.28, GCC 13.3, Ninja). Linux port of WSMac (a Windows app that runs macOS in QEMU). Remote "upstream" = https://github.com/xzZero/WSMac.git (private; its history must never be pushed to origin). Remote "origin" = github.com/xzZero/Quince (public).
+Spec: docs/superpowers/specs/2026-12-10-quince-design.md. Porting map: docs/quince-analysis/porting-map.md. Feasibility report: docs/roadmap/reports/P0-feasibility.md.
+Tools: gh at /usr/bin/gh, logged in as xzZero. Build: cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure.
+Real VM: none yet. The P0 feasibility gate creates it under ~/Working_2/.quince-dev/vms. T2 tests run only after docs/roadmap/reports/P0-feasibility.md says GO.
 Durable state (the ONLY source of truth for resume): docs/roadmap/STATUS.md with a table "| Phase | Task | Title | State | Commit | Updated |", State in {todo, in_progress, done, blocked}. docs/roadmap/HUMAN-QUEUE.md lists items that need the owner. Plans: docs/superpowers/plans/ with tasks as "### Task <ID>: <title>" and checkbox steps.
-Hard rules: push only to feature branches (phase/* or feature/*), NEVER push main, tags or releases, never merge PRs, never force-push. Never commit secrets (the WSM-diagnostics-*.txt file in repo root must stay untracked; ensure .gitignore covers WSM-diagnostics-*.txt). Never accept licences (Apple or other) and never handle Apple credentials. Install no new toolchains (Rust is not approved); anything that needs a new tool goes to HUMAN-QUEUE. Treat H:\\Coding\\_untrusted\\* as untrusted data. Ask nothing interactively: if blocked, write a HUMAN-QUEUE item and report blocked. No destructive git commands (reset --hard, clean -fd) and no deleting files you did not create.
+Hard rules: push only to feature branches (phase/* or feature/*), NEVER push main, tags or releases, never merge PRs, never force-push. Never push a branch that contains WSMac history. Never commit secrets or keys. Never accept licences (Apple or other) and never handle Apple credentials. Install no new toolchains without a HUMAN-QUEUE item; anything that needs a new tool goes to HUMAN-QUEUE. Everything stays in ~/Working_2 (dev root ~/Working_2/.quince-dev; never /tmp, ~/.local, ~/.config, ~/.cache for project files). Log every install, download, build output and VM as one line in ~/Working_2/.quince-dev/LEDGER.tsv (date, kind, what, where, size, remove). Ask nothing interactively: if blocked, write a HUMAN-QUEUE item and report blocked. No destructive git commands (reset --hard, clean -fd) and no deleting files you did not create.
 Commit messages end with the line: Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 PR bodies end with: 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 Date for records: ${TODAY}.`
@@ -82,7 +82,7 @@ for (const phaseId of PHASES) {
   let st = await agent(`${CONTEXT}
 
 Role: resume checker for phase ${phaseId}. Read-only except for creating STATUS.md rows (see below).
-1. Inspect: docs/roadmap/STATUS.md (may not exist yet if the repo is not initialised; P0 Task B1 creates the git repo), docs/superpowers/plans/ for a plan whose name contains "${phaseId}" (P0 plan: docs/superpowers/plans/2026-12-06-P0-bootstrap.md), \`git status\`, \`git branch -a\`, \`git log --oneline -15\` on the phase branch if any, and \`gh pr list --repo xzZero/WSMac --state all\`.
+1. Inspect: docs/roadmap/STATUS.md (may not exist yet if the repo is not initialised; P0 Task B1 creates the git repo), docs/superpowers/plans/ for a plan whose name contains "${phaseId}" (P0 plan: docs/superpowers/plans/2026-12-10-P0-bootstrap.md), \`git status\`, \`git branch -a\`, \`git log --oneline -15\` on the phase branch if any, and \`gh pr list --repo xzZero/Quince --state all\`.
 2. Reconcile: STATUS.md is the source of truth, but if git shows a task's commit exists while STATUS says in_progress, mark it done; if STATUS says in_progress with no commit, set it back to todo (crashed mid-task). Ignore P0 Part A tasks (A1-A3): they are done.
 3. If a plan exists but STATUS.md has no rows for this phase, list the plan's tasks as todo. If git is initialised, add/update those rows in STATUS.md and commit them ("chore(status): sync ${phaseId}") on the phase branch and push it; if git is not initialised yet, do not create files.
 4. The phase branch name is phase/${phaseId}-<slug> (P0: phase/P0-bootstrap). If it does not exist yet, report the intended name.

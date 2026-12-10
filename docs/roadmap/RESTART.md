@@ -1,4 +1,4 @@
-# Resuming WSMac roadmap work
+# Resuming Quince roadmap work
 
 Default flow (owner's choice, 2026-12-06, to keep token use low):
 
@@ -9,7 +9,7 @@ Default flow (owner's choice, 2026-12-06, to keep token use low):
 
 ## After a crash or cancel
 
-1. Open the repo and ask Claude: "resume the WSMac roadmap".
+1. Open the repo and ask Claude: "resume the Quince roadmap".
 2. Claude reads `STATUS.md` and `git log`, then fixes the status of any task left `in_progress`:
    - If no commit exists for it, it goes back to `todo`.
    - If its commit exists, it becomes `done`.
@@ -19,6 +19,6 @@ At most the task that was in progress is lost.
 
 ## Optional: multi-agent loop
 
-`docs/roadmap/wsmac-roadmap-loop.workflow.js` runs the same steps with subagents and a review per task. It uses many more tokens, so run it only on explicit request:
+`docs/roadmap/quince-roadmap-loop.workflow.js` runs the same steps with subagents and a review per task. It uses many more tokens, so run it only on explicit request:
 
-    Workflow({scriptPath: "H:/Coding/WSMac/docs/roadmap/wsmac-roadmap-loop.workflow.js", args: {"today": "<YYYY-MM-DD>"}})
+    Workflow({scriptPath: "/home/sonny/Working_2/Quince/docs/roadmap/quince-roadmap-loop.workflow.js", args: {"today": "<YYYY-MM-DD>"}})
