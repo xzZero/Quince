@@ -14,7 +14,9 @@
 
 - **Everything stays in `~/Working_2`** (owner, 2026-12-10). Downloads, build trees, test temp files, toolchains, VM disks and the macOS installer all live under `/home/sonny/Working_2`. Dev root: `~/Working_2/.quince-dev` with `tmp/`, `data/`, `config/`, `cache/`, `toolchains/`, `vms/`. Never `/tmp`, never `~/.local`, `~/.config` or `~/.cache` for project files. System packages (`apt`) are the only exception, and only after the owner approves the list in Task A1.
 - Tests must not write outside the build tree or `~/Working_2/.quince-dev/tmp`: CTest sets `TMPDIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` for every test (Task B4).
-- Repo: `github.com/xzZero/Quince`, **public** (owner, 2026-12-10). Remote `origin` = Quince, remote `upstream` = `https://github.com/xzZero/WSMac.git`. Agents push only `phase/*` and `feature/*` branches and open PRs. Never push `main`, tags or releases. Never merge PRs. Never force-push.
+- Repo: `github.com/xzZero/Quince`, **public** (owner, 2026-12-10). Remote `origin` = Quince, remote `upstream` = `https://github.com/xzZero/WSMac.git`.
+- **No WSMac history and no keys in the public repo** (owner, 2026-12-10). Quince's `main` is an orphan branch whose first commit is WSMac's tree at `c24d37e` with no parents. Upstream fixes come over with `git cherry-pick`, which works across unrelated histories. Never push a branch that contains WSMac commits; `git merge-base origin/main upstream/main` must fail. No private keys, tokens, `.pem`, `id_*` or diagnostics files in any commit.
+- **Install ledger** (owner, 2026-12-10): every install, download, build output and VM made for Quince is logged as one line in `~/Working_2/.quince-dev/LEDGER.tsv` (gitignored, never public: it holds local paths), with columns `date\tkind\twhat\twhere\tsize\tremove`. `kind` is one of `apt`, `download`, `toolchain`, `build`, `vm`, `clone`. `remove` is the exact command that undoes it. Log the line in the same step that makes the change. Agents push only `phase/*` and `feature/*` branches and open PRs. Never push `main`, tags or releases. Never merge PRs. Never force-push.
 - No Apple credentials and no Apple licence clicks by agents. macOS is downloaded from Apple by `reims-ctl`, never committed.
 - Keep `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `LICENSES/` (Apache-2.0 with WSM and WSMac credit). P0 adds one NOTICE line for Quince and changes nothing else in them.
 - Kernel stays at 7.0. No kernel upgrade (owner, 2026-12-10).
@@ -51,18 +53,20 @@ Already present: GCC 13.3, CMake 3.28.3, git, `gh` (logged in as xzZero), Node 1
 
 - [ ] **Step 1:** Ask the owner to approve this `apt` list (system-wide, the one exception to the Working_2 rule): `ninja-build pkg-config vulkan-tools mesa-vulkan-drivers libglib2.0-dev libpixman-1-dev libslirp-dev libepoxy-dev libudev-dev meson python3-venv`. Record the answer in `docs/roadmap/HUMAN-QUEUE.md`.
 - [ ] **Step 2:** Install Rust with `RUSTUP_HOME=~/Working_2/.quince-dev/toolchains/rustup` and `CARGO_HOME=~/Working_2/.quince-dev/toolchains/cargo`, installer run with `--no-modify-path`. Owner approves the download first. Rust is needed to build `reims-ctl`.
-- [ ] **Step 3:** Verify: `vulkaninfo --summary` lists both GPUs. `~/Working_2/.quince-dev/toolchains/cargo/bin/cargo --version` prints a version. `ls ~/.cargo ~/.rustup` shows that neither exists.
+- [ ] **Step 3:** Log each package, the rustup download and both toolchain folders in `LEDGER.tsv` (`remove`: `sudo apt purge <pkg>` / `rm -rf <dir>`). Also back-log what this session already did: `gh` and `nodejs` (apt, by the owner), clones `~/Working_2/WSMac` and `~/Working_2/Quince`, and `~/Working_2/.quince-dev/gen`.
+- [ ] **Step 4:** Verify: `vulkaninfo --summary` lists both GPUs. `~/Working_2/.quince-dev/toolchains/cargo/bin/cargo --version` prints a version. `ls ~/.cargo ~/.rustup` shows that neither exists.
 
-### Task A2: Public GitHub repo (owner approved public, 2026-12-10)
+### Task A2: Public GitHub repo with fresh history (owner approved public, 2026-12-10)
 
-- [ ] **Step 1: History scan before anything is public.** `git log -p --all | grep -n -E -i '(BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|password\s*=|AKIA[0-9A-Z]{16})'` and `git log --all --name-only --format= | sort -u | grep -i -E 'diagnostics|\.env|id_ed25519|\.pem'`. Expected: no hits. Any hit goes to the owner and stops this task.
-- [ ] **Step 2:** The owner confirms that WSMac's full commit history, including its private-era notes, may become public.
-- [ ] **Step 3:** `gh repo create xzZero/Quince --public --source ~/Working_2/Quince --remote origin`, then `git push -u origin phase/P0-bootstrap`. `main` is pushed once by the owner from WSMac's `main` tip.
-- [ ] **Step 4:** Verify: `gh repo view xzZero/Quince --json visibility` prints `PUBLIC`.
+- [ ] **Step 1: Orphan `main`.** `git checkout --orphan main c24d37e && git commit -m "Quince: initial import of WSMac tree at c24d37e (Apache-2.0, history not included)"`. Then rebase the phase branch onto it: `git rebase --onto main c24d37e phase/P0-bootstrap`.
+- [ ] **Step 2: Key and secret scan of everything that will be public** (both branches): `git log -p main phase/P0-bootstrap | grep -n -E -i '(BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[bp]-|password\s*[:=]\s*\S)'` and `git ls-tree -r --name-only phase/P0-bootstrap | grep -i -E '(^|/)(id_[a-z0-9]+|.*\.pem|.*\.key|\.env|.*diagnostics.*)$'`. Expected: no hits, or only test fixtures the owner checks one by one. Any real hit stops this task.
+- [ ] **Step 3: No WSMac history.** `git rev-list main phase/P0-bootstrap | grep -c c24d37e` prints `0`, and `git merge-base main upstream/main` fails.
+- [ ] **Step 4:** `gh repo create xzZero/Quince --public --source ~/Working_2/Quince --remote origin`, then `git push -u origin main phase/P0-bootstrap` (the one-time `main` push, owner approved).
+- [ ] **Step 5:** Verify: `gh repo view xzZero/Quince --json visibility` prints `PUBLIC`, and `gh api repos/xzZero/Quince/commits?sha=main --jq length` prints `1`.
 
 ### Task A3: Feasibility gate (spec section 6)
 
-All paths under `~/Working_2/.quince-dev`. Every result goes in `docs/roadmap/reports/P0-feasibility.md` with `uname -r`, the command and its output.
+All paths under `~/Working_2/.quince-dev`. Every result goes in `docs/roadmap/reports/P0-feasibility.md` with `uname -r`, the command and its output. Every clone, build output, macOS installer and VM disk gets a `LEDGER.tsv` line.
 
 - [ ] **Step 1 (G1):** Build `reims-ctl` and `reims-util` from `steelbrain/reims-vgpu` at WSMac's pinned rev `3731afd9b13416a24f74ec27a90b3913aef2dcc0` (`reims_contract.hpp`). Clone into `.quince-dev/src/reims-vgpu`, with the target dir under `.quince-dev/cache`. Build a reims-enabled QEMU: try `qemus/qemu-macos`'s recipe first, then WSMac's `scripts/build-qemu-reims.sh` with Linux flags. Pass: `reims-ctl --version` prints `reims-ctl 0.1.0`, and `qemu-system-x86_64 -device help | grep reims-graphics-pci` prints a line.
 - [ ] **Step 2 (G2):** `reims-ctl gpus` with `REIMS_CTL_CONFIG_DIR=.quince-dev/config/reims-ctl` and `REIMS_CTL_DATA_DIR=.quince-dev/data/reims-ctl`. Pass: both the HD 630 and the M2200 are listed.
@@ -83,11 +87,12 @@ All paths under `~/Working_2/.quince-dev`. Every result goes in `docs/roadmap/re
 - Modify: `docs/roadmap/RESTART.md` (Quince paths; loop script name)
 - Create: `docs/roadmap/quince-roadmap-loop.workflow.js` (copy of `wsmac-roadmap-loop.workflow.js`; rewrite `CONTEXT` for this host per spec section 8; `PHASES = ['P0','P1','P2','P3','P4','P7','P8']`)
 - Delete: `docs/roadmap/wsmac-roadmap-loop.workflow.js`, `docs/roadmap/reports/*` (WSMac's reports stay in upstream history)
-- Modify: `CLAUDE.md` and `AGENTS.md` section 13 only (build: `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`; dev root `~/Working_2/.quince-dev`; the Working_2 rule)
-- Modify: `.gitignore` (add `build/`, `.quince-dev/`, `graphify-out/`)
+- Modify: `CLAUDE.md` and `AGENTS.md` section 13 only (build: `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`; dev root `~/Working_2/.quince-dev`; the Working_2 rule; the ledger rule; the no-history, no-keys rule)
+- Modify: `.gitignore` (add `build/`, `.quince-dev/`, `graphify-out/`, `*.pem`, `*.key`, `id_*`, `!*.pub` stays ignored too, `.env`)
+- Create: `scripts/quince-cleanup.sh` (reads `~/Working_2/.quince-dev/LEDGER.tsv`, prints each `remove` command newest first; runs them only with `--run` and a typed `yes`; never touches anything outside the ledger)
 
 - [ ] **Step 1:** Make the edits.
-- [ ] **Step 2:** Verify: `diff <(sed '/^## 13/,$d' CLAUDE.md) <(git show upstream/main:CLAUDE.md | sed '/^## 13/,$d')` prints nothing, and `cmp CLAUDE.md AGENTS.md` succeeds. `node --check docs/roadmap/quince-roadmap-loop.workflow.js` succeeds.
+- [ ] **Step 2:** Verify `scripts/quince-cleanup.sh` on a fixture ledger under `.quince-dev/tmp`: without `--run` it prints commands in reverse order and changes nothing; with `--run` and `yes` it removes only the fixture paths. Then: `diff <(sed '/^## 13/,$d' CLAUDE.md) <(git show upstream/main:CLAUDE.md | sed '/^## 13/,$d')` prints nothing, and `cmp CLAUDE.md AGENTS.md` succeeds. `node --check docs/roadmap/quince-roadmap-loop.workflow.js` succeeds.
 - [ ] **Step 3:** Commit `docs(roadmap): Quince roadmap files and working method`.
 
 ### Task B2: Porting map
