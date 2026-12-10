@@ -2,7 +2,7 @@
 # Runs scripts/porting-map-check.sh against a throwaway git repo.
 set -u
 check=$(realpath "${1:-scripts/porting-map-check.sh}")
-scratch=${QUINCE_TMP:-$HOME/Working_2/.quince-dev/tmp}
+scratch=${TMPDIR:?TMPDIR must be set (CTest sets it)}
 mkdir -p "$scratch"
 repo=$(mktemp -d "$scratch/porting-map-test.XXXXXX")
 trap 'rm -rf "$repo"' EXIT
