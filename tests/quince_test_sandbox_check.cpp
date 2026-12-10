@@ -8,7 +8,7 @@ int main() {
     const std::string root = QUINCE_DEV_ROOT;
     int bad = 0;
     auto check = [&](const std::string& name, const std::string& value) {
-        if (value.rfind(root, 0) != 0) {
+        if (value != root && value.rfind(root + "/", 0) != 0) {
             std::cerr << name << " escapes " << root << ": " << value << "\n";
             bad = 1;
         }

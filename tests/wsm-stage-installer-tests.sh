@@ -3,9 +3,9 @@ set -euo pipefail
 export PATH="/usr/bin:$PATH"
 export MSYS=winsymlinks:lnk
 script=$(realpath "$1")
-base=$(mktemp -d /tmp/wsm-installer-tests.XXXXXXXX)
+base=$(mktemp -d "${TMPDIR:-/tmp}/wsm-installer-tests.XXXXXXXX")
 cleanup() {
-    case "$base" in /tmp/wsm-installer-tests.*) rm -rf -- "$base";; *) exit 1;; esac
+    case "$base" in */wsm-installer-tests.*) rm -rf -- "$base";; *) exit 1;; esac
 }
 trap cleanup EXIT
 export WSM_INSTALLER_APP_FILE=$base/installer-app; app_file=$WSM_INSTALLER_APP_FILE
