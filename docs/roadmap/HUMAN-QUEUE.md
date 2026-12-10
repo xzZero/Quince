@@ -12,4 +12,11 @@ WSMac history: see upstream.
 
 ## Open
 
+- A1: apt package list approved by owner 2026-12-10 (recorded): ninja-build, pkg-config, vulkan-tools, mesa-vulkan-drivers, libglib2.0-dev, libpixman-1-dev, libslirp-dev, libepoxy-dev, libudev-dev, meson, python3-venv (gh and nodejs 18 were installed by the owner).
+- G4: NVIDIA Quadro M2200 is not visible (no nvidia/nouveau module loaded, `nvidia-smi` fails). Owner must install/load a driver before G4.
+- G3: owner clicks through macOS Setup Assistant in the quince-gate VM.
+- G6: owner installs Xcode in the guest by hand.
+- Graphify: sign in via /mcp so B6 can build the repo graph.
+- GitHub: enable private vulnerability reporting in xzZero/Quince settings.
+
 ## Resolved
