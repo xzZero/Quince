@@ -47,6 +47,7 @@ The owner wants both uses: Xcode builds and Mac app windows. Quince reuses WSMac
 - **QEMU:** a QEMU with the `reims-graphics-pci` device is needed. Ubuntu's QEMU does not have it. `qemus/qemu-macos` (MIT) builds one for Linux; WSMac builds its own (`scripts/build-qemu-reims.sh`, pinned).
 - **License:** Apache-2.0, keeping WSM's and WSMac's NOTICE and credits. QEMU, reims-vgpu, metal2vulkan and EDK2 keep their own licenses. GPL source bundle per release, as WSMac P8.2.
 - **Legal:** copy WSMac `docs/LEGAL.md` and adapt it: Linux instead of Windows, Quince instead of WSMac. Apple's license allows macOS on Apple hardware only; each user decides.
+- **Porting:** Only 7 of 44 host sources compile on Linux unchanged (porting map); P1-P3 port the rest.
 
 ## 4. Approaches considered
 
