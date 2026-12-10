@@ -2,7 +2,7 @@
 
 **Status: pre-alpha, not released.** There is no installer, no download and no supported build yet. Expect breakage.
 
-Quince runs macOS in a KVM virtual machine on a Linux desktop, and shows macOS apps in their own Linux windows. It is a fork of [WSMac](https://github.com/xzZero/WSMac), itself a fork of [WSM](https://github.com/mxhm11cr/WSM) (Windows Subsystem for macOS), ported from Windows to a Linux host. It uses QEMU with the reims-vgpu GPU stack.
+Quince runs macOS in a KVM virtual machine on a Linux desktop, and shows macOS apps in their own Linux windows. It is a fork of WSMac (private fork of WSM), itself a fork of [WSM](https://github.com/mxhm11cr/WSM) (Windows Subsystem for macOS), ported from Windows to a Linux host. It uses QEMU with the reims-vgpu GPU stack.
 
 ## Credit
 
