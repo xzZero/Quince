@@ -1,49 +1,38 @@
-name: WSMac CI
+name: Quince CI
 
 on:
   push:
-    branches: [main, 'phase/**']
   pull_request:
-    branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: wsmac-ci-${{ github.workflow }}-${{ github.ref }}
+  group: quince-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  windows:
-    name: Windows build and headless tests
-    runs-on: windows-2022
+  linux:
+    name: Linux build and tests
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      QUINCE_MIN_TESTS: 19
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Obtain pinned WebView2 SDK
-        shell: pwsh
-        run: ./scripts/fetch-webview2.ps1
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
       - name: Configure
-        run: cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON
-      - name: Build native targets
-        run: cmake --build build/ci --config Release --parallel
-      # The default shell, pwsh, puts PowerShell 7 module paths in PSModulePath; the PowerShell 5.1
-      # tests (packaging, QEMU gate) then lack Get-FileHash. cmd starts them with the default paths.
-      - name: Run headless tests
-        shell: cmd
-        run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(fork_hygiene_check|wsmac_product_tests|wsm_recovery_script_tests|wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsmac_.*)$"
-      - name: Run bash installer tests
-        shell: pwsh
-        run: '& "C:\Program Files\Git\bin\bash.exe" tests/wsm-stage-installer-tests.sh src/wsm-guest/provision/wsm-stage-installer.sh'
-      - name: Check required project notices
-        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DQUINCE_DEV_ROOT=${{ github.workspace }}/.quince-dev
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Check test count
         run: |
-          foreach ($file in @('LICENSE','NOTICE','SECURITY.md','CONTRIBUTING.md','SUPPORT.md','THIRD_PARTY_NOTICES.md','LICENSES/third-party/QEMU-COPYING.txt','LICENSES/third-party/GPL-2.0.txt','LICENSES/third-party/GPL-3.0.txt','LICENSES/third-party/LGPL-3.0.txt')) {
-            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing project notice: $file" }
-          }
-      # These checks do not boot macOS, emulate hardware or validate real app/device behavior.
-      # Relevant changes still require manual WSM testing before maintainer approval.
+          n=$(ctest --test-dir build -N | grep -c 'Test *#')
+          echo "Registered tests: $n (minimum $QUINCE_MIN_TESTS)"
+          test "$n" -ge "$QUINCE_MIN_TESTS"
