@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Everything stays in `~/Working_2`** (owner, 2026-12-10). Downloads, build trees, test temp files, toolchains, VM disks and the macOS installer all live under `/home/sonny/Working_2`. Dev root: `~/Working_2/.quince-dev` with `tmp/`, `data/`, `config/`, `cache/`, `toolchains/`, `vms/`. Never `/tmp`, never `~/.local`, `~/.config` or `~/.cache` for project files. System packages (`apt`) are the only exception, and only after the owner approves the list in Task A1.
+- **Everything stays in `~/Working_2`** (owner, 2026-12-10). Downloads, build trees, test temp files, toolchains, VM disks and the macOS installer all live under `~/Working_2`. Dev root: `~/Working_2/.quince-dev` with `tmp/`, `data/`, `config/`, `cache/`, `toolchains/`, `vms/`. Never `/tmp`, never `~/.local`, `~/.config` or `~/.cache` for project files. System packages (`apt`) are the only exception, and only after the owner approves the list in Task A1.
 - Tests must not write outside the build tree or `~/Working_2/.quince-dev/tmp`: CTest sets `TMPDIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` for every test (Task B4).
 - Repo: `github.com/xzZero/Quince`, **public** (owner, 2026-12-10). Remote `origin` = Quince, remote `upstream` = `https://github.com/xzZero/WSMac.git`.
 - **No WSMac history and no keys in the public repo** (owner, 2026-12-10). Quince's `main` is an orphan branch whose first commit is WSMac's tree at `c24d37e` with no parents. Upstream fixes come over with `git cherry-pick`, which works across unrelated histories. Never push a branch that contains WSMac commits; `git merge-base origin/main upstream/main` must fail. No private keys, tokens, `.pem`, `id_*` or diagnostics files in any commit.

@@ -21,4 +21,4 @@ At most the task that was in progress is lost.
 
 `docs/roadmap/quince-roadmap-loop.workflow.js` runs the same steps with subagents and a review per task. It uses many more tokens, so run it only on explicit request:
 
-    Workflow({scriptPath: "/home/sonny/Working_2/Quince/docs/roadmap/quince-roadmap-loop.workflow.js", args: {"today": "<YYYY-MM-DD>"}})
+    Workflow({scriptPath: "~/Working_2/Quince/docs/roadmap/quince-roadmap-loop.workflow.js", args: {"today": "<YYYY-MM-DD>"}})

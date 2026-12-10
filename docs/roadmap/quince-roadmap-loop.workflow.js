@@ -14,7 +14,7 @@ const PHASES = (args && args.phases) || ['P0','P1','P2','P3','P4','P7','P8']
 const TODAY = (args && args.today) || '2026-12-06'
 
 const CONTEXT = `
-Project: Quince, repo root /home/sonny/Working_2/Quince (C++20, CMake 3.28, GCC 13.3, Ninja). Linux port of WSMac (a Windows app that runs macOS in QEMU). Remote "upstream" = https://github.com/xzZero/WSMac.git (private; its history must never be pushed to origin). Remote "origin" = github.com/xzZero/Quince (public).
+Project: Quince, repo root ~/Working_2/Quince (C++20, CMake 3.28, GCC 13.3, Ninja). Linux port of WSMac (a Windows app that runs macOS in QEMU). Remote "upstream" = https://github.com/xzZero/WSMac.git (private; its history must never be pushed to origin). Remote "origin" = github.com/xzZero/Quince (public).
 Spec: docs/superpowers/specs/2026-12-10-quince-design.md. Porting map: docs/quince-analysis/porting-map.md. Feasibility report: docs/roadmap/reports/P0-feasibility.md.
 Tools: gh at /usr/bin/gh, logged in as xzZero. Build: cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure.
 Real VM: none yet. The P0 feasibility gate creates it under ~/Working_2/.quince-dev/vms. T2 tests run only after docs/roadmap/reports/P0-feasibility.md says GO.
