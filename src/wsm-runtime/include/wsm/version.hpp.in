@@ -1,0 +1,6 @@
+#pragma once
+// Generated from version.hpp.in by CMake; the single source is project(WSMac VERSION ...).
+// packaging\build-release.ps1 and the Inno script read the same number from CMakeLists.txt.
+namespace wsm {
+inline constexpr const char* kWsmVersion = "@PROJECT_VERSION@";
+}

@@ -1,0 +1,62 @@
+name: WSM runtime or Mac app problem
+description: App launching, windows, input, performance, sharing, updates or devices.
+title: "[Runtime]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For initial macOS installation failures use the Setup form instead.
+        Do not publish vulnerabilities or credentials here. Review diagnostic files before attaching them.
+        [How to collect diagnostics](https://github.com/xzZero/WSMac/blob/main/SUPPORT.md).
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing reports
+      options:
+        - label: I searched existing issues and this is not a duplicate report.
+          required: true
+  - type: input
+    id: versions
+    attributes:
+      label: WSM and Windows versions
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Affected app, feature or device and version
+      placeholder: "Example: Safari 26, keyboard input after Alt+Tab"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Relevant environment
+      description: Include CPU/GPU/RAM, runtime drive type, display scaling and connected device/driver where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Explain the exact interaction, how often it happens, and whether the runtime was asleep or already running.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: WSM diagnostic report
+      description: In WSM Settings save a diagnostic report and attach WSMac-diagnostics-*.txt plus relevant companion images. If export fails, explain and provide available logs. Remove private data first.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional screenshots, video or logs — optional

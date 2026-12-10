@@ -1,0 +1,170 @@
+#pragma once
+#include "wsm/guest_ssh.hpp"
+#include "wsm/share_policy.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace wsmac {
+
+enum class Verb { Help, Version, Status, Shutdown, Terminate, Run, Shell, SshProxy, Integrate, PathTool, List, SetDefault,
+                   Unregister, Export, Import, ImportInPlace, Repair, Install, FileAccess,
+                   MoveStorage, ResizeDisk, SetResources };
+
+struct Options {
+    Verb verb = Verb::Shell;
+    bool exec = false;                    // -e / --exec: no shell interpretation
+    std::optional<std::wstring> cd;       // --cd <dir>; "~" = guest home
+    std::optional<std::string> user;      // -u / --user, already checked against ^[a-z_][a-z0-9_-]{0,31}$
+    std::vector<std::wstring> args;       // command words; for PathTool: {mode (-u|-w|-m), path}
+    bool remove = false;                  // --integrate --remove
+    bool verbose = false;                 // -l -v: state and macOS columns (P3 L1)
+    bool online = false;                  // -l -o / --list --online: macOS versions
+    std::optional<std::string> instance;  // --set-default, --unregister, --export, --import*, --repair <name>; --install --name
+    std::string macos = "tahoe";          // --install --version <slug> (P3 H2); --version alone is Verb::Version
+    bool accept_license = false;          // --install --accept-license
+    bool allow_unsupported = false;       // --install --allow-unsupported: a known macOS not supported yet (V2 T2)
+    bool file_access_on = true;           // --enable-file-access (true) / --disable-file-access (false)
+    // Dynamic resources: --move-storage <folder> (args[0]) | --resume | --rollback | --delete-old,
+    // --resize-disk <n>G|T, --set-resources [--memory <n>M|G] [--cpus <n>]; --restart for the last two.
+    std::string storage_action;           // "move", "resume", "rollback" or "delete-old"
+    uint64_t disk_bytes = 0;
+    std::optional<uint64_t> memory_mib;
+    std::optional<int> cpus;
+    bool restart = false;
+};
+
+struct ParseResult { Options opt; std::string error; };   // error non-empty = usage error, exit 2
+
+std::string to_utf8(const std::wstring&);
+
+ParseResult parse_args(const std::vector<std::wstring>& argv);   // argv[0] excluded
+// For each word of a Windows command line, split as the CRT splits argv (argv[0] included): true
+// when its raw text holds a double quote, so the user quoted it (wsl.exe-like joining).
+std::vector<bool> quoted_words(const std::wstring& command_line);
+
+// The guest working folder (C3): --cd ~ or a guest path as is; --cd <Windows path> mapped; without
+// --cd the Windows folder when it lies inside a share. Otherwise "~", and one line on notice.
+// --integrate (F2): the "Host wsmac" block in ~/.ssh/config and WSMac's Windows Terminal fragment.
+struct IntegratePaths {
+    std::filesystem::path ssh_config;    // %USERPROFILE%\.ssh\config
+    std::filesystem::path fragment;      // %LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\WSMac\wsmac.json
+    std::filesystem::path exe;           // this wsmac.exe
+    std::filesystem::path key;           // the guest key
+    std::filesystem::path known_hosts;   // P1 E3's pinned guest host key
+};
+// From the known folders (Profile, LocalAppData), or for tests from WSMAC_TEST_PROFILE_DIR (both
+// under it, LocalAppData as <dir>\AppData\Local); nullopt (and why, on err) when one is missing.
+std::optional<IntegratePaths> integrate_paths(const std::string& root, const std::filesystem::path& exe, std::ostream& err);
+// Backs the config up once (or notes that there was none), then writes exactly one block, in the
+// file's own line ends. remove takes the block out and gives back the original bytes when the
+// file was not edited since; otherwise it keeps the edits. Both are safe to repeat.
+bool integrate(const IntegratePaths& p, std::ostream& err);
+bool integrate_remove(const IntegratePaths& p, std::ostream& err);
+std::string wsmac_profile_guid();   // "{...}", UUIDv5, the same on every run
+// --ssh-proxy: copies in -> 127.0.0.1:port and back to out until the guest closes. 0, or 255 when
+// nothing answers on port.
+int relay_ssh(void* in, void* out, uint16_t port);
+
+std::string resolve_guest_cwd(const Options& o, const std::wstring& windows_cwd, const std::vector<wsm::runtime::Share>& shares,
+                              std::ostream& notice);
+
+// Runs a verb that needs no guest session and returns the exit code. Text written to out and
+// err is UTF-8. token is the API bearer token ("" if unknown); port is wsmacd's API port.
+// shares: what --path maps through.
+int run_control(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                const std::vector<wsm::runtime::Share>& shares = {});
+
+// --install (P3 H2): POST /api/setup/begin, then one line per change of /api/setup/progress every
+// `poll` until setup ends. Exit codes: 0 ready, 1 setup failed, 2 usage, 3 --accept-license missing,
+// 4 unknown or unsupported macOS version, 5 busy (another macOS runs or setup runs), 255 wsmacd
+// unreachable, 130 after *cancelled turned true (Ctrl+C): setup is cancelled first.
+int run_install(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                const std::atomic<bool>* cancelled = nullptr, std::chrono::milliseconds poll = std::chrono::seconds(2));
+
+// --enable-file-access / --disable-file-access (C0, L-314): the runtime must already run. Opens
+// System Settings > General > Sharing in macOS (POST /api/settings/file-access/open), prints the
+// step the user takes there, then reads GET /api/settings/file-access every `poll`, at most
+// `polls` times, until the state is as asked. WSMac never changes the switch itself. Exit codes:
+// 0 the state is as asked, 1 it is not (or unknown) when the wait ends, 255 wsmacd unreachable.
+int run_file_access(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                    std::chrono::milliseconds poll = std::chrono::seconds(3), int polls = 60);
+
+// One guest command run over SSH. Strings are UTF-8 and reach the guest shell only quoted.
+struct RemoteSpec {
+    std::string run_id;                        // 16 hex chars from BCryptGenRandom
+    std::string guest_cwd;                     // already mapped, guest absolute or "~"; empty = home
+    std::optional<std::string> user;
+    std::vector<std::pair<std::string, std::string>> env;   // validated names [A-Za-z_][A-Za-z0-9_]*
+    bool exec = false;
+    std::vector<std::string> words;            // UTF-8; empty = interactive login shell
+    std::vector<bool> quoted;                  // one per word: quoted by the user; else ignored
+};
+
+// Throws std::invalid_argument on a bad run id, env name or NUL byte.
+std::string build_remote_command(const RemoteSpec&);   // one string, passed as ssh's last argument
+std::string pidfile_path(const std::string& run_id);   // "/tmp/wsmac-run-<id>.pid"
+std::string stop_command(const std::string& run_id, int sig /*2 or 15*/);
+
+// WSMACENV, like WSLENV: "NAME[/flags]:..." lists Windows variables for the guest. /p maps one
+// path, /l a ';' list into a ':' list, /u is the default direction, /w (guest to Windows) sends
+// nothing. Unset variables are skipped; bad names, flags or paths are skipped with a warning.
+std::vector<std::pair<std::string, std::string>> wsmacenv_vars(
+    const std::wstring& wsmacenv, const std::function<std::optional<std::wstring>(const std::wstring&)>& lookup,
+    const std::vector<wsm::runtime::Share>& shares, std::ostream& warn);
+
+// After /api/vm/start: polls /api/vm/status until the guest's SSH is connected ("guest_connected"),
+// at most timeout_ms. The start job ends when QEMU runs, minutes before macOS has booted (L-219).
+// A "paused" state (QEMU crashed during boot, L-228) asks for /api/vm/start again.
+bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms);
+
+// One POST /api/vm/keepalive; true on a 200 reply.
+bool heartbeat_once(const std::string& token, uint16_t port);
+
+// Posts a keep-alive at once and then every 30 s until destroyed (wsmacd holds off the idle
+// pause for 90 s after each). The destructor stops and joins the thread.
+class Heartbeat {
+public:
+    Heartbeat(std::string token, uint16_t port);
+    ~Heartbeat();
+    Heartbeat(const Heartbeat&) = delete;
+    Heartbeat& operator=(const Heartbeat&) = delete;
+
+private:
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    std::thread thread_;
+};
+
+enum class Mode { Pty, Pipe };
+Mode choose_mode(bool stdin_is_console, bool stdout_is_console);   // Pty only when both are consoles
+
+// Handles the ssh child gets as stdin, stdout and stderr (they are made inheritable).
+struct StdHandles { void* in; void* out; void* err; };
+StdHandles process_std_handles();
+
+// ssh.exe argv: path, -T or -tt, the guest options, "--", the destination, the remote command.
+std::vector<std::wstring> session_argv(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command);
+
+// Runs the remote command and returns the exit code to use. 255 with an unreachable guest prints
+// why to std::cerr. Ctrl+C (interrupt_session) is handled while it runs.
+int run_session(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command, const std::string& run_id,
+                StdHandles handles = process_std_handles());
+
+// What Ctrl+C does to the running session. Pty: nothing (ssh.exe forwards it). Pipe: first
+// SIGINT, then SIGTERM to the guest run, then ssh.exe is killed. No session: nothing.
+void interrupt_session();
+
+} // namespace wsmac

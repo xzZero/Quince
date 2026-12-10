@@ -1,0 +1,5 @@
+By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated one.
+ 1. NVIDIA GeForce GTX 1050 Ti  [10de:1c82]  C:\WINDOWS\System32\DriverStore\FileRepository\nvltwu.inf_amd64_5f4ea0b3a4a2e0ef\nv-vk64.json
+ 2. Intel(R) UHD Graphics 630  [8086:3e92]  C:\WINDOWS\System32\DriverStore\FileRepository\iigd_dch.inf_amd64_2b9f4a8f7a2e3c11\igvk64.json
+Give a VM one with: reims-ctl set NAME --gpu NUMBER
+If your screen is plugged into a different GPU than the VM's, the window system copies every frame across to it over the VM's GPU's link: an RTX 3090 in a PCIe 3.0 x4 slot spends about 16 ms a frame

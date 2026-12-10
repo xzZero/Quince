@@ -1,0 +1,240 @@
+"use strict";
+// Pages with their own data (UI-2, UI-6): theme, ports, updates, instances, storage, disk and
+// resources. Storage and disk use the dynamic-resources API when wsmacd has it, and show their
+// controls disabled with a note when it does not. Usage: node settings_pages_test.js <app.js>
+const { load, settle, reply, check, done, fire } = require("./fake_dom");
+const file = process.argv[2];
+const unhandled = [];
+process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); if (!/at renderApps /.test(s)) unhandled.push(s); });
+const GiB = 1024 ** 3;
+
+function world(over = {}) {
+  const s = {
+    vm: "ready", theme: { theme: "system", accent: "system", accent_system: "#0078d4" },
+    exclude: "5432", forwards: [3000, 5432], posts: [], jobs: {}, nextJob: 1,
+    storage: null, disk: null,
+    resources: { cpus: 4, memory_mib: 5120, host_cpus: 6, host_mib: 16384, max_cpus: 6, max_mib: 10240, running: true, host_commit_free_mib: 7000 },
+    ...over,
+  };
+  s.fetch = async (url, init = {}) => {
+    const path = url.replace(/^https?:\/\/[^/]+/, "");
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (init.method === "POST") s.posts.push({ path, body });
+    const job = (result, extra = {}) => { const id = s.nextJob++; s.jobs[id] = { state: "done", result, ...extra }; return reply({ job: id }, 202); };
+    if (path === "/api/apps") return reply([]);
+    if (path === "/api/vm/status") return reply({ state: s.vm });
+    if (path === "/api/settings/theme" && init.method === "POST") { Object.assign(s.theme, body); return reply({ ok: true }); }
+    if (path === "/api/settings/theme") return reply(s.theme);
+    if (path === "/api/forwards") return reply({ ports: s.forwards });
+    if (path === "/api/settings/wsmacconfig" && init.method === "POST") { if (body.key === "network.excludePorts") s.exclude = body.value; return reply({ ok: true, applies: "restart" }); }
+    if (path === "/api/settings/wsmacconfig")
+      return reply({ path: "x", values: { "network.excludePorts": s.exclude, "network.localhostForwarding": true, "proxy.mode": "auto" }, interop_allow: [], warnings: [], applies: {} });
+    if (path === "/api/update/status") return reply({ current: "0.3.0", error: "Updates are disabled in this build." });
+    if (path === "/api/instances") return reply({ default: "wsmac-default", instances: [
+      { name: "wsmac-default", state: "running", macos: "tahoe", ready: true }, { name: "work", state: "stopped", macos: "sonoma", ready: true },
+      { name: "imp", state: "stopped", macos: "unknown", ready: true }] });
+    if (path === "/api/versions") return reply({ online: false, versions: [{ slug: "tahoe", name: "macOS Tahoe", supported: true }, { slug: "sonoma", name: "macOS Sonoma", supported: false }] });
+    if (path === "/api/settings/gpu") return (s.gpuWait || Promise.resolve()).then(() => reply(s.gpu || { gpus: [], selected: "auto" }));
+    if (path === "/api/settings/storage") return s.storage ? reply(s.storage) : reply("Not Found", 404);
+    if (path === "/api/settings/disk" && init.method === "POST") return job({ ok: true, applies: "now", warn_overcommit: true });
+    if (path === "/api/settings/disk") return s.disk ? reply(s.disk) : reply("Not Found", 404);
+    if (path === "/api/settings/storage/move")
+      return s.holdMove ? job({ ok: false, error: "Cancelled." }, { hold: true }) : job({ ok: true, path: "D:\\WSMac-Runtime", same_volume: false });
+    if (path === "/api/settings/storage/cleanup") return job({ ok: true, freed_bytes: 30 * GiB });
+    if (path === "/api/settings/resources" && init.method === "POST") {
+      if (s.failRestart && body.restart) return job({ ok: false, error: "Windows has 3 GB of memory free for macOS, which needs 8 GB. Close programs, or choose less memory. macOS was started again with its previous settings.", restored: true });
+      return job({ ok: true, restart_needed: s.vm === "ready" && !body.restart, applies: body.restart ? "now" : "next-start" });
+    }
+    if (path === "/api/settings/resources") return reply({ ...s.resources, running: s.vm === "ready" });
+    if (path === "/api/jobs/cancel") { s.cancelled = body.id; return reply({ ok: true }); }
+    if (path.startsWith("/api/jobs?id=")) {
+      const j = s.jobs[Number(path.split("=")[1])];
+      // A held job runs (with progress) until the test releases it.
+      if (j.hold && !s.release) return reply({ id: 1, kind: "storage-move", state: "running", percent: 40, stage: "Copying", cancellable: true });
+      return reply(j);
+    }
+    return reply({});
+  };
+  return s;
+}
+
+(async () => {
+  // ---- theme (UI-2): system follows Windows (the fake prefers dark), accent from Windows ----
+  let s = world();
+  const messages = [];
+  let w = load(file, { fetch: s.fetch, extra: { chrome: { webview: { postMessage: (m) => messages.push(m), addEventListener() {} } } } });
+  await settle();
+  let $ = (id) => w.document.getElementById(id);
+  const root = w.document.documentElement;
+  await w.ctx.refreshTheme(); await settle();
+  check(root.dataset.theme === "dark", "system theme follows Windows (dark): " + root.dataset.theme);
+  check(root.style._props["--accent"] === "#0078d4" && root.style._props["--on-accent"] === "#ffffff", "Windows accent with readable text: " + JSON.stringify(root.style._props));
+  check(messages.includes("theme:dark"), "host told to darken the caption");
+  $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.theme === "light") && root.dataset.theme === "light", "light theme applied");
+  check(messages.at(-1) === "theme:light", "caption follows");
+  $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
+  check(root.style._props["--accent"] === "#ffb900" && root.style._props["--on-accent"] === "#000000", "preset accent, black text where white is too weak");
+  // ---- style (UI-B): fluent by default, Orchard saved, applied, and read back by a new Manager ----
+  check(root.dataset.style === "fluent" && $("style-select").value === "fluent", "fluent by default: " + root.dataset.style);
+  $("style-select").value = "orchard"; await $("style-select").onchange(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.style === "orchard") && root.dataset.style === "orchard", "orchard saved and applied");
+  check(root.dataset.theme === "light", "the style keeps the theme");
+  {
+    const w2 = load(file, { fetch: s.fetch });
+    await settle();
+    const root2 = w2.document.documentElement, sel2 = w2.document.getElementById("style-select");
+    await w2.ctx.refreshTheme(); await settle();
+    check(root2.dataset.style === "orchard" && sel2.value === "orchard", "orchard persists: " + root2.dataset.style);
+    delete s.theme.style;   // an older wsmacd without the style field
+    await w2.ctx.refreshTheme(); await settle();
+    check(root2.dataset.style === "fluent" && sel2.value === "fluent", "no style field means fluent: " + root2.dataset.style);
+  }
+
+  // ---- updates disabled: the note replaces Check and Automatic ----
+  await w.ctx.refreshUpdate(); await settle();
+  check($("update-note").textContent === "Updates are turned off in this build. Install new versions by hand.", "updates note: " + $("update-note").textContent);
+  check($("update-action").hidden === true && $("update-auto-row").hidden === true, "update controls hidden");
+
+  // ---- ports (UI-6): forwarded and excluded ports, a switch edits excludePorts ----
+  w.ctx.location.hash = "#settings/ports"; fire(w.ctx, "hashchange"); await settle();
+  check($("port-3000").getAttribute("aria-checked") === "true" && $("port-5432").getAttribute("aria-checked") === "false", "3000 on, 5432 excluded");
+  check($("port-3000").getAttribute("aria-label") === "Forward port 3000", "port switch name");
+  await $("port-3000").click(); await settle();
+  check(s.posts.some((p) => p.body && p.body.key === "network.excludePorts" && p.body.value === "3000, 5432"), "turning 3000 off excludes it: " + s.exclude);
+  check($("restart-banner").hidden === false, "port change shows the restart banner");
+  await $("port-5432").click(); await settle();
+  check(s.exclude === "3000", "turning 5432 on removes it: " + s.exclude);
+  s.forwards = []; s.exclude = "";
+  await w.ctx.refreshWsmacConfig(); await w.ctx.refreshPorts(); await settle();
+  check($("ports-note").textContent.startsWith("No ports are forwarded now."), "empty ports note");
+
+  // ---- instances: default badge, Make default disabled while macOS runs ----
+  await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshInstances(); await settle();
+  check($("instance-work").textContent.includes("macOS Sonoma"), "instance row: " + $("instance-work").textContent);
+  // L-320: an import whose export named no known version is not shown as Tahoe or as a bare slug.
+  check($("instance-imp").textContent.includes("macOS (version unknown)"), "unknown instance row: " + $("instance-imp").textContent);
+  check($("make-default-work").disabled === true && $("make-default-wsmac-default").disabled === true, "Make default disabled while running / for the default");
+  check($("versions-list").textContent === "macOS Tahoe, macOS Sonoma (not verified)", "versions: " + $("versions-list").textContent);
+
+  // ---- L-322: the Graphics row shows at once, as loading, while reims-ctl lists the GPUs (over 1.5 s) ----
+  $("gpu-row").hidden = true;   // as index.html has it
+  let release;
+  s.gpuWait = new Promise((r) => { release = r; });
+  s.gpu = { gpus: [{ index: 1, name: "NVIDIA GeForce GTX 1050 Ti" }, { index: 2, name: "Intel UHD Graphics 630" }], selected: "auto" };
+  const gpuDone = w.ctx.refreshGpu();
+  check($("gpu-row").hidden === false && $("gpu-choice").disabled === true && $("gpu-choice").textContent === "Loading the GPUsâ€¦",
+    "Graphics row loading at once: " + $("gpu-choice").textContent);
+  release(); await gpuDone; await settle();
+  check($("gpu-row").hidden === false && $("gpu-choice").disabled === false && $("gpu-choice").children.length === 3, "Graphics row filled");
+  s.gpuWait = null; s.gpu = { gpus: [{ index: 1, name: "NVIDIA GeForce GTX 1050 Ti" }], selected: "auto" };
+  await w.ctx.refreshGpu(); await settle();
+  check($("gpu-row").hidden === true, "one GPU: no Graphics row");
+  s.gpuWait = new Promise((r) => { release = r; });
+  const again = w.ctx.refreshGpu();
+  check($("gpu-row").hidden === true, "a known single GPU does not show the loading row again");
+  release(); await again; await settle();
+
+  // ---- storage and disk without the dynamic-resources API: disabled with a note ----
+  await w.ctx.refreshStorage(); await w.ctx.refreshDisk(); await settle();
+  check($("storage-move").disabled === true && $("storage-unavailable").hidden === false, "move disabled with a note");
+  check($("disk-size").disabled === true && $("disk-apply").disabled === true && /not available in this build/.test($("disk-note").textContent), "disk disabled: " + $("disk-note").textContent);
+
+  // ---- resources: two buttons while running; restart asks first ----
+  await w.ctx.refreshResources(); await settle();
+  check($("res-memory").value === "5" && $("res-cpus").value === "4" && $("res-memory").max === "10", "resource values in GB");
+  check($("res-save").disabled === true, "nothing to save yet");
+  $("res-memory").value = "8"; fire($("res-memory"), "input");
+  check($("res-save").disabled === false && $("res-restart").hidden === false && $("res-save").textContent === "Save for next start", "two buttons while running");
+  $("res-memory").value = "12"; fire($("res-memory"), "input");
+  check($("res-memory-error").textContent === "Choose between 4 and 10 GB." && $("res-save").disabled === true, "range error: " + $("res-memory-error").textContent);
+  $("res-memory").value = "8"; fire($("res-memory"), "input");
+  await $("res-save").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/resources" && p.body.memory_mib === 8192 && p.body.restart === false), "saved for next start");
+  check($("restart-banner").hidden === false, "banner after a next-start resource change");
+  $("res-cpus").value = "6"; fire($("res-cpus"), "input");
+  await $("res-restart").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/resources" && p.body.cpus === 6 && p.body.restart === true), "saved with restart");
+  check(s.posts.filter((p) => p.path === "/api/vm/stop").length === 0, "wsmacd restarts macOS itself; the Manager does not");
+  // restored: a restart that could not use the new values; macOS runs again on the old ones.
+  s.failRestart = true;
+  await w.ctx.refreshResources(); await settle();
+  $("res-memory").value = "8"; fire($("res-memory"), "input");
+  await $("res-restart").click(); await settle();
+  check(/previous settings/.test($("toast").textContent) && $("toast").dataset.tone === "bad", "restored failure shown: " + $("toast").textContent);
+  s.failRestart = false;
+  s.resources.host_commit_free_mib = 6000;
+  await w.ctx.refreshResources(); await settle();
+  $("res-memory").value = "6"; fire($("res-memory"), "input");
+  check(/Windows has 5.9 GB free now/.test($("res-commit-warning").textContent), "commit warning: " + $("res-commit-warning").textContent);
+  s.vm = "stopped"; await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshResources(); await settle();
+  $("res-memory").value = "6"; fire($("res-memory"), "input");
+  check($("res-restart").hidden === true && $("res-save").textContent === "Save", "one Save button while stopped");
+
+  // ---- storage and disk with the API ----
+  s = world({
+    vm: "stopped",
+    storage: { path: "C:\\WSMac\\runtime", used_bytes: 60 * GiB, free_bytes: 200 * GiB, fs: "NTFS", move: null, not_moved: [] },
+    disk: { ok: true, instance: "wsmac-default", virtual_bytes: 64 * GiB, file_bytes: 41 * GiB, used_bytes: 52 * GiB, used_source: "guest",
+            nearly_full: true, host_free_bytes: 200 * GiB, max_bytes: 2048 * GiB, running: false, grow_pending: false, grow_failed: false },
+  });
+  const asks = [];
+  w = load(file, { fetch: s.fetch, extra: { confirm: (m) => { asks.push(m); return true; } } });
+  await settle();
+  $ = (id) => w.document.getElementById(id);
+  await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshStorage(); await w.ctx.refreshDisk(); await settle();
+  check($("storage-unavailable").hidden === true && $("storage-move").disabled === false, "move available while stopped");
+  const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
+  check(/id="storage-move-note">[^<]*another internal drive[^<]*The old copy stays until you delete it/.test(html), "move note states the owner's rules");
+  check($("disk-warning").hidden === false && /80 %/.test($("disk-warning").textContent), "80 % warning from nearly_full");
+  check(/52 GB used in macOS/.test($("disk-note").textContent), "guest use shown: " + $("disk-note").textContent);
+  check($("disk-size").min === "65" && $("disk-size").max === "2048" && $("disk-max").value === "2048", "disk limits and cap shown");
+  // disk_cap_saves: the cap is .wsmacconfig resources.maxDiskSize (owner: 2 TiB by default, user-changeable).
+  $("disk-max").value = "4096"; await $("disk-max").onchange(); await settle();
+  check(s.posts.some((p) => p.body && p.body.key === "resources.maxDiskSize" && p.body.value === "4096G"), "cap saved as 4096G");
+  $("disk-max").value = "0"; await $("disk-max").onchange(); await settle();
+  check($("disk-max-error").textContent === "Use a whole number of GB, 1 or more." && !s.posts.some((p) => p.body && p.body.value === "0G"), "bad cap refused before POST");
+  $("disk-max").value = "2048"; await $("disk-max").onchange(); await settle();
+  check($("disk-apply").disabled === true, "grow disabled until a bigger size");
+  $("disk-size").value = "60"; fire($("disk-size"), "input");
+  check(/bigger than 64 GB/.test($("disk-size-error").textContent) && $("disk-apply").disabled === true, "no shrink: " + $("disk-size-error").textContent);
+  $("disk-size").value = "128"; fire($("disk-size"), "input");
+  check($("disk-apply").disabled === false && $("disk-apply").textContent === "Grow disk", "grow enabled, stopped label");
+  await $("disk-apply").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/disk" && p.body.size_gib === 128 && p.body.restart === false), "grow posted");
+  check(/drive could fill up/.test($("disk-warning").textContent) && $("disk-warning").hidden === false, "overcommit warning: " + $("disk-warning").textContent);
+  // move_cancel: progress and Cancel while the job is cancellable; a cancelled move is no error.
+  s.holdMove = true; s.release = false;
+  const moving = $("storage-move").click(); await settle();
+  check($("storage-progress").hidden === false && $("storage-stage").textContent === "Copying · 40 %" && $("storage-cancel").hidden === false, "progress and cancel shown");
+  await $("storage-cancel").click(); await settle();
+  check(typeof s.cancelled === "number" && s.cancelled > 0, "cancel posted with the job id: " + s.cancelled);
+  s.release = true; await moving; await settle();
+  check($("toast").textContent === "Cancelled." && $("toast").dataset.tone !== "bad" && $("storage-progress").hidden === true, "cancelled quietly");
+  s.holdMove = false;
+  await $("storage-move").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/storage/move"), "move started");
+  check(/Storage moved to D:\\WSMac-Runtime/.test($("toast").textContent), "move done: " + $("toast").textContent);
+  s.storage.move = { state: "switched", from: "C:\\WSMac\\runtime", to: "D:\\WSMac-Runtime", proven: false, old_copy_bytes: 30 * GiB };
+  await w.ctx.refreshStorage(); await settle();
+  check($("storage-old-row").hidden === false && $("storage-cleanup").disabled === true && /Start macOS/.test($("storage-old-note").textContent), "delete waits for a good start: " + $("storage-old-note").textContent);
+  s.storage.move.proven = true;
+  await w.ctx.refreshStorage(); await settle();
+  check($("storage-cleanup").disabled === false && $("storage-cleanup").textContent === "Delete old copy (30 GB)" && /C:\\WSMac\\runtime/.test($("storage-old-note").textContent), "old copy kept and offered");
+  await $("storage-cleanup").click(); await settle();
+  check(asks.some((m) => /can't be undone/.test(m)) && s.posts.some((p) => p.path === "/api/settings/storage/cleanup"), "delete asks, then cleans up");
+  // disk_running_from_route: the selected instance runs although the Manager has not polled yet.
+  s.disk.running = true;
+  await w.ctx.refreshDisk(); await settle();
+  check($("disk-apply").textContent === "Grow disk and restart macOS", "label from the disk route's running");
+  s.disk.running = false;
+  s.vm = "ready"; await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshStorage(); await w.ctx.refreshDisk(); await settle();
+  check($("storage-move").disabled === true && $("storage-move-hint").textContent === "Shut down macOS first.", "move needs macOS stopped");
+  check($("disk-apply").textContent === "Grow disk and restart macOS", "running label");
+  s.disk.grow_failed = true; s.disk.nearly_full = false;
+  await w.ctx.refreshDisk(); await settle();
+  check(/couldn't use the new space/.test($("disk-warning").textContent) && $("disk-warning").hidden === false, "grow failure shown: " + $("disk-warning").textContent);
+
+  check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
+  done("settings_pages_test");
+})().catch((e) => { console.error("settings_pages_test: " + (e && e.stack || e)); process.exit(1); });

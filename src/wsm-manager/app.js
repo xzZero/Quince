@@ -1,0 +1,1392 @@
+"use strict";
+// WSMac library. Talks to wsmacd on the page origin (127.0.0.1, port from location.port). Never shows virtualization vocabulary to the user.
+const API = "http://127.0.0.1:" + location.port;
+const $ = (id) => document.getElementById(id);
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const SYSTEM_APPS = [
+  { id: "com.apple.finder", name: "Finder", path: "/System/Library/CoreServices/Finder.app" },
+  { id: "com.apple.systempreferences", name: "System Settings", path: "/System/Applications/System Settings.app" },
+  { id: "com.apple.Console", name: "Console", path: "/System/Applications/Utilities/Console.app" },
+  { id: "com.apple.DiskUtility", name: "Disk Utility", path: "/System/Applications/Utilities/Disk Utility.app" },
+  { id: "com.apple.MobileSMS", name: "Messages", path: "/System/Applications/Messages.app" },
+  { id: "com.apple.FaceTime", name: "FaceTime", path: "/System/Applications/FaceTime.app" },
+  { id: "com.apple.Terminal", name: "Terminal", path: "/System/Applications/Utilities/Terminal.app" },
+  { id: "com.apple.ActivityMonitor", name: "Activity Monitor", path: "/System/Applications/Utilities/Activity Monitor.app" },
+  { id: "com.apple.calculator", name: "Calculator", path: "/System/Applications/Calculator.app" },
+  { id: "com.apple.iCal", name: "Calendar", path: "/System/Applications/Calendar.app" },
+  { id: "com.apple.Notes", name: "Notes", path: "/System/Applications/Notes.app" },
+  { id: "com.apple.reminders", name: "Reminders", path: "/System/Applications/Reminders.app" },
+  { id: "com.apple.Preview", name: "Preview", path: "/System/Applications/Preview.app" },
+  { id: "com.apple.Photos", name: "Photos", path: "/System/Applications/Photos.app" },
+  { id: "com.apple.Music", name: "Music", path: "/System/Applications/Music.app" },
+  { id: "com.apple.mail", name: "Mail", path: "/System/Applications/Mail.app" },
+  { id: "com.apple.Maps", name: "Maps", path: "/System/Applications/Maps.app" },
+  { id: "com.apple.weather", name: "Weather", path: "/System/Applications/Weather.app" },
+  { id: "com.apple.clock", name: "Clock", path: "/System/Applications/Clock.app" },
+  { id: "com.apple.AddressBook", name: "Contacts", path: "/System/Applications/Contacts.app" },
+  { id: "com.apple.QuickTimePlayerX", name: "QuickTime Player", path: "/System/Applications/QuickTime Player.app" },
+  { id: "com.apple.shortcuts", name: "Shortcuts", path: "/System/Applications/Shortcuts.app" },
+  { id: "com.apple.freeform", name: "Freeform", path: "/System/Applications/Freeform.app" },
+  { id: "com.apple.Stickies", name: "Stickies", path: "/System/Applications/Stickies.app" },
+  { id: "com.apple.FontBook", name: "Font Book", path: "/System/Applications/Font Book.app" },
+  { id: "com.apple.ScriptEditor2", name: "Script Editor", path: "/System/Applications/Utilities/Script Editor.app" },
+  { id: "com.apple.SystemProfiler", name: "System Information", path: "/System/Applications/Utilities/System Information.app" },
+  { id: "com.apple.screenshot.launcher", name: "Screenshot", path: "/System/Applications/Utilities/Screenshot.app" },
+  { id: "com.apple.Automator", name: "Automator", path: "/System/Applications/Automator.app" },
+  { id: "com.apple.podcasts", name: "Podcasts", path: "/System/Applications/Podcasts.app" },
+  { id: "com.apple.TV", name: "TV", path: "/System/Applications/TV.app" },
+  { id: "com.apple.iBooksX", name: "Books", path: "/System/Applications/Books.app" },
+  { id: "com.apple.Passwords", name: "Passwords", path: "/System/Applications/Passwords.app" },
+  { id: "com.apple.PhotoBooth", name: "Photo Booth", path: "/System/Applications/Photo Booth.app" },
+  { id: "com.apple.VoiceMemos", name: "Voice Memos", path: "/System/Applications/VoiceMemos.app" },
+  { id: "com.apple.stocks", name: "Stocks", path: "/System/Applications/Stocks.app" },
+  { id: "com.apple.Chess", name: "Chess", path: "/System/Applications/Chess.app" },
+  { id: "com.apple.Dictionary", name: "Dictionary", path: "/System/Applications/Dictionary.app" },
+];
+const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
+
+const state = {
+  apps: [], runtime: "unknown", busy: new Set(), running: new Set(),
+  menuFor: null, install: null, lastJobSeen: 0, justInstalled: new Set(),
+};
+
+// POST bodies are JSON objects: pass them as opts.json ({} when omitted). wsmacd rejects any
+// other body type; the WebView host adds the API token to every request.
+async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET" };
+  if (init.method === "POST") {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(opts.json || {});
+  }
+  const r = await fetch(API + path, init);
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = { raw: text }; }
+  if (!r.ok && body && body.ok === undefined) body.ok = false;
+  return body;
+}
+
+// Long operations answer 202 {"job":id} at once; this polls /api/jobs until the job ends and
+// returns its result, or {ok:false,error} when it failed. A reply that is not a job is returned as is.
+async function apiJob(path, json, onProgress) {
+  const r = await api(path, { method: "POST", json });
+  if (!r || !r.job) return r;
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 300));
+    const s = await api("/api/jobs?id=" + r.job);
+    if (onProgress) onProgress(s, r.job);   // percent, stage and cancellable, when the job reports them
+    if (s.state === "done") return s.result || {};
+    if (s.state === "failed" || s.ok === false) return { ok: false, error: s.error || "The operation failed." };
+  }
+}
+
+// ---------- status pill ----------
+const RUNTIME_COPY = {
+  ready:             { tone: "ready", text: "Ready" },
+  waiting_for_guest: { tone: "busy",  text: "Waking up…" },
+  setup_attention:  { tone: "bad",   text: "macOS setup needs attention · save a diagnostic report in Settings" },
+  booting:           { tone: "busy",  text: "Waking up…" },
+  starting:          { tone: "busy",  text: "Waking up…" },
+  stopping:          { tone: "busy",  text: "Going to sleep…" },
+  paused:            { tone: "idle",  text: "Resting · apps open in a few seconds" },
+  stopped:           { tone: "idle",  text: "Asleep · opening an app wakes it" },
+  crashed:           { tone: "bad",   text: "The runtime stopped unexpectedly.", action: ["Restart", restartRuntime] },
+  not_installed:     { tone: "bad",   text: "The macOS runtime isn't installed yet.", action: ["Set up now", () => (location.href = "/setup")] },
+};
+
+function renderStatus() {
+  let s = RUNTIME_COPY[state.runtime] || { tone: "idle", text: "Checking the runtime…" };
+  if (state.runtime === "ready" && state.running.size) s = { tone: "ready", text: `Ready · ${state.running.size} open` };
+  const pill = $("status");
+  pill.dataset.tone = s.tone;
+  if ($("status-text").textContent !== s.text) $("status-text").textContent = s.text;
+  const a = $("status-action");
+  if (s.action) { a.hidden = false; a.textContent = s.action[0]; a.onclick = s.action[1]; } else a.hidden = true;
+
+  $("rt-state").textContent = s.text;
+  $("rt-toggle").textContent = AWAKE.includes(state.runtime) ? "Sleep" : "Wake";
+}
+
+// ---------- shelf ----------
+function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
+
+function makeTile(app, i, firstPaint) {
+  const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
+  node.dataset.id = app.id;
+  if (firstPaint) node.style.setProperty("--i", i); else node.style.animation = "none";
+  node.querySelector(".tile-name").textContent = app.name;
+  node.title = `${app.name} ${app.version || ""}`.trim();
+  const img = node.querySelector("img");
+  img.crossOrigin = "anonymous";
+  img.src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`;
+  img.onload = () => {
+    img.hidden = false;
+    node.querySelector(".fallback-icon")?.remove();
+    delete node.dataset.iconRetry;
+  };
+  img.onerror = () => {
+    if (node.querySelector(".fallback-icon")) return;
+    const f = document.createElement("span");
+    f.className = "fallback-icon"; f.textContent = initials(app.name);
+    img.hidden = true; img.after(f);
+    node.dataset.iconRetry = String(Date.now() + 30000);
+  };
+  if (state.justInstalled.has(app.id)) { node.classList.add("pop"); state.justInstalled.delete(app.id); }
+  node.addEventListener("click", () => app.builtin ? addBuiltin(app) : openApp(app));
+  node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!app.builtin) showMenu(e.clientX, e.clientY, app); });
+  return node;
+}
+
+function syncTileState(node, app) {
+  if (node.dataset.iconRetry && Date.now() >= Number(node.dataset.iconRetry)) {
+    node.dataset.iconRetry = String(Date.now() + 30000);
+    node.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&t=${Date.now()}`;
+  }
+  const busy = state.busy.has(app.id);
+  const running = state.running.has(app.name);
+  node.toggleAttribute("data-busy", busy);
+  node.toggleAttribute("data-running", running && !busy);
+  const note = busy ? "Opening…" : running ? "Open" : app.requires_arm64_translation ? "Apple silicon only" : "";
+  const el = node.querySelector(".tile-note");
+  if (el.textContent !== note) el.textContent = note;
+}
+
+function installTile(job) {
+  let node = document.querySelector(".tile.installing");
+  if (!node) {
+    node = document.createElement("div");
+    node.className = "tile installing";
+    node.innerHTML = `<span class="tile-icon"><span class="ring-box"><span class="ring"></span></span></span>
+                      <span class="tile-name"></span><span class="tile-note"></span>`;
+    $("shelf").appendChild(node);
+  }
+  node.style.setProperty("--p", job.percent || 0);
+  node.querySelector(".tile-name").textContent = (job.file || "App").replace(/\.(dmg|pkg|mpkg|zip|tgz|tar|gz|app)$/i, "");
+  node.querySelector(".tile-note").textContent = job.stage || "Installing…";
+}
+
+function renderApps() {
+  const shelf = $("shelf");
+  const installing = state.install && state.install.running;
+  // The shelf also contains the built-in app suggestions and Add app on a fresh install.
+  $("empty").hidden = true;
+  shelf.hidden = false;
+  $("count").hidden = state.apps.length === 0;
+  $("count").textContent = state.apps.length;
+
+  // Keyed update: tiles stay put (no re-entrance animation) when only their state changes.
+  const firstPaint = !shelf.dataset.painted; shelf.dataset.painted = "1";
+  const libraryApps = state.apps.filter((app) => !SYSTEM_APP_IDS.has(app.id));
+  const keep = new Set(libraryApps.map((a) => a.id));
+  shelf.querySelectorAll(".tile[data-id]").forEach((n) => { if (!keep.has(n.dataset.id)) n.remove(); });
+  libraryApps.forEach((app, i) => {
+    let node = shelf.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
+    if (!node) {
+      node = makeTile(app, i, firstPaint);
+      const inst = shelf.querySelector(".tile.installing");
+      shelf.insertBefore(node, inst);
+    }
+    syncTileState(node, app);
+  });
+  renderSystemApps(shelf);
+  if (installing) installTile(state.install);
+  else shelf.querySelector(".tile.installing")?.remove();
+
+  // Apps that come with macOS, offered until they're in the library.
+  for (const b of BUILTIN_APPS) {
+    let s = shelf.querySelector(`.suggest-tile[data-builtin="${b.id}"]`);
+    const show = !state.apps.some((a) => a.id === b.id) && !(installing && state.install.file === b.path.split("/").pop());
+    if (!show) { s?.remove(); continue; }
+    if (!s) {
+      s = document.createElement("button");
+      s.className = "tile suggest-tile";
+      s.dataset.builtin = b.id;
+      s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
+      s.querySelector(".tile-name").textContent = b.name;
+      s.title = `Add ${b.name} to your apps`;
+      s.onclick = () => addBuiltin(b);
+    }
+    shelf.appendChild(s);
+  }
+
+  // A dashed "Add app" tile always closes the shelf.
+  let add = shelf.querySelector(".add-tile");
+  if (!add) {
+    add = document.createElement("button");
+    add.className = "tile add-tile";
+    add.style.setProperty("--i", state.apps.length);
+    add.innerHTML = `<span class="tile-icon"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
+                     <span class="tile-name">Add app</span><span class="tile-note">or drop a file</span>`;
+    add.onclick = addApp;
+  }
+  shelf.appendChild(add);
+}
+
+function renderSystemApps(shelf) {
+  let folder = shelf.querySelector(".system-folder");
+  if (!folder) {
+    folder = document.createElement("button");
+    folder.className = "tile system-folder";
+    folder.setAttribute("aria-haspopup", "dialog");
+    folder.innerHTML = `<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
+    for (const app of SYSTEM_APPS.slice(0, 4)) {
+      const mini = document.createElement("span");
+      mini.className = "folder-mini";
+      const img = document.createElement("img"), fallback = document.createElement("span");
+      img.alt = ""; fallback.textContent = initials(app.name);
+      img.onload = () => { img.hidden = false; fallback.hidden = true; };
+      img.onerror = () => { img.hidden = true; fallback.hidden = false; };
+      img.src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}`;
+      mini.dataset.id = app.id; mini.append(img, fallback);
+      folder.querySelector(".folder-preview").appendChild(mini);
+    }
+    folder.onclick = () => $("system-apps").showModal();
+    shelf.appendChild(folder);
+  }
+  for (const app of SYSTEM_APPS) {
+    const registered = state.apps.find((entry) => entry.id === app.id);
+    const visible = registered || { ...app, builtin: true };
+    let tile = $("system-apps-grid").querySelector(`.tile[data-id="${app.id}"]`);
+    // Replace the initial shortcut once its real icon and launch entry arrive.
+    if (tile && tile.dataset.registered !== String(!!registered)) { tile.remove(); tile = null; }
+    if (!tile) {
+      tile = makeTile(visible, 0, false);
+      tile.dataset.registered = String(!!registered);
+      $("system-apps-grid").appendChild(tile);
+    }
+    syncTileState(tile, visible);
+    const mini = folder.querySelector(`.folder-mini[data-id="${app.id}"]`);
+    if (registered && mini && !mini.dataset.registered) {   // only the first four have a preview
+      mini.dataset.registered = "1";
+      mini.querySelector("img").src = `${API}/api/apps/icon?id=${encodeURIComponent(app.id)}&ready=1`;
+    }
+  }
+}
+
+async function openApp(app) {
+  if (state.busy.has(app.id)) return;
+  state.busy.add(app.id); renderApps();
+  try {
+    const r = await apiJob("/api/apps/launch", { id: app.id });
+    if (r.ok === false) toast(r.error || `${app.name} couldn't open.`, "bad");
+    else if (r.hint) toast(r.hint);
+  } catch { toast("WSMac's background service isn't responding. Close and reopen WSMac.", "bad"); }
+  // Keep bouncing until its window shows up (or give up after a while).
+  const t0 = Date.now();
+  let checked = false;
+  const wait = setInterval(async () => {
+    if (state.running.has(app.name)) { clearInterval(wait); state.busy.delete(app.id); renderApps(); return; }
+    // No window after a while: ask macOS why instead of bouncing in silence (#155).
+    if (!checked && Date.now() - t0 > 20000) {
+      checked = true;
+      try {
+        const c = await api("/api/apps/check", { method: "POST", json: { id: app.id } });
+        if (state.running.has(app.name)) return;
+        if (c.ok && c.reason && c.reason !== "running") {
+          clearInterval(wait); state.busy.delete(app.id); renderApps();
+          toast(c.message || `${app.name} didn't open.`, "bad");
+          return;
+        }
+        if (c.ok && c.message) toast(c.message);
+      } catch {}
+    }
+    if (Date.now() - t0 > 45000) { clearInterval(wait); state.busy.delete(app.id); renderApps(); }
+  }, 400);
+}
+
+// ---------- installing ----------
+async function addApp() {
+  const pick = await apiJob("/api/dialog/pick-app");
+  if (!pick.ok) return;
+  installFile(pick.path);
+}
+
+const BUILTIN_APPS = [
+  {
+    id: "com.apple.Safari", name: "Safari", path: "/Applications/Safari.app",
+    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="sf-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1ec8ff"/><stop offset="1" stop-color="#1a6dff"/></linearGradient></defs>
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="#fff"/>
+      <circle cx="32" cy="32" r="22" fill="url(#sf-g)"/>
+      <path d="M44 20 L35 35 L29 29 Z" fill="#ff3b30"/><path d="M20 44 L29 29 L35 35 Z" fill="#fff"/>
+    </svg>`,
+  },
+  {
+    // Sign in with an Apple ID there; apps downloaded from it join this library by themselves.
+    id: "com.apple.AppStore", name: "App Store", path: "/System/Applications/App Store.app",
+    icon: `<svg class="builtin-icon" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="as-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1dc0fb"/><stop offset="1" stop-color="#1a74f0"/></linearGradient></defs>
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#as-g)"/>
+      <g stroke="#fff" stroke-width="4.5" stroke-linecap="round" fill="none">
+        <path d="M27 17 L42 43"/><path d="M37 17 L22 43"/><path d="M17 38 H47"/>
+      </g>
+    </svg>`,
+  },
+];
+
+async function addBuiltin(b) {
+  if (state.install && state.install.running) { toast("Another app is being added. One moment."); return; }
+  let r;
+  try { r = await api("/api/apps/add-builtin", { method: "POST", json: { path: b.path } }); }
+  catch { toast("WSMac's background service isn't responding. Close and reopen WSMac.", "bad"); return; }
+  if (!r.ok) { toast(r.error || `Couldn't add ${b.name}.`, "bad"); return; }
+  state.install = { running: true, job: r.job, percent: 5, stage: "Getting ready", file: b.path.split("/").pop() };
+  renderApps();
+  pollInstall();
+}
+
+async function installFile(path) {
+  const name = path.split(/[\\/]/).pop();
+  let r;
+  try { r = await api("/api/apps/install", { method: "POST", json: { path } }); }
+  catch { toast("WSMac's background service isn't responding. Close and reopen WSMac.", "bad"); return; }
+  if (!r.ok) { toast(r.error || `Couldn't install ${name}.`, "bad"); return; }
+  state.install = { running: true, job: r.job, percent: 2, stage: "Getting ready", file: name };
+  renderApps();
+  pollInstall();
+}
+
+// Installs can also start from File Explorer, so the library always watches for them.
+let installTimer;
+async function pollInstall() {
+  clearTimeout(installTimer);
+  let s;
+  try { s = await api("/api/apps/install/status"); } catch { s = null; }
+  if (s && s.job) {
+    const wasRunning = state.install && state.install.running;
+    if (s.running) { state.install = s; renderApps(); }
+    else if (s.done && s.job !== state.lastJobSeen && (wasRunning || state.lastJobSeen)) {
+      state.install = null;
+      if (s.ok) {
+        s.apps.forEach((a) => { state.justInstalled.add(a.id); });
+        const names = s.apps.map((a) => a.name).join(", ");
+        if (s.opens === false) {
+          // Picked up by itself (an App Store download): it's in the library and Start menu now.
+          toast(`${names} was added to your apps.`, "ok");
+        } else {
+          toast(`${names} is installed and opening.`, "ok");
+          s.apps.forEach((a) => state.busy.add(a.id));
+          setTimeout(() => s.apps.forEach((a) => { state.busy.delete(a.id); renderApps(); }), 8000);
+        }
+      } else toast(s.error || "Couldn't install the app.", "bad");
+      await refreshApps();
+    }
+    if (s.done) state.lastJobSeen = s.job;
+  } else if (s && !state.lastJobSeen) state.lastJobSeen = -1;
+  installTimer = setTimeout(pollInstall, state.install && state.install.running ? 500 : 2000);
+}
+
+// Drop a Mac app anywhere on the window to install it. The page can't see file paths, so it
+// hands the files to WSM's window, which posts the real path back.
+window.chrome?.webview?.addEventListener("message", (e) => {
+  if (e.data?.installPath) installFile(e.data.installPath);
+  if (e.data?.type !== "runtimePassword") return;
+  const message = $("password-message");
+  if (e.data.action === "capabilities") {
+    $("macos-account-settings").hidden = !e.data.ok;
+  } else if (e.data.action === "get") {
+    if (!$("settings").classList.contains("open")) return;
+    if (e.data.ok) {
+      $("runtime-password").value = e.data.password;
+      $("runtime-password").type = "text";
+      $("show-runtime-password").textContent = "Hide";
+      message.textContent = "";
+    } else message.textContent = e.data.message || "Password is unavailable.";
+  } else if (e.data.action === "set") {
+    $("save-runtime-password").disabled = false;
+    message.textContent = e.data.ok ? "Password updated." : (e.data.message || "Password could not be changed.");
+    if (e.data.ok) {
+      $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
+      $("password-change-form").hidden = true;
+      $("runtime-password").value = ""; $("runtime-password").type = "password";
+      $("show-runtime-password").textContent = "Show";
+    }
+  }
+});
+window.chrome?.webview?.postMessage("runtime-password:capabilities");
+let dragDepth = 0;
+document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dropping"); });
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove("dropping");
+  const files = e.dataTransfer?.files;
+  if (files?.length && window.chrome?.webview?.postMessageWithAdditionalObjects)
+    window.chrome.webview.postMessageWithAdditionalObjects("install", files);
+  else if (files?.length) toast("Drop files on the WSMac window to install them.");
+});
+
+// ---------- context menu ----------
+function showMenu(x, y, app) {
+  const m = $("menu");
+  state.menuFor = app;
+  m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + "px";
+  m.querySelector("button").focus();
+}
+function hideMenu() { $("menu").hidden = true; state.menuFor = null; }
+$("menu").addEventListener("click", async (e) => {
+  const act = e.target.closest("button")?.dataset.act, app = state.menuFor;
+  hideMenu();
+  if (!app) return;
+  if (act === "open") openApp(app);
+  if (act === "remove") {
+    const tile = document.querySelector(`.tile[data-id="${CSS.escape(app.id)}"]`);
+    if (tile && !reduceMotion) {
+      tile.animate([{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.6)", filter: "blur(4px)" }],
+                   { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" });
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await api("/api/apps/remove", { method: "POST", json: { id: app.id } });
+    toast(`Uninstalled ${app.name}.`);
+    refreshApps();
+  }
+});
+document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) hideMenu(); });
+
+// ---------- settings: pages (UI-3) ----------
+// One page per area, like WSL Settings. Each page lists the words search matches and what it
+// reads when it opens; nothing else is fetched.
+const PAGES = [
+  { id: "general", title: "General", words: "runtime sleep shut down start with windows startup clipboard idle free memory updates tray", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshUpdate()] },
+  { id: "appearance", title: "Appearance", words: "theme dark light accent colour color style fluent orchard mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
+  { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
+  { id: "ports", title: "Ports", words: "forwarded ports localhost listen server", refresh: () => [refreshWsmacConfig().then(refreshPorts)] },
+  { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
+  { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics", refresh: () => [refreshResources(), refreshGpu()] },
+  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
+  { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth", refresh: () => [refreshUsbDevices()] },
+  { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
+  { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
+  { id: "about", title: "About", words: "version about licence license", refresh: () => [refreshUpdate()] },
+];
+const LAST_PAGE = "wsmac-settings-page";
+let currentPage = null;
+
+function lastPage() { try { return sessionStorage.getItem(LAST_PAGE) || "general"; } catch { return "general"; } }
+
+function showSettings(page) {
+  if (!PAGES.some((p) => p.id === page)) page = "general";
+  $("library").hidden = true;
+  $("settings").hidden = false;
+  $("settings").classList.add("open");
+  for (const p of PAGES) {
+    $("page-" + p.id).hidden = p.id !== page;
+    if (p.id === page) $("nav-" + p.id).setAttribute("aria-current", "page"); else $("nav-" + p.id).removeAttribute("aria-current");
+  }
+  currentPage = page;
+  try { sessionStorage.setItem(LAST_PAGE, page); } catch {}
+  $("page-" + page + "-title").focus();
+  PAGES.find((p) => p.id === page).refresh();
+}
+
+// Leaves Settings for the library. An unsaved field asks first; false when the user stays.
+function leaveSettings() {
+  if (dirty.size) {
+    if (!confirm(`Discard the unsaved change to ${[...dirty.values()].join(", ")}?`)) return false;
+    for (const id of [...dirty.keys()]) { markDirty(id, false); fieldError(id, ""); }
+  }
+  currentPage = null;
+  $("settings").hidden = true;
+  $("settings").classList.remove("open");
+  $("library").hidden = false;
+  if ((location.hash || "").startsWith("#settings")) location.hash = "";
+  $("runtime-password").value = ""; $("runtime-password").type = "password";
+  $("show-runtime-password").textContent = "Show";
+  $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
+  $("password-change-form").hidden = true; $("password-message").textContent = "";
+  $("open-settings").focus();
+  return true;
+}
+function setSettings(open) { return open ? showSettings(lastPage()) : leaveSettings(); }
+
+function route() {
+  const m = /^#settings(?:\/([a-z]+))?$/.exec(location.hash || "");
+  if (m) showSettings(m[1] || lastPage());
+  else if (!$("settings").hidden) leaveSettings();
+}
+addEventListener("hashchange", route);
+// Back in this window after editing .wsmacconfig by hand: read the open page again.
+addEventListener("focus", () => { if (currentPage) PAGES.find((p) => p.id === currentPage).refresh(); });
+
+$("open-settings").onclick = () => setSettings(true);
+$("close-settings").onclick = () => setSettings(false);
+document.addEventListener("keydown", (e) => {
+  const open = !$("settings").hidden;
+  if (e.key === "Escape") { if (state.menuFor) { hideMenu(); return; } if (open) leaveSettings(); return; }
+  if (!open) return;
+  if (e.key === "ArrowLeft" && e.altKey) { e.preventDefault(); leaveSettings(); }
+  else if ((e.key === "f" || e.key === "F") && e.ctrlKey) { e.preventDefault(); $("settings-search").focus(); }
+});
+// Arrow keys move between the visible nav links; Enter follows the link.
+$("settings-nav").addEventListener("keydown", (e) => {
+  const links = PAGES.map((p) => $("nav-" + p.id)).filter((a) => !a.hidden);
+  const at = links.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: links.length - 1 }[e.key];
+  if (to === undefined || (at < 0 && e.key.startsWith("Arrow"))) return;
+  e.preventDefault();
+  links[Math.max(0, Math.min(links.length - 1, to))]?.focus();
+});
+$("settings-search").addEventListener("input", () => {
+  const words = $("settings-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const p of PAGES) {
+    const text = (p.title + " " + p.words).toLowerCase();
+    const hit = words.every((w) => text.includes(w));
+    $("nav-" + p.id).hidden = !hit;
+    if (hit) shown++;
+  }
+  $("search-empty").hidden = shown > 0;
+});
+$("settings-search").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const first = PAGES.find((p) => !$("nav-" + p.id).hidden);
+  if (first) location.hash = "#settings/" + first.id;
+});
+
+// ---------- settings: shared behaviour (UI-4, UI-5) ----------
+const isOn = (el) => el.getAttribute("aria-checked") === "true";
+function setSwitch(el, on) { el.setAttribute("aria-checked", String(!!on)); el.textContent = on ? "On" : "Off"; }
+
+const APPLIES_TEXT = { now: "Applies now", restart: "Next start", job: "Runs in the background" };
+// L-322: the proxy fields share one fixed badge and have none of their own, so a missing badge is skipped.
+function setBadge(id, applies) { const b = $(id); if (!b || !APPLIES_TEXT[applies]) return; b.dataset.applies = applies; b.textContent = APPLIES_TEXT[applies]; }
+
+// A field error under its control; "" clears it.
+function fieldError(id, msg) {
+  const e = $(id + "-error");
+  e.replaceChildren(); e.textContent = msg;
+  $(id).setAttribute("aria-invalid", msg ? "true" : "false");
+}
+
+// Fields with an edit that is not saved yet (id -> label). Their page's nav link gets a dot.
+const FIELD_PAGE = { "cfg-exclude-ports": "network", "cfg-proxy-server": "network", "cfg-proxy-bypass": "network", "cfg-user-default": "interop",
+  "res-memory": "resources", "res-cpus": "resources", "disk-size": "storage", "disk-max": "storage" };
+const FIELD_LABEL = { "cfg-exclude-ports": "Ports not to forward", "cfg-proxy-server": "Proxy server", "cfg-proxy-bypass": "No proxy for these hosts",
+  "cfg-user-default": "Default macOS user", "res-memory": "Memory", "res-cpus": "CPU cores", "disk-size": "Disk size", "disk-max": "Largest disk size" };
+const dirty = new Map();
+function markDirty(id, on) {
+  if (on) dirty.set(id, FIELD_LABEL[id]); else dirty.delete(id);
+  const page = FIELD_PAGE[id];
+  $("nav-" + page).classList.toggle("dirty", [...dirty.keys()].some((k) => FIELD_PAGE[k] === page));
+}
+
+// macOS states: AWAKE runs apps; macosRunning also counts a paused macOS, which a next-start change waits for.
+const AWAKE = ["ready", "waiting_for_guest", "setup_attention", "booting", "starting"];
+const macosRunning = () => AWAKE.includes(state.runtime) || state.runtime === "paused" || state.runtime === "stopping";
+
+// The restart banner: after a next-start change while macOS runs, until macOS stops or restarts.
+let restartPending = false;
+function noteRestart() {
+  if (!macosRunning()) return;
+  restartPending = true;
+  $("restart-banner").hidden = false;
+}
+function clearRestart() { restartPending = false; $("restart-banner").hidden = true; }
+async function restartMacos() {
+  if (!confirm("Restart macOS now? Open Mac apps will close. Save your work in them first.")) return false;
+  const s = await apiJob("/api/vm/stop");
+  if (s && s.ok === false) { toast(s.error || "macOS didn't shut down. Save your work and try again.", "bad"); return false; }
+  clearRestart();
+  await apiJob("/api/vm/start");
+  toast("macOS is restarting.");
+  refreshRuntime();
+  return true;
+}
+$("restart-now").onclick = () => restartMacos();
+$("restart-later").onclick = () => { $("restart-banner").hidden = true; };
+
+async function restartRuntime() {
+  await apiJob("/api/vm/start");
+  refreshRuntime();
+}
+$("rt-toggle").onclick = async () => {
+  await apiJob(AWAKE.includes(state.runtime) ? "/api/vm/sleep" : "/api/vm/start");
+  refreshRuntime();
+};
+$("rt-stop").onclick = async () => {
+  if (!confirm("Shut down macOS? Open Mac apps will close.")) return;
+  const r = await apiJob("/api/vm/stop");
+  if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
+  refreshRuntime();
+};
+
+// A switch that saves on click: busy while saving; on failure the reason, then the saved value again.
+function bindSwitch(id, read, write, failText) {
+  $(id).onclick = async () => {
+    const b = $(id), on = !isOn(b);
+    b.disabled = true;
+    let r; try { r = await write(on); } catch { r = null; }
+    if (!r || !r.ok) toast((r && r.error) || failText, "bad");
+    b.disabled = false;
+    await read();
+  };
+}
+
+// ---------- theme (UI-1, UI-2, UI-B) ----------
+// data-theme picks the token set in styles.css; data-style on <html> (fluent or orchard) picks the look.
+// The accent fills switches and main buttons; its text is white unless white is too weak (< 4.5:1).
+let themeState = { theme: "system", accent: "system", accent_system: "", style: "fluent" };
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+function luminance(hex) {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+const onAccent = (hex) => (1.05 / (luminance(hex) + 0.05) >= 4.5 ? "#ffffff" : "#000000");
+function applyTheme(t = {}) {
+  themeState = { ...themeState, ...t };
+  const root = document.documentElement;
+  const dark = themeState.theme === "dark" || (themeState.theme === "system" && darkQuery.matches);
+  root.dataset.theme = dark ? "dark" : "light";
+  root.dataset.style = themeState.style === "orchard" ? "orchard" : "fluent";
+  const accent = themeState.accent === "system" ? themeState.accent_system : themeState.accent;
+  if (/^#[0-9a-f]{6}$/i.test(accent || "")) {
+    root.style.setProperty("--accent", accent);
+    root.style.setProperty("--on-accent", onAccent(accent));
+  }
+  window.chrome?.webview?.postMessage("theme:" + root.dataset.theme);
+}
+darkQuery.addEventListener?.("change", () => applyTheme());
+async function refreshTheme() {
+  let r; try { r = await api("/api/settings/theme"); } catch { return; }
+  if (!r || !r.theme) return;
+  applyTheme({ ...r, style: r.style || "fluent" });   // an older wsmacd has no style: fluent
+  $("style-select").value = themeState.style === "orchard" ? "orchard" : "fluent";
+  $("theme-select").value = r.theme;
+  $("accent-select").value = r.accent;
+}
+async function saveTheme(change) {
+  let r; try { r = await api("/api/settings/theme", { method: "POST", json: change }); } catch { r = null; }
+  if (!r || !r.ok) { toast((r && r.error) || "Couldn't change the theme.", "bad"); return refreshTheme(); }
+  applyTheme(change);
+}
+$("theme-select").onchange = () => saveTheme({ theme: $("theme-select").value });
+$("accent-select").onchange = () => saveTheme({ accent: $("accent-select").value });
+$("style-select").onchange = () => saveTheme({ style: $("style-select").value });
+
+// ---------- runtime resources (memory, CPU cores; UI-6) ----------
+// "Save for next start" keeps macOS running; "Save and restart macOS" asks wsmacd to restart it
+// in the same job (dynamic-resources R1). A failed restart answers ok:false with restored, and
+// its error says whether macOS runs again on the old values.
+let resourcesLoaded = null, resourcesBusy = false;
+const gbText = (mib) => String(Math.round((mib / 1024) * 100) / 100);
+async function refreshResources() {
+  let r;
+  try { r = await api("/api/settings/resources"); } catch { return; }
+  if (!r || !r.cpus) { $("resources-row").hidden = true; return; }
+  resourcesLoaded = r;
+  const mem = $("res-memory"), cpu = $("res-cpus");
+  mem.min = "4"; mem.max = String(Math.floor(r.max_mib / 1024)); mem.value = gbText(r.memory_mib);
+  cpu.min = "2"; cpu.max = String(r.max_cpus); cpu.value = String(r.cpus);
+  $("resources-note").textContent = `This PC has ${(r.host_mib / 1024).toFixed(0)} GB of memory and ${r.host_cpus} logical cores. ` +
+    "More memory and cores help large apps such as Xcode; macOS uses them only while it runs.";
+  $("resources-row").hidden = false;
+  resourcesUi();
+}
+function resourcesUi() {
+  const r = resourcesLoaded;
+  if (!r) return;
+  const gb = Number($("res-memory").value), cores = Number($("res-cpus").value);
+  const maxGb = Math.floor(r.max_mib / 1024);
+  const memErr = gb >= 4 && gb <= maxGb ? "" : `Choose between 4 and ${maxGb} GB.`;
+  const cpuErr = Number.isInteger(cores) && cores >= 2 && cores <= r.max_cpus ? "" : `Choose between 2 and ${r.max_cpus} cores.`;
+  fieldError("res-memory", memErr); fieldError("res-cpus", cpuErr);
+  const memChanged = Math.round(gb * 1024) !== r.memory_mib, cpuChanged = cores !== r.cpus;
+  markDirty("res-memory", memChanged); markDirty("res-cpus", cpuChanged);
+  const blocked = !(memChanged || cpuChanged) || !!memErr || !!cpuErr || resourcesBusy;
+  const running = macosRunning() || !!r.running;
+  $("res-save").disabled = blocked; $("res-restart").disabled = blocked;
+  $("res-restart").hidden = !running;
+  $("res-save").textContent = running ? "Save for next start" : "Save";
+  // Windows must be able to commit the new memory when macOS starts (dynamic-resources 5.3).
+  const free = r.host_commit_free_mib;
+  const warn = typeof free === "number" && memChanged && !memErr && Math.round(gb * 1024) > free - 1024;
+  $("res-commit-warning").hidden = !warn;
+  $("res-commit-warning").textContent = warn ? `Windows has ${(free / 1024).toFixed(1)} GB free now. macOS may not start with this much memory; close programs or choose less.` : "";
+}
+$("res-memory").addEventListener("input", resourcesUi);
+$("res-cpus").addEventListener("input", resourcesUi);
+async function saveResources(restart) {
+  if (restart && !confirm("Restart macOS now with the new memory and cores? Open Mac apps will close. Save your work in them first.")) return;
+  resourcesBusy = true; resourcesUi();
+  const body = { cpus: Number($("res-cpus").value), memory_mib: Math.round(Number($("res-memory").value) * 1024), restart };
+  let r; try { r = await apiJob("/api/settings/resources", body); } catch { r = { ok: false }; }
+  resourcesBusy = false;
+  if (!r || r.ok === false) toast((r && r.error) || "Couldn't change the memory and cores.", "bad");
+  else if (r.applies === "now") { clearRestart(); toast("macOS restarted with the new memory and cores.", "ok"); }
+  else { if (r.restart_needed) noteRestart(); toast("Saved. The new memory and cores apply the next time macOS starts.", "ok"); }
+  markDirty("res-memory", false); markDirty("res-cpus", false);
+  await refreshResources();
+  refreshRuntime();
+}
+$("res-save").onclick = () => saveResources(false);
+$("res-restart").onclick = () => saveResources(true);
+
+// ---------- GPU (P3 R3) ----------
+let gpuListed = false;
+async function refreshGpu() {
+  const sel = $("gpu-choice");
+  if (!gpuListed) {   // L-322: reims-ctl answers after 1.5 s or more; until the first answer the row shows as loading
+    const wait = document.createElement("option"); wait.textContent = "Loading the GPUsâ€¦";
+    sel.replaceChildren(wait); sel.disabled = true; $("gpu-row").hidden = false;
+  }
+  let r;
+  try { r = await api("/api/settings/gpu"); } catch { r = null; }
+  sel.disabled = false;
+  if (!r && gpuListed) return;   // a failed refresh keeps the list shown
+  if (r) gpuListed = true;
+  if (!r || !Array.isArray(r.gpus) || r.gpus.length < 2) { $("gpu-row").hidden = true; return; }
+  sel.replaceChildren();
+  const auto = document.createElement("option"); auto.value = "auto"; auto.textContent = "Automatic";
+  sel.appendChild(auto);
+  r.gpus.forEach((g) => { const o = document.createElement("option"); o.value = String(g.index); o.textContent = g.name; sel.appendChild(o); });
+  sel.value = String(r.selected);
+  $("gpu-row").hidden = false;
+}
+$("gpu-choice").onchange = async () => {
+  const v = $("gpu-choice").value;
+  let r;
+  try { r = await api("/api/settings/gpu", { method: "POST", json: { gpu: v === "auto" ? "auto" : Number(v) } }); }
+  catch { r = { ok: false }; }
+  if (!r || !r.ok) toast((r && r.error) || "Couldn't change the GPU.", "bad");
+  else noteRestart();
+  await refreshGpu();
+};
+
+// ---------- storage location and disk size (dynamic-resources API, UI-6) ----------
+// Until wsmacd has the routes (404), the controls stay disabled with a note. Owner decisions: a
+// move takes the whole storage to an internal drive; the old copy stays until Delete; the disk
+// grows only, up to max_bytes (2 TiB by default); a warning at 80 % use.
+const GiB = 1024 ** 3;
+const gbOf = (bytes) => Math.round((bytes / GiB) * 10) / 10;
+let storageInfo = null, storageJobId = null, diskInfo = null, diskBusy = false;
+async function refreshStorage() {
+  checkStorage();
+  let s; try { s = await api("/api/settings/storage"); } catch { s = null; }
+  storageInfo = s && typeof s.path === "string" ? s : null;
+  $("storage-unavailable").hidden = !!storageInfo;
+  const running = macosRunning() || !!(storageInfo && storageInfo.running);   // a move needs every instance stopped
+  $("storage-move").disabled = !storageInfo || running || storageJobId !== null;
+  $("storage-move-hint").textContent = storageInfo && running ? "Shut down macOS first." : "";
+  if (!storageInfo) { $("storage-path").textContent = ""; $("storage-old-row").hidden = true; $("storage-resume-row").hidden = true; return; }
+  $("storage-path").textContent = `${storageInfo.path} · ${gbOf(storageInfo.used_bytes)} GB used · ${gbOf(storageInfo.free_bytes)} GB free on this drive` +
+    ((storageInfo.not_moved || []).length ? ` · Not moved (imported in place): ${storageInfo.not_moved.join(", ")}` : "");
+  const m = storageInfo.move;
+  $("storage-old-row").hidden = !(m && m.state === "switched");
+  if (m) {
+    $("storage-old-note").textContent = m.proven
+      ? `The old copy is still at ${m.from}. macOS started from ${m.to}, so you can delete it.`
+      : `The old copy is still at ${m.from}. Start macOS to check the new location; then you can delete it.`;
+    $("storage-cleanup").disabled = !m.proven;
+    $("storage-cleanup").textContent = typeof m.old_copy_bytes === "number" ? `Delete old copy (${gbOf(m.old_copy_bytes)} GB)` : "Delete old copy";
+  }
+  $("storage-resume-row").hidden = !(m && ["copying", "copied", "switching"].includes(m.state)) || storageJobId !== null;
+  $("storage-rollback").hidden = !(m && ["copying", "copied"].includes(m.state));
+}
+async function runStorageJob(path, doneText) {
+  storageJobId = 0;
+  $("storage-progress").hidden = false; $("storage-stage").textContent = "Starting…"; $("storage-meter").style.width = "0%";
+  $("storage-move").disabled = true; $("storage-resume-row").hidden = true;
+  let r;
+  try {
+    r = await apiJob(path, {}, (s, id) => {
+      storageJobId = id;
+      if (typeof s.percent === "number") $("storage-meter").style.width = `${s.percent}%`;
+      if (s.stage) $("storage-stage").textContent = typeof s.percent === "number" ? `${s.stage} · ${s.percent} %` : s.stage;
+      $("storage-cancel").hidden = !s.cancellable;
+    });
+  } catch { r = { ok: false }; }
+  storageJobId = null;
+  $("storage-progress").hidden = true; $("storage-cancel").hidden = true;
+  if (r && (r.cancelled || r.error === "Cancelled.")) toast("Cancelled.");
+  else if (!r || r.ok === false) toast((r && r.error) || "The storage change didn't finish.", "bad");
+  else toast(doneText(r), "ok");
+  await refreshStorage();
+}
+$("storage-move").onclick = () => runStorageJob("/api/settings/storage/move",
+  (r) => `Storage moved to ${r.path}. Start macOS to check it; then you can delete the old copy.`);
+$("storage-resume").onclick = () => runStorageJob("/api/settings/storage/move/resume", (r) => `Storage moved to ${r.path || "the new folder"}.`);
+$("storage-rollback").onclick = () => {
+  if (!confirm("Undo the move? The partial copy is deleted and WSMac keeps using the old folder.")) return;
+  return runStorageJob("/api/settings/storage/move/rollback", () => "The move was undone. WSMac uses the old folder.");
+};
+$("storage-cleanup").onclick = () => {
+  const from = storageInfo && storageInfo.move ? storageInfo.move.from : "the old folder";
+  if (!confirm(`Delete the old copy at ${from}? This can't be undone.`)) return;
+  return runStorageJob("/api/settings/storage/cleanup", (r) => `Deleted the old copy. ${gbOf(r.freed_bytes || 0)} GB freed.`);
+};
+$("storage-cancel").onclick = async () => {
+  if (!storageJobId) return;
+  let r; try { r = await api("/api/jobs/cancel", { method: "POST", json: { id: storageJobId } }); } catch { r = null; }
+  if (!r || r.ok === false) toast((r && r.error) || "It can't be cancelled now: WSMac is switching to the new folder.", "bad");
+};
+
+async function refreshDisk() {
+  let d; try { d = await api("/api/settings/disk"); } catch { d = null; }
+  diskInfo = d && typeof d.virtual_bytes === "number" ? d : null;
+  const input = $("disk-size");
+  input.disabled = !diskInfo || diskBusy;
+  if (!diskInfo) {
+    $("disk-note").textContent = "Growing the disk needs a newer WSMac service. It is not available in this build.";
+    $("disk-apply").disabled = true; $("disk-warning").hidden = true; $("disk-max").disabled = true;
+    return;
+  }
+  const size = diskInfo.virtual_bytes / GiB, maxGb = Math.floor(diskInfo.max_bytes / GiB);
+  // used_bytes is APFS's own figure when macOS reported it ("guest"), else the disk file's size.
+  const used = typeof diskInfo.used_bytes === "number" ? diskInfo.used_bytes : diskInfo.file_bytes;
+  const where = diskInfo.used_source === "guest" ? "used in macOS" : "used on Windows";
+  $("disk-note").textContent = `${gbOf(diskInfo.virtual_bytes)} GB disk · ${gbOf(used)} GB ${where} · ${gbOf(diskInfo.host_free_bytes)} GB free on this drive`;
+  $("disk-meter").style.width = `${Math.min(100, (used / diskInfo.virtual_bytes) * 100).toFixed(0)}%`;
+  const full = diskInfo.nearly_full ?? used / diskInfo.virtual_bytes >= 0.8;
+  const warning = diskInfo.grow_failed ? "macOS couldn't use the new space after 3 starts. Save a diagnostic report on the Developer page."
+    : full ? "The macOS disk is 80 % full or more. Grow the disk, or free up space." : "";
+  $("disk-warning").hidden = !warning;
+  $("disk-warning").textContent = warning;
+  input.min = String(Math.floor(size) + 1); input.max = String(maxGb);
+  if (!dirty.has("disk-size")) input.value = String(Math.floor(size));
+  if (!dirty.has("disk-max")) { $("disk-max").value = String(maxGb); fieldError("disk-max", ""); }
+  $("disk-max").disabled = false;
+  $("disk-pending").hidden = !diskInfo.grow_pending || !!diskInfo.grow_failed;
+  diskUi();
+}
+function diskUi() {
+  if (!diskInfo) return;
+  const size = diskInfo.virtual_bytes / GiB, maxGb = Math.floor(diskInfo.max_bytes / GiB);
+  const n = Number($("disk-size").value);
+  const changed = n !== Math.floor(size);
+  const err = !changed ? "" : !Number.isInteger(n) ? "Use a whole number of GB."
+    : n <= size ? `Choose a size bigger than ${gbOf(diskInfo.virtual_bytes)} GB. WSMac can't make the disk smaller.`
+    : n > maxGb ? `Choose at most ${maxGb} GB.` : "";
+  fieldError("disk-size", err);
+  markDirty("disk-size", changed);
+  $("disk-apply").disabled = !changed || !!err || diskBusy;
+  $("disk-apply").textContent = diskRunning() ? "Grow disk and restart macOS" : "Grow disk";
+}
+$("disk-size").addEventListener("input", diskUi);
+const diskRunning = () => macosRunning() || !!(diskInfo && diskInfo.running);
+// The cap is .wsmacconfig resources.maxDiskSize; wsmacd checks it and it applies at once.
+$("disk-max").addEventListener("input", () => markDirty("disk-max", true));
+$("disk-max").onchange = async () => {
+  const n = Number($("disk-max").value);
+  if (!Number.isInteger(n) || n < 1) { fieldError("disk-max", "Use a whole number of GB, 1 or more."); markDirty("disk-max", true); return; }
+  const r = await saveConfig("resources.maxDiskSize", `${n}G`);
+  if (!r.ok) { fieldError("disk-max", r.error); markDirty("disk-max", true); return; }
+  markDirty("disk-max", false);
+  await refreshDisk();
+};
+$("disk-apply").onclick = async () => {
+  const n = Number($("disk-size").value), running = diskRunning();
+  const ask = running ? `Grow the disk to ${n} GB and restart macOS? Open Mac apps will close. Save your work in them first. The disk can't be made smaller later.`
+    : `Grow the disk to ${n} GB? The disk can't be made smaller later.`;
+  if (!confirm(ask)) return;
+  diskBusy = true; diskUi();
+  let r;
+  try {
+    r = await apiJob("/api/settings/disk", { size_gib: n, restart: running }, (s) => {
+      if (s.stage) $("disk-stage").textContent = typeof s.percent === "number" ? `${s.stage} · ${s.percent} %` : s.stage;
+    });
+  } catch { r = { ok: false }; }
+  diskBusy = false; $("disk-stage").textContent = "";
+  if (!r || r.ok === false) { fieldError("disk-size", (r && r.error) || "Couldn't grow the disk."); return; }
+  markDirty("disk-size", false);
+  toast(r.applies === "now" ? `The disk is ${n} GB now.` : "Saved. macOS uses the new space the next time it starts.", "ok");
+  await refreshDisk();
+  if (r.warn_overcommit) {
+    $("disk-warning").hidden = false;
+    $("disk-warning").textContent = "The drive could fill up before the disk does. If it fills up, macOS pauses. Free some space on the drive.";
+  }
+  refreshRuntime();
+};
+
+// ---------- WSM updates ----------
+let updateState = null, updatePoll = null;
+async function refreshUpdate() {
+  let u;
+  try { u = await api("/api/update/status"); } catch { return; }
+  updateState = u;
+  $("update-current").textContent = u.current || "";
+  $("about").textContent = u.current ? `WSMac ${u.current}` : "WSMac";
+  const b = $("update-action"), note = $("update-note");
+  // This build never checks for updates (product kUpdaterEnabled); say so instead of offering it.
+  const off = /disabled/i.test(u.error || "");
+  b.hidden = off; $("update-auto-row").hidden = off;
+  setSwitch($("update-auto"), !!u.automatic);
+  b.disabled = !!(u.checking || u.installing);
+  if (off) note.textContent = "Updates are turned off in this build. Install new versions by hand.";
+  else if (u.installing) { note.textContent = `Installing WSMac ${u.latest}… WSMac closes and opens again.`; b.textContent = "Updating"; }
+  else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
+  else if (u.available) { note.textContent = `WSMac ${u.latest} is available.` + (u.winget ? " It installs through winget." : ""); b.textContent = `Update to ${u.latest}`; }
+  else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
+  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
+  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
+  clearTimeout(updatePoll);
+  if (u.checking && $("settings").classList.contains("open")) updatePoll = setTimeout(refreshUpdate, 1500);
+}
+$("update-action").onclick = async () => {
+  if (updateState?.available) {
+    if (!confirm(`Install WSMac ${updateState.latest} now? macOS shuts down and WSMac closes during the update. Save your work in Mac apps first.`)) return;
+    $("update-action").disabled = true;
+    const r = await apiJob("/api/update/install");
+    if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
+    else toast("Installing the update. WSMac opens again when it's done.");
+  } else {
+    await api("/api/update/check", { method: "POST" });
+  }
+  refreshUpdate();
+};
+bindSwitch("update-auto", refreshUpdate, (on) => api("/api/update/auto", { method: "POST", json: { enabled: on } }), "Couldn't change the update setting.");
+
+async function refreshUiScale() {
+  let r;
+  try { r = await api("/api/settings/ui-scale"); } catch { return; }
+  $("ui-scale-select").value = r.setting;
+  $("ui-scale-note").textContent = "How big Mac apps and their text appear. Auto matches Windows' display scaling" +
+    (r.setting === "auto" ? ` (${r.scale}% on this PC).` : ".");
+}
+$("ui-scale-select").onchange = async () => {
+  const sel = $("ui-scale-select");
+  sel.disabled = true;
+  try {
+    const r = await api("/api/settings/ui-scale", { method: "POST", json: { setting: sel.value === "auto" ? "auto" : Number(sel.value) } });
+    if (!r.ok) toast("Couldn't change the size.", "bad");
+  } catch { toast("Couldn't change the size.", "bad"); }
+  sel.disabled = false;
+  refreshUiScale();
+};
+
+async function refreshIdleShutdown() {
+  let r;
+  try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
+  setSwitch($("idle-shutdown-toggle"), !!r.enabled);
+  if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
+    $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.";
+}
+bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settings/idle-shutdown", { method: "POST", json: { enabled: on } }), "Couldn't change the setting.");
+
+// Shared folders and drives (TD-06): by default one folder, read-write; a whole drive only
+// when the user adds it here. Each share is ~/Windows/<name> in macOS.
+const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
+const WHOLE_DRIVE_RW = "macOS will be able to change any file on this drive, including programs.";
+const SENSITIVE_FOLDER_RW = "This folder is on the Windows drive or in your user folder. macOS will be able to change any file in it, including programs and settings.";
+let shareList = [];
+async function saveShares(list) {
+  try {
+    const s = await api("/api/shares", { method: "POST", json: { shares: list.map(({ path, mode }) => ({ path, mode })) } });
+    if (!s.ok) toast(s.error || "Couldn't change the shared folders.", "bad");
+  } catch { toast("Couldn't change the shared folders.", "bad"); }
+  refreshShareDrives();
+}
+async function refreshShareDrives() {
+  let r;
+  try { r = await api("/api/shares"); } catch { return; }
+  if (!r.ok || !Array.isArray(r.shares)) return;
+  shareList = r.shares;
+  const rows = r.shares.map((d, i) => {
+    const row = document.createElement("div"); row.className = "row";
+    const text = document.createElement("div");
+    const title = document.createElement("div"); title.className = "row-title";
+    title.textContent = d.drive ? `Drive ${d.path.slice(0, 2)}` : d.path;
+    const sub = document.createElement("div"); sub.className = "row-sub";
+    sub.textContent = d.name ? `In macOS: Windows/${d.name}` : "Not available now";
+    if (d.drive && d.path.toUpperCase().startsWith("C:")) sub.textContent += ". Gives Mac apps access to Windows system files.";
+    text.append(title, sub);
+    const sel = document.createElement("select"); sel.className = "drive-access";
+    sel.setAttribute("aria-label", `${title.textContent} in macOS`);
+    for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.mode));
+    sel.onchange = async () => {
+      if (sel.value === "rw" && d.warn_write && !confirm(d.drive ? WHOLE_DRIVE_RW : SENSITIVE_FOLDER_RW)) { sel.value = d.mode; return; }
+      sel.disabled = true;
+      // Off removes the share from the list.
+      const next = shareList.map((x, k) => (k === i ? { ...x, mode: sel.value } : x)).filter((x) => x.mode !== "off");
+      await saveShares(next);
+    };
+    row.append(text, sel);
+    return row;
+  });
+  const add = document.createElement("div"); add.className = "row";
+  const addFolder = document.createElement("button"); addFolder.className = "btn"; addFolder.textContent = "Add folder…";
+  addFolder.onclick = async () => {
+    addFolder.disabled = true;
+    const res = await apiJob("/api/shares/add-folder");
+    if (res && res.error) toast(res.error, "bad");
+    refreshShareDrives();
+  };
+  const driveSel = document.createElement("select"); driveSel.className = "drive-access";
+  driveSel.setAttribute("aria-label", "Share a whole drive");
+  driveSel.add(new Option("Share a whole drive…", "", true, true));
+  for (const letter of r.drives || [])
+    if (!r.shares.some((x) => x.drive && x.path.toUpperCase().startsWith(letter + ":"))) driveSel.add(new Option(`Drive ${letter}:`, letter));
+  driveSel.onchange = async () => {
+    if (!driveSel.value) return;
+    driveSel.disabled = true;
+    await saveShares([...shareList, { path: `${driveSel.value}:\\`, mode: "ro" }]);   // read only until changed
+  };
+  add.append(addFolder, driveSel);
+  $("share-drives").replaceChildren(...rows, add);
+}
+
+// .wsmacconfig (P6 U3, UI-4, UI-5): each control is one key; wsmacd checks every value and
+// answers 400 with the reason. interop.allow is shown, never written (a security boundary,
+// file-only). The file is read again when a page opens or the window gets focus, so hand edits
+// show; a field with an unsaved edit keeps it and offers the file's value instead.
+const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath" };
+const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
+  "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };
+const CFG_WARNING_PAGES = { network: ["network.", "proxy."], interop: ["interop.", "user."], storage: ["automount."] };
+let cfgFile = {};
+function portListError(v) {
+  if (!v.trim()) return "";
+  for (const p of v.split(",").map((s) => s.trim()))
+    if (!/^\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) return `${p || "An empty entry"} is not a port. Use 1 to 65535.`;
+  return "";
+}
+async function refreshWsmacConfig() {
+  let r; try { r = await api("/api/settings/wsmacconfig"); } catch { return; }
+  if (!r || !r.values) return;
+  cfgFile = r.values;
+  for (const [id, key] of Object.entries(CFG_TOGGLES)) {
+    setSwitch($(id), !!r.values[key]);
+    if (r.applies) setBadge(id + "-badge", r.applies[key]);
+  }
+  for (const [id, key] of Object.entries(CFG_TEXTS)) {
+    const v = r.values[key] ?? "";
+    if (r.applies) setBadge(id + "-badge", r.applies[key]);
+    if (!dirty.has(id)) { $(id).value = v; continue; }
+    if ($(id).value.trim() === v) { markDirty(id, false); fieldError(id, ""); continue; }
+    const err = $(id + "-error");
+    err.textContent = `Changed in the file: ${v || "(empty)"}. `;
+    const use = document.createElement("button"); use.type = "button"; use.className = "link"; use.textContent = "Use file value";
+    use.onclick = () => { $(id).value = v; markDirty(id, false); fieldError(id, ""); };
+    err.appendChild(use);
+  }
+  $("cfg-proxy-mode").value = r.values["proxy.mode"];
+  $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
+  $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
+  $("cfg-path").textContent = r.path || "—";
+  const warnings = r.warnings || [];
+  $("cfg-warnings").textContent = warnings.length ? "Problems in .wsmacconfig, defaults used: " + warnings.join("; ") : "";
+  for (const [page, prefixes] of Object.entries(CFG_WARNING_PAGES)) {
+    const mine = warnings.filter((w) => prefixes.some((p) => w.startsWith(p)));
+    $("cfg-warnings-" + page).textContent = mine.length ? "Problems in .wsmacconfig, defaults used: " + mine.join("; ") : "";
+  }
+}
+// Saves one key: {ok} or {ok:false, error}. A next-start change shows the restart banner.
+async function saveConfig(key, value) {
+  let r; try { r = await api("/api/settings/wsmacconfig", { method: "POST", json: { key, value } }); } catch { r = null; }
+  if (!r || !r.ok) return { ok: false, error: (r && r.error) || "Couldn't save the setting." };
+  if (r.applies === "restart") noteRestart();
+  return { ok: true };
+}
+for (const [id, key] of Object.entries(CFG_TOGGLES))
+  bindSwitch(id, refreshWsmacConfig, (on) => saveConfig(key, on), "Couldn't save the setting.");
+async function saveField(id, key) {
+  const el = $(id), value = el.value.trim();
+  const local = key === "network.excludePorts" ? portListError(value) : "";
+  if (local) { fieldError(id, local); markDirty(id, true); return; }
+  el.disabled = true;
+  const r = await saveConfig(key, value);
+  el.disabled = false;
+  if (!r.ok) { fieldError(id, r.error); markDirty(id, true); return; }   // the text stays to fix
+  fieldError(id, ""); markDirty(id, false);
+  cfgFile[key] = value;
+}
+for (const [id, key] of Object.entries(CFG_TEXTS)) {
+  $(id).addEventListener("input", () => markDirty(id, true));
+  $(id).onchange = () => saveField(id, key);
+}
+$("cfg-open").onclick = async () => {
+  let r; try { r = await api("/api/settings/wsmacconfig/open", { method: "POST" }); } catch { r = null; }
+  if (!r || !r.ok) toast((r && r.error) || "Couldn't open .wsmacconfig.", "bad");
+};
+$("cfg-proxy-mode").onchange = async () => {
+  const r = await saveConfig("proxy.mode", $("cfg-proxy-mode").value);
+  if (!r.ok) toast(r.error, "bad");
+  await refreshWsmacConfig();
+};
+
+// ---------- ports (UI-6) ----------
+// The forwarded ports, read every 3 s while the page shows. A port's switch edits
+// network.excludePorts, so it takes effect at the next start (wsmacd has no live stop).
+const parsePorts = (v) => String(v || "").split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
+let portsTimer = 0;
+async function refreshPorts() {
+  let r; try { r = await api("/api/forwards"); } catch { r = null; }
+  const live = r && Array.isArray(r.ports) ? r.ports : [];
+  const excluded = parsePorts(cfgFile["network.excludePorts"]);
+  const all = [...new Set([...live, ...excluded])].sort((a, b) => a - b);
+  $("ports-note").textContent = cfgFile["network.localhostForwarding"] === false
+    ? "Localhost forwarding is off. Turn it on in Network."
+    : all.length ? "" : "No ports are forwarded now. Start a server in macOS, such as npm run dev, and it shows here.";
+  $("ports-list").replaceChildren(...all.map((p) => {
+    const row = document.createElement("div"); row.className = "row";
+    const text = document.createElement("div");
+    const title = document.createElement("div"); title.className = "row-title mono"; title.textContent = `localhost:${p}`;
+    const sub = document.createElement("div"); sub.className = "row-sub";
+    const off = excluded.includes(p);
+    sub.textContent = off && live.includes(p) ? "Excluded. Stops at the next start." : off ? "Not forwarded" : "Forwarded from macOS";
+    text.append(title, sub);
+    const sw = document.createElement("button");
+    sw.type = "button"; sw.className = "switch"; sw.id = `port-${p}`;
+    sw.setAttribute("role", "switch"); sw.setAttribute("aria-label", `Forward port ${p}`);
+    setSwitch(sw, !off);
+    sw.onclick = async () => {
+      sw.disabled = true;
+      const next = off ? excluded.filter((x) => x !== p) : [...excluded, p].sort((a, b) => a - b);
+      const res = await saveConfig("network.excludePorts", next.join(", "));
+      if (!res.ok) toast(res.error, "bad");
+      await refreshWsmacConfig();
+      await refreshPorts();
+    };
+    row.append(text, sw);
+    return row;
+  }));
+  clearTimeout(portsTimer);
+  if (currentPage === "ports") portsTimer = setTimeout(refreshPorts, 3000);
+}
+
+// ---------- macOS instances (P6 U2) ----------
+const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused", broken: "Needs repair" };
+async function refreshInstances() {
+  let r, v;
+  try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
+  const versions = v && Array.isArray(v.versions) ? v.versions : [];
+  $("versions-list").textContent = versions.length ? versions.map((x) => x.name + (x.supported ? "" : " (not verified)")).join(", ") : "—";
+  if (!r || !Array.isArray(r.instances)) { $("instances-list").textContent = "Couldn't list the macOS instances."; return; }
+  const running = macosRunning();
+  $("instances-list").replaceChildren(...r.instances.map((i) => {
+    const row = document.createElement("div"); row.className = "row"; row.id = `instance-${i.name}`;
+    const text = document.createElement("div");
+    const title = document.createElement("div"); title.className = "row-title"; title.textContent = i.name;
+    if (i.name === r.default) { const b = document.createElement("span"); b.className = "badge"; b.textContent = "Default"; title.append(" ", b); }
+    const sub = document.createElement("div"); sub.className = "row-sub";
+    const macos = versions.find((x) => x.slug === i.macos)?.name || (i.macos === "unknown" ? "macOS (version unknown)" : i.macos) || "macOS";
+    sub.textContent = `${macos} · ${i.ready ? INSTANCE_STATE[i.state] || i.state : "Not set up"}`;
+    text.append(title, sub);
+    const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = `make-default-${i.name}`;
+    b.textContent = "Make default";
+    b.disabled = i.name === r.default || running;
+    if (running && i.name !== r.default) b.title = "Shut down macOS first.";
+    b.onclick = async () => {
+      b.disabled = true;
+      let res; try { res = await api("/api/instances/default", { method: "POST", json: { name: i.name } }); } catch { res = null; }
+      if (!res || res.ok === false) toast((res && res.error) || "Couldn't change the default instance.", "bad");
+      refreshInstances();
+    };
+    row.append(text, b);
+    return row;
+  }));
+}
+
+// File access for wsmac (C0, L-314): WSMac opens the pane in macOS and reads the result; the user
+// turns Full Disk Access for sshd-keygen-wrapper on or off there.
+const FILE_ACCESS_TEXT = {
+  on: "On. wsmac can read your shared folders.",
+  off: "Off. wsmac can't read your shared folders, or the Mac's Desktop, Documents and Downloads.",
+  unknown: "Not known now. Start macOS, then select Check.",
+};
+async function refreshFileAccess() {
+  $("file-access-state").textContent = "Checking…";
+  let r; try { r = await api("/api/settings/file-access"); } catch { r = null; }
+  const state = (r && FILE_ACCESS_TEXT[r.state]) ? r.state : "unknown";
+  $("file-access-state").textContent = FILE_ACCESS_TEXT[state];
+  $("file-access-open").textContent = state === "on" ? "Turn off in Mac settings" : "Open Mac settings";
+}
+$("file-access-check").onclick = () => refreshFileAccess();
+$("file-access-open").onclick = async () => {
+  const b = $("file-access-open"); b.disabled = true;
+  const enable = b.textContent !== "Turn off in Mac settings";
+  let r; try { r = await api("/api/settings/file-access/open", { method: "POST", json: { enable } }); } catch { r = null; }
+  b.disabled = false;
+  if (!r || !r.ok) { toast((r && r.error) || "Couldn't open System Settings in macOS.", "bad"); return; }
+  $("file-access-state").textContent = r.steps + " Then select Check.";
+};
+
+async function refreshAutoStart() {
+  try { setSwitch($("auto-start-toggle"), !!(await api("/api/settings/auto-start")).enabled); }
+  catch { toast("Couldn't read startup settings.", "bad"); }
+}
+bindSwitch("auto-start-toggle", refreshAutoStart, (on) => api("/api/settings/auto-start", { method: "POST", json: { enabled: on } }), "Couldn't change startup settings.");
+async function refreshClipboard() {
+  try { setSwitch($("clipboard-toggle"), !!(await api("/api/settings/clipboard")).enabled); }
+  catch { toast("Couldn't read the clipboard setting.", "bad"); }
+}
+bindSwitch("clipboard-toggle", refreshClipboard, (on) => api("/api/settings/clipboard", { method: "POST", json: { enabled: on } }), "Couldn't change the clipboard setting.");
+async function refreshUsbDevices() {
+  const list = $("usb-devices");
+  list.textContent = "Looking for Apple USB devices…";
+  try {
+    const r = await api("/api/usb/devices");
+    if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
+    list.replaceChildren();
+    if (!r.devices.length) { list.textContent = "No iPhone, iPad or USB Bluetooth adapter found."; return; }
+    for (const d of r.devices) {
+      const row = document.createElement("div"); row.className = "row";
+      const name = document.createElement("span");
+      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
+      name.textContent = `${d.kind === "bluetooth" ? "Bluetooth adapter" : "Apple device"} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.address}`;
+      const button = document.createElement("button"); button.className = "btn";
+      button.textContent = d.attached ? "Disconnect" : "Connect";
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
+            method: "POST", json: { bus: d.bus, address: d.address, product: d.product, vendor: d.vendor ?? 1452 }
+          });
+          if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
+        } catch { toast("Couldn't change USB connection.", "bad"); }
+        await refreshUsbDevices();
+      };
+      row.append(name, button); list.appendChild(row);
+    }
+  } catch { list.textContent = "Couldn't list USB devices."; }
+}
+$("usb-refresh").onclick = refreshUsbDevices;
+$("open-shared").onclick = async () => {
+  const r = await apiJob("/api/fs/open");
+  if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
+};
+$("export-report").onclick = async () => {
+  const r = await apiJob("/api/diagnostics/export");
+  toast(r.ok ? `Report saved to ${r.path}` : "Couldn't save the report.", r.ok ? "ok" : "bad");
+};
+$("show-runtime-password").onclick = () => {
+  const input = $("runtime-password");
+  if (input.type === "text") { input.value = ""; input.type = "password"; $("show-runtime-password").textContent = "Show"; return; }
+  if (!window.chrome?.webview) { $("password-message").textContent = "Open WSMac Manager to view the runtime password."; return; }
+  window.chrome.webview.postMessage("runtime-password:get");
+};
+$("change-runtime-password").onclick = () => { $("password-change-form").hidden = !$("password-change-form").hidden; };
+$("save-runtime-password").onclick = () => {
+  const value = $("new-runtime-password").value;
+  const message = $("password-message");
+  if (value !== $("confirm-runtime-password").value) { message.textContent = "Passwords do not match."; return; }
+  if (value.length < 8 || value.length > 128 || !/^[\x20-\x7e]+$/.test(value)) {
+    message.textContent = "Use 8–128 standard printable characters."; return;
+  }
+  if (!window.chrome?.webview) { message.textContent = "Open WSMac Manager to change the password."; return; }
+  $("save-runtime-password").disabled = true; message.textContent = "Changing password…";
+  window.chrome.webview.postMessage("runtime-password:set:" + value);
+};
+$("add-app").onclick = addApp;
+$("empty-add").onclick = addApp;
+
+// ---------- toast ----------
+let toastTimer;
+function toast(msg, tone = "") {
+  const t = $("toast");
+  t.hidden = true; void t.offsetWidth;          // restart the entrance animation
+  t.textContent = msg; t.dataset.tone = tone; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
+}
+
+// ---------- polling ----------
+async function refreshApps() {
+  try { state.apps = await api("/api/apps"); if (!Array.isArray(state.apps)) state.apps = []; } catch { state.apps = []; }
+  renderApps();
+}
+async function refreshRuntime() {
+  try {
+    const [vm, wins] = await Promise.all([api("/api/vm/status"), api("/api/windows")]);
+    state.runtime = vm.vm_exists === false ? "not_installed" : vm.state;
+    state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
+    if (vm.macos_name) $("rt-version").textContent = vm.macos_name;   // the instance's recorded macOS (L-313)
+    if (vm.ram_mb) {
+      const used = vm.working_set_mb || 0;
+      $("rt-mem").textContent = used
+        ? `${(used / 1024).toFixed(1)} GB in use of ${(vm.ram_mb / 1024).toFixed(0)} GB`
+        : `Up to ${(vm.ram_mb / 1024).toFixed(0)} GB while Mac apps are open`;
+      $("rt-meter").style.width = `${Math.min(100, (used / vm.ram_mb) * 100).toFixed(0)}%`;
+    }
+  } catch { state.runtime = "unknown"; }
+  if (restartPending && !macosRunning()) clearRestart();   // the next start applies the changes
+  if (currentPage === "resources") resourcesUi();
+  if (currentPage === "storage") diskUi();
+  renderStatus();
+  renderApps();
+  checkUnconfirmedQuits();
+}
+
+// An app asked to quit that macOS did not confirm keeps running (L-117): one notice row per app,
+// with Force quit (after a step that says unsaved changes are lost) and Dismiss. A dismissed or
+// force-quit app stays hidden even if a poll still lists it.
+const doneQuits = new Set();
+async function checkUnconfirmedQuits() {
+  let list; try { list = await api("/api/apps/quit-unconfirmed"); } catch { return; }
+  if (!Array.isArray(list)) return;
+  const box = $("quit-notices");
+  const shown = list.filter((q) => !doneQuits.has(`${q.pid}:${q.bundle}`));
+  const keys = new Set(shown.map((q) => `${q.pid}:${q.bundle}`));
+  for (const row of box.querySelectorAll(".quit-row")) if (!keys.has(row.dataset.key)) row.remove();
+  for (const q of shown)
+    if (!box.querySelectorAll(".quit-row").some((row) => row.dataset.key === `${q.pid}:${q.bundle}`)) box.appendChild(quitRow(q));
+  box.hidden = box.querySelectorAll(".quit-row").length === 0;
+}
+
+function quitRow(q) {
+  const app = (state.apps || []).find((a) => a.id === q.bundle);
+  const name = app ? app.name : q.bundle || "A Mac app";
+  const row = document.createElement("div");
+  row.className = "warn quit-row"; row.dataset.key = `${q.pid}:${q.bundle}`; row.dataset.pid = String(q.pid);
+  const text = document.createElement("span"); text.className = "quit-text";
+  const actions = document.createElement("span"); actions.className = "quit-actions";
+  const show = (message, ...buttons) => {
+    text.textContent = message;
+    actions.textContent = "";
+    for (const [label, fn, primary] of buttons) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn" + (primary ? " primary" : " quiet");
+      b.textContent = label; b.onclick = fn; actions.appendChild(b);
+    }
+  };
+  const close = () => { doneQuits.add(row.dataset.key); row.remove(); $("quit-notices").hidden = $("quit-notices").querySelectorAll(".quit-row").length === 0; };
+  const ask = () => show(`${name} didn't confirm it quit. It is still running.`, ["Force quit", confirm], ["Dismiss", close]);
+  const confirm = () => {
+    show(`Unsaved changes in ${name} will be lost.`, ["Force quit", force, true], ["Cancel", ask]);
+    actions.querySelector("button").focus();
+  };
+  const force = async (event) => {
+    event.currentTarget.disabled = true;
+    let r; try { r = await api("/api/apps/force-quit", { method: "POST", json: { pid: q.pid } }); } catch { r = null; }
+    if (r && r.ok === true) { close(); toast(`${name} was force quit.`, "ok"); return; }
+    toast((r && r.error) || `Couldn't force quit ${name}.`, "bad");
+    ask();
+  };
+  ask();
+  row.append(text, actions);
+  return row;
+}
+
+// The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.
+async function checkStorage() {
+  let s; try { s = await api("/api/system/storage"); } catch { return; }
+  if (!s || !s.drive) return;
+  $("storage-note").textContent = s.slow
+    ? `The runtime is on a hard disk (${s.drive}). Mac apps start much faster from an SSD.`
+    : `The runtime is on ${s.drive}${s.bus === "nvme" ? " (NVMe SSD)" : s.bus === "usb" ? " (USB drive)" : ""}.`;
+  let seen = false; try { seen = sessionStorage.getItem("wsm-slow-disk") === "1"; } catch {}
+  if (s.slow && !seen) {
+    toast(`Mac apps are on a hard disk (${s.drive}), so they'll start slowly. An SSD makes them start in seconds.`);
+    try { sessionStorage.setItem("wsm-slow-disk", "1"); } catch {}
+  }
+}
+
+$("free-space").onclick = async () => {
+  const r = await api("/api/vm/compact", { method: "POST" }).catch(() => null);
+  toast(r && r.ok ? "WSMac will free up space the next time no Mac app is open for a few minutes." : "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
+};
+
+applyTheme();
+refreshTheme();
+refreshApps();
+refreshRuntime();
+pollInstall();
+checkStorage();
+setInterval(refreshRuntime, 2500);
+// Pick up App Store registrations even if an automatic job starts and finishes between polls.
+setInterval(refreshApps, 10000);
+
+// Deep link: WsmacManager.exe --settings opens #settings; #settings/<page> opens that page.
+if ((location.hash || "").startsWith("#settings")) route();

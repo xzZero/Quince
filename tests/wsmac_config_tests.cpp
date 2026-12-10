@@ -1,0 +1,159 @@
+// INI parser and the host .wsmacconfig: defaults, typed keys, warnings for bad input.
+#include "wsm/ini.hpp"
+#include "wsm/wsmac_config.hpp"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
+        return 1; \
+    } \
+} while (0)
+
+namespace {
+
+bool has_warning(const std::vector<std::string>& warnings, const std::string& part) {
+    for (const auto& w : warnings) if (w.find(part) != std::string::npos) return true;
+    return false;
+}
+
+} // namespace
+
+int main() {
+    using wsm::runtime::parse_wsmac_config;
+
+    // INI basics: sections, trimming, comments, CRLF, BOM, bad lines.
+    const auto ini = wsm::core::parse_ini("\xEF\xBB\xBF top = 1\r\n[a]\r\n k = v w \r\n; c\r\n# c\r\nnoequals\r\n[b\r\n=x\r\n");
+    CHECK(ini.values.at("top") == "1");
+    CHECK(ini.values.at("a.k") == "v w");
+    CHECK(ini.values.size() == 2);
+    CHECK(ini.warnings.size() == 3);
+    CHECK(has_warning(ini.warnings, "line 6"));
+
+    // Defaults.
+    const auto d = parse_wsmac_config("");
+    CHECK(d.automount_enabled && d.interop_enabled && d.interop_append_windows_path && d.network_localhost_forwarding);
+    CHECK(d.interop_allow == std::vector<std::string>({"code", "explorer"}));
+    CHECK(d.network_exclude_ports.empty());
+    CHECK(d.user_default == "wsm");
+    CHECK(d.warnings.empty());
+
+    // Plan vector.
+    const auto n = parse_wsmac_config("[network]\nlocalhostForwarding=false\nexcludePorts=5432, 6379\n# c\n");
+    CHECK(!n.network_localhost_forwarding);
+    CHECK(n.network_exclude_ports == std::vector<uint16_t>({5432, 6379}));
+    CHECK(n.warnings.empty());
+
+    // Every key typed.
+    const auto all = parse_wsmac_config(
+        "[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\nallow=explorer\n"
+        "[user]\ndefault=dev_1\n");
+    CHECK(!all.automount_enabled && !all.interop_enabled && !all.interop_append_windows_path);
+    CHECK(all.interop_allow == std::vector<std::string>({"explorer"}));
+    CHECK(all.user_default == "dev_1");
+    CHECK(all.warnings.empty());
+
+    // Only names with a built-in rule are kept.
+    const auto a = parse_wsmac_config("[interop]\nallow=code,cmd\n");
+    CHECK(a.interop_allow == std::vector<std::string>({"code"}));
+    CHECK(has_warning(a.warnings, "cmd"));
+
+    // Bad values warn and keep the default; unknown keys warn; nothing throws.
+    const auto b = parse_wsmac_config(
+        "[network]\nlocalhostForwarding=yes\nexcludePorts=80, 70000, x, 0\n[user]\ndefault=a;b\n[bogus]\nkey=1\n"
+        "garbage line\n");
+    CHECK(b.network_localhost_forwarding);
+    CHECK(b.network_exclude_ports == std::vector<uint16_t>({80}));
+    CHECK(b.user_default == "wsm");
+    CHECK(has_warning(b.warnings, "network.localhostForwarding"));
+    CHECK(has_warning(b.warnings, "70000"));
+    CHECK(has_warning(b.warnings, "'x'"));
+    CHECK(has_warning(b.warnings, "user.default"));
+    CHECK(has_warning(b.warnings, "bogus.key"));
+    CHECK(has_warning(b.warnings, "line 8"));
+
+    // [proxy]: mode auto (default), manual or off; server and bypass checked by the proxy parser.
+    CHECK(d.proxy_mode == "auto" && d.proxy_server.empty() && d.proxy_bypass.empty());
+    const auto px = parse_wsmac_config("[proxy]\nmode=manual\nserver=proxy.corp:8080\nbypass=*.corp;intranet\n");
+    CHECK(px.proxy_mode == "manual" && px.proxy_server == "proxy.corp:8080" && px.proxy_bypass == "*.corp;intranet");
+    CHECK(px.warnings.empty());
+    const auto bad_px = parse_wsmac_config("[proxy]\nmode=on\nserver=proxy.corp\nbypass=a b'c\n");
+    CHECK(bad_px.proxy_mode == "auto" && bad_px.proxy_server.empty() && bad_px.proxy_bypass.empty());
+    CHECK(has_warning(bad_px.warnings, "proxy.mode") && has_warning(bad_px.warnings, "proxy.server") &&
+          has_warning(bad_px.warnings, "proxy.bypass"));
+    CHECK(has_warning(parse_wsmac_config("[proxy]\nserver=ftp=a:21\n").warnings, "no http or https proxy"));
+
+    // set_keeps_comments (P6 U3): only the key's line changes; everything else byte for byte.
+    using wsm::runtime::set_wsmac_config_value;
+    const std::string file = "# my settings\n[network]\nlocalhostForwarding = true ; keep\n[automount]\n; note\nenabled=true\nfoo = 1\n\n[user]\ndefault=dev\n";
+    CHECK(set_wsmac_config_value(file, "automount", "enabled", "false") ==
+          "# my settings\n[network]\nlocalhostForwarding = true ; keep\n[automount]\n; note\nenabled = false\nfoo = 1\n\n[user]\ndefault=dev\n");
+    // A missing key goes after the section's last non-blank line.
+    CHECK(set_wsmac_config_value(file, "network", "excludePorts", "5432") ==
+          "# my settings\n[network]\nlocalhostForwarding = true ; keep\nexcludePorts = 5432\n[automount]\n; note\nenabled=true\nfoo = 1\n\n[user]\ndefault=dev\n");
+    CHECK(set_wsmac_config_value(file, "automount", "x", "1").find("foo = 1\nx = 1\n\n[user]") != std::string::npos);
+    // set_adds_section: appended, in the file's own line ends; a last line without one gets one.
+    CHECK(set_wsmac_config_value("", "proxy", "mode", "off") == "[proxy]\nmode = off\n");
+    CHECK(set_wsmac_config_value("[user]\r\ndefault=a", "proxy", "mode", "off") == "[user]\r\ndefault=a\r\n[proxy]\r\nmode = off\r\n");
+    CHECK(set_wsmac_config_value("[user]\r\ndefault=a\r\n", "user", "default", "b") == "[user]\r\ndefault = b\r\n");
+    // Duplicates all take the value (the parser's last one wins either way); other sections untouched.
+    CHECK(set_wsmac_config_value("[a]\nk=1\n[b]\nk=2\n[a]\nk=3\n", "a", "k", "9") == "[a]\nk = 9\n[b]\nk=2\n[a]\nk = 9\n");
+    CHECK(parse_wsmac_config(set_wsmac_config_value(file, "automount", "enabled", "false")).automount_enabled == false);
+    // L3: a leading UTF-8 BOM (Notepad) does not hide the first section
+    CHECK(set_wsmac_config_value("\xEF\xBB\xBF[user]\ndefault=a\n", "user", "default", "b") == "[user]\ndefault = b\n");
+
+    // What the Manager may write: listed keys only, no control characters, the parser's warning.
+    using wsm::runtime::wsmac_config_value_error;
+    CHECK(wsmac_config_value_error("automount.enabled", "false").empty());
+    CHECK(wsmac_config_value_error("proxy.server", "http=localhost:8080;https=p:443").empty());
+    CHECK(wsmac_config_value_error("network.excludePorts", "").empty());
+    CHECK(wsmac_config_value_error("interop.allow", "code").find("cannot be changed") != std::string::npos);
+    CHECK(wsmac_config_value_error("bogus.key", "1").find("cannot be changed") != std::string::npos);
+    CHECK(wsmac_config_value_error("network.excludePorts", "70000").find("70000") != std::string::npos);
+    CHECK(wsmac_config_value_error("user.default", "a\nb").find("control character") != std::string::npos);
+    CHECK(wsmac_config_value_error("proxy.mode", "auto\r").find("control character") != std::string::npos);
+    CHECK(!wsmac_config_value_error("automount.enabled", "yes").empty());
+    CHECK(!wsmac_config_value_error("user.default", "Root").empty());
+    CHECK(wsm::runtime::find_settable_key("interop.enabled")->now && !wsm::runtime::find_settable_key("proxy.mode")->now);
+
+    // Dynamic resources D4: the disk cap, resources.maxDiskSize, 64G to 64T, default 2T.
+    using wsm::runtime::parse_disk_size;
+    CHECK(parse_disk_size("160G") == 160ull << 30 && parse_disk_size("2T") == 2ull << 40 && parse_disk_size("1536g") == 1536ull << 30);
+    CHECK(!parse_disk_size("") && !parse_disk_size("G") && !parse_disk_size("10") && !parse_disk_size("1.5T") &&
+          !parse_disk_size("-1G") && !parse_disk_size("99999999999999999999G") && !parse_disk_size("5M"));
+    CHECK(wsm::runtime::parse_wsmac_config("").max_disk_bytes == 2ull << 40);
+    CHECK(wsm::runtime::parse_wsmac_config("[resources]\nmaxDiskSize = 3T\n").max_disk_bytes == 3ull << 40);
+    const auto small = wsm::runtime::parse_wsmac_config("[resources]\nmaxDiskSize = 32G\n");
+    CHECK(small.max_disk_bytes == 2ull << 40 && small.warnings.size() == 1);
+    CHECK(wsm::runtime::parse_wsmac_config("[resources]\nmaxDiskSize = 65T\n").max_disk_bytes == 2ull << 40);
+    CHECK(wsmac_config_value_error("resources.maxDiskSize", "512G").empty());
+    CHECK(!wsmac_config_value_error("resources.maxDiskSize", "lots").empty());
+    CHECK(wsm::runtime::find_settable_key("resources.maxDiskSize")->now);
+
+    // A missing file gives the defaults without warnings; an existing one is read.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("wsmac-config-test-" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const auto missing = wsm::runtime::load_wsmac_config(dir / "none");
+    CHECK(missing.network_localhost_forwarding && missing.warnings.empty());
+    std::ofstream(dir / ".wsmacconfig", std::ios::binary) << "[user]\r\ndefault=root\r\n";
+    const auto loaded = wsm::runtime::load_wsmac_config(dir / ".wsmacconfig");
+    fs::remove_all(dir, ec);
+    CHECK(loaded.user_default == "root");
+
+    // The path comes from %USERPROFILE%.
+    SetEnvironmentVariableW(L"USERPROFILE", L"X:\\Users\\t");
+    CHECK(wsm::runtime::wsmac_config_path() == fs::path(L"X:\\Users\\t\\.wsmacconfig"));
+
+    std::cout << "wsmac_config_tests: ok\n";
+    return 0;
+}

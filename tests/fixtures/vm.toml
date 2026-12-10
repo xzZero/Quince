@@ -1,0 +1,53 @@
+name = "wsmac-default"
+profile = "q35-x86_64"
+cpus = 4
+memory_mib = 5120
+disk = "disk.qcow2"
+disk_format = "qcow2"
+stop_timeout_secs = 90
+extra_args = [
+    "-vnc",
+    "127.0.0.1:25,display=gfx",
+    "-set",
+    "drive.disk.detect-zeroes=on",
+    "-set",
+    "drive.disk.l2-cache-size=32M",
+    "-qmp",
+    "unix:X:/vm/wsm-in.sock,server=on,wait=off",
+    "-qmp",
+    "unix:X:/vm/wsm-cap.sock,server=on,wait=off",
+]
+graphics = "reims-vgpu"
+
+[display]
+resolution = "1920x1080"
+borderless = false
+
+[gpu]
+driver_file = 'X:\vm\igvk64.json'
+select = "8086:3e92"
+name = "Intel(R) UHD Graphics 630"
+
+[audio]
+enabled = true
+
+[network]
+enabled = true
+mac = "52:54:00:c0:67:bb"
+ssh_port = 2322
+
+[logs]
+enabled = false
+level = "info"
+
+[q35]
+opencore = "opencore.qcow2"
+opencore_format = "qcow2"
+firmware_code = "OVMF_CODE.fd"
+firmware_vars = "OVMF_VARS.fd"
+cpu_model = "Skylake-Client-noTSX-IBRS"
+cpu_flags = "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+disk_port = 3
+
+[extra_env]
+REIMS_VGPU_WINDOW = "0"

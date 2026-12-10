@@ -1,0 +1,77 @@
+name: Build patched QEMU
+description: >-
+  Sets up MSYS2 with the locked CLANG64 packages and the pinned Rust release
+  with the gnullvm target, then runs
+  scripts/build-qemu-reims.sh (QEMU with reims-vgpu and every patch in
+  packaging/patches/QEMU-SOURCES.txt, including metal2vulkan-pascal.patch).
+  Output: build/qemu-reims (bin/, share/, stripped/, SHA256SUMS). Sets WSM_STRIP
+  to the runner's llvm-strip for later steps. Used by release.yml and qemu-build.yml.
+inputs:
+  parts:
+    description: Parts of build-qemu-reims.sh to build (qemu, ctl, util; comma-separated)
+    default: qemu
+  jobs:
+    description: Parallel jobs for cargo and ninja
+    default: '4'
+runs:
+  using: composite
+  steps:
+    # MSYS2 itself and its tools; the CLANG64 packages come from the lock in the next step.
+    # update: true stays (security review L3): without it, setup-msys2 v2.34.0 runs
+    # `pacman -S --needed` for `install` against the base tarball's package database with no
+    # sync, a partial upgrade whose old package files the mirror may have pruned, and the pinned
+    # QEMU (L-808) was reproduced only with it. The shipped QEMU files are pinned instead
+    # (qemu-manifest.json "files", checked by packaging/qemu-gate.ps1).
+    - name: Set up MSYS2 CLANG64
+      id: msys2
+      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      with:
+        msystem: CLANG64
+        update: true
+        install: git curl diffutils make
+
+    # Exactly the CLANG64 packages in scripts/msys2-clang64.lock, SHA-256 checked (L-808). The
+    # set is the one the local build lists (docs/roadmap/reports/P3-nvidia-build.md) and its deps.
+    - name: Install pinned CLANG64 packages
+      shell: pwsh
+      env:
+        MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        MSYSTEM: CLANG64
+        CHERE_INVOKING: '1'
+        MSYS2_PATH_TYPE: minimal
+      run: |
+        & (Join-Path $env:MSYS2_LOCATION 'usr\bin\bash.exe') -lc 'exec bash scripts/install-msys2-pinned.sh'
+        if ($LASTEXITCODE -ne 0) { throw "install-msys2-pinned.sh failed ($LASTEXITCODE)" }
+
+    - name: Set up Rust (RUST_TOOLCHAIN in scripts/reims-pins.env) with the gnullvm target
+      shell: pwsh
+      env:
+        MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+      run: |
+        $tc = (Select-String -LiteralPath scripts/reims-pins.env -Pattern '^RUST_TOOLCHAIN=([0-9.]+)\s*$').Matches[0].Groups[1].Value
+        if (-not $tc) { throw 'RUST_TOOLCHAIN missing in scripts/reims-pins.env' }
+        rustup toolchain install $tc --profile minimal
+        if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed ($LASTEXITCODE)" }
+        rustup target add --toolchain $tc x86_64-pc-windows-gnullvm
+        if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
+        # build-qemu-reims.sh puts CARGO_HOME\bin first on its PATH.
+        $cargoHome = Split-Path -Parent (Split-Path -Parent (Get-Command rustup).Source)
+        "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+        "RUSTUP_HOME=$(rustup show home)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+        $strip = Join-Path $env:MSYS2_LOCATION 'clang64\bin\llvm-strip.exe'
+        if (-not (Test-Path -LiteralPath $strip -PathType Leaf)) { throw "llvm-strip not found at $strip" }
+        "WSM_STRIP=$strip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+    # As scripts/build-qemu-reims.ps1 starts it: CLANG64 login shell in the workspace.
+    - name: Build patched QEMU
+      shell: pwsh
+      env:
+        MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        MSYSTEM: CLANG64
+        CHERE_INVOKING: '1'
+        MSYS2_PATH_TYPE: minimal
+        JOBS: ${{ inputs.jobs }}
+        PARTS: ${{ inputs.parts }}
+      run: |
+        & (Join-Path $env:MSYS2_LOCATION 'usr\bin\bash.exe') -lc 'exec bash scripts/build-qemu-reims.sh'
+        if ($LASTEXITCODE -ne 0) { throw "build-qemu-reims.sh failed ($LASTEXITCODE)" }

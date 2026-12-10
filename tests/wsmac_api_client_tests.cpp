@@ -1,0 +1,123 @@
+// wsm::api client (P2 A1): bearer header, JSON POST, status pass-through, the 16 MiB reply cap,
+// bounded waits on a closed or silent port, and ensure_service. Ephemeral ports only.
+#include "wsm/api_client.hpp"
+#include "wsm/api_router.hpp"
+#include "wsm/http_server.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
+        return 1; \
+    } \
+} while (0)
+
+using std::chrono::steady_clock;
+using namespace std::chrono_literals;
+using wsm::http::HttpRequest;
+using wsm::http::json_response;
+
+// A socket listening on 127.0.0.1:0 that never accepts: connects succeed, nothing answers.
+static SOCKET silent_listener(uint16_t& port) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    listen(s, 4);
+    int len = sizeof(addr);
+    getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len);
+    port = ntohs(addr.sin_port);
+    return s;
+}
+
+static int run() {
+    {   // This test process serves the API, so api::request may send it the token (P1 per-connection check).
+        wchar_t me[32768]{};
+        GetModuleFileNameW(nullptr, me, 32768);
+        wsm::core::trusted_api_server() = me;
+    }
+    uint16_t port = 0;
+    {   // The router checks Host against the port, so pick the port first.
+        wsm::http::ApiRouter probe("tok", 0);
+        wsm::http::HttpServer s(probe);
+        std::string err;
+        CHECK(s.listen(0, err));
+        port = s.port();
+        s.stop();
+    }
+    wsm::http::ApiRouter router("tok", port);
+    router.add({"GET", "/api/ping", [](const HttpRequest&, const nlohmann::json&) { return json_response(200, {{"ok", true}}); }});
+    router.add({"GET", "/api/health", [](const HttpRequest&, const nlohmann::json&) { return json_response(200, {{"status", "ok"}}); }});
+    router.add({"POST", "/api/echo", [&](const HttpRequest& r, const nlohmann::json& body) {
+        auto it = r.headers.find("content-length");
+        return json_response(200, {{"body", body}, {"length", it == r.headers.end() ? "" : it->second}});
+    }});
+    router.add({"GET", "/api/big", [](const HttpRequest&, const nlohmann::json&) {
+        return wsm::http::HttpResponse{200, std::string((16u << 20) + 1, 'x'), "text/plain", {}};
+    }});
+    router.add({"GET", "/api/mib", [](const HttpRequest&, const nlohmann::json&) {
+        return wsm::http::HttpResponse{200, std::string(1u << 20, 'y'), "text/plain", {}};
+    }});
+    wsm::http::HttpServer server(router);
+    std::string err;
+    CHECK(server.listen(port, err));
+    server.start();
+
+    auto ok = wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port);
+    CHECK(ok.status == 200 && nlohmann::json::parse(ok.body)["ok"] == true);
+    CHECK(wsm::api::request("GET", "/api/ping", "", {}, 2000, port).status == 401);      // no header without a token
+    CHECK(wsm::api::request("GET", "/api/ping", "bad", {}, 2000, port).status == 401);
+    auto e = wsm::api::request("POST", "/api/echo", "tok", R"({"a":1})", 2000, port);
+    CHECK(e.status == 200);
+    auto ej = nlohmann::json::parse(e.body);
+    CHECK(ej["body"]["a"] == 1 && ej["length"] == "7");
+    auto mib = wsm::api::request("GET", "/api/mib", "tok", {}, 5000, port);
+    CHECK(mib.status == 200 && mib.body.size() == (1u << 20));                         // many recv() calls
+    CHECK(wsm::api::request("GET", "/api/big", "tok", {}, 10000, port).status == 0);   // over the 16 MiB cap
+
+    // M3: the token goes only to this install's wsmacd. This test process is the listener here.
+    wchar_t self[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    CHECK(wsm::core::tcp_listener_owner(port) == GetCurrentProcessId());
+    const std::string other = wsm::api::ensure_service(L"C:\\nonexistent-wsmac-dir", port);   // listening, but not wsmacd
+    CHECK(other.find("not this WSMac's wsmacd.exe") != std::string::npos);
+    server.stop();
+    CHECK(!wsm::core::tcp_listener_owner(port));
+
+    // Closed port: status 0, and ensure_service fails when the daemon exe is missing.
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 1000, port).status == 0);
+    const auto empty_dir = std::filesystem::temp_directory_path() / ("wsmac-api-client-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(empty_dir);
+    const std::string spawned = wsm::api::ensure_service(empty_dir.wstring(), port);
+    std::error_code ec;
+    std::filesystem::remove_all(empty_dir, ec);
+    CHECK(spawned == "WSMac's service didn't start.");
+
+    // A server that never answers: status 0 within timeout + 1 s.
+    uint16_t silent_port = 0;
+    SOCKET silent = silent_listener(silent_port);
+    CHECK(silent_port != 0);
+    const auto t0 = steady_clock::now();
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 500, silent_port).status == 0);
+    CHECK(steady_clock::now() - t0 < 1500ms);
+    closesocket(silent);
+    return 0;
+}
+
+int main() {
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 1;
+    const int rc = run();
+    WSACleanup();
+    if (rc == 0) std::cout << "wsmac_api_client_tests passed\n";
+    return rc;
+}

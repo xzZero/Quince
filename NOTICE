@@ -1,0 +1,25 @@
+WSMac — Windows Subsystem for macOS, a fork of WSM
+Copyright 2026 WSMac contributors
+https://github.com/xzZero/WSMac
+
+WSMac is a modified version of WSM. The original work is:
+
+WSM — Windows Subsystem for macOS
+Copyright 2026 mxhm11cr and WSM contributors
+https://github.com/mxhm11cr/WSM
+
+Original WSM code and documentation are licensed under Apache-2.0, unless a
+file states otherwise. Preserve applicable copyright, license and attribution
+notices when redistributing it, and identify modified files as required by
+that license. This notice does not replace the license terms.
+
+Third-party code and bundled components retain their own licenses and
+copyright holders. See THIRD_PARTY_NOTICES.md and LICENSES/third-party/.
+In particular, this license does not relicense QEMU, reims-vgpu,
+metal2vulkan, maclator, rebar, Microsoft WebView2 or their dependencies.
+
+macOS, application interfaces shown in screenshots/videos, trademarks and
+community-contributed media are not licensed as WSM source code by this
+notice. Their respective owners retain their rights. WSMac is independent
+of Apple, Microsoft and the WSM project; attribution does not imply
+endorsement.

@@ -1,0 +1,132 @@
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index f7bc4b6c2..e960298d6 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -5652,8 +5652,10 @@ state; elsewhere it refuses the state at creation, an `Error::Translation` namin
+ 
+ A fragment function whose group operations read, combine or count other lanes has one form: its
+ quads run whole under `RequireFullQuadsKHR`, helpers included, as Metal runs them. Where the
+-device lists `VK_KHR_shader_quad_control` and reports the feature below, device creation enables
+-both, and the translator builds the function; elsewhere it refuses the function at creation, an
++device lists `VK_KHR_shader_quad_control` and reports the feature below, and reports
++`shaderMaximalReconvergence`, as the extension requires `VK_KHR_shader_maximal_reconvergence`
++(NVIDIA's 560.94 on Pascal lists quad control without it), device creation enables both, and the
++translator builds the function; elsewhere it refuses the function at creation, an
+ `Error::Translation` naming `SubgroupOperations` (Known gaps of render pipeline states).
+ 
+ | Quad-control feature | Structure | Used for |
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index 0e165934f..3f4d4b96b 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1425,17 +1425,24 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+     let Some((queue_family, _)) = family.filter(|_| missing.is_empty()) else {
+         return Err(BelowFloor { missing });
+     };
++    // `VK_KHR_shader_quad_control` requires `VK_KHR_shader_maximal_reconvergence`
++    // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387), and the translator refuses a description
++    // with the one alone. NVIDIA's 560.94 on Pascal (GTX 1050 Ti) lists quad control without
++    // maximal reconvergence; there quad control is not taken, as on a device without it.
++    let quad_control = reported.maximal_reconvergence.shader_maximal_reconvergence == vk::TRUE;
+     for feature in (OPTIONAL.iter().chain(STEP_RATES))
+         .chain(MIN_LOD_CLAMPS)
+         .chain(FILL_MODES)
+         .chain(ALPHA_TO_ONE)
+-        .chain(QUAD_CONTROL)
++        .chain(QUAD_CONTROL.iter().filter(|_| quad_control))
+         .chain(PIXEL_INTERLOCK)
+     {
+         *(feature.field)(&mut features) = *(feature.field)(&mut reported);
+     }
+-    let listed =
+-        |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
++    let listed = |extension: &CStr| {
++        (device.extensions.iter()).any(|name| name.as_c_str() == extension)
++            && (quad_control || extension != ash::khr::shader_quad_control::NAME)
++    };
+     let attachment_reads = second_elements_fit(device);
+     let feedback_loop = attachment_reads
+         && ATTACHMENT_READ_EXTENSIONS.iter().all(|&name| listed(name))
+diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+index 8e03e9515..9f510fc65 100644
+--- a/crates/metal2vulkan-runtime/src/tests/floor.rs
++++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
+@@ -1336,11 +1336,19 @@ fn every_missing_item_is_named_at_once() {
+ }
+ 
+ /// An optional extension is enabled where the device lists it, after the floor's; the portability
+-/// subset with the portability features the floor asks of a device that lists it.
++/// subset with the portability features the floor asks of a device that lists it; quad control
++/// beside the maximal reconvergence it requires.
+ #[test]
+ fn an_optional_extension_is_enabled_where_listed() {
++    let reconvergence = ash::khr::shader_maximal_reconvergence::NAME;
+     for &extension in OPTIONAL_EXTENSIONS {
+         let mut device = at_the_floor();
++        let mut expected = DEVICE_EXTENSIONS.to_vec();
++        if extension == ash::khr::shader_quad_control::NAME {
++            device.extensions.push(reconvergence.to_owned());
++            (device.features.maximal_reconvergence).shader_maximal_reconvergence = vk::TRUE;
++            expected.push(reconvergence);
++        }
+         device.extensions.push(extension.to_owned());
+         if extension == ash::khr::portability_subset::NAME {
+             for feature in PORTABILITY {
+@@ -1348,7 +1356,6 @@ fn an_optional_extension_is_enabled_where_listed() {
+             }
+         }
+         let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+-        let mut expected = DEVICE_EXTENSIONS.to_vec();
+         expected.push(extension);
+         assert_eq!(capabilities.extensions, expected);
+     }
+@@ -1620,7 +1627,7 @@ fn the_alpha_to_one_feature_is_enabled_where_reported() {
+ 
+ /// A device that lists `VK_KHR_shader_quad_control` and reports `shaderQuadControl` is given both,
+ /// and the translator sees both; one that lists the extension without the feature is given the
+-/// extension alone.
++/// extension alone. Both beside `VK_KHR_shader_maximal_reconvergence`, which quad control requires.
+ #[test]
+ fn quad_control_is_enabled_where_reported() {
+     use crate::floor::shader_enables;
+@@ -1628,6 +1635,8 @@ fn quad_control_is_enabled_where_reported() {
+     let extension = ash::khr::shader_quad_control::NAME;
+     let mut device = at_the_floor();
+     device.extensions.push(extension.to_owned());
++    (device.extensions).push(ash::khr::shader_maximal_reconvergence::NAME.to_owned());
++    (device.features.maximal_reconvergence).shader_maximal_reconvergence = vk::TRUE;
+     let unreported = decide(&device).unwrap_or_else(|below| panic!("{below}"));
+     assert!(unreported.extensions.contains(&extension));
+     assert!(QUAD_CONTROL
+@@ -1652,6 +1661,31 @@ fn quad_control_is_enabled_where_reported() {
+         .contains(&VkExtension::KhrShaderQuadControl));
+ }
+ 
++/// A device that lists `VK_KHR_shader_quad_control` and reports `shaderQuadControl` without
++/// `VK_KHR_shader_maximal_reconvergence`, which the extension requires (NVIDIA 560.94 on a
++/// GTX 1050 Ti), is given neither the extension nor the feature, and stays above the floor: the
++/// translator refused its description when both were passed (`enables KhrShaderQuadControl
++/// without KhrShaderMaximalReconvergence`).
++#[test]
++fn quad_control_without_maximal_reconvergence_is_not_enabled() {
++    use crate::floor::shader_enables;
++    use metal2vulkan::device::{VkExtension, VkFeature};
++    let extension = ash::khr::shader_quad_control::NAME;
++    let mut device = at_the_floor();
++    device.extensions.push(extension.to_owned());
++    device.features.quad_control.shader_quad_control = vk::TRUE;
++    let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
++    assert!(!capabilities.extensions.contains(&extension));
++    assert!(QUAD_CONTROL
++        .iter()
++        .all(|feature| !holds(&capabilities.features, feature)));
++    let enables = shader_enables(&capabilities);
++    assert!(!enables
++        .extensions
++        .contains(&VkExtension::KhrShaderQuadControl));
++    assert!(!enables.features.contains(&VkFeature::ShaderQuadControl));
++}
++
+ /// A device that lists `VK_KHR_fragment_shader_barycentric` and reports
+ /// `fragmentShaderBarycentric` is given both, and the translator sees both; one that lists the
+ /// extension without the feature, or reports the feature without listing it, is given neither, so

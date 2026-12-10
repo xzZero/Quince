@@ -1,0 +1,89 @@
+# WSM — Windows Subsystem for macOS
+# Keep proprietary Apple software, large images, caches, and build artifacts out of git.
+
+upstream/
+third_party/
+toolchains/
+cache/
+build/
+dist/
+logs/
+
+runtime/images/
+runtime/snapshots/
+runtime/apps/
+runtime/reims-ctl/
+runtime/config/local*.json
+
+*.dmg
+*.pkg
+*.iso
+*.qcow2
+*.raw
+*.img
+*.vmdk
+*.vhdx
+*.bin
+*.fd
+*.rom
+*.pdb
+*.ilk
+*.obj
+*.o
+*.lib
+*.a
+*.dll
+*.exe
+*.msi
+
+# Node / Electron / Web UI
+node_modules/
+src/wsm-manager/dist/
+src/wsm-manager/out/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+# Per-machine runtime state and secrets (guest SSH key and password), never committed.
+runtime/base/
+runtime/config/guest/
+runtime/config/license-acceptance.json
+runtime/config/runtime-ready.json
+runtime/config/apps.json
+
+# Per-machine runtime state written by wsmd
+runtime/config/recent-apps.txt
+runtime/config/setup-cleaned
+runtime/config/compact-*
+runtime/config/no-autopause
+runtime/config/share-token
+runtime/config/share-off
+runtime/config/hidden-apps.txt
+runtime/config/setup-running
+
+# Secrets, local tooling and AI working notes: never part of a release
+.env
+.env.*
+.claude/
+docs/HANDOFF*.md
+
+# More per-machine runtime state written by wsmd
+runtime/config/reims-ctl/
+runtime/config/update-checked
+runtime/config/auto-update
+runtime/config/ui-scale
+runtime/config/idle-shutdown
+runtime/config/installer-path.txt
+WSM-diagnostics-*.txt
+
+# Per-install API token (DPAPI-protected), written by wsmacd
+runtime/config/api-token
+runtime/config/api-token.tmp-*
+WSMac-diagnostics-*.txt

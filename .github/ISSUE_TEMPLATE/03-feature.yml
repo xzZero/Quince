@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest a new capability or an improvement to an existing workflow.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing requests
+      options:
+        - label: I searched existing issues and the roadmap for this request.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what currently gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe what the user should be able to do, with a concrete example.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+  - type: textarea
+    id: context
+    attributes:
+      label: Relevant apps, hardware or additional context
+  - type: markdown
+    attributes:
+      value: Requests are considered alongside compatibility, maintenance and testing effort. Submission does not promise a feature or delivery date.

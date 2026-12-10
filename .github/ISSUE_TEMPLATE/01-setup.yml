@@ -1,0 +1,76 @@
+name: Setup or installation problem
+description: macOS download, installation, retry, first boot or first sign-in fails.
+title: "[Setup]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing reports first. Preserve logs/screens before retrying if possible.
+        Review attachments for private data. Never upload passwords, tokens, SSH keys or runtime disks.
+        See [diagnostic instructions](https://github.com/xzZero/WSMac/blob/main/SUPPORT.md).
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing reports
+      options:
+        - label: I searched existing issues and this is not a duplicate report.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: WSM version and download source
+      placeholder: "Example: 0.2.5, GitHub release installer"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Windows and hardware
+      description: Include Windows version/build, CPU, GPU, total/available RAM, runtime drive type and free space. Is Windows itself inside a VM?
+    validations:
+      required: true
+  - type: dropdown
+    id: attempt
+    attributes:
+      label: Installation attempt
+      options:
+        - Fresh macOS setup
+        - Retry or resume after a failed setup
+        - Upgrade of an existing WSM installation
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: stage
+    attributes:
+      label: Stage, percentage and waiting time
+      placeholder: "Example: 92%, First start, waiting 25 minutes"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps, expected result and actual error
+      description: Include the exact error, what happened before it, and whether you retried or restarted.
+    validations:
+      required: true
+  - type: textarea
+    id: provision
+    attributes:
+      label: provision.log
+      description: Attach <WSM root>/logs/provision.log, paste relevant text, or explain why the log is unavailable. Do not just paste a screenshot of the progress percentage.
+    validations:
+      required: true
+  - type: textarea
+    id: screen
+    attributes:
+      label: PPM screen — optional, strongly recommended
+      description: Attach the corresponding installer-error-screen.ppm, last-installer-screen.ppm, last-signin-screen.ppm or prov_screen.ppm if present. ZIP the PPM if needed. A matching screen greatly helps diagnosis.
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Additional WSM diagnostic report or screenshots
+      description: Attach WSMac-diagnostics-*.txt and related images if available. Review private information first.
