@@ -7,7 +7,7 @@ This document states facts about the Quince project. It is not legal advice. If 
 ## Affiliation
 
 - Quince is an independent project. It is not affiliated with, authorized by, sponsored by or endorsed by Apple Inc.
-- Quince is a fork of WSMac (<https://github.com/xzZero/WSMac>), itself a fork of WSM (<https://github.com/mxhm11cr/WSM>). It is not affiliated with or endorsed by the WSM project or its author.
+- Quince is a fork of WSMac (<https://github.com/xzZero/WSMac>), itself a fork of WSM (<https://github.com/mxhm11cr/WSM>). It is not affiliated with or endorsed by the WSM project, the WSMac project, or their authors.
 - Quince is not affiliated with or endorsed by the Linux kernel project, any Linux distribution, or the QEMU project.
 
 ## macOS
