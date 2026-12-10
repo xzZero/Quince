@@ -6,7 +6,7 @@ Quince runs macOS in a KVM virtual machine on a Linux desktop, and shows macOS a
 
 ## Credit
 
-Quince is built on WSMac and on WSM by its author, mxhm11cr, and WSM contributors. WSM is licensed under Apache-2.0. Upstream is <https://github.com/mxhm11cr/WSM>. Quince is not affiliated with or endorsed by the WSM project. See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Quince is built on WSMac and on WSM by its author, mxhm11cr, and WSM contributors. WSM is licensed under Apache-2.0. Upstream is <https://github.com/mxhm11cr/WSM>. Quince is not affiliated with or endorsed by the WSM project, the WSMac project, or their authors. See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Goals
 
