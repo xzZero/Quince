@@ -12,4 +12,4 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P0 | B3 | Remove Windows-only files and rename products | done | 719d160 | 2026-12-10 |
 | P0 | B4 | Linux CMake build of the portable core | done | b3c81dc, faecb44 | 2026-12-10 |
 | P0 | B5 | CI on GitHub Actions | done | ef3eb10 | 2026-12-10 |
-| P0 | B6 | Graphify, phase review and PR | in_progress | - | 2026-12-10 |
+| P0 | B6 | Graphify, phase review and PR | done | 184b71a | 2026-12-10 |
