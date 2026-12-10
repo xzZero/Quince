@@ -200,6 +200,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_install_test.js` | builds | P0 | passes under node on Linux |
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
+| `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
 | `tests/t2/send-ctrl-c.ps1` | delete | P0 | PowerShell |
@@ -216,7 +217,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsm_runtime_storage_tests.cpp` | port | P1 | |
 | `tests/wsmac-boot-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-grow-disk-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac-guest-setup-tests.sh` | builds | P0 | guest script test |
+| `tests/wsmac-guest-setup-tests.sh` | port | P1 | driven by `wsmac_guest_setup_tests.cpp` (port) |
 | `tests/wsmac-interop-shim-tests.sh` | port | P2 | with `wsmac-interop.sh` |
 | `tests/wsmac-offline-setup-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
@@ -242,7 +243,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_job_runner_tests.cpp` | port | P1 | |
 | `tests/wsmac_lifecycle_tests.cpp` | port | P1 | |
 | `tests/wsmac_log_rotation_tests.cpp` | port | P1 | |
-| `tests/wsmac_macos_profile_tests.cpp` | builds | P0 | |
+| `tests/wsmac_macos_profile_tests.cpp` | port | P1 | needs `vm_paths.cpp` (port) to link |
 | `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths` |
 | `tests/wsmac_port_forward_tests.cpp` | builds | P0 | |
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | |
@@ -256,7 +257,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets |
 | `tests/wsmac_session_tests.cpp` | port | P2 | |
 | `tests/wsmac_setup_payload_tests.cpp` | port | P1 | |
-| `tests/wsmac_share_mount_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include |
+| `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete) |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | |
 | `tests/wsmac_storage_move_tests.cpp` | port | P4 | |
 | `tests/wsmac_updater_tests.cpp` | delete | P0 | updater removed |

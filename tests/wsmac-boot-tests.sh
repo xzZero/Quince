@@ -1,10 +1,11 @@
 #!/bin/bash
 # Runs the guest boot hook (with sh) against fixture /etc/wsmac.conf files under WSMAC_TEST_ROOT.
 set -u
+umask 022   # the script refuses a group-writable conf; Ubuntu defaults to 002
 script=$1
-base=$(mktemp -d /tmp/wsmac-boot-tests.XXXXXXXX)
+base=$(mktemp -d "${TMPDIR:-/tmp}/wsmac-boot-tests.XXXXXXXX")
 cleanup() {
-    case "$base" in /tmp/wsmac-boot-tests.*) rm -rf -- "$base" ;; *) exit 1 ;; esac
+    case "$base" in */wsmac-boot-tests.*) rm -rf -- "$base" ;; *) exit 1 ;; esac
 }
 trap cleanup EXIT
 export WSMAC_TEST_ROOT=$base

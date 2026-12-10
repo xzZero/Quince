@@ -8,6 +8,7 @@ cleanup() {
     case "$base" in /tmp/wsm-installer-tests.*) rm -rf -- "$base";; *) exit 1;; esac
 }
 trap cleanup EXIT
+export WSM_INSTALLER_APP_FILE=$base/installer-app; app_file=$WSM_INSTALLER_APP_FILE
 mkdir -p "$base/mock"
 export PATH="$base/mock:$PATH"
 export TEST_ROOT="$base"
@@ -109,14 +110,14 @@ if FAIL_COPY=1 sh "$script" "$target" "$package"; then echo 'FAIL: copy error ig
 sh "$script" "$target" "$package"
 cmp "$package" "$support"
 [ ! -e "$marker" ]
-echo "$app" | cmp - /tmp/wsm-installer-app
+echo "$app" | cmp - "$app_file"
 # No-copy staging on a nearly full installer disk: app beside the package, dmg a hard link.
 fast_target="$base/Fresh HD"
 mkdir -p "$fast_target"
 FAST_FREE=290000 sh "$script" "$fast_target" "$package"
 fast_app="$base/Applications/Install macOS Tahoe.app"
 [ "$(stat -f %i "$package")" = "$(stat -f %i "$fast_app/Contents/SharedSupport/SharedSupport.dmg")" ]
-echo "$fast_app" | cmp - /tmp/wsm-installer-app
+echo "$fast_app" | cmp - "$app_file"
 [ ! -e "$fast_target/Applications" ]
 [ ! -e "${base}Applications" ]
 cmp "$package" "$fast_app/Contents/SharedSupport/SharedSupport.dmg"
@@ -125,6 +126,6 @@ rm -rf "$base/Applications"
 FAST_FREE=290000 FAST_NO_APP=1 sh "$script" "$fast_target" "$package"
 [ ! -e "$base/Applications" ]
 cmp "$package" "$fast_target/Applications/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg"
-echo "$fast_target/Applications/Install macOS Tahoe.app" | cmp - /tmp/wsm-installer-app
-rm -f /tmp/wsm-installer-app
+echo "$fast_target/Applications/Install macOS Tahoe.app" | cmp - "$app_file"
+rm -f "$app_file"
 echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback'

@@ -8,9 +8,9 @@
 set -uo pipefail
 export PATH="/usr/bin:$PATH"
 script=$(realpath "$1")
-base=$(mktemp -d /tmp/wsmac-offline-setup-tests.XXXXXXXX)
+base=$(mktemp -d "${TMPDIR:-/tmp}/wsmac-offline-setup-tests.XXXXXXXX")
 cleanup() {
-    case "$base" in /tmp/wsmac-offline-setup-tests.*) rm -rf -- "$base";; *) exit 1;; esac
+    case "$base" in */wsmac-offline-setup-tests.*) rm -rf -- "$base";; *) exit 1;; esac
 }
 trap cleanup EXIT
 mkdir -p "$base/mock"
