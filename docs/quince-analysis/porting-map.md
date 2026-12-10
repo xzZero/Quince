@@ -93,17 +93,18 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets |
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/input_map.hpp` | port | P3 | Win32 virtual keys → Wayland/evdev keys; `window_streamer.hpp` cuts its include until then |
+| `src/wsm-runtime/include/wsm/input_map.hpp` | port | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 ports the VK/`KeyMapper` parts |
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
 | `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9) |
 | `src/wsm-runtime/include/wsm/job_runner.hpp` | builds | P0 | |
+| `src/wsm-runtime/include/wsm/keyboard_map.hpp` | port | P1 | created by P1 from the pure part of `input_map.hpp` |
 | `src/wsm-runtime/include/wsm/keychain.hpp` | port | P2 | signing identities into the guest keychain for Xcode builds |
 | `src/wsm-runtime/include/wsm/log_file.hpp` | port | P1 | |
 | `src/wsm-runtime/include/wsm/macos_profile.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forward.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | |
-| `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P2 | manual port rules (QMP hostfwd); includes `ssh_port.hpp` (Winsock) |
+| `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp` (Winsock) |
 | `src/wsm-runtime/include/wsm/progress_watch.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | |
 | `src/wsm-runtime/include/wsm/qemu_extra_args.hpp` | builds | P0 | |
@@ -291,7 +292,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths` |
 | `tests/wsmac_port_forward_tests.cpp` | builds | P0 | |
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | |
-| `tests/wsmac_port_rules_tests.cpp` | port | P2 | |
+| `tests/wsmac_port_rules_tests.cpp` | port | P3 | |
 | `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use |
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | |

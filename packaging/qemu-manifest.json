@@ -1,6 +1,5 @@
 {
   "comment": "The approved patched QEMU build (P3 M3.6-F ship gate, owner 2026-12-08). build-release.ps1 refuses any other qemu-system-x86_64.exe. stripped_sha256 is the stripped qemu-system-x86_64.exe built by .github/workflows/qemu-build.yml on the GitHub runner, using scripts/msys2-clang64.lock, RUST_TOOLCHAIN and SOURCE_DATE_EPOCH from scripts/reims-pins.env. The owner approved pinning on the condition that the runner reproduces it. Runs 48007081502, 48134109323 and 48134125829 all produced this exact binary. It passed the GTX 1050 Ti guest test (Metal 3, apps drawn) on 2026-12-08. A local build differs only by embedded source paths. files pins every other file build-release.ps1 stages from that artifact (run 48134125829, its SHA256SUMS, after the same exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1).",
-  "provenance": "runner",
   "source_runs": ["48007081502", "48134109323", "48134125829"],
   "sources": {
     "reims-vgpu": "3731afd9b13416a24f74ec27a90b3913aef2dcc0",
@@ -12,8 +11,6 @@
     "qemu-whpx-win10-startup-ipis.patch",
     "qemu-whpx-nested-virt-nonfatal.patch",
     "qemu-whpx-keep-vcpu0.patch",
-    "qemu-whpx-win10-reset-state.patch",
-    "qemu-usbdk-backend.patch",
     "qemu-vnc-60hz-refresh.patch",
     "qemu-display-latency.patch",
     "qemu-usb-kbd-1ms.patch",

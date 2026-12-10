@@ -12,7 +12,7 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 namespace wsm::compositor { class RootlessCompositor; }  // compositor deleted on Linux (P3 Wayland replaces it)
-// input_map.hpp (Win32 virtual keys) is cut on Linux; P3 ports keyboard mapping to Wayland and restores set_keyboard and keys_.
+// P3: #include "wsm/input_map.hpp" (Win32 virtual keys) is cut on Linux; P3 ports keyboard mapping to Wayland and restores set_keyboard and keys_.
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"

@@ -94,8 +94,8 @@ check test "$rc" = 7
 check logged 'xcrun simctl|launch|booted|com.example.App|--flag|two words'
 
 # screenshot, shutdown all, delete one; never "delete all".
-run shot screenshot booted /tmp/s.png
-check logged 'xcrun simctl|io|booted|screenshot|/tmp/s.png'
+run shot screenshot booted "$base/s.png"
+check logged "xcrun simctl|io|booted|screenshot|$base/s.png"
 run shut shutdown all
 check logged 'xcrun simctl|shutdown|all'
 run del delete spike
