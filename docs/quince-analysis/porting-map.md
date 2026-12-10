@@ -200,6 +200,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_install_test.js` | builds | P0 | passes under node on Linux |
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
+| `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
