@@ -53,7 +53,7 @@ The owner wants both uses: Xcode builds and Mac app windows. Quince reuses WSMac
 
 | | Approach | Trade-off | Decision |
 | --- | --- | --- | --- |
-| A | Fork WSMac with its git history. Keep the guest side and host logic, and replace the Windows-only layers with Linux ones. | All code owned and Apache-2.0. Reuses P1 security work, tests and roadmap. The window, secret and packaging layers are new work. | **Picked by owner, 2026-12-10.** |
+| A | Fork WSMac (tree only, fresh public history). Keep the guest side and host logic, and replace the Windows-only layers with Linux ones. | All code owned and Apache-2.0. Reuses P1 security work, tests and roadmap. The window, secret and packaging layers are new work. | **Picked by owner, 2026-12-10.** |
 | B | Fork WSM-Linux (WSML), which already shows Mac apps as Wayland windows. | Fastest start. Blocked: no license. One week old, tested on Hyprland only. | Rejected. Read only. |
 | C | Thin CLI over `qemus/qemu-macos` (MIT, Docker). | Smallest. Full desktop only, no single app windows, so it misses half the goal. | Rejected. |
 
@@ -61,7 +61,7 @@ The owner wants both uses: Xcode builds and Mac app windows. Quince reuses WSMac
 
 ### 5.1 Repository
 
-- New private repo `xzZero/Quince`, made by cloning WSMac **with history** and adding WSMac as the `upstream` remote, the same way WSMac relates to WSM. Guest-side fixes can then flow both ways with `git cherry-pick`.
+- Public repo `xzZero/Quince`. Its `main` is an orphan branch started from the WSMac tree at c24d37e, with no WSMac history (WSMac is private). WSMac is added as the `upstream` remote for fetching only, never pushed; upstream fixes arrive by `git cherry-pick`.
 - Windows-only files are **deleted, not hidden behind a platform layer** (owner's ponytail rule: no abstraction nobody asked for). Linux files take their place, under the same module names where the role is the same.
 - Names: binaries `quince` (CLI), `quinced` (daemon), `quince-manager` (UI window), `quince-launch` (per-app launcher). Data in `$XDG_DATA_HOME/quince`, config in `$XDG_CONFIG_HOME/quince`, runtime sockets in `$XDG_RUNTIME_DIR/quince`. Guest user and guest paths keep WSMac's names until a rename is needed, so guest scripts without host-path logic stay shared with WSMac (section 9).
 
@@ -155,7 +155,7 @@ Same method as WSMac (section 8). Phase numbers follow WSMac's where the work ma
 
 | Phase | Content | Done when |
 | --- | --- | --- |
-| P0 | Fork with history, rename, remove Windows-only code and packaging, Linux CMake build (GCC or Clang), CI on `ubuntu-latest` running the headless tests, feasibility gate (section 6) | Tests green on Linux CI; feasibility report written; owner go/no-go |
+| P0 | Public repo with orphan `main` from the WSMac tree c24d37e (no WSMac history; upstream fixes by cherry-pick), rename, remove Windows-only code and packaging, Linux CMake build (GCC or Clang), CI on `ubuntu-latest` running the headless tests, feasibility gate (section 6) | Tests green on Linux CI; feasibility report written; owner go/no-go |
 | P1 | Headless core on Linux: `quinced` with the authenticated API, `reims-ctl` runner, provisioner and setup end to end, `0600` secrets, WebDAV share, SSH host-key pinning | `quince --install` sets up Tahoe from nothing on the test host |
 | P2 | CLI: `quince <cmd>`, shell, pipes, PTY, path mapping, port forwarding, interop (`quince` shim in the guest opens Linux programs), Xcode path | WSMac's M2.2 conformance cases pass; `xcodebuild` builds a sample macOS app through `quince` |
 | P3 | Desktop: Wayland window per Mac app, input, focus, clipboard, `.desktop` launchers with icons, Manager window | Safari and TextEdit open as their own windows on GNOME; copy and paste work both ways |
