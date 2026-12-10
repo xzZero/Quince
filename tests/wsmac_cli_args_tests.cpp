@@ -65,6 +65,11 @@ int main() {
         const auto lo = P({L"--list", L"--online"});
         CHECK(lo.error.empty() && lo.opt.verb == Verb::List && lo.opt.online);
         CHECK(P({L"-l", L"-o"}).opt.online);
+        // H11-2: the USB devices WSMac can give to macOS.
+        const auto lu = P({L"--list", L"--usb"});
+        CHECK(lu.error.empty() && lu.opt.verb == Verb::List && lu.opt.usb && !lu.opt.online);
+        CHECK(is_error({L"--usb"}));                    // only with --list
+        CHECK(is_error({L"-l", L"--usb", L"-o"}));      // one listing at a time
         const auto sd = P({L"--set-default", L"sonoma"});
         CHECK(sd.error.empty() && sd.opt.verb == Verb::SetDefault && sd.opt.instance && *sd.opt.instance == "sonoma");
         CHECK(is_error({L"--set-default"}));
@@ -105,7 +110,12 @@ int main() {
     CHECK(P({L"--terminate"}).opt.verb == Verb::Terminate);
     CHECK(P({L"--version"}).opt.verb == Verb::Version);
     CHECK(P({L"--help"}).opt.verb == Verb::Help);
-    CHECK(P({L"--ssh-proxy"}).opt.verb == Verb::SshProxy);
+    CHECK(P({L"--ssh-proxy"}).opt.verb == Verb::SshProxy && !P({L"--ssh-proxy"}).opt.instance);
+    // L-317: the per-instance ssh entries name their instance.
+    auto proxy = P({L"--ssh-proxy", L"sonoma-t"});
+    CHECK(proxy.error.empty() && proxy.opt.verb == Verb::SshProxy && proxy.opt.instance == std::string("sonoma-t") && proxy.opt.args.empty());
+    CHECK(!P({L"--ssh-proxy", L"Bad"}).error.empty());
+    CHECK(!P({L"--ssh-proxy", L"a", L"b"}).error.empty());
     auto integ = P({L"--integrate", L"--remove"});
     CHECK(integ.error.empty() && integ.opt.verb == Verb::Integrate && integ.opt.remove);
 
@@ -171,6 +181,52 @@ int main() {
               is_error({L"--set-resources", L"--cpus", L"x"}) && is_error({L"--set-resources", L"--cpus", L"0"}) &&
               is_error({L"--set-resources", L"--cpus", L"4", L"pwd"}));
     }
+
+    {   // P4 D2: --devtools needs --accept-license; with --install it is an option of the install.
+        const auto dt = P({L"--devtools", L"--accept-license"});
+        CHECK(dt.error.empty() && dt.opt.verb == Verb::Devtools && dt.opt.accept_license);
+        CHECK(P({L"--accept-license", L"--devtools"}).error == "unknown option: --accept-license");
+        CHECK(P({L"--devtools"}).error == wsmac::kDevtoolsLicenseText);
+        CHECK(is_error({L"--devtools", L"--accept-license", L"brew"}) && is_error({L"--devtools", L"--cd", L"x"}) &&
+              is_error({L"--status", L"--devtools"}));
+        const auto in = P({L"--install", L"--name", L"p4-fresh", L"--accept-license", L"--devtools"});
+        CHECK(in.error.empty() && in.opt.verb == Verb::Install && in.opt.devtools && in.opt.accept_license);
+        CHECK(!P({L"--install", L"--accept-license"}).opt.devtools);
+    }
+    {   // P4 X1: --xcode-install <Xcode.xip> --accept-license; the licence text without consent.
+        const auto x = P({L"--xcode-install", L"H:\\WSMac-share\\Xcode_26.6_Universal.xip", L"--accept-license"});
+        CHECK(x.error.empty() && x.opt.verb == Verb::XcodeInstall && x.opt.args.size() == 1 && x.opt.accept_license);
+        CHECK(P({L"--xcode-install", L"--accept-license", L"X.XIP"}).opt.verb == Verb::XcodeInstall);
+        CHECK(P({L"--xcode-install", L"x.xip"}).error == wsmac::kXcodeLicenseText);
+        CHECK(is_error({L"--xcode-install", L"x.zip", L"--accept-license"}) && is_error({L"--xcode-install", L"--accept-license"}) &&
+              is_error({L"--xcode-install", L"a.xip", L"b.xip", L"--accept-license"}) && is_error({L"--status", L"--xcode-install", L"a.xip"}));
+    }
+
+    {   // P4 K1: the file only; the password is never an argument.
+        const auto k = P({L"--keychain-import", L"C:\\certs\\dev.p12"});
+        CHECK(k.error.empty() && k.opt.verb == Verb::KeychainImport && k.opt.args == std::vector<std::wstring>{L"C:\\certs\\dev.p12"});
+        CHECK(is_error({L"--keychain-import"}) && is_error({L"--keychain-import", L"a.p12", L"secret"}) &&
+              is_error({L"--keychain-import", L"--password"}));
+        CHECK(P({L"--keychain-unlock"}).opt.verb == Verb::KeychainUnlock && is_error({L"--keychain-unlock", L"x"}));
+    }
+    {   // P4 V1: --snapshot <name> lists, --snapshot <name> <snap> takes one; restore and delete need both.
+        const auto l = P({L"--snapshot", L"wsmac-default"});
+        CHECK(l.error.empty() && l.opt.verb == Verb::Snapshot && *l.opt.instance == "wsmac-default" && l.opt.args.empty());
+        const auto c = P({L"--snapshot", L"wsmac-default", L"clean"});
+        CHECK(c.opt.verb == Verb::Snapshot && c.opt.args == std::vector<std::wstring>{L"clean"});
+        CHECK(P({L"--restore", L"wsmac-default", L"clean"}).opt.verb == Verb::Restore);
+        CHECK(P({L"--snapshot-delete", L"wsmac-default", L"clean"}).opt.verb == Verb::SnapshotDelete);
+        CHECK(is_error({L"--restore", L"wsmac-default"}) && is_error({L"--snapshot-delete", L"wsmac-default"}) &&
+              is_error({L"--snapshot", L"wsmac-default", L"Bad Name"}) && is_error({L"--snapshot", L"wsmac-default", L"a", L"b"}) &&
+              is_error({L"--snapshot", L"Bad"}));
+    }
+    {   // P4 V2
+        const auto c = P({L"--clone", L"wsmac-default", L"clone-1"});
+        CHECK(c.error.empty() && c.opt.verb == Verb::Clone && *c.opt.instance == "wsmac-default" && c.opt.args == std::vector<std::wstring>{L"clone-1"});
+        CHECK(is_error({L"--clone", L"wsmac-default"}) && is_error({L"--clone", L"wsmac-default", L"Bad"}) &&
+              is_error({L"--clone", L"a", L"b", L"c"}));
+    }
+    CHECK(P({L"--quit"}).opt.verb == Verb::Quit && is_error({L"--quit", L"now"}));   // P5 Q1
 
     std::cout << "wsmac_cli_args_tests passed\n";
     return 0;

@@ -1,5 +1,6 @@
 #include "wsm/paths.hpp"
 #include "wsm/app_registry.hpp"
+#include "wsm/product.hpp"
 #include "wsm/ssh_tools.hpp"
 
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 
 namespace wsm::runtime {
@@ -177,6 +179,23 @@ bool inspect_macos_app(const std::string& path, AppBundleInfo& out, std::string&
 
     out.requires_arm64_translation = (out.arch == BinaryArch::Arm64);
     return true;
+}
+
+std::string instance_apps_file(const VmPaths& vm) {
+    namespace fs = std::filesystem;
+    const fs::path file = vm.config_dir() / "apps.json";
+    const fs::path global = vm.root / "runtime" / "config" / "apps.json";
+    const VmPaths def{vm.root, wsm::product::kVmName};
+    std::error_code ec;
+    if (!vm.is_default() && default_instance(vm.root) == vm.name && !fs::exists(file, ec) && fs::exists(global, ec) &&
+        !fs::exists(def.vm_toml(), ec)) {
+        fs::create_directories(vm.config_dir(), ec);
+        // A failed move leaves the list where it was; this instance's library then starts empty
+        // and the app scan fills it from macOS.
+        if (!MoveFileExW(global.c_str(), file.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH))
+            std::cerr << "[apps] could not move " << global.string() << " to " << file.string() << " (" << GetLastError() << ")\n";
+    }
+    return file.string();
 }
 
 AppRegistry::AppRegistry(std::string storage_file) : storage_file_(std::move(storage_file)) {}

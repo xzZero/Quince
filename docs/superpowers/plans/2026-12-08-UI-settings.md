@@ -358,6 +358,18 @@ The owner wants option B added later as a second look, with no change to the pag
   surface; switches keep their On/Off text; the number-box stepper, sub-page chevrons and the
   library's window dots are not drawn (they would need markup changes). Screenshots come from
   headless Edge 158 (the WebView2 runtime's engine) on a mock API, not from a running Manager.
+- A2-6 notes (2026-12-10, post-alpha plan): the leftovers are drawn, CSS only under
+  `[data-style="orchard"]`, no markup or tab-order change: number boxes show a stepper (the
+  field's own spin button, always visible, masked in `--ink-2`; top half up, bottom half down,
+  arrows unchanged); a row link to another page (Developer > Repair) ends in a chevron in its
+  text colour; the library title has three neutral `--ink-2` window dots. There are no settings
+  sub-pages yet (Shared folders is a section, Instances a page), so Repair is the only chevron.
+  `tests/js/a11y_test.js` checks tab order, names, roles, focus rings and that every Orchard rule
+  is scoped. The headless Edge walk (both styles, light and dark) found two keyboard gaps, fixed
+  for both styles: the app tile menu had no arrow keys and Esc lost focus
+  (`library_menu_test.js`), and tile names began with the fallback icon letter ("E Editor"; the
+  icon area is now `aria-hidden`). Narrator: owner script
+  `docs/roadmap/reports/A2-6-narrator-script.md`.
 
 ### Task UI-9: Accessibility check
 
@@ -369,7 +381,8 @@ The owner wants option B added later as a second look, with no change to the pag
   `--ink-2`, `--accent` (as text) on each surface token at least 4.5:1; `--focus` and control
   borders on surfaces at least 3:1; `--on-accent` on the accent fill at least 4.5:1. The option
   files list measured values; the test pins them. Run. Expected: PASS (fix tokens, not the test).
-- [ ] **Step 2: Keyboard walk (T2).** With the mouse unplugged: open Settings, visit every page,
+- [ ] **Step 2: Keyboard walk (T2).** (A2-6: automated in headless Edge, both styles; see notes
+  under UI-B. The hands-on walk stays with the owner.) With the mouse unplugged: open Settings, visit every page,
   change one control per page, trigger and dismiss the restart banner, leave with Esc. Every focus
   ring is visible. Record pass or fail per page.
 - [ ] **Step 3: Narrator (T2).** Narrator reads each nav link with "current page", each switch as

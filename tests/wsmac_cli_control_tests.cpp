@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -85,7 +87,7 @@ static int run() {
     wsm::http::ApiRouter router(tok, port);
     router.add({"GET", "/api/vm/status", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
-        return json_response(200, {{"state", paused ? "paused" : guest_up ? "running" : "waiting_for_guest"}, {"ssh_port", 2322}, {"instance", "sequoia-t"}, {"guest_connected", guest_up.load()}});
+        return json_response(200, {{"state", paused ? "paused" : guest_up ? "running" : "waiting_for_guest"}, {"ssh_port", 53223}, {"instance", "sequoia-t"}, {"guest_connected", guest_up.load()}});
     }});
     // L-228: start on a paused (crashed) runtime is what makes wsmacd restart it.
     router.add({"POST", "/api/vm/start", [&](const HttpRequest& r, const nlohmann::json&) {
@@ -136,6 +138,13 @@ static int run() {
             {"versions", {{{"slug", "tahoe"}, {"name", "macOS Tahoe"}, {"supported", true}},
                           {{"slug", "sonoma"}, {"name", "macOS Sonoma"}, {"supported", false}}}}});
     }});
+    // H11-2
+    router.add({"GET", "/api/usb/devices", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        return json_response(200, {{"ok", true},
+            {"devices", {{{"bus", 1}, {"address", 9}, {"product", 0x1001}, {"vendor", 0x303A}, {"kind", "serial"}, {"port", "4"}, {"attached", true}},
+                         {{"bus", 2}, {"address", 3}, {"product", 0x12A8}, {"vendor", 0x05AC}, {"kind", "apple"}, {"port", ""}, {"attached", false}}}}});
+    }});
     // C0 (L-314): the file-access probe answers from this list, one state per GET.
     std::vector<std::string> fa_states;
     std::atomic<int> fa_opens{0};
@@ -176,6 +185,44 @@ static int run() {
         polls = 0;
         return json_response(200, {{"ok", true}});
     }});
+    // P4 D2: the developer tools job; its result is job_result (GET /api/jobs).
+    router.add({"POST", "/api/devtools/install", [&](const HttpRequest& r, const nlohmann::json& j) {
+        record(r);
+        if (!j.value("accept_license", false)) return json_response(400, {{"ok", false}, {"error", "no consent"}});
+        return json_response(202, {{"job", 7}});
+    }});
+    // P4 K1, V1 and P5 Q1: jobs answer from job_result; the body is kept.
+    std::string last_body;
+    for (const char* path : {"/api/keychain/import", "/api/keychain/unlock", "/api/instances/snapshot"})
+        router.add({"POST", path, [&](const HttpRequest& r, const nlohmann::json& j) {
+            record(r);
+            last_body = j.dump();
+            return json_response(202, {{"job", 7}});
+        }});
+    router.add({"GET", "/api/instances/snapshots", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        return json_response(200, {{"ok", true}, {"snapshots", {"clean", "xcode"}}});
+    }});
+    router.add({"POST", "/api/quit", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        return json_response(202, {{"ok", true}});
+    }});
+    // P4 X1: the app installer; three status polls, the last one done (ok unless the file says fail).
+    std::string xcode_body;
+    int xcode_polls = 0;
+    router.add({"POST", "/api/apps/install", [&](const HttpRequest& r, const nlohmann::json& j) {
+        record(r);
+        xcode_body = j.dump();
+        xcode_polls = 0;
+        return json_response(200, {{"ok", true}, {"job", 4}});
+    }});
+    router.add({"GET", "/api/apps/install/status", [&](const HttpRequest&, const nlohmann::json&) {
+        const int n = ++xcode_polls;
+        const bool failing = xcode_body.find("fail") != std::string::npos;
+        if (n < 3) return json_response(200, {{"job", 4}, {"done", false}, {"stage", n == 1 ? "Copying Xcode.xip" : "Unpacking Xcode"}});
+        return json_response(200, {{"job", 4}, {"done", true}, {"ok", !failing}, {"stage", "Unpacking Xcode"},
+                                   {"error", failing ? "Couldn't install Xcode: Xcode.app is built only for Apple silicon Macs" : ""}});
+    }});
     router.add({"GET", "/api/setup/progress", [&](const HttpRequest&, const nlohmann::json&) {
         const int n = ++polls;
         if (n <= 2 || setup_mode == "cancel-1")   // the same state twice: printed once
@@ -197,7 +244,7 @@ static int run() {
     server.start();
 
     auto st = ctl({L"--status"}, tok, port);
-    CHECK(st.rc == 0 && has(st.out, "running") && has(st.out, "2322"));
+    CHECK(st.rc == 0 && has(st.out, "running") && has(st.out, "53223"));
     CHECK(has(st.out, "Forwarded ports: 3000, 5173"));
     auto bad = ctl({L"--status"}, std::string(64, 'b'), port);
     CHECK(bad.rc == 1 && has(bad.err, "token"));
@@ -214,6 +261,21 @@ static int run() {
     CHECK(wsmac::wait_for_guest(tok, port, 3000));
     // V2 T2: the session then uses the instance wsmacd runs (its port and key), not wsmac-default.
     CHECK(wsm::runtime::active_instance("C:\nonexistent-root") == "sequoia-t");
+    {   // L-302: the guest's SSH port is the one wsmacd reports for that instance, not a local vm.toml.
+        uint16_t ssh_port = 0;
+        CHECK(wsmac::wait_for_guest(tok, port, 3000, &ssh_port) && ssh_port == 53223);
+    }
+    {   // L-317: --ssh-proxy <name> serves only the instance wsmacd works on. Another one is refused
+        // before anything starts, and the error names the way out.
+        std::ostringstream perr;
+        stop_ok = true;   // the fake's jobs answer ok again (the --shutdown check above made them fail)
+        const size_t before = calls.size();
+        CHECK(!wsmac::ssh_proxy_port(std::string("tahoe-2"), tok, port, 3000, perr));
+        CHECK(has(perr.str(), "tahoe-2") && has(perr.str(), "sequoia-t") && has(perr.str(), "wsmac --set-default tahoe-2"));
+        CHECK(std::find(calls.begin() + static_cast<std::ptrdiff_t>(before), calls.end(), "POST /api/vm/start") == calls.end());
+        CHECK(wsmac::ssh_proxy_port(std::string("sequoia-t"), tok, port, 3000, perr) == std::optional<uint16_t>(53223));
+        CHECK(wsmac::ssh_proxy_port(std::nullopt, tok, port, 3000, perr) == std::optional<uint16_t>(53223));   // an old entry: whichever runs
+    }
     guest_up = false;
     {
         const auto t0 = std::chrono::steady_clock::now();
@@ -229,6 +291,18 @@ static int run() {
     paused = true;
     CHECK(wsmac::wait_for_guest(tok, port, 10000));
     CHECK(std::find(calls.begin(), calls.end(), "POST /api/vm/start") != calls.end());
+    // L-230: after a cut session, wsmacd's view: up only while running with the guest connected.
+    paused = false;
+    guest_up = true;
+    CHECK(wsmac::guest_still_running(tok, port));
+    guest_up = false;
+    CHECK(!wsmac::guest_still_running(tok, port));
+    guest_up = true;
+    paused = true;   // state "paused" even with the helper still listed
+    CHECK(!wsmac::guest_still_running(tok, port));
+    paused = false;
+    guest_up = true;
+    CHECK(wsmac::guest_still_running(tok, free_port()));   // wsmacd silent: the ssh probe's word stands
     CHECK(wsmac::heartbeat_once(tok, port) && calls.back() == "POST /api/vm/keepalive");
     {   // The heartbeat thread posts at once and stops promptly when destroyed.
         const auto before = calls.size();
@@ -260,6 +334,9 @@ static int run() {
         CHECK(l.rc == 0 && has(l.out, "* wsmac-default\n") && has(l.out, "  sonoma-2\n") && !has(l.out, "Running"));
         auto on = ctl({L"--list", L"--online"}, tok, port);
         CHECK(on.rc == 0 && has(on.out, "tahoe") && has(on.out, "macOS Sonoma") && has(on.out, "not supported yet"));
+        auto usb = ctl({L"--list", L"--usb"}, tok, port);   // H11-2
+        CHECK(usb.rc == 0 && has(usb.out, "  ID         KIND       WHERE        STATE\n"));
+        CHECK(has(usb.out, "  303a:1001  serial     1:port 4     attached\n") && has(usb.out, "  05ac:12a8  apple      2:addr 3     -\n"));
         auto sd = ctl({L"--set-default", L"sonoma-2"}, tok, port);
         CHECK(sd.rc == 0 && default_body == R"({"name":"sonoma-2"})");
         auto nope = ctl({L"--set-default", L"nope"}, tok, port);
@@ -307,6 +384,79 @@ static int run() {
         CHECK(t2_body.at("macos") == "sequoia" && t2_body.at("allow_unsupported") == true);
         auto failed = install({L"--install", L"--name", L"fail-1", L"--accept-license"});
         CHECK(failed.rc == 1 && has(failed.err, "x-setup-failed"));
+        {   // P4 D2: --install --devtools posts the developer tools job only after setup is ready.
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"clt", "26.1"}, {"brew", "7.0.20"}}; }
+            const auto at = calls.size();
+            auto dt = install({L"--install", L"--name", L"ok-1", L"--accept-license", L"--devtools"});
+            CHECK(dt.rc == 0 && has(dt.out, "macOS is ready\n") && has(dt.out, "Command Line Tools 26.1 and Homebrew 7.0.20 are installed."));
+            const std::vector<std::string> seen(calls.begin() + static_cast<std::ptrdiff_t>(at), calls.end());
+            const auto begin = std::find(seen.begin(), seen.end(), "POST /api/setup/begin");
+            const auto tools = std::find(seen.begin(), seen.end(), "POST /api/devtools/install");
+            CHECK(begin != seen.end() && tools != seen.end() && begin < tools);
+            const auto at_fail = calls.size();
+            auto nodt = install({L"--install", L"--name", L"fail-1", L"--accept-license", L"--devtools"});
+            CHECK(nodt.rc == 1 && std::count(calls.begin() + static_cast<std::ptrdiff_t>(at_fail), calls.end(),
+                                             std::string("POST /api/devtools/install")) == 0);
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Homebrew's installer has the wrong SHA-256 (00)."}}; }
+            auto bad = ctl({L"--devtools", L"--accept-license"}, tok, port);
+            CHECK(bad.rc == 1 && has(bad.err, "wrong SHA-256"));
+            { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
+        }
+        {   // P4 X1: --xcode-install sends the consent and the iOS platform, prints each stage once.
+            const auto dir = std::filesystem::temp_directory_path() / ("wsmac-xcode-" + std::to_string(GetCurrentProcessId()));
+            std::filesystem::create_directories(dir);
+            std::ofstream(dir / "Xcode_26.6_Universal.xip") << "x";
+            std::ofstream(dir / "fail.xip") << "x";
+            const auto xcode = [&](const std::wstring& file) {
+                const auto parsed = wsmac::parse_args({L"--xcode-install", (dir / file).wstring(), L"--accept-license"});
+                std::ostringstream out, err;
+                const int rc = wsmac::run_xcode_install(parsed.opt, tok, port, out, err, std::chrono::milliseconds(5));
+                return Out{rc, out.str(), err.str()};
+            };
+            auto ok = xcode(L"Xcode_26.6_Universal.xip");
+            const auto xb = nlohmann::json::parse(xcode_body);
+            CHECK(ok.rc == 0 && ok.out == "Copying Xcode.xip\nUnpacking Xcode\nXcode is installed.\n");
+            CHECK(xb.at("accept_license") == true && xb.at("ios_platform") == true && xb.at("open_after") == false &&
+                  has(xb.at("path").get<std::string>(), "Xcode_26.6_Universal.xip"));
+            auto bad = xcode(L"fail.xip");
+            CHECK(bad.rc == 1 && has(bad.err, "only for Apple silicon"));
+            auto missing = xcode(L"none.xip");
+            CHECK(missing.rc == 1 && has(missing.err, "was not found"));
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+        {   // P4 K1: the import posts the file and the password (from main, never argv).
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"result", "identity WSMac Test Signing"}}; }
+            auto parsed = wsmac::parse_args({L"--keychain-import", L"C:\\certs\\dev.p12"});
+            parsed.opt.password = "p12-secret";
+            std::ostringstream out, err;
+            CHECK(wsmac::run_control(parsed.opt, tok, port, out, err) == 0 && out.str() == "Imported identity WSMac Test Signing.\n");
+            const auto kb = nlohmann::json::parse(last_body);
+            CHECK(kb.at("file") == "C:\\certs\\dev.p12" && kb.at("password") == "p12-secret");
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"result", "unlocked"}}; }
+            auto unlock = ctl({L"--keychain-unlock"}, tok, port);
+            CHECK(unlock.rc == 0 && unlock.out == "The login keychain is unlocked.\n");
+            // P4 V1
+            auto list = ctl({L"--snapshot", L"wsmac-default"}, tok, port);
+            CHECK(list.rc == 0 && list.out == "clean\nxcode\n" && calls.back() == "GET /api/instances/snapshots");
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}}; }
+            auto take = ctl({L"--restore", L"wsmac-default", L"clean"}, tok, port);
+            CHECK(take.rc == 0 && nlohmann::json::parse(last_body) ==
+                  nlohmann::json({{"name", "wsmac-default"}, {"snapshot", "clean"}, {"action", "restore"}}));
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Stop wsmac-default first."}}; }
+            auto refused = ctl({L"--snapshot", L"wsmac-default", L"clean"}, tok, port);
+            CHECK(refused.rc == 1 && has(refused.err, "Stop wsmac-default first.") &&
+                  nlohmann::json::parse(last_body).at("action") == "create");
+            { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
+            // P5 Q1: waits for this install's wsmacd to exit; a deadline ends the wait.
+            int probes = 0;
+            std::ostringstream qo, qe;
+            CHECK(wsmac::run_quit(tok, port, qo, qe, [&] { return ++probes < 3; }, std::chrono::milliseconds(5000)) == 0 &&
+                  calls.back() == "POST /api/quit" && has(qo.str(), "WSMac has quit."));
+            std::ostringstream so, se;
+            CHECK(wsmac::run_quit(tok, port, so, se, [] { return true; }, std::chrono::milliseconds(50)) == 1 &&
+                  has(se.str(), "still running"));
+        }
         auto cancel = install({L"--install", L"--name", L"cancel-1", L"--accept-license"}, true);
         CHECK(cancel.rc == 130 && calls.back() == "POST /api/setup/cancel" && has(cancel.out, "Setup cancelled; your download is kept."));
     }

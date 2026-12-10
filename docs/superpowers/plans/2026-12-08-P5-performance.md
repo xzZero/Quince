@@ -342,3 +342,54 @@ CHECK(!should_relaunch(0, 90000, false, 1));
 - [ ] **Step 4:** STATUS rows; L-12 resolved; L-20 updated; PR `phase/P5-performance` → `main` (owner merges).
 
 Closes: TD-30, L-12. Partly: TD-27 (short-term items only; per-window capture stays long-term), L-20 (mitigated).
+
+---
+
+## Progress notes: beta.1 host-only pass (2026-12-10, `feature/beta1-p4p5-host`)
+
+Per the post-alpha plan (section 4.3) the work starts from `main` (c24d37e), not from
+`phase/P5-P6-plans`; S0's merges are not needed (P3, P1 and P0 are on `main`). Only steps that
+need no VM were done. Every benchmark run needs an **exclusive host** (no build, no other agent,
+no lane-2 VM): those are **T2 pending (exclusive)**. Lanes: lane 1 = WSMac product tests at 5 GB;
+lane 2 = light CLI over ssh via `reims-ctl` at 3 to 4 GB.
+
+| Task | State | Notes |
+| --- | --- | --- |
+| S0 | superseded | branch from `main` |
+| Q1 | done T1 (895109d, f7f6e24) | `POST /api/quit` (API token; 501 when wsmacd has no quit callback), `wsmac --quit` waits up to 180 s for this install's `wsmacd.exe` (full-path check). It never starts the service it should stop ("WSMac is not running."). L-12 stays open until its T2 |
+| H1 | done T1 (a84f44e) | `wsmac-bench.exe` (`src/wsmac-bench`, not packaged), `stats.hpp` with the plan's tests, `input_samples` on `/api/stream/latency`, `presented` per window on `/api/stream/windows` (own mutex, never taken before `mu_`), thread names (`wsmac-main`, `wsmac-supervise`, `wsmac-capture`, `wsmac-vnc`, `wsmac-dump`, `wsmac-input`, `wsmac-menubar`, `wsmac-watch`, `wsmac-setup-guard`, `wsmac-hide-poll`, `wsmac-winevent`), protocol in `docs/roadmap/reports/P5-bench/README.md` |
+| H2, H3 | T2 pending (exclusive) | need H1's smoke first |
+| F1, F2, F3, D1, D2 | todo | code changes judged by the gain rule against H2's baseline; not started, so the baseline is taken on unchanged code |
+| W1 | done T1 (7a4409b) | `SleepLedger` (`sleep_ledger.hpp`), `pause_ms` records the caller's line (`std::source_location`), one `[sleeps]` line at the end of every setup or repair (ready, failed or cancelled) |
+| W2 | todo | `wait_until` is host-only but the sites to change come from W2 Step 1's `[sleeps]` line (T2 setup run) |
+| W3 | done T1 (9e24238, `feature/beta1-p4e3-p5w`) | `stream_dirty.hpp` (new; F2 adds to it later): `first_run_work_may_start`, `parse_loadavg`, `user_launch_pending` (a `pending_launches_` entry younger than 120 s; the window list drops it when a window shows, which stands in for "first presented frame"). `wait_for_quiet_guest` reads `sysctl -n vm.loadavg` every 15 s (not activity; no answer counts as busy) before prewarm, the post-setup cleanup and the system icons; cleanup and icons now run in one thread, one after the other; a wait of 15 s or more is logged to `window-stream.log` (`<job>: waited <n> s for a quiet guest`). Deviation: `tune_simulators` is not gated: it starts when the user's Simulator window shows and makes the guest lighter, so holding it on load would delay its own relief |
+| W4 | done T1 (64048aa) | `should_relaunch`; `launch_app` starts a 45 s watcher for a request whose app had no window; it re-opens once with the same `gui_open_command` and logs `relaunch <app>: no window after 45 s` |
+| Z1 | todo | |
+
+### T2 pending: exact steps
+
+1. **Q1 (lane 1, 5 min):** with WSMac and the VM running, `wsmac --quit`. Expect "Shutting macOS
+   down and quitting WSMac...", then "WSMac has quit." within 180 s; no `wsmacd.exe`,
+   `WsmacManager.exe` or this install's QEMU left (`tasklist`); the next VM start shows no disk
+   check (clean shutdown). Then `wsmac --quit` again: "WSMac is not running.", exit 0. Then L-12
+   moves to Resolved.
+2. **H1 smoke (lane 1, 5 min, may share a quiet host):** copy `wsmac-bench.exe` next to the
+   `wsmacd.exe` that runs (the dev build folder, not `dist`). `wsmac-bench api --count 20` and
+   `wsmac-bench idle --seconds 10`. Expect every field set, QEMU CPU above 0,
+   `qemu_visible_windows` 0, thread names in `threads_cpu_pct`.
+3. **H2 baseline (exclusive host, about 2 h):** the README's "Running a baseline" on the alpha.2
+   build, 3 rounds; results to `docs/roadmap/reports/P5-bench/`, table to `P5.md`.
+4. **H3 (exclusive host):** plan Task H3 as written.
+5. **W1 (any setup run, lane 1, whole host):** after the next full setup, `logs\provision.log`
+   ends that setup with one `[sleeps]` line; `wsmac-bench setup-phases <log>` prints the phases.
+   W2 Step 1 is that run.
+6. **W3 and W4 (lane 1, exclusive host, one full Tahoe setup, about 1 h):** the "before" is W2
+   Step 1's run, which must be taken on a build **without** 9e24238 and 64048aa (for example
+   02be141), since W3 changes what it measures. The "after" is plan W3 Step 7 on the build with
+   both: `wsmac --install --version tahoe --name bench --accept-license`, from "macOS is ready"
+   `wsmac-bench trace --seconds 900 --interval 10`; at ready + 30 s launch Calculator (W4 Step 6),
+   at ready + 60 s `wsmac-bench launch` Terminal (W3). Record: launch-to-first-frame against the
+   before (gain > 5 %), app icons in the Manager within 15 min of ready, the `waited <n> s for a
+   quiet guest` lines and any `relaunch <app>: no window after 45 s` line in
+   `logs\window-stream.log`. Then `wsmac --unregister bench`. No gain: revert 9e24238 and say so in
+   `P5.md`. L-20 stays open ("mitigated" at most) unless the failure is seen and recovered.

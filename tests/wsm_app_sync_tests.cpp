@@ -68,6 +68,27 @@ int main() {
     CHECK(compare_versions("0.10.0", "0.9.9") == 1 && compare_versions("0.2", "0.2.1") == -1);
     CHECK(compare_versions("0.3.0-beta", "0.3.0") == 0);
     CHECK(pick_free_ssh_port(0) > 0);
+    {   // L-214: a service listening on [::1]:p only makes p busy too (skipped without IPv6 loopback).
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        SOCKET v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        DWORD v6only = 1;
+        if (v6 != INVALID_SOCKET) setsockopt(v6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+        sockaddr_in6 a{};
+        a.sin6_family = AF_INET6;
+        a.sin6_addr = in6addr_loopback;
+        int len = sizeof(a);
+        if (v6 != INVALID_SOCKET && bind(v6, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(v6, 1) == 0 &&
+            getsockname(v6, reinterpret_cast<sockaddr*>(&a), &len) == 0) {
+            const bool busy = !tcp_port_free(ntohs(a.sin6_port));
+            closesocket(v6);
+            CHECK(busy);
+        } else {
+            std::cout << "IPv6 loopback unavailable: L-214 check skipped\n";
+            if (v6 != INVALID_SOCKET) closesocket(v6);
+        }
+        WSACleanup();
+    }
     {
         const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
         const std::string down = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
@@ -474,6 +495,16 @@ int main() {
     { std::ofstream(key2) << "different key"; }
     const std::string copy2 = ssh_private_key_path_impl(root2.string(), true);
     CHECK(!copy2.empty() && copy2 != copy && same_key_contents(key2, copy2));
+    // L-317: each instance's key has its own copy; the per-instance ssh entries use them side by side.
+    const VmPaths sonoma{root, "sonoma-t"};
+    fs::create_directories(sonoma.guest_dir());
+    { std::ofstream(sonoma.guest_dir() / "id_ed25519") << "sonoma key"; }
+    const std::string copy3 = ssh_private_key_path_impl(sonoma, true);
+    CHECK(!copy3.empty() && copy3 != copy && same_key_contents(sonoma.guest_dir() / "id_ed25519", copy3));
+    CHECK(same_key_contents(ssh_key, ssh_private_key_path_impl(root.string(), true)));   // the default's copy is kept
+    CHECK(ssh_private_key_path(sonoma) == (sonoma.guest_dir() / "id_ed25519").string());
+    fs::remove(fs::path(copy3)); fs::remove(fs::path(copy3).parent_path());
+    fs::remove_all(root / "runtime" / "config" / "instances");
     CHECK(SetEnvironmentVariableA("LOCALAPPDATA", previous_local));
     fs::remove(fs::path(copy)); fs::remove(fs::path(copy).parent_path());
     fs::remove(fs::path(copy2)); fs::remove(fs::path(copy2).parent_path());

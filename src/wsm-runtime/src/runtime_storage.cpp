@@ -53,6 +53,12 @@ fs::path runtime_storage_path(const fs::path& root) {
     return value.empty() ? root / "runtime/reims-ctl" : fs::u8path(value);
 }
 
+fs::path existing_ancestor(fs::path p) {
+    std::error_code ec;
+    while (!p.empty() && !fs::exists(p, ec) && p != p.root_path()) p = p.parent_path();
+    return p;
+}
+
 bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error) {
     std::vector<fs::path> created_links;
     try {

@@ -22,14 +22,28 @@ cat > "$base/bin/networksetup" <<'EOF'
 #!/bin/sh
 printf '%s|' "$@" >> "$WSMAC_NS_LOG"; echo >> "$WSMAC_NS_LOG"
 [ "$1" = -listallnetworkservices ] && printf '%s\n' 'An asterisk (*) denotes that a network service is disabled.' 'USB LAN' '*Wi-Fi'
+[ "$1" = -setproxybypassdomains ] && [ -n "${WSMAC_NS_FAIL_BYPASS-}" ] && exit 1
 exit 0
 EOF
 chmod +x "$base/bin/networksetup"
 export PATH="$base/bin:$PATH" WSMAC_NS_LOG="$base/ns.log"
 : > "$base/ns.log"
+# P4 E3: git may be the Command Line Tools stub (it opens an install dialog): the setup never calls it.
+printf '#!/bin/sh\ntouch "%s/git-called"\nexit 99\n' "$base" > "$base/bin/git"
+chmod +x "$base/bin/git"
+# The user's own ~/.gitconfig: kept byte for byte around WSMac's block.
+printf '[user]\n\tname = Someone\n[credential]\n\thelper = osxkeychain\n' > "$base/home/.gitconfig"
+cp "$base/home/.gitconfig" "$base/gitconfig.orig"
 
-# First run: shares C, D and the folder share "proj b".
+# First run: shares C, D and the folder share "proj b"; Git credential sharing on.
 sh -s < "$first" > "$base/out1" 2>&1 || { echo "FAIL first run:"; cat "$base/out1"; fail=1; }
+check test -x "$base/usr/local/wsmac/bin/git-credential-wsmac"
+check grep -qx 'port=17521' "$base/usr/local/wsmac/bin/git-credential-wsmac"
+check test "$(cat "$base/home/.gitconfig")" = "$(cat "$base/gitconfig.orig"; printf '# >>> wsmac >>>\n[credential]\n\thelper =\n\thelper = /usr/local/wsmac/bin/git-credential-wsmac\n# <<< wsmac <<<')"
+# Run again: still exactly one block.
+sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run again"; fail=1; }
+check test "$(grep -c '^# >>> wsmac >>>$' "$base/home/.gitconfig")" = 1
+check test "$(grep -c 'git-credential-wsmac' "$base/home/.gitconfig")" = 1
 check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
 check test "$(readlink "$base/Volumes/D")" = /Users/wsm/Windows/D
 check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
@@ -46,20 +60,37 @@ check grep -q com.wsmac.boot "$base/Library/LaunchDaemons/com.wsmac.boot.plist"
 check test "$(cat "$base/home/.wsmac/interop-token")" = 0123456789abcdef0123456789abcdef
 check test "$(cat "$base/Library/WSM/wsmac-guest-version")" = v-test
 # The host proxy on the enabled service only; *.corp reaches networksetup unexpanded.
+# The bypass list keeps 10.0.2.2 first and macOS's defaults last (A2-7 M1).
 check grep -qxF -- '-setwebproxy|USB LAN|10.0.2.2|3128|' "$base/ns.log"
 check grep -qxF -- '-setsecurewebproxy|USB LAN|10.0.2.2|3128|' "$base/ns.log"
 check grep -qxF -- '-setautoproxystate|USB LAN|off|' "$base/ns.log"
-check grep -qxF -- '-setproxybypassdomains|USB LAN|*.corp|10.*|' "$base/ns.log"
+check grep -qxF -- '-setproxybypassdomains|USB LAN|10.0.2.2|*.corp|10.*|*.local|169.254/16|' "$base/ns.log"
+# The bypass list is set before any proxy is turned on: a WebDAV mount that sees the proxy without
+# 10.0.2.2 in the list keeps sending the share URL (with its token) to the proxy (A2-7 M1 T2).
+line_of() { grep -n -F -- "$1" "$base/ns.log" | head -n 1 | cut -d: -f1; }
+check test "$(line_of '-setproxybypassdomains|USB LAN|')" -lt "$(line_of '-setwebproxy|USB LAN|')"
+check test "$(line_of '-setproxybypassdomains|USB LAN|')" -lt "$(line_of '-setsecurewebproxy|USB LAN|')"
 check test "$(grep -c 'Wi-Fi' "$base/ns.log")" = 0
 check test -e "$base/usr/local/wsmac/proxy"
+# G2 (fail closed): the bypass list fails for a service, so its proxy stays off. A proxy on without
+# 10.0.2.2 in the list sends the share token to the proxy (A2-7 M1).
+: > "$base/ns.log"
+WSMAC_NS_FAIL_BYPASS=1 sh -s < "$first" > "$base/out1b" 2>&1 || { echo "FAIL bypass-failure run:"; cat "$base/out1b"; fail=1; }
+check grep -qF -- '-setproxybypassdomains|USB LAN|' "$base/ns.log"
+check test "$(grep -c -e '^-setwebproxy|' -e '^-setsecurewebproxy|' -e '^-setautoproxyurl|' "$base/ns.log")" = 0
+check grep -qF 'bypass list not set for USB LAN' "$base/out1b"
 
 # Second run: share C only, interop shims off PATH. D and "proj b" go; nothing else in /Volumes changes.
-# No proxy now: only what WSMac set is turned off, and the marker goes.
+# No proxy now: only what WSMac set is turned off, macOS's default bypass list is back, and the marker goes.
 : > "$base/ns.log"
 sh -s < "$second" > "$base/out2" 2>&1 || { echo "FAIL second run:"; cat "$base/out2"; fail=1; }
+# Git credential sharing off: the helper and the block go; the user's file is as it was.
+check cmp -s "$base/home/.gitconfig" "$base/gitconfig.orig"
+check test ! -e "$base/usr/local/wsmac/bin/git-credential-wsmac"
+check test ! -e "$base/git-called"
 check grep -qxF -- '-setwebproxystate|USB LAN|off|' "$base/ns.log"
 check grep -qxF -- '-setsecurewebproxystate|USB LAN|off|' "$base/ns.log"
-check grep -qxF -- '-setproxybypassdomains|USB LAN|Empty|' "$base/ns.log"
+check grep -qxF -- '-setproxybypassdomains|USB LAN|*.local|169.254/16|' "$base/ns.log"
 check test ! -e "$base/usr/local/wsmac/proxy"
 # proxy_untouched_without_host_proxy: no proxy and no marker, so networksetup is not called.
 : > "$base/ns.log"

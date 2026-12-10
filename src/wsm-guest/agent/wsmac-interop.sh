@@ -34,8 +34,25 @@ if [ -z "$token" ]; then
     exit 1
 fi
 
+# L-215: the host maps /Volumes/<share> by name. A real macOS volume with a share's name is not
+# that share: only C2's link (to /Users/wsm/Windows/<name>) counts.
+on_real_volume() {
+    case $1 in /Volumes/*) ;; *) return 1 ;; esac
+    v=${1#/Volumes/}
+    v=${v%%/*}
+    [ "$(readlink "/Volumes/$v" 2>/dev/null)" != "/Users/wsm/Windows/$v" ]
+}
+cwd=$PWD
+on_real_volume "$cwd" && cwd=/   # relative arguments then map to nothing on the host
+for a in "$@"; do
+    if on_real_volume "$a"; then
+        echo "$name: $a: not a path on a shared Windows drive" >&2
+        exit 1
+    fi
+done
+
 b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
-body="{\"cwd\":\"$(b64 "$PWD")\",\"argv\":[\"$(b64 "$name")\""
+body="{\"cwd\":\"$(b64 "$cwd")\",\"argv\":[\"$(b64 "$name")\""
 for a in "$@"; do body="$body,\"$(b64 "$a")\""; done
 body="$body]}"
 

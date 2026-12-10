@@ -119,9 +119,10 @@ inline HostProxy parse_host_proxy(const std::string& proxy, const std::string& b
     return hp;
 }
 
-// no_proxy for the guest: loopback always, then the bypass list.
+// no_proxy for the guest: loopback and the host (10.0.2.2: share URLs and interop carry tokens,
+// A2-7 M1) always, then the bypass list.
 inline std::string no_proxy_list(const HostProxy& hp) {
-    std::string out = "localhost,127.0.0.1";
+    std::string out = "localhost,127.0.0.1,10.0.2.2";
     for (const auto& b : hp.bypass) out += "," + b;
     return out;
 }
@@ -147,8 +148,25 @@ inline HostProxy effective_proxy(const std::string& mode, const std::string& ser
     return {};
 }
 
-// The current user's proxy: WinINet's settings through WinHttpGetIEProxyConfigForCurrentUser,
-// else WinHTTP's machine proxy (netsh winhttp). Never throws; no proxy gives an empty HostProxy.
+// The current user's WinINet settings as Windows stores them.
+struct HostProxySettings {
+    bool auto_detect = false;   // "Automatically detect settings" (WPAD)
+    std::string proxy, bypass, pac;
+};
+
+// A set proxy or script wins. Only with neither set and auto_detect on is detect_pac (WPAD, which
+// can take seconds on some networks) asked; the script URL it finds becomes pac_url (L-315).
+// Windows itself tries WPAD first when several are set; WSMac skips the lookup then.
+inline HostProxy choose_host_proxy(const HostProxySettings& s, const std::function<std::string()>& detect_pac) {
+    HostProxy hp = parse_host_proxy(s.proxy, s.bypass, s.pac);
+    if (!hp.empty() || !s.auto_detect || !detect_pac) return hp;
+    const std::string wpad = detect_pac();
+    return wpad.empty() ? hp : parse_host_proxy("", s.bypass, wpad);
+}
+
+// The current user's proxy: WinINet's settings through WinHttpGetIEProxyConfigForCurrentUser
+// (WPAD through choose_host_proxy), else WinHTTP's machine proxy (netsh winhttp). Never throws;
+// no proxy gives an empty HostProxy.
 HostProxy read_host_proxy();
 
 } // namespace wsm::runtime

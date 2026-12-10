@@ -31,7 +31,8 @@ int main() {
     const auto env = wsm::runtime::proxy_env(loop);
     CHECK(get(env, "http_proxy") == "http://10.0.2.2:3128" && get(env, "HTTP_PROXY") == "http://10.0.2.2:3128");
     CHECK(get(env, "https_proxy") == "http://10.0.2.2:3128" && get(env, "HTTPS_PROXY") == "http://10.0.2.2:3128");
-    CHECK(get(env, "no_proxy") == "localhost,127.0.0.1" && get(env, "NO_PROXY") == "localhost,127.0.0.1");
+    // 10.0.2.2 always: the host as the guest sees it (WebDAV share URL with its token, A2-7 M1).
+    CHECK(get(env, "no_proxy") == "localhost,127.0.0.1,10.0.2.2" && get(env, "NO_PROXY") == "localhost,127.0.0.1,10.0.2.2");
 
     const auto per_scheme = parse_host_proxy("http=localhost:8080;https=proxy.corp:443;ftp=f:21", "", "");
     CHECK(per_scheme.http == "10.0.2.2:8080" && per_scheme.https == "proxy.corp:443");
@@ -42,7 +43,7 @@ int main() {
 
     const auto bypass = parse_host_proxy("p:1", "*.corp;<local>;*.corp, 10.*", "");
     CHECK(bypass.bypass == std::vector<std::string>({"*.corp", "10.*"}));
-    CHECK(get(wsm::runtime::proxy_env(bypass), "no_proxy") == "localhost,127.0.0.1,*.corp,10.*");
+    CHECK(get(wsm::runtime::proxy_env(bypass), "no_proxy") == "localhost,127.0.0.1,10.0.2.2,*.corp,10.*");
 
     const auto pac = parse_host_proxy("", "", "http://127.0.0.1:9000/p.pac");
     CHECK(pac.pac_url == "http://10.0.2.2:9000/p.pac" && !pac.empty());
@@ -70,6 +71,20 @@ int main() {
     CHECK(wsm::runtime::effective_proxy("manual", "m:1", "*.x", host).bypass == std::vector<std::string>({"*.x"}));
     CHECK(wsm::runtime::effective_proxy("off", "m:1", "", host).empty());
     CHECK(wsm::runtime::effective_proxy("auto", "", "", nullptr).empty());
+
+    // L-315 WPAD: "Automatically detect settings" alone gives the detected script as the PAC URL.
+    // A set proxy or script wins, and then the (possibly slow) detection never runs.
+    using wsm::runtime::choose_host_proxy;
+    int detects = 0;
+    const auto wpad = [&] { ++detects; return std::string("http://wpad.corp/wpad.dat"); };
+    const auto found = choose_host_proxy({true, "", "*.corp", ""}, wpad);
+    CHECK(found.pac_url == "http://wpad.corp/wpad.dat" && found.bypass == std::vector<std::string>({"*.corp"}) && detects == 1);
+    CHECK(choose_host_proxy({true, "p:8080", "", ""}, wpad).http == "p:8080" && detects == 1);
+    CHECK(choose_host_proxy({true, "", "", "http://pac.corp/x.pac"}, wpad).pac_url == "http://pac.corp/x.pac" && detects == 1);
+    CHECK(choose_host_proxy({false, "", "", ""}, wpad).empty() && detects == 1);
+    CHECK(choose_host_proxy({true, "", "", ""}, [] { return std::string(); }).empty());   // no WPAD on this network
+    CHECK(choose_host_proxy({true, "", "", ""}, [] { return std::string("http://127.0.0.1/w.dat"); }).pac_url ==
+          "http://10.0.2.2/w.dat");
 
     std::cout << "wsmac_host_proxy_tests passed\n";
     return 0;

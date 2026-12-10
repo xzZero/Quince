@@ -20,7 +20,8 @@ namespace wsmac {
 
 enum class Verb { Help, Version, Status, Shutdown, Terminate, Run, Shell, SshProxy, Integrate, PathTool, List, SetDefault,
                    Unregister, Export, Import, ImportInPlace, Repair, Install, FileAccess,
-                   MoveStorage, ResizeDisk, SetResources };
+                   MoveStorage, ResizeDisk, SetResources, Devtools, XcodeInstall, Quit,
+                   KeychainImport, KeychainUnlock, Snapshot, Restore, SnapshotDelete, Clone };
 
 struct Options {
     Verb verb = Verb::Shell;
@@ -31,9 +32,11 @@ struct Options {
     bool remove = false;                  // --integrate --remove
     bool verbose = false;                 // -l -v: state and macOS columns (P3 L1)
     bool online = false;                  // -l -o / --list --online: macOS versions
-    std::optional<std::string> instance;  // --set-default, --unregister, --export, --import*, --repair <name>; --install --name
+    bool usb = false;                     // -l --usb: USB devices WSMac can give to macOS (H11-2)
+    std::optional<std::string> instance;  // --set-default, --unregister, --export, --import*, --repair <name>; --install --name; --ssh-proxy [<name>]
     std::string macos = "tahoe";          // --install --version <slug> (P3 H2); --version alone is Verb::Version
-    bool accept_license = false;          // --install --accept-license
+    bool accept_license = false;          // --install / --devtools --accept-license
+    bool devtools = false;                // --install ... --devtools: the developer tools after setup (P4 D2)
     bool allow_unsupported = false;       // --install --allow-unsupported: a known macOS not supported yet (V2 T2)
     bool file_access_on = true;           // --enable-file-access (true) / --disable-file-access (false)
     // Dynamic resources: --move-storage <folder> (args[0]) | --resume | --rollback | --delete-old,
@@ -43,6 +46,7 @@ struct Options {
     std::optional<uint64_t> memory_mib;
     std::optional<int> cpus;
     bool restart = false;
+    std::string password;                 // --keychain-import: the identity file's password (main reads it, never argv)
 };
 
 struct ParseResult { Options opt; std::string error; };   // error non-empty = usage error, exit 2
@@ -56,16 +60,25 @@ std::vector<bool> quoted_words(const std::wstring& command_line);
 
 // The guest working folder (C3): --cd ~ or a guest path as is; --cd <Windows path> mapped; without
 // --cd the Windows folder when it lies inside a share. Otherwise "~", and one line on notice.
-// --integrate (F2): the "Host wsmac" block in ~/.ssh/config and WSMac's Windows Terminal fragment.
+// --integrate (F2): WSMac's block in ~/.ssh/config and WSMac's Windows Terminal fragment. The block
+// has "Host wsmac" for the default instance and, L-317, "Host wsmac-<name>" for every instance.
+struct IntegrateHost {
+    std::string instance;
+    std::filesystem::path key;           // empty: not set up, no entry
+    std::filesystem::path known_hosts;
+};
 struct IntegratePaths {
     std::filesystem::path ssh_config;    // %USERPROFILE%\.ssh\config
     std::filesystem::path fragment;      // %LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\WSMac\wsmac.json
     std::filesystem::path exe;           // this wsmac.exe
-    std::filesystem::path key;           // the guest key
+    std::filesystem::path key;           // "Host wsmac": the default instance's guest key
     std::filesystem::path known_hosts;   // P1 E3's pinned guest host key
+    std::string instance;                // the default instance; empty: --ssh-proxy without a name
+    std::vector<IntegrateHost> hosts;    // "Host wsmac-<instance>", one per instance
 };
 // From the known folders (Profile, LocalAppData), or for tests from WSMAC_TEST_PROFILE_DIR (both
 // under it, LocalAppData as <dir>\AppData\Local); nullopt (and why, on err) when one is missing.
+// The instances are the data root's: the default one and runtime\config\instances\*, by name.
 std::optional<IntegratePaths> integrate_paths(const std::string& root, const std::filesystem::path& exe, std::ostream& err);
 // Backs the config up once (or notes that there was none), then writes exactly one block, in the
 // file's own line ends. remove takes the block out and gives back the original bytes when the
@@ -92,6 +105,26 @@ int run_control(const Options&, const std::string& token, uint16_t port, std::os
 // unreachable, 130 after *cancelled turned true (Ctrl+C): setup is cancelled first.
 int run_install(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                 const std::atomic<bool>* cancelled = nullptr, std::chrono::milliseconds poll = std::chrono::seconds(2));
+
+// --devtools (P4 D2): waits for the guest (wait_for_guest, at most guest_wait_ms), keeps it awake,
+// then runs the POST /api/devtools/install job and prints each new stage. 0 installed, 1 failed,
+// 255 wsmacd or the guest unreachable.
+int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                 uint32_t guest_wait_ms = 10 * 60 * 1000);
+// --xcode-install <Xcode.xip> --accept-license (P4 X1): POST /api/apps/install with the licence
+// consent and the iOS platform, then GET /api/apps/install/status every `poll`, one line per new
+// stage. 0 installed, 1 failed, 255 wsmacd unreachable.
+int run_xcode_install(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                      std::chrono::milliseconds poll = std::chrono::seconds(5));
+inline constexpr const char* kXcodeLicenseText =
+    "Installing Xcode accepts Apple's Xcode licence. Run again with --accept-license.";
+// --quit (P5 Q1, L-12): POST /api/quit, then waits until daemon_running() is false (this install's
+// wsmacd exited), checked every 500 ms for at most timeout. 0 exited, 1 no reply or still running.
+int run_quit(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+             const std::function<bool()>& daemon_running, std::chrono::milliseconds timeout = std::chrono::seconds(180));
+// The text of the usage error for --devtools without --accept-license.
+inline constexpr const char* kDevtoolsLicenseText =
+    "Installing the developer tools accepts Apple's Command Line Tools licence. Run again with --accept-license.";
 
 // --enable-file-access / --disable-file-access (C0, L-314): the runtime must already run. Opens
 // System Settings > General > Sharing in macOS (POST /api/settings/file-access/open), prints the
@@ -127,7 +160,19 @@ std::vector<std::pair<std::string, std::string>> wsmacenv_vars(
 // After /api/vm/start: polls /api/vm/status until the guest's SSH is connected ("guest_connected"),
 // at most timeout_ms. The start job ends when QEMU runs, minutes before macOS has booted (L-219).
 // A "paused" state (QEMU crashed during boot, L-228) asks for /api/vm/start again.
-bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms);
+// ssh_port (optional) gets the guest's SSH forward of that instance from the same status (L-302).
+bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms, uint16_t* ssh_port = nullptr);
+
+// --ssh-proxy [<name>] (L-317): with a name, only while wsmacd works on that instance (else the
+// error names --set-default and nothing starts). Starts the runtime, waits for the guest and gives
+// its SSH port; nullopt (and why, on err) otherwise.
+std::optional<uint16_t> ssh_proxy_port(const std::optional<std::string>& instance, const std::string& token, uint16_t port,
+                                       uint32_t timeout_ms, std::ostream& err);
+
+// After a session ended with 255 or 127 although the guest still answers ssh (L-230): false when
+// wsmacd says macOS is going away (state stopping, stopped, paused, starting or not installed, or
+// the guest helper disconnected); true when it runs or wsmacd does not answer (trust the probe).
+bool guest_still_running(const std::string& token, uint16_t port);
 
 // One POST /api/vm/keepalive; true on a 200 reply.
 bool heartbeat_once(const std::string& token, uint16_t port);
@@ -159,9 +204,11 @@ StdHandles process_std_handles();
 std::vector<std::wstring> session_argv(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command);
 
 // Runs the remote command and returns the exit code to use. 255 with an unreachable guest prints
-// why to std::cerr. Ctrl+C (interrupt_session) is handled while it runs.
+// why to std::cerr. Ctrl+C (interrupt_session) is handled while it runs. guest_running (when set)
+// is asked after a 255 or 127 that the ssh probe could not explain: false means macOS is going
+// down (L-230), so the session was cut.
 int run_session(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command, const std::string& run_id,
-                StdHandles handles = process_std_handles());
+                StdHandles handles = process_std_handles(), const std::function<bool()>& guest_running = {});
 
 // What Ctrl+C does to the running session. Pty: nothing (ssh.exe forwards it). Pipe: first
 // SIGINT, then SIGTERM to the guest run, then ssh.exe is killed. No session: nothing.

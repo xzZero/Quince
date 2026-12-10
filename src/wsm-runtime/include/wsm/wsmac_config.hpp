@@ -4,6 +4,8 @@
 // a warning and keep the default; the caller logs the warnings.
 #include "wsm/host_proxy.hpp"
 #include "wsm/ini.hpp"
+#include "wsm/input_map.hpp"
+#include "wsm/product.hpp"
 
 #include <windows.h>
 
@@ -23,20 +25,37 @@ namespace wsm::runtime {
 // Interop rule names that have a built-in rule (Task D1 owns the rules themselves).
 inline const std::vector<std::string> kInteropRuleNames = {"code", "explorer"};
 
+// One manual port forwarding rule (B-5): host port on Windows to guest port in macOS, through
+// QEMU's user network. lan = bound to 0.0.0.0 (other devices can reach it), else 127.0.0.1.
+struct PortRule {
+    bool udp = false;
+    uint16_t host_port = 0;
+    uint16_t guest_port = 0;
+    bool lan = false;
+};
+inline constexpr size_t kMaxPortRules = 64;   // each rule is a QEMU listener; keep them bounded
+
 struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
     bool interop_append_windows_path = true;   // interop.appendWindowsPath: D3
     std::vector<std::string> interop_allow = {"code", "explorer"};   // interop.allow
+    bool interop_git_credentials = false;      // interop.gitCredentials: P4 E3, the guest may ask the host's Git for credentials
+    std::vector<std::string> interop_git_credential_hosts;   // interop.gitCredentialHosts: the only hosts E3 answers for (M1)
     bool network_localhost_forwarding = true;  // network.localhostForwarding: E2
     std::vector<uint16_t> network_exclude_ports;   // network.excludePorts: E1 excluded
+    std::vector<PortRule> port_rules;          // ports.rules: B-5 manual rules
     std::string user_default = "wsm";          // user.default: default -u for the CLI
     std::string proxy_mode = "auto";           // proxy.mode: auto (follow Windows), manual, off
     std::string proxy_server;                  // proxy.server: manual only, "host:port" or "http=a:1;https=b:2"
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
+    KeyboardMap keyboard;                      // [keyboard] (KB-1)
     std::vector<std::string> warnings;
 };
+
+// The warning for a [keyboard] that leaves no key sending Command; the route refuses such a change.
+inline const std::string kKeyboardNoCommand = "keyboard: this mapping leaves no Command key; the preset's keys are used";
 
 namespace wsmac_config_detail {
 
@@ -62,6 +81,39 @@ inline bool is_user_name(const std::string& s) {
 }
 
 } // namespace wsmac_config_detail
+
+// "tcp:2222:22" or "udp:5000:5000:lan": protocol (lower case), host port, guest port (1-65535),
+// and an optional ":lan". Anything else gives nullopt.
+inline std::optional<PortRule> parse_port_rule(std::string_view s) {
+    std::vector<std::string_view> parts;
+    for (size_t begin = 0;;) {
+        const auto colon = s.find(':', begin);
+        parts.push_back(s.substr(begin, colon == std::string_view::npos ? std::string_view::npos : colon - begin));
+        if (colon == std::string_view::npos) break;
+        begin = colon + 1;
+    }
+    if (parts.size() != 3 && !(parts.size() == 4 && parts[3] == "lan")) return std::nullopt;
+    if (parts[0] != "tcp" && parts[0] != "udp") return std::nullopt;
+    const auto port = [](std::string_view d) -> uint16_t {
+        if (d.empty() || d.size() > 5 || !std::all_of(d.begin(), d.end(), [](char c) { return c >= '0' && c <= '9'; })) return 0;
+        const long v = std::stol(std::string(d));
+        return v <= 65535 ? static_cast<uint16_t>(v) : 0;
+    };
+    PortRule r{parts[0] == "udp", port(parts[1]), port(parts[2]), parts.size() == 4};
+    if (!r.host_port || !r.guest_port) return std::nullopt;
+    return r;
+}
+
+inline std::string port_rule_text(const PortRule& r) {
+    return std::string(r.udp ? "udp:" : "tcp:") + std::to_string(r.host_port) + ":" + std::to_string(r.guest_port) + (r.lan ? ":lan" : "");
+}
+
+// The ports.rules value for rules: "tcp:2222:22, udp:5000:5000:lan".
+inline std::string format_port_rules(const std::vector<PortRule>& rules) {
+    std::string out;
+    for (const auto& r : rules) out += (out.empty() ? "" : ", ") + port_rule_text(r);
+    return out;
+}
 
 // "<n>G" or "<n>T" (GiB, TiB; any case) in bytes; nullopt for anything else or above 2^60 bytes.
 inline std::optional<uint64_t> parse_disk_size(std::string_view s) {
@@ -93,7 +145,27 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         if (key == "automount.enabled") set_bool(cfg.automount_enabled);
         else if (key == "interop.enabled") set_bool(cfg.interop_enabled);
         else if (key == "interop.appendWindowsPath") set_bool(cfg.interop_append_windows_path);
+        else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
         else if (key == "network.localhostForwarding") set_bool(cfg.network_localhost_forwarding);
+        else if (key == "interop.gitCredentialHosts") {
+            // Exact host names, lower case, with an optional :port: no wildcard, so a listed name never
+            // matches another host.
+            cfg.interop_git_credential_hosts.clear();
+            for (auto item : split_list(value)) {
+                std::transform(item.begin(), item.end(), item.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? char(c | 0x20) : c; });
+                const auto colon = item.find(':');
+                const std::string name = item.substr(0, colon), port = colon == std::string::npos ? "" : item.substr(colon + 1);
+                const bool name_ok = !name.empty() && name.size() <= 253 && name.front() != '.' && name.front() != '-' &&
+                    std::all_of(name.begin(), name.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; });
+                const bool port_ok = colon == std::string::npos ||
+                    (!port.empty() && port.size() <= 5 && std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
+                     std::stol(port) >= 1 && std::stol(port) <= 65535);
+                if (!name_ok || !port_ok) warn("'" + item + "' is not a host name with an optional :port; ignored");
+                else if (std::find(cfg.interop_git_credential_hosts.begin(), cfg.interop_git_credential_hosts.end(), item) ==
+                         cfg.interop_git_credential_hosts.end())
+                    cfg.interop_git_credential_hosts.push_back(item);
+            }
+        }
         else if (key == "interop.allow") {
             cfg.interop_allow.clear();
             for (const auto& name : split_list(value)) {
@@ -109,6 +181,22 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
                 if (port < 1 || port > 65535) warn("'" + item + "' is not a port 1-65535; ignored");
                 else cfg.network_exclude_ports.push_back(static_cast<uint16_t>(port));
             }
+        } else if (key == "ports.rules") {
+            for (const auto& item : split_list(value)) {
+                const auto r = parse_port_rule(item);
+                if (!r) { warn("'" + item + "' is not tcp|udp:hostPort:guestPort[:lan] with ports 1-65535; ignored"); continue; }
+                if (r->host_port == wsm::product::kApiPort || r->host_port == wsm::product::kWebDavPort) {
+                    warn("'" + item + "' uses a port WSMac itself listens on; ignored");
+                    continue;
+                }
+                if (std::any_of(cfg.port_rules.begin(), cfg.port_rules.end(),
+                                [&](const PortRule& o) { return o.udp == r->udp && o.host_port == r->host_port; })) {
+                    warn("'" + item + "' repeats a host port and protocol; ignored");
+                    continue;
+                }
+                if (cfg.port_rules.size() >= kMaxPortRules) { warn("more than " + std::to_string(kMaxPortRules) + " rules; the rest ignored"); break; }
+                cfg.port_rules.push_back(*r);
+            }
         } else if (key == "user.default") {
             if (is_user_name(value)) cfg.user_default = value;
             else warn("'" + value + "' is not a valid user name; default kept");
@@ -119,6 +207,16 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             const auto bytes = parse_disk_size(value);
             if (bytes && *bytes >= (64ull << 30) && *bytes <= (64ull << 40)) cfg.max_disk_bytes = *bytes;
             else warn("'" + value + "' is not a size from 64G to 64T; default 2T kept");
+        } else if (key == "keyboard.preset") {
+            if (value == "windows-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
+            else warn("'" + value + "' is not windows-style or mac-style; default kept");
+        } else if (key == "keyboard.translateShortcuts") {
+            set_bool(cfg.keyboard.translate_shortcuts);
+        } else if (key == "keyboard.captureSystemKeys") {
+            set_bool(cfg.keyboard.capture_system_keys);
+        } else if (key.rfind("keyboard.", 0) == 0 && keyboard_key_index(std::string_view(key).substr(9)) >= 0) {
+            if (const auto k = mac_key_from_name(value)) cfg.keyboard.keys[keyboard_key_index(std::string_view(key).substr(9))] = *k;
+            else warn("'" + value + "' is not command, control, option, capsLock, escape, none or default; default kept");
         } else if (key == "proxy.server" || key == "proxy.bypass") {
             const bool server = key == "proxy.server";
             const auto hp = server ? parse_host_proxy(value, "", "") : parse_host_proxy("", value, "");
@@ -128,6 +226,10 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         } else {
             warn("unknown key; ignored");
         }
+    }
+    if (!keyboard_has_command(cfg.keyboard)) {
+        cfg.warnings.push_back(kKeyboardNoCommand);
+        cfg.keyboard.keys.fill(MacKey::Preset);
     }
     return cfg;
 }
@@ -147,6 +249,16 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"proxy.server", false},
     {"proxy.bypass", false},
     {"resources.maxDiskSize", true},       // read by each disk resize
+    {"keyboard.preset", true},             // KB-1: given to the key path when saved
+    {"keyboard.leftCtrl", true},
+    {"keyboard.rightCtrl", true},
+    {"keyboard.leftWin", true},
+    {"keyboard.rightWin", true},
+    {"keyboard.leftAlt", true},
+    {"keyboard.rightAlt", true},
+    {"keyboard.capsLock", true},
+    {"keyboard.translateShortcuts", true},
+    {"keyboard.captureSystemKeys", true},
 };
 
 inline const WsmacSettableKey* find_settable_key(std::string_view key) {

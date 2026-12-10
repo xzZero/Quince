@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <iterator>
@@ -173,9 +174,24 @@ std::optional<IntegratePaths> integrate_paths(const std::string& root, const fs:
     p.ssh_config = profile / ".ssh" / "config";
     p.fragment = local / "Microsoft" / "Windows Terminal" / "Fragments" / "WSMac" / "wsmac.json";
     p.exe = exe;
-    const auto g = wsm::runtime::guest_ssh_for_root(root);
-    p.key = g.key;
-    p.known_hosts = g.known_hosts;
+    // L-317: every instance with a guest key, by name: the default place first, then the others.
+    const auto host_of = [](const wsm::runtime::VmPaths& vm) {
+        const std::string key = wsm::runtime::ssh_private_key_path(vm);
+        return IntegrateHost{vm.name, key.empty() ? fs::path() : fs::path(key), key.empty() ? fs::path() : vm.guest_dir() / "known_hosts"};
+    };
+    p.hosts.push_back(host_of(wsm::runtime::VmPaths{root, wsm::product::kVmName}));
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::path(root) / "runtime" / "config" / "instances", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (it->is_directory(ec) && wsm::runtime::valid_instance_name(name) && name != wsm::product::kVmName) names.push_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    for (const auto& name : names) p.hosts.push_back(host_of(wsm::runtime::VmPaths{root, name}));
+    p.instance = wsm::runtime::default_instance(root);
+    for (const auto& h : p.hosts)
+        if (h.instance == p.instance) { p.key = h.key; p.known_hosts = h.known_hosts; }
+    p.hosts.erase(std::remove_if(p.hosts.begin(), p.hosts.end(), [](const IntegrateHost& h) { return h.key.empty(); }), p.hosts.end());
     return p;
 }
 
@@ -194,11 +210,19 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
         if (!write_bytes(current->exists ? backup_of(p.ssh_config) : absent_of(p.ssh_config), text, err)) return false;
     }
     const std::string eol = text.find("\r\n") != std::string::npos ? "\r\n" : "\n";
-    const std::string block = std::string(kStart) + eol + "Host wsmac" + eol + "    HostName wsmac" + eol + "    User wsm" + eol +
-                              "    ProxyCommand \"" + ssh_escape(p.exe.string()) + "\" --ssh-proxy" + eol +
-                              "    IdentityFile \"" + ssh_escape(p.key.string()) + "\"" + eol + "    IdentitiesOnly yes" + eol +
-                              "    UserKnownHostsFile \"" + ssh_escape(p.known_hosts.string()) + "\"" + eol +
-                              "    HostKeyAlias " + wsm::product::kGuestHostKeyAlias + eol + kEnd + eol;
+    // The proxy is named after the instance (L-317): it refuses another one instead of letting ssh
+    // meet a host key or account that is not this entry's.
+    const auto host = [&](const std::string& alias, const std::string& instance, const fs::path& key, const fs::path& known_hosts) {
+        return "Host " + alias + eol + "    HostName " + alias + eol + "    User wsm" + eol +
+               "    ProxyCommand \"" + ssh_escape(p.exe.string()) + "\" --ssh-proxy" + (instance.empty() ? "" : " " + instance) + eol +
+               "    IdentityFile \"" + ssh_escape(key.string()) + "\"" + eol + "    IdentitiesOnly yes" + eol +
+               "    UserKnownHostsFile \"" + ssh_escape(known_hosts.string()) + "\"" + eol +
+               "    HostKeyAlias " + wsm::product::kGuestHostKeyAlias + eol;
+    };
+    std::string block = std::string(kStart) + eol + host("wsmac", p.instance, p.key, p.known_hosts);
+    for (const auto& h : p.hosts)
+        if (!h.key.empty() && !h.known_hosts.empty()) block += host("wsmac-" + h.instance, h.instance, h.key, h.known_hosts);
+    block += std::string(kEnd) + eol;
     std::string kept = strip_block(text);
     std::string next;
     if (const size_t at = block_position(kept); at != std::string::npos) {
@@ -276,7 +300,11 @@ int relay_ssh(void* in, void* out, uint16_t port) {
         if (!WriteFile(out, buf, static_cast<DWORD>(r), &done, nullptr)) break;
     }
     // ssh may keep stdin open after the server closed: cancel the read until the thread ends.
-    while (WaitForSingleObject(up.native_handle(), 50) == WAIT_TIMEOUT) CancelSynchronousIo(up.native_handle());
+    // Win32-OpenSSH's stdin is an overlapped pipe, whose read only CancelIoEx stops (L-231).
+    while (WaitForSingleObject(up.native_handle(), 50) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(up.native_handle());
+        CancelIoEx(in, nullptr);
+    }
     up.join();
     closesocket(s);
     WSACleanup();

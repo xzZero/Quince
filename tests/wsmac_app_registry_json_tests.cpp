@@ -67,12 +67,65 @@ static int run(const fs::path& base) {
     return 0;
 }
 
+// L-319: one app list per instance, in the instance's config folder. The default instance
+// (wsmac-default) keeps P0's runtime\config\apps.json. That global file moves to the default
+// instance only when wsmac-default is gone; otherwise it stays wsmac-default's list.
+static int per_instance(const fs::path& base) {
+    using wsm::runtime::VmPaths;
+    using wsm::runtime::instance_apps_file;
+    const fs::path root = base / "root";
+    const fs::path global = root / "runtime" / "config" / "apps.json";
+    const auto list_of = [](const fs::path& file) {
+        wsm::runtime::AppRegistry r(file.string());
+        r.load();
+        std::string ids;
+        for (const auto& a : r.list()) ids += a.id + ";";
+        return ids;
+    };
+    {
+        wsm::runtime::AppRegistry g(global.string());
+        wsm::runtime::AppBundleInfo a;
+        a.id = "com.example.alpha";
+        g.upsert(a);
+        CHECK(g.save());
+    }
+    const VmPaths def{root, "wsmac-default"}, son{root, "sonoma-t"};
+    CHECK(instance_apps_file(def) == global.string());
+    CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
+    CHECK(!fs::exists(son.config_dir() / "apps.json") && list_of(global) == "com.example.alpha;");   // not the default: nothing moves
+
+    // sonoma-t is the default, but wsmac-default still exists: the global list stays its own.
+    fs::create_directories(def.vm_dir());
+    { std::ofstream(def.vm_toml()) << "name = \"wsmac-default\"\n"; }
+    { std::ofstream(root / "runtime" / "config" / "default-instance") << "sonoma-t\n"; }
+    CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
+    CHECK(!fs::exists(son.config_dir() / "apps.json") && list_of(global) == "com.example.alpha;");
+
+    // wsmac-default is gone: its list is the alpha's single list, and moves to the default.
+    fs::remove_all(def.vm_dir());
+    CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
+    CHECK(!fs::exists(global) && list_of(son.config_dir() / "apps.json") == "com.example.alpha;");
+
+    // An instance that has a list already keeps it; a later global file is not merged in.
+    {
+        wsm::runtime::AppRegistry g(global.string());
+        wsm::runtime::AppBundleInfo b;
+        b.id = "com.example.later";
+        g.upsert(b);
+        CHECK(g.save());
+    }
+    instance_apps_file(son);
+    CHECK(list_of(son.config_dir() / "apps.json") == "com.example.alpha;" && fs::exists(global));
+    return 0;
+}
+
 int main() {
     const auto base = fs::temp_directory_path() / ("wsmac-registry-json-" + std::to_string(GetCurrentProcessId()));
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base);
-    const int rc = run(base);
+    int rc = run(base);
+    if (rc == 0) rc = per_instance(base);
     fs::remove_all(base, ec);
     if (rc == 0) std::cout << "wsmac_app_registry_json_tests passed\n";
     return rc;

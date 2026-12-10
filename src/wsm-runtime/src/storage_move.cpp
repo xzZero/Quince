@@ -82,12 +82,6 @@ bool link_on_the_way(fs::path p) {
     return false;
 }
 
-fs::path existing_ancestor(fs::path p) {
-    std::error_code ec;
-    while (!p.empty() && !fs::exists(p, ec) && p != p.root_path()) p = p.parent_path();
-    return p;
-}
-
 class Sha256 {
 public:
     Sha256() {

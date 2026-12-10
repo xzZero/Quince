@@ -77,7 +77,8 @@ inline Verdict read_verdict(const std::vector<uint8_t>& px, int w, int h) {
         // Relative, so any Terminal theme works (Tahoe's Recovery paints a muted 108,170,113).
         if (g > 120 && g > r + 40 && g > b + 40) ++green;
         else if (r > 140 && r > g + 50 && r > b + 50) ++red;
-        else if (b > 120 && b > r + 40 && b > g + 40) ++blue;
+        // Tahoe's muted blue is 109,150,179: only ~29 above green (A2-8 T2).
+        else if (b > 120 && b > r + 40 && b > g + 20) ++blue;
     }
     double gf = green / (total / 3.0), rf = red / (total / 3.0), bf = blue / (total / 3.0);
     if (gf > 0.04 && gf > rf) return Verdict::Green;

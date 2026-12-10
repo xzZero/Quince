@@ -163,6 +163,13 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     // Setup drives the runtime itself (stops, boots Recovery, restarts): never start it alongside
     // (two QEMUs on one disk) or change its options meanwhile.
     if (std::filesystem::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }
+    // Security review L3: a snapshot, restore or clone job is reading or writing the disk.
+    const auto in_maintenance = [&] {
+        if (!fs::exists(current().maintenance_running())) return false;
+        err = "WSMac is changing this instance. Try again when it is done.";
+        return true;
+    };
+    if (in_maintenance()) return false;
     if (st.state == RtState::Running || st.state == RtState::Starting) return done();
     if (err = move_block_reason(root_); !err.empty()) return false;
     if (st.state == RtState::Paused) {
@@ -187,6 +194,10 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return done();
     }
     std::lock_guard<std::mutex> l(mu_);
+    // DL2: again under mu_, which set_maintenance holds as well, so a job's mark and this start
+    // never interleave: the mark comes first and this refuses, or the start ends first and the
+    // job sees its QEMU.
+    if (in_maintenance()) return false;
     // A PID may now belong to another program. Preserve its file for diagnostics, and
     // never let a stale PID prevent startup or cause an unrelated process to be stopped.
     if (!pid() && fs::exists(vm_dir() + "\\qemu.pid")) {
@@ -220,6 +231,14 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     }
     if (want_mib) std::ofstream(vm_dir() + "\\wsm-last-memory", std::ios::trunc) << want_mib << "\n";
     return done();
+}
+
+void RuntimeHost::set_maintenance(const VmPaths& vm, bool on) {
+    std::lock_guard<std::mutex> l(mu_);
+    std::error_code ec;
+    if (!on) { fs::remove(vm.maintenance_running(), ec); return; }
+    fs::create_directories(vm.config_dir(), ec);
+    std::ofstream(vm.maintenance_running(), std::ios::trunc) << "instance job\n";
 }
 
 void RuntimeHost::resources(int& cpus, uint64_t& memory_mib) const {

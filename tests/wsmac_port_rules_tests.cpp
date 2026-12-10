@@ -1,0 +1,206 @@
+// Manual port forwarding rules (B-5): the exact HMP command lines, the QMP wrapping, the checks
+// a new rule must pass, the apply-once-per-QEMU sync, and the UDP / IPv6 free-port probe. No
+// QEMU runs; only loopback sockets are bound.
+#include "wsm/port_rules.hpp"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <iostream>
+#include <string>
+#include <vector>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
+        return 1; \
+    } \
+} while (0)
+
+using wsm::runtime::PortRule;
+
+namespace {
+
+// A socket of type bound to the loopback address of family on port (0 = any); INVALID_SOCKET on failure.
+SOCKET bind_loopback(int family, int type, uint16_t port) {
+    SOCKET s = socket(family, type, 0);
+    if (s == INVALID_SOCKET) return s;
+    sockaddr_storage a{};
+    int len = 0;
+    if (family == AF_INET6) {
+        auto* a6 = reinterpret_cast<sockaddr_in6*>(&a);
+        a6->sin6_family = AF_INET6; a6->sin6_port = htons(port); a6->sin6_addr = in6addr_loopback; len = sizeof(*a6);
+    } else {
+        auto* a4 = reinterpret_cast<sockaddr_in*>(&a);
+        a4->sin_family = AF_INET; a4->sin_port = htons(port); inet_pton(AF_INET, "127.0.0.1", &a4->sin_addr); len = sizeof(*a4);
+    }
+    if (bind(s, reinterpret_cast<sockaddr*>(&a), len) != 0) { closesocket(s); return INVALID_SOCKET; }
+    return s;
+}
+
+uint16_t port_of(SOCKET s) {
+    sockaddr_storage a{};
+    int len = sizeof(a);
+    getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
+    return ntohs(a.ss_family == AF_INET6 ? reinterpret_cast<sockaddr_in6*>(&a)->sin6_port : reinterpret_cast<sockaddr_in*>(&a)->sin_port);
+}
+
+} // namespace
+
+int main() {
+    using namespace wsm::runtime;
+    const PortRule ssh{false, 2222, 22, false}, udp_lan{true, 5000, 5001, true};
+
+    // HMP lines on reims-ctl's netdev net0: loopback by default, 0.0.0.0 for LAN rules.
+    CHECK(hostfwd_add_command(ssh) == "hostfwd_add net0 tcp:127.0.0.1:2222-:22");
+    CHECK(hostfwd_add_command(udp_lan) == "hostfwd_add net0 udp:0.0.0.0:5000-:5001");
+    CHECK(hostfwd_remove_command(ssh) == "hostfwd_remove net0 tcp:127.0.0.1:2222");
+    CHECK(hostfwd_remove_command(udp_lan) == "hostfwd_remove net0 udp:0.0.0.0:5000");
+    CHECK(hmp_json("hostfwd_add net0 tcp:127.0.0.1:2222-:22") ==
+          R"({"arguments":{"command-line":"hostfwd_add net0 tcp:127.0.0.1:2222-:22"},"execute":"human-monitor-command"})");
+    CHECK(hmp_reply_text(R"({"return": ""})") == std::string());
+    CHECK(hmp_reply_text(R"({"return": "host forwarding rule for tcp:127.0.0.1:2222 removed\r\n"})") ==
+          std::string("host forwarding rule for tcp:127.0.0.1:2222 removed\r\n"));
+    CHECK(!hmp_reply_text(R"({"error": {"class": "GenericError", "desc": "x"}})"));
+    CHECK(!hmp_reply_text("not json"));
+
+    // Checks for a new rule, each with its own message.
+    const auto all_free = [](const PortRule&) { return true; };
+    const std::vector<PortRule> existing{ssh};
+    const std::vector<uint16_t> automatic{3000};
+    const auto err = [&](const PortRule& r, const PortProbe& free = nullptr) {
+        return port_rule_error(r, existing, automatic, 2322, free ? free : PortProbe(all_free));
+    };
+    CHECK(err({false, 8080, 80, false}).empty());
+    CHECK(err({true, 2222, 22, false}).empty());                            // UDP may share a TCP rule's port
+    CHECK(err({false, 0, 80, false}) == "Ports are numbers from 1 to 65535.");
+    CHECK(err({false, 80, 0, false}) == "Ports are numbers from 1 to 65535.");
+    CHECK(err({false, 17521, 80, false}).find("WSMac's own API port") != std::string::npos);
+    CHECK(err({true, 17522, 80, false}).find("file share port") != std::string::npos);
+    CHECK(err({false, 2322, 22, false}).find("SSH port") != std::string::npos);
+    CHECK(err({false, 2222, 23, false}) == "There is already a TCP rule for host port 2222.");
+    CHECK(err({false, 3000, 3000, false}).find("forwarded from macOS automatically") != std::string::npos);
+    CHECK(err({true, 3000, 3000, false}).empty());                          // localhost forwarding is TCP only
+    CHECK(err({false, 8080, 80, false}, [](const PortRule& r) { return r.host_port != 8080; }) ==
+          "Port 8080 is already in use on Windows. Close the program that uses it, or choose another host port.");
+    {
+        std::vector<PortRule> full;
+        for (uint16_t p = 0; p < kMaxPortRules; ++p) full.push_back({false, static_cast<uint16_t>(20000 + p), 80, false});
+        CHECK(port_rule_error({false, 9000, 80, false}, full, {}, 2322, all_free).find("at most 64") != std::string::npos);
+    }
+
+    // apply = add; QEMU's text is the error. A second apply first takes out the copy WSMac added
+    // itself (so applying twice is safe); a forward WSMac did not add is never removed (GL1).
+    std::vector<std::string> sent;
+    bool reachable = true;
+    std::string add_output;
+    const Hmp hmp = [&](const std::string& line, std::string& out) {
+        if (!reachable) return false;
+        sent.push_back(line);
+        out = line.rfind("hostfwd_add", 0) == 0 ? add_output : "host forwarding rule for x not found\r\n";
+        return true;
+    };
+    std::vector<PortRule> applied;
+    CHECK(apply_port_rule(ssh, hmp, all_free, applied) == std::string());
+    CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22"}));
+    CHECK(applied.size() == 1);
+    CHECK(apply_port_rule(ssh, hmp, all_free, applied) == std::string());
+    CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22", "hostfwd_remove net0 tcp:127.0.0.1:2222",
+                                            "hostfwd_add net0 tcp:127.0.0.1:2222-:22"}));
+    add_output = "Could not set up host forwarding rule 'tcp:127.0.0.1:2222-:22'\r\n";
+    CHECK(apply_port_rule(ssh, hmp, all_free, applied) == std::string("Could not set up host forwarding rule 'tcp:127.0.0.1:2222-:22'"));
+    CHECK(applied.empty());                                                 // WSMac's copy removed, QEMU refused the new one
+    add_output.clear();
+    sent.clear();
+    CHECK(apply_port_rule(ssh, hmp, [](const PortRule&) { return false; }, applied) == std::string("host port 2222 is in use"));
+    CHECK(sent.empty());                                                    // nothing of WSMac's to remove, never added on a busy port
+    CHECK(remove_port_rule(ssh, hmp, applied) && sent.empty());             // not WSMac's forward: not removed
+    reachable = false;
+    CHECK(!apply_port_rule(ssh, hmp, all_free, applied));
+    reachable = true;
+
+    // The sync adds every rule once per QEMU process (a new one has none of them), and again to a new one.
+    {
+        PortRuleSync sync;
+        std::vector<std::string> log;
+        const auto rules = [&] { return std::vector<PortRule>{ssh, udp_lan}; };
+        const auto logger = [&](const std::string& s) { log.push_back(s); };
+        sent.clear();
+        sync.tick(0, "a", 2322, rules, hmp, all_free, logger);
+        CHECK(sent.empty());
+        sync.tick(100, "a", 2322, rules, hmp, all_free, logger);
+        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22", "hostfwd_add net0 udp:0.0.0.0:5000-:5001"}));
+        CHECK((log == std::vector<std::string>{"rule tcp:2222:22 applied", "rule udp:5000:5001:lan applied"}));
+        sync.tick(100, "a", 2322, rules, hmp, all_free, logger);
+        CHECK(sent.size() == 2);                                            // same QEMU: nothing again
+        reachable = false;
+        sync.tick(200, "a", 2322, rules, hmp, all_free, logger);            // new QEMU, QMP not answering yet
+        reachable = true;
+        sync.tick(200, "a", 2322, rules, hmp, all_free, logger);
+        CHECK(sent.size() == 4 && sent[2].rfind("hostfwd_add", 0) == 0);
+        sync.tick(0, "a", 2322, rules, hmp, all_free, logger);              // stopped, then the same pid again
+        sync.tick(200, "a", 2322, rules, hmp, all_free, logger);
+        CHECK(sent.size() == 6);
+    }
+    {   // GL1: a QEMU that holds instance b's SSH forward (reims-ctl's command line) on 53222. A TCP
+        // rule on that port is skipped and logged; no forward WSMac did not add is ever removed.
+        std::vector<std::string> forwards{"tcp:127.0.0.1:53222"}, lines, log;
+        const Hmp qemu = [&](const std::string& line, std::string& out) {
+            lines.push_back(line);
+            out.clear();
+            std::string addr = line.substr(line.find(" net0 ") + 6);
+            if (line.rfind("hostfwd_remove", 0) == 0) {
+                const auto it = std::find(forwards.begin(), forwards.end(), addr);
+                if (it != forwards.end()) forwards.erase(it);
+                return true;
+            }
+            addr = addr.substr(0, addr.find('-'));
+            if (std::find(forwards.begin(), forwards.end(), addr) != forwards.end()) out = "Could not set up host forwarding rule";
+            else forwards.push_back(addr);
+            return true;
+        };
+        PortRuleSync sync;
+        sync.tick(300, "b", 53222, [] { return std::vector<PortRule>{{false, 53222, 80, false}, {true, 53222, 53, false}}; }, qemu,
+                  all_free, [&](const std::string& s) { log.push_back(s); });
+        CHECK(std::find(forwards.begin(), forwards.end(), "tcp:127.0.0.1:53222") != forwards.end());
+        CHECK(std::none_of(lines.begin(), lines.end(), [](const std::string& l) { return l.rfind("hostfwd_remove", 0) == 0; }));
+        CHECK((log == std::vector<std::string>{"rule tcp:53222:80 skipped: it is b's SSH port", "rule udp:53222:53 applied"}));
+    }
+    {   // GL1: a new instance's SSH port skips the host ports of TCP rules, which bind only while a QEMU runs.
+        const auto tmp = std::filesystem::temp_directory_path() / ("g7fix-port-rules-" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::create_directories(tmp / "runtime" / "reims-ctl" / "vms");
+        _putenv_s("USERPROFILE", tmp.string().c_str());
+        std::ofstream(tmp / ".wsmacconfig", std::ios::binary) << "[ports]\nrules = tcp:" << wsm::product::kSshRangeFirst << ":80\n";
+        if (!tcp_port_free(wsm::product::kSshRangeFirst)) std::cout << "port " << wsm::product::kSshRangeFirst << " busy: SSH port pick case skipped\n";
+        else CHECK(instance_ssh_port(tmp.string(), *vm_paths(tmp, "b")) != wsm::product::kSshRangeFirst);
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+    }
+
+    // The probe: a UDP port held on [::1] or 127.0.0.1 only is busy (L-214 for UDP); a LAN rule
+    // is busy when its loopback port is, so the wildcard is never bound here.
+    WSADATA wsa{};
+    CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    for (int family : {AF_INET, AF_INET6}) {
+        SOCKET held = bind_loopback(family, SOCK_DGRAM, 0);
+        if (held == INVALID_SOCKET && family == AF_INET6) { std::cout << "no IPv6 loopback: [::1] case skipped\n"; continue; }
+        CHECK(held != INVALID_SOCKET);
+        const uint16_t p = port_of(held);
+        CHECK(!port_free(p, true));
+        CHECK(!port_rule_free({true, p, 9, false}) && !port_rule_free({true, p, 9, true}));
+        closesocket(held);
+        CHECK(port_free(p, true));
+    }
+    {   // a TCP holder does not make the UDP port busy
+        SOCKET tcp = bind_loopback(AF_INET, SOCK_STREAM, 0);
+        CHECK(tcp != INVALID_SOCKET);
+        const uint16_t p = port_of(tcp);
+        CHECK(!port_free(p) && port_free(p, true));
+        closesocket(tcp);
+    }
+    WSACleanup();
+
+    std::cout << "wsmac_port_rules_tests passed\n";
+    return 0;
+}

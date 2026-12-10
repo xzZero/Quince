@@ -120,6 +120,38 @@ static int integrate_tests(const fs::path& base) {
     CHECK(wsmac::integrate(pct, err) && slurp(p.ssh_config).find("IdentityFile \"" + (base / "100%%" / "id").string() + "\"") != std::string::npos);
     CHECK(wsmac::integrate_remove(pct, err));
 
+    // L-317: one "Host wsmac-<name>" per instance with that instance's key and known_hosts, and
+    // "wsmac" for the default instance; each ProxyCommand names its instance.
+    {
+        auto multi = p;
+        multi.instance = "sonoma-t";
+        multi.key = base / "sonoma" / "id_ed25519";
+        multi.known_hosts = base / "sonoma" / "known_hosts";
+        multi.hosts = {{"wsmac-default", base / "root" / "id_ed25519", base / "root" / "known_hosts"},
+                       {"sonoma-t", base / "sonoma" / "id_ed25519", base / "sonoma" / "known_hosts"},
+                       {"not-set-up", {}, {}}};
+        spit(p.ssh_config, original);
+        CHECK(wsmac::integrate(multi, err));
+        cfg = slurp(p.ssh_config);
+        const auto host = [&cfg](const std::string& alias) {
+            const size_t at = cfg.find("Host " + alias + "\r\n");
+            if (at == std::string::npos) return std::string();
+            return cfg.substr(at, cfg.find("Host ", at + 5) - at);
+        };
+        const std::string proxy = "ProxyCommand \"" + p.exe.string() + "\" --ssh-proxy ";
+        const auto uses = [&](const std::string& block, const std::string& name, const fs::path& dir) {
+            return block.find(proxy + name + "\r\n") != std::string::npos &&
+                   block.find("IdentityFile \"" + (dir / "id_ed25519").string() + "\"") != std::string::npos &&
+                   block.find("UserKnownHostsFile \"" + (dir / "known_hosts").string() + "\"") != std::string::npos;
+        };
+        CHECK(uses(host("wsmac"), "sonoma-t", base / "sonoma"));
+        CHECK(uses(host("wsmac-sonoma-t"), "sonoma-t", base / "sonoma"));
+        CHECK(uses(host("wsmac-wsmac-default"), "wsmac-default", base / "root"));
+        CHECK(host("wsmac-not-set-up").empty());                                                  // no key: no entry
+        CHECK(count(cfg, "# >>> wsmac >>>") == 1 && cfg.find("Host wsmac-sonoma-t") < cfg.find("Host other"));
+        CHECK(wsmac::integrate_remove(multi, err) && slurp(p.ssh_config) == original);
+    }
+
     // L4: no key, nothing written.
     auto nokey = p;
     nokey.key.clear();
@@ -194,6 +226,42 @@ static int relay_tests() {
     CloseHandle(out_r);
     CHECK(rc == 0 && got == payload);
 
+    // L-231: the guest closes first while ssh keeps stdin open. Win32-OpenSSH hands the
+    // ProxyCommand an overlapped named pipe as stdin; the relay must still end soon.
+    SOCKET closer = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in caddr{};
+    caddr.sin_family = AF_INET;
+    caddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(closer, reinterpret_cast<sockaddr*>(&caddr), sizeof(caddr)) == 0 && listen(closer, 1) == 0);
+    len = sizeof(caddr);
+    getsockname(closer, reinterpret_cast<sockaddr*>(&caddr), &len);
+    std::thread close_first([closer] {
+        SOCKET c = accept(closer, nullptr, nullptr);
+        send(c, "bye", 3, 0);
+        closesocket(c);
+    });
+    const std::wstring pipe_name = L"\\\\.\\pipe\\wsmac-relay-test-" + std::to_wstring(GetCurrentProcessId());
+    HANDLE ssh_end = CreateNamedPipeW(pipe_name.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+                                      PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr);
+    HANDLE proxy_in = CreateFileW(pipe_name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    CHECK(ssh_end != INVALID_HANDLE_VALUE && proxy_in != INVALID_HANDLE_VALUE);
+    HANDLE o_r, o_w;
+    CHECK(CreatePipe(&o_r, &o_w, nullptr, 0));
+    int closed_rc = -1;
+    std::thread relay([&] { closed_rc = wsmac::relay_ssh(proxy_in, o_w, ntohs(caddr.sin_port)); });
+    const bool ended = WaitForSingleObject(relay.native_handle(), 10000) == WAIT_OBJECT_0;
+    CloseHandle(ssh_end);   // ssh going away frees a stuck relay, so the test itself never hangs
+    relay.join();
+    close_first.join();
+    closesocket(closer);
+    CloseHandle(o_w);
+    char got_bye[8] = {};
+    DWORD nb = 0;
+    ReadFile(o_r, got_bye, sizeof(got_bye), &nb, nullptr);
+    CloseHandle(o_r);
+    CloseHandle(proxy_in);
+    CHECK(ended && closed_rc == 0 && std::string(got_bye, nb) == "bye");
+
     // Nothing listening: 255, as ssh would report.
     HANDLE a, b;
     CHECK(CreatePipe(&a, &b, nullptr, 0));
@@ -222,6 +290,22 @@ static int profile_override_tests(const fs::path& base) {
     CHECK(wsmac::integrate(*p, err) && fs::exists(p->ssh_config) && fs::exists(p->fragment));
     CHECK(under_fake(p->ssh_config) && under_fake(p->fragment) && fs::exists(fake / ".ssh" / "config.wsmac-none"));
     CHECK(wsmac::integrate_remove(*p, err) && !fs::exists(p->ssh_config) && !fs::exists(p->fragment));
+
+    {   // L-317: every set-up instance of the data root gets an entry; "wsmac" follows the default.
+        const fs::path root = base / "root2";
+        const fs::path def_guest = root / "runtime" / "config" / "guest";
+        const fs::path son_guest = root / "runtime" / "config" / "instances" / "sonoma-t" / "guest";
+        spit(def_guest / "id_ed25519", "tahoe key");
+        spit(son_guest / "id_ed25519", "sonoma key");
+        fs::create_directories(root / "runtime" / "config" / "instances" / "empty-1");   // not set up: no key
+        spit(root / "runtime" / "config" / "default-instance", "sonoma-t\n");
+        const auto q = wsmac::integrate_paths(root.string(), base / "wsmac.exe", err);
+        CHECK(q && q->instance == "sonoma-t" && q->key == son_guest / "id_ed25519" && q->known_hosts == son_guest / "known_hosts");
+        CHECK(q->hosts.size() == 2);
+        CHECK(q->hosts[0].instance == "wsmac-default" && q->hosts[0].key == def_guest / "id_ed25519" &&
+              q->hosts[0].known_hosts == def_guest / "known_hosts");
+        CHECK(q->hosts[1].instance == "sonoma-t" && q->hosts[1].key == son_guest / "id_ed25519");
+    }
 
     // A relative override is refused, not resolved against the current folder.
     CHECK(SetEnvironmentVariableW(L"WSMAC_TEST_PROFILE_DIR", L"rel/profile"));

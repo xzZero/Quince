@@ -2,24 +2,31 @@
 // Origin checks, JSON-only bodies and the UI file sandbox, on real objects that are constructed
 // on a temp root and never started.
 #include "wsm/api_router.hpp"
+#include "wsm/interop.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/runtime_storage.hpp"
+#include "wsm/ssh_port.hpp"
 #include "wsm/storage_move.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
+#include <winsock2.h>
+#include <afunix.h>
 #include <windows.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <iterator>
 #include <vector>
 
@@ -99,6 +106,11 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     const Headers H = {{"host", host}, {"authorization", "Bearer " + token}};
     const Headers json_ct = {{"content-type", "application/json"}};
     const Headers text_ct = {{"content-type", "text/plain"}};
+    {   // L-118: a new data root has no storage folder yet; free space comes from its nearest parent.
+        CHECK(!fs::exists(wsm::runtime::runtime_storage_path(root_path)));
+        const auto fresh = nlohmann::json::parse(router.dispatch(req("GET", "/api/setup/plan", H)).body);
+        CHECK(fresh.at("free_bytes").get<uint64_t>() > 0);
+    }
 
     auto home = router.dispatch(req("GET", "/", {{"host", host}}));
     CHECK(home.status == 200 && home.body == "ok");
@@ -196,6 +208,81 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(router.dispatch(req("GET", "/api/vm/status", with(H, {{"host", ghost}}))).status == 403);
         std::ofstream(profile / ".wsmacconfig") << "[interop]\nenabled = false\n";
         CHECK(router.dispatch(req("POST", "/api/interop/exec", G, cmd)).status == 403);
+
+        // P4 E3: Git credential sharing. A fake runner stands in for Git for Windows; no real git,
+        // no real credential. -2 = Git for Windows is not installed.
+        int git_rc = -2;
+        std::string git_verb, git_input;
+        std::atomic<bool> git_hold{false}, git_entered{false};
+        ctx.git_credential = [&](const char* verb, const std::string& input, std::string& output) {
+            // L1: the first call while git_hold stands in for git waiting on a Git Credential Manager window.
+            if (git_hold && !git_entered.exchange(true))
+                while (git_hold) Sleep(5);
+            git_verb = verb;
+            git_input = input;
+            output = "protocol=https\nhost=github.com\nusername=fake\npassword=fake-pass\n";
+            return git_rc;
+        };
+        const std::string get = R"({"op":"get","input":"cHJvdG9jb2w9aHR0cHMKaG9zdD1naXRodWIuY29tCg=="})";   // protocol=https host=github.com
+        std::ofstream(profile / ".wsmacconfig", std::ios::trunc) << "";   // the default: off
+        auto off = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+        CHECK(off.status == 403 && nlohmann::json::parse(off.body)["error"] ==
+              "Git credential sharing is off. Set [interop] gitCredentials=true in .wsmacconfig.");
+        std::ofstream(profile / ".wsmacconfig", std::ios::trunc) << "[interop]\nenabled = false\ngitCredentials = true\n";
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, get)).status == 403);
+        // Security review M1: on, but no host listed: nothing is shared, and git never runs.
+        std::ofstream(profile / ".wsmacconfig", std::ios::trunc) << "[interop]\ngitCredentials = true\n";
+        auto unlisted = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+        CHECK(unlisted.status == 403 && nlohmann::json::parse(unlisted.body)["error"] ==
+              "github.com is not in [interop] gitCredentialHosts in .wsmacconfig.");
+        std::ofstream(profile / ".wsmacconfig", std::ios::trunc) << "[interop]\ngitCredentials = true\ngitCredentialHosts = gitlab.com\n";
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, get)).status == 403);
+        const std::string store = R"({"op":"store","input":"cHJvdG9jb2w9aHR0cHMKaG9zdD1naXRodWIuY29tCnVzZXJuYW1lPXUKcGFzc3dvcmQ9cAo="})";
+        const std::string erase = R"({"op":"erase","input":"cHJvdG9jb2w9aHR0cHMKaG9zdD1naXRodWIuY29tCnVzZXJuYW1lPXUKcGFzc3dvcmQ9cAo="})";
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, store)).status == 403);   // github.com, u, p
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, erase)).status == 403);
+        CHECK(git_verb.empty());
+        std::ofstream(profile / ".wsmacconfig", std::ios::trunc) << "[interop]\ngitCredentials = true\ngitCredentialHosts = gitlab.com, GitHub.com\n";
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", with(G, {{"authorization", "Bearer " + token}}), get)).status == 401);
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", with(G, {{"origin", "http://" + ghost}}), get)).status == 403);
+        CHECK(git_verb.empty());   // nothing ran yet
+        auto missing = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+        CHECK(missing.status == 404 && nlohmann::json::parse(missing.body)["error"] == "Git for Windows is not installed.");
+        git_rc = 0;
+        auto got = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+        CHECK(got.status == 200 && git_verb == "fill" && git_input == "protocol=https\nhost=github.com\n");
+        const auto reply = nlohmann::json::parse(got.body);
+        CHECK(reply["ok"] == true && wsm::runtime::decode_interop_base64(reply["output"]) ==
+              std::optional<std::string>("username=fake\npassword=fake-pass\n"));   // M1: the credential fields only
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, store)).status == 200 && git_verb == "approve");
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, erase)).status == 200 && git_verb == "reject");
+        {   // Security review L1: one git call at a time; another request meanwhile gets 429 at once.
+            git_hold = true;
+            int first = 0;
+            std::thread waiting([&] { first = router.dispatch(req("POST", "/api/interop/git-credential", G, get)).status; });
+            while (!git_entered) Sleep(5);
+            auto busy = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+            git_hold = false;
+            waiting.join();
+            CHECK(busy.status == 429 && first == 200);
+            CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, get)).status == 200);   // free again
+        }
+        git_verb.clear();
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, R"({"op":"fill","input":""})")).status == 400);
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G, R"({"op":"get","input":"!"})")).status == 400);
+        CHECK(router.dispatch(req("POST", "/api/interop/git-credential", G,   // protocol=http host=github.com
+              R"({"op":"get","input":"cHJvdG9jb2w9aHR0cApob3N0PWdpdGh1Yi5jb20K"})")).status == 400);
+        CHECK(git_verb.empty());   // refused input never reaches git
+        git_rc = 128;   // git found no credential
+        auto none = router.dispatch(req("POST", "/api/interop/git-credential", G, get));
+        CHECK(none.status == 502 && none.body.find("fake-pass") == std::string::npos);
+        // The log line has the op, the host and the exit code; never the credential.
+        std::ifstream log_in(root_path / "logs" / "runtime.log", std::ios::binary);
+        const std::string log((std::istreambuf_iterator<char>(log_in)), std::istreambuf_iterator<char>());
+        CHECK(log.find("git credential get github.com -> 0") != std::string::npos);
+        CHECK(log.find("git credential get github.com refused: not in gitCredentialHosts") != std::string::npos);
+        CHECK(log.find("fake") == std::string::npos);
+        fs::remove(profile / ".wsmacconfig");
     }
     auto fw = router.dispatch(req("GET", "/api/forwards", H));                                   // P2 E2
     CHECK(fw.status == 200 && nlohmann::json::parse(fw.body)["ports"] == nlohmann::json({3000, 5173}));
@@ -270,7 +357,12 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     CHECK(router.dispatch(req("GET", "/api/jobs?id=0", H)).status == 400);
     CHECK(router.dispatch(req("GET", "/api/jobs?id=99999", H)).status == 404);
     // L-106: a running vm-stop job (stand-in) keeps setup and other mutating jobs out.
-    const auto power = jobs.start("vm-stop", [] { Sleep(1500); return nlohmann::json{{"ok", true}}; }, true);
+    // It runs until the checks below are done, however long a loaded host stalls this test.
+    std::promise<void> power_release;
+    const auto power = jobs.start("vm-stop", [done = power_release.get_future().share()] {
+        done.wait();
+        return nlohmann::json{{"ok", true}};
+    }, true);
     const auto busy = [](const wsm::http::HttpResponse& r) {
         return r.status == 409 && nlohmann::json::parse(r.body).at("error") == "Busy, try again.";
     };
@@ -282,7 +374,13 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     CHECK(busy(router.dispatch(req("POST", "/api/vm/sleep", with(H, json_ct), "{}"))));
     auto joined = router.dispatch(req("POST", "/api/vm/stop", with(H, json_ct), "{}"));                    // same kind
     CHECK(joined.status == 202 && nlohmann::json::parse(joined.body).at("job") == power);
-    Sleep(1800);
+    // L-230: while a stop runs, macOS is going away even though QEMU still runs, so a wsmac
+    // session cut by the shutdown reports "cannot reach" (255) instead of ssh's 127.
+    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("state") == "stopping");
+    power_release.set_value();
+    for (int i = 0; i < 600 && nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(power), H)).body).at("state") == "running"; ++i)
+        Sleep(100);
+    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("state") != "stopping");
     CHECK(router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":false})")).status == 400);
     auto wins = router.dispatch(req("GET", "/api/windows", H));
     CHECK(wins.status == 200 && nlohmann::json::parse(wins.body).is_array());                                  // valid JSON array
@@ -312,6 +410,47 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(vs.at("macos_name") == "macOS Sonoma");   // L-313: the Manager's label
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/setup/progress", H)).body).at("instance") == "sonoma");
         CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"vm":"Bad_Name"})")).status == 400);
+        // L-318: setup's manual key, click and frame routes drive the selected instance's QMP socket.
+        // WSMAC_ROOT points the default socket at this temp root, never at a real VM.
+        SetEnvironmentVariableW(L"WSMAC_ROOT", root_path.wstring().c_str());
+        SetEnvironmentVariableW(L"WSMAC_QMP_SOCKET", nullptr);
+        const std::string sock = sonoma.qmp_sock().string();
+        if (sock.size() >= sizeof(SOCKADDR_UN{}.sun_path)) {
+            std::cout << "temp path too long for AF_UNIX: L-318 check skipped\n";
+        } else {
+            WSADATA wsa{};
+            WSAStartup(MAKEWORD(2, 2), &wsa);
+            SOCKET listener = socket(AF_UNIX, SOCK_STREAM, 0);
+            SOCKADDR_UN address{};
+            address.sun_family = AF_UNIX;
+            std::memcpy(address.sun_path, sock.c_str(), sock.size() + 1);
+            CHECK(listener != INVALID_SOCKET && bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+                  listen(listener, 4) == 0);
+            std::atomic<int> served{0};
+            std::thread server([&] {   // a QMP stand-in: a greeting, then {"return":{}} per command line
+                for (SOCKET c; (c = accept(listener, nullptr, nullptr)) != INVALID_SOCKET; closesocket(c)) {
+                    ++served;
+                    DWORD timeout = 3000;
+                    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+                    send(c, "{\"QMP\":{}}\n", 11, 0);
+                    char buf[4096];
+                    for (int n; (n = recv(c, buf, sizeof(buf), 0)) > 0;)
+                        for (int i = 0; i < n; ++i)
+                            if (buf[i] == '\n') send(c, "{\"return\":{}}\n", 14, 0);
+                }
+            });
+            const auto key = router.dispatch(req("POST", "/api/setup/key", with(H, json_ct), R"({"qcode":"ret"})"));
+            const auto click = router.dispatch(req("POST", "/api/setup/click", with(H, json_ct), R"({"x":100,"y":100})"));
+            router.dispatch(req("GET", "/api/setup/frame", H));   // no screen file from the stand-in: 503 is fine
+            closesocket(listener);
+            server.join();
+            WSACleanup();
+            std::error_code rm;
+            fs::remove(sock, rm);
+            CHECK(key.body == "{\"ok\":true}" && click.body == "{\"ok\":true}");
+            CHECK(served == 3);
+        }
+        SetEnvironmentVariableW(L"WSMAC_ROOT", nullptr);
     }
     {   // P3 B2: reims-ctl's version is checked; a mismatch is reported, a missing one blocks setup.
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/health", H)).body).at("reims_ctl") == "unchecked");
@@ -374,8 +513,11 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         bool saw_default = false, saw_sonoma = false;
         for (const auto& i : l.at("instances")) {
             if (i.at("name") == "wsmac-default")
-                saw_default = i.at("state") == "stopped" && i.at("ready") == true && i.at("macos") == "tahoe";
-            if (i.at("name") == "sonoma") saw_sonoma = i.at("state") == "stopped" && i.at("ready") == false;
+                saw_default = i.at("state") == "stopped" && i.at("ready") == true && i.at("macos") == "tahoe"
+                              && i.at("macos_name") == "macOS Tahoe" && i.at("macos_version") == 26;   // P6 U2
+            if (i.at("name") == "sonoma")   // recorded "sonoma" by setup above (H1)
+                saw_sonoma = i.at("state") == "stopped" && i.at("ready") == false
+                             && i.at("macos_name") == "macOS Sonoma" && i.at("macos_version") == 14;
         }
         CHECK(saw_default && saw_sonoma);
         auto set_default = [&](const std::string& body) { return router.dispatch(req("POST", "/api/instances/default", with(H, json_ct), body)); };
@@ -386,9 +528,22 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(set_default(R"({"name":"sonoma"})").status == 409);
         CHECK(wsm::runtime::default_instance(root_path) == "wsmac-default");
         fs::remove(pid_file);
+        // L-319: each instance has its own app list, and the library follows the selected instance.
+        const auto save_list = [](const fs::path& file, const char* id) {
+            wsm::runtime::AppRegistry list(file.string());
+            wsm::runtime::AppBundleInfo a;
+            a.id = id;
+            list.upsert(a);
+            return list.save();
+        };
+        CHECK(save_list(wsm::runtime::vm_paths(root_path, "sonoma")->config_dir() / "apps.json", "com.example.sonoma"));
+        CHECK(save_list(root_path / "runtime" / "config" / "apps.json", "com.example.tahoe"));
+        const auto library = [&] { return router.dispatch(req("GET", "/api/apps", H)).body; };
         CHECK(set_default(R"({"name":"sonoma"})").status == 200);
         CHECK(wsm::runtime::default_instance(root_path) == "sonoma" && runtime.current().name == "sonoma");
+        CHECK(library().find("com.example.sonoma") != std::string::npos && library().find("com.example.tahoe") == std::string::npos);
         CHECK(set_default(R"({"name":"wsmac-default"})").status == 200);
+        CHECK(library().find("com.example.tahoe") != std::string::npos && library().find("com.example.sonoma") == std::string::npos);
         const auto v = nlohmann::json::parse(router.dispatch(req("GET", "/api/versions", H)).body);
         CHECK(v.at("online") == false && v.at("versions").size() == 3);
         CHECK(v.at("versions")[0].at("slug") == "tahoe" && v.at("versions")[0].at("supported") == true);
@@ -458,6 +613,16 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(failed.status == 500 && !nlohmann::json::parse(failed.body).at("error").get<std::string>().empty());
         ctx.open_file = nullptr;
     }
+    {   // P6 U4: Show in folder shows only the report wsmacd saved last, never a path from the
+        // request; before any report it says so. (The Explorer window itself is T2.)
+        const auto show = [&](const Headers& h, const std::string& body) {
+            return router.dispatch(req("POST", "/api/diagnostics/show", with(h, json_ct), body)); };
+        const auto none = show(H, R"({"path":"C:\\Windows\\win.ini"})");
+        CHECK(none.status == 404 && nlohmann::json::parse(none.body).value("error", "") == "Save a diagnostic report first.");
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)}, {"authorization", "Bearer " + token}};
+        CHECK(show(guest, "{}").status == 403);                                                         // not guest-reachable
+        CHECK(show({{"host", host}}, "{}").status == 401);                                              // needs the API token
+    }
     {   // P6 U3: .wsmacconfig from the Manager. Own profile folder: the file starts with a comment.
         const auto profile = root_path / "u3profile";
         fs::create_directories(profile);
@@ -508,6 +673,152 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
             std::ifstream real(profile / "real.ini", std::ios::binary);
             CHECK(std::string(std::istreambuf_iterator<char>(real), {}) == "[user]\ndefault = b\n");
         }
+    }
+    {   // B-5: manual port rules from Settings > Ports. QEMU is a fake HMP; the probe says 8080 is busy.
+        const auto profile = root_path / "b5profile";
+        fs::create_directories(profile);
+        _putenv_s("USERPROFILE", profile.string().c_str());
+        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "# mine\n[network]\nexcludePorts = 5432\n";
+        std::vector<std::string> sent;
+        bool running = true;
+        std::string add_output;
+        ctx.hmp = [&](const std::string& line, std::string& out) {
+            if (!running) return false;
+            sent.push_back(line);
+            out = line.rfind("hostfwd_add", 0) == 0 ? add_output : "";
+            return true;
+        };
+        ctx.port_probe = [](const wsm::runtime::PortRule& r) { return r.host_port != 8080; };
+        const auto file = [&] {
+            std::ifstream in(profile / ".wsmacconfig", std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto add = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/add", with(H, json_ct), body)); };
+        auto remove = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/remove", with(H, json_ct), body)); };
+        auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).value("error", ""); };
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules").empty());
+
+        // Guest 22 and LAN rules need confirm; nothing is saved or sent without it.
+        auto r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22})");
+        CHECK(r.status == 409 && nlohmann::json::parse(r.body).at("needs_confirm") == true);
+        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5000,"lan":true})").status == 409);
+        CHECK(sent.empty() && file().find("[ports]") == std::string::npos);
+        // Applied to the running QEMU at once, then saved; the other lines stay.
+        r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22,"confirm":true})");
+        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "now");
+        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22"}));   // nothing to remove first (GL1)
+        CHECK(file() == "# mine\n[network]\nexcludePorts = 5432\n[ports]\nrules = tcp:2222:22\n");
+        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5001,"lan":true,"confirm":true})").status == 200);
+        CHECK(sent.back() == "hostfwd_add net0 udp:0.0.0.0:5000-:5001");
+        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan\n") != std::string::npos);
+        const auto listed = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules");
+        CHECK(listed == nlohmann::json::array({{{"protocol", "tcp"}, {"host_port", 2222}, {"guest_port", 22}, {"lan", false}},
+                                               {{"protocol", "udp"}, {"host_port", 5000}, {"guest_port", 5001}, {"lan", true}}}));
+
+        // Refusals, each with its message; the file is not touched.
+        const std::string before = file();
+        sent.clear();
+        CHECK(error_of(add(R"({"protocol":"sctp","host_port":9000,"guest_port":90})")) == "The protocol is tcp or udp.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":0,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":70000,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":"9000","guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":9000,"guest_port":90,"lan":"yes"})")) == "lan is true or false.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17521,"guest_port":90})")).find("WSMac's own API port") != std::string::npos);
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17522,"guest_port":90})")).find("file share port") != std::string::npos);
+        const std::string ssh_rule = R"({"protocol":"tcp","guest_port":90,"host_port":)" + std::to_string(wsm::runtime::runtime_ssh_port(root)) + "}";
+        CHECK(error_of(add(ssh_rule)).find("SSH port") != std::string::npos);
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":2222,"guest_port":23})")) == "There is already a TCP rule for host port 2222.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":3000,"guest_port":3000})")).find("automatically") != std::string::npos);
+        auto in_use = add(R"({"protocol":"tcp","host_port":8080,"guest_port":80})");
+        CHECK(in_use.status == 400 && error_of(in_use).find("already in use on Windows") != std::string::npos);
+        add_output = "Could not set up host forwarding rule 'tcp:127.0.0.1:9000-:90'\r\n";   // QEMU refuses
+        auto refused = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
+        CHECK(refused.status == 500 && error_of(refused).find("Could not set up host forwarding rule") != std::string::npos);
+        add_output.clear();
+        CHECK(file() == before);
+        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:9000-:90"}));   // only the refused rule reached QEMU
+
+        // macOS not running: saved, applied at the next start.
+        running = false;
+        r = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
+        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "next-start");
+        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan, tcp:9000:90\n") != std::string::npos);
+        running = true;
+
+        // Remove: out of QEMU and the file; an unknown rule is 404.
+        sent.clear();
+        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 200);
+        CHECK((sent == std::vector<std::string>{"hostfwd_remove net0 udp:0.0.0.0:5000"}));
+        CHECK(file().find("rules = tcp:2222:22, tcp:9000:90\n") != std::string::npos);
+        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 404);
+        CHECK(remove(R"({"protocol":"tcp"})").status == 400);
+        CHECK(remove(R"({"protocol":"tcp","host_port":2222})").status == 200);
+        CHECK(remove(R"({"protocol":"tcp","host_port":9000})").status == 200);
+        CHECK(file().find("rules = \n") != std::string::npos);
+        // GL1: a hand-written rule on the instance's SSH port was never applied by WSMac. Removing it
+        // must not take the instance's own SSH forward out of QEMU.
+        const int ssh_port = wsm::runtime::runtime_ssh_port(root);
+        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "[ports]\nrules = tcp:" << ssh_port << ":80\n";
+        sent.clear();
+        CHECK(remove(R"({"protocol":"tcp","host_port":)" + std::to_string(ssh_port) + "}").status == 200);
+        CHECK(sent.empty());
+
+        // Not settable through the generic route, and not guest-reachable.
+        CHECK(router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), R"({"key":"ports.rules","value":"tcp:1:1"})")).status == 400);
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
+                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        CHECK(router.dispatch(req("GET", "/api/settings/ports", guest)).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/settings/ports/add", guest, "{}")).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/settings/ports/remove", guest, "{}")).status == 403);
+        ctx.hmp = nullptr;
+        ctx.port_probe = nullptr;
+    }
+    {   // KB-1/KB-2: [keyboard] from Settings > Keyboard, applied at once (no macOS restart).
+        const auto profile = root_path / "kbprofile";
+        fs::create_directories(profile);
+        _putenv_s("USERPROFILE", profile.string().c_str());
+        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "# mine\n";
+        std::vector<wsm::runtime::KeyboardMap> applied;
+        ctx.apply_keyboard = [&](const wsm::runtime::KeyboardMap& k) { applied.push_back(k); };
+        auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), body)); };
+        auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body); };
+        auto g = get();
+        CHECK(g.at("values").at("keyboard.preset") == "windows-style" && g.at("values").at("keyboard.leftCtrl") == "default");
+        CHECK(g.at("values").at("keyboard.translateShortcuts") == false && g.at("values").at("keyboard.captureSystemKeys") == false);
+        CHECK(g.at("applies").at("keyboard.preset") == "now" && g.at("applies").at("keyboard.captureSystemKeys") == "now");
+        // keyboard_map: what each key sends after the preset and overrides (the Manager's key test).
+        CHECK(g.at("keyboard_map") == nlohmann::json({{"leftCtrl", "command"}, {"rightCtrl", "command"}, {"leftWin", "control"},
+                                                       {"rightWin", "control"}, {"leftAlt", "option"}, {"rightAlt", "option"},
+                                                       {"capsLock", "capsLock"}}));
+        auto ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
+        CHECK(applied.size() == 1 && applied.back().mac_style);
+        CHECK(post(R"({"key":"keyboard.translateShortcuts","value":true})").status == 200);
+        CHECK(applied.size() == 2 && applied.back().mac_style && applied.back().translate_shortcuts);
+        CHECK(post(R"({"key":"keyboard.capsLock","value":"escape"})").status == 200);
+        g = get();
+        CHECK(g.at("values").at("keyboard.preset") == "mac-style" && g.at("values").at("keyboard.capsLock") == "escape");
+        CHECK(g.at("keyboard_map").at("leftCtrl") == "control" && g.at("keyboard_map").at("leftWin") == "command");
+        CHECK(g.at("keyboard_map").at("capsLock") == "escape");
+        // Refused: unknown keys and values, and a change that would leave no Command key.
+        CHECK(post(R"({"key":"keyboard.leftShift","value":"command"})").status == 400);
+        CHECK(post(R"({"key":"keyboard.leftWin","value":"cmd"})").status == 400);
+        CHECK(post(R"({"key":"keyboard.preset","value":"linux"})").status == 400);
+        CHECK(post(R"({"key":"keyboard.leftWin","value":"option"})").status == 200);   // right Win is still Command
+        const auto applied_before = applied.size();
+        auto refused = post(R"({"key":"keyboard.rightWin","value":"none"})");
+        CHECK(refused.status == 400 &&
+              nlohmann::json::parse(refused.body).at("error").get<std::string>().find("no Command key") != std::string::npos);
+        CHECK(applied.size() == applied_before);   // nothing applied
+        std::string text;
+        {
+            std::ifstream in(profile / ".wsmacconfig", std::ios::binary);   // closed before the next write
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        CHECK(text == "# mine\n[keyboard]\npreset = mac-style\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
+        // Other keys do not touch the keyboard.
+        CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
+        ctx.apply_keyboard = nullptr;
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;
@@ -616,6 +927,174 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         auto cfg = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body);
         CHECK(cfg.at("applies").at("resources.maxDiskSize") == "now" && cfg.at("values").contains("resources.maxDiskSize"));
     }
+    {   // P4 D2: the developer tools route needs the licence consent; the job feeds the script.
+        const auto wait_job = [&](const wsm::http::HttpResponse& started) {
+            nlohmann::json t;
+            const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+            for (int i = 0; i < 100; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                Sleep(50);
+            }
+            return t;
+        };
+        const auto install = [&](const char* body) { return router.dispatch(req("POST", "/api/devtools/install", with(H, json_ct), body)); };
+        const auto no = install("{}");
+        CHECK(no.status == 400 && no.body.find("Run again with --accept-license.") != std::string::npos);
+        CHECK(install(R"({"accept_license":false})").status == 400);
+        CHECK(install(R"({"accept_license":"yes"})").status == 400);
+        fs::create_directories(root_path / "src" / "wsm-guest" / "agent");
+        std::ofstream(root_path / "src" / "wsm-guest" / "agent" / "wsmac-devtools.sh") << "echo devtools-script\n";
+        auto off = wait_job(install(R"({"accept_license":true})"));   // the guest is not connected here
+        CHECK(off.at("kind") == "devtools" && off.at("result").at("error") == "Start macOS first.");
+        std::string seen;
+        ctx.guest_script = [&](const std::string& in, DWORD, const std::function<void(const std::string&)>& on_line) {
+            seen = in;
+            on_line("STAGE Installing Homebrew.");
+            on_line("DEVTOOLS clt=26.1.0 brew=7.0.20");
+            return 0;
+        };
+        auto done = wait_job(install(R"({"accept_license":true})"));
+        CHECK(done.at("result") == nlohmann::json({{"ok", true}, {"clt", "26.1.0"}, {"brew", "7.0.20"}}));
+        CHECK(seen.rfind("WSMAC_ACCEPT_LICENSE='yes'\n", 0) == 0 && seen.find("WSMAC_BREW_TEAM_ID='927JGANW46'\n") != std::string::npos);
+        CHECK(seen.find("echo devtools-script\n") != std::string::npos);
+        std::ifstream marker(runtime.current().config_dir() / "devtools");
+        std::string line;
+        CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 brew=7.0.20");
+        ctx.guest_script = [&](const std::string&, DWORD, const std::function<void(const std::string&)>& on_line) {
+            on_line("ERROR Homebrew's installer has the wrong SHA-256 (00).");
+            return 4;
+        };
+        auto bad = wait_job(install(R"({"accept_license":true})"));
+        CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "Homebrew's installer has the wrong SHA-256 (00).");
+        ctx.guest_script = nullptr;
+    }
+    {   // P4 X1: the Manager's drop-in (no accept_license) keeps WSM's silent Xcode licence (Q-P4-2);
+        // the CLI's explicit fields reach the installer. The file is missing, so each job ends at once.
+        const auto settle = [&] { for (int i = 0; i < 100 && installer.busy(); ++i) Sleep(50); };
+        settle();
+        CHECK(router.dispatch(req("POST", "/api/apps/install", with(H, json_ct), R"({"path":"H:\\none\\Xcode.xip"})")).status == 200);
+        auto s = installer.status();
+        CHECK(s.accept_xcode_license && !s.ios_platform && s.opens);
+        settle();
+        CHECK(router.dispatch(req("POST", "/api/apps/install", with(H, json_ct),
+                                  R"({"path":"H:\\none\\Xcode.xip","accept_license":false,"ios_platform":true,"open_after":false})")).status == 200);
+        s = installer.status();
+        CHECK(!s.accept_xcode_license && s.ios_platform && !s.opens);
+        settle();
+        const auto st = nlohmann::json::parse(installer.status_json());
+        CHECK(st.at("accept_xcode_license") == false && st.at("ios_platform") == true);
+    }
+    const auto wait_for = [&](const wsm::http::HttpResponse& started) {
+        nlohmann::json t;
+        const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+        for (int i = 0; i < 200; ++i) {
+            t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+            if (t.at("state") != "running") break;
+            Sleep(50);
+        }
+        return t;
+    };
+    {   // P4 K1: file checks answer at once; the job sends both passwords on the guest's stdin only.
+        const auto import = [&](const std::string& body) { return router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), body)); };
+        CHECK(import("{}").status == 400);
+        CHECK(import(R"({"file":"C:\\x\\cert.cer"})").status == 400);
+        CHECK(import(R"({"file":"relative.p12"})").status == 400);
+        const fs::path p12 = root_path / "test.p12";
+        CHECK(import(nlohmann::json{{"file", p12.string()}}.dump()).status == 400);   // missing
+        std::ofstream(p12, std::ios::binary) << std::string(1024 * 1024 + 1, 'x');
+        CHECK(import(nlohmann::json{{"file", p12.string()}}.dump()).status == 400);   // over 1 MiB
+        std::ofstream(p12, std::ios::binary | std::ios::trunc) << "P12";
+        fs::create_directories(root_path / "src" / "wsm-guest" / "agent");
+        std::ofstream(root_path / "src" / "wsm-guest" / "agent" / "wsmac-keychain.sh") << "echo keychain-script\n";
+        // No runtime password on this test root: the job says so and runs nothing.
+        bool ran = false;
+        ctx.guest_script = [&](const std::string&, DWORD, const std::function<void(const std::string&)>&) { ran = true; return 0; };
+        auto nopw = wait_for(import(nlohmann::json{{"file", p12.string()}, {"password", "p12-secret"}}.dump()));
+        CHECK(nopw.at("kind") == "keychain" && nopw.at("result").at("ok") == false && !ran);
+        const auto guest_dir = wsm::runtime::active_vm(root_path).guest_dir();
+        fs::create_directories(guest_dir);
+        std::ofstream(guest_dir / "password") << "kc-secret\n";   // P0-era plaintext form, protected on read
+        std::string seen;
+        ctx.guest_script = [&](const std::string& in, DWORD, const std::function<void(const std::string&)>& on_line) {
+            seen = in;
+            on_line("KEYCHAIN identity WSMac Test Signing");
+            return 0;
+        };
+        auto ok = wait_for(import(nlohmann::json{{"file", p12.string()}, {"password", "p12-secret"}}.dump()));
+        CHECK(ok.at("result") == nlohmann::json({{"ok", true}, {"result", "identity WSMac Test Signing"}}));
+        CHECK(seen.find("WSMAC_KC_PASSWORD='kc-secret'") != std::string::npos && seen.find("WSMAC_P12_PASSWORD='p12-secret'") != std::string::npos);
+        CHECK(seen.find("echo keychain-script\n") != std::string::npos && seen.find("UDEy\n") != std::string::npos);   // "P12" in base64
+        ctx.guest_script = [&](const std::string& in, DWORD, const std::function<void(const std::string&)>& on_line) {
+            seen = in;
+            on_line("KEYCHAIN unlocked");
+            return 0;
+        };
+        auto unlock = wait_for(router.dispatch(req("POST", "/api/keychain/unlock", with(H, json_ct), "{}")));
+        CHECK(unlock.at("result").at("result") == "unlocked" && seen.rfind("WSMAC_KC_MODE=unlock\n", 0) == 0);
+        ctx.guest_script = nullptr;
+    }
+    {   // P4 V1: snapshot checks answer at once; a running instance is never touched.
+        std::vector<std::string> calls;
+        ctx.qemu_img = [&](const std::string& args, std::string& out) { calls.push_back(args); out.clear(); return 0; };
+        const auto snap = [&](const std::string& body) { return router.dispatch(req("POST", "/api/instances/snapshot", with(H, json_ct), body)); };
+        CHECK(snap(R"({"name":"wsmac-default","snapshot":"Bad Name","action":"create"})").status == 400);
+        CHECK(snap(R"({"name":"wsmac-default","snapshot":"clean","action":"drop"})").status == 400);
+        CHECK(snap(R"({"name":"nope-1","snapshot":"clean","action":"create"})").status == 404);
+        CHECK(router.dispatch(req("GET", "/api/instances/snapshots?name=Bad", H)).status == 400);
+        const auto pid_file = root_path / "runtime" / "reims-ctl" / "vms" / wsm::product::kVmName / "qemu.pid";
+        fs::create_directories(pid_file.parent_path());
+        std::ofstream(pid_file) << GetCurrentProcessId();   // a live process stands in for its QEMU
+        const auto busy = snap(R"({"name":"wsmac-default","snapshot":"clean","action":"create"})");
+        CHECK(busy.status == 409 && busy.body.find("Stop wsmac-default first.") != std::string::npos);   // snapshot_refused_while_running
+        CHECK(router.dispatch(req("GET", "/api/instances/snapshots?name=wsmac-default", H)).status == 409);
+        // P4 V2: a clone is refused while its source runs, for a bad or taken name, or an unknown source.
+        const auto clone = [&](const std::string& body) { return router.dispatch(req("POST", "/api/instances/clone", with(H, json_ct), body)); };
+        CHECK(clone(R"({"name":"wsmac-default","new_name":"clone-1"})").status == 409);   // running
+        CHECK(clone(R"({"name":"wsmac-default","new_name":"Bad"})").status == 400);
+        CHECK(clone(R"({"name":"nope-1","new_name":"clone-1"})").status == 404);
+        CHECK(calls.empty());
+        fs::remove(pid_file);
+        // Security review DL1: no snapshot, restore or clone while macOS is being set up (setup
+        // restarts QEMU itself, past the maintenance marker). DI2: no export or unregister either.
+        const auto setup_mark = runtime.current().setup_running();
+        fs::create_directories(setup_mark.parent_path());
+        std::ofstream(setup_mark) << "1";
+        const auto in_setup = [&](const wsm::http::HttpResponse& r) {
+            const bool refused = r.status == 409 && r.body.find("macOS is still being set up.") != std::string::npos;
+            if (!refused) std::cerr << "not refused during setup: " << r.status << " " << r.body << "\n";
+            if (r.status == 202) wait_for(r);   // let a wrongly started job end before the next request
+            return refused;
+        };
+        const bool snap_refused = in_setup(snap(R"({"name":"wsmac-default","snapshot":"clean","action":"restore"})"));
+        const bool clone_refused = in_setup(clone(R"({"name":"wsmac-default","new_name":"clone-2"})"));
+        const bool export_refused = in_setup(router.dispatch(req("POST", "/api/instances/export", with(H, json_ct),
+            nlohmann::json{{"name", "wsmac-default"}, {"file", (root_path / "setup.tar").string()}}.dump())));
+        const bool unregister_refused = in_setup(router.dispatch(req("POST", "/api/instances/unregister", with(H, json_ct),
+                                                                     R"({"name":"wsmac-default"})")));
+        fs::remove(setup_mark);
+        CHECK(snap_refused && clone_refused && export_refused && unregister_refused && calls.empty());
+        auto listed = nlohmann::json::parse(router.dispatch(req("GET", "/api/instances/snapshots?name=wsmac-default", H)).body);
+        CHECK(listed.at("ok") == true && listed.at("snapshots").empty() && calls.size() == 1 && calls[0].rfind("snapshot -l ", 0) == 0);
+        const auto taken = clone(R"({"name":"wsmac-default","new_name":"sonoma"})");   // reims-ctl lists sonoma
+        CHECK(taken.status == 409 && taken.body.find("An instance named sonoma exists.") != std::string::npos);
+        // Security review L3: the instance carries the maintenance marker while its job runs (so
+        // ensure_running refuses meanwhile), and not after.
+        const auto marker = runtime.current().maintenance_running();
+        bool marked = false;
+        ctx.qemu_img = [&](const std::string& args, std::string& out) { marked = fs::exists(marker); out.clear(); return 0; };
+        const auto made = wait_for(snap(R"({"name":"wsmac-default","snapshot":"clean","action":"create"})"));
+        CHECK(made.at("state") == "done" && marked && !fs::exists(marker));
+        ctx.qemu_img = nullptr;
+    }
+    {   // P5 Q1: the quit route takes the API token like every route, then the tray's Quit path.
+        int quits = 0;
+        ctx.request_quit = [&] { ++quits; };
+        CHECK(router.dispatch(req("POST", "/api/quit", {{"host", host}, {"content-type", "application/json"}}, "{}")).status == 401 && quits == 0);
+        CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 202 && quits == 1);
+        ctx.request_quit = nullptr;
+        CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
+    }
     return 0;
 }
 
@@ -694,12 +1173,17 @@ int main(int argc, char** argv) {
     const auto root = std::filesystem::temp_directory_path() / ("wsmac-routes-tests-" + std::to_string(GetCurrentProcessId()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
+    // L-118: setup's checks make the runtime socket folder (%LOCALAPPDATA%\WSMac\s\<id>) for each
+    // temp root; keep those out of the real profile, as wsmac_runtime_sockets_tests does.
+    const auto local = std::filesystem::temp_directory_path() / ("wsmac-routes-lad-" + std::to_string(GetCurrentProcessId()));
+    SetEnvironmentVariableW(L"LOCALAPPDATA", local.wstring().c_str());
     int rc = run(root, argv[1]);
     std::filesystem::remove_all(root, ec);
     if (rc == 0) {
         rc = storage_then_begin(root, argv[1]);
         std::filesystem::remove_all(root, ec);
     }
+    std::filesystem::remove_all(local, ec);
     if (rc == 0) std::cout << "wsmac_wsmd_routes_tests passed\n";
     return rc;
 }

@@ -8,10 +8,12 @@
 #include "wsm/product.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/host_proxy.hpp"
+#include "wsm/keychain.hpp"
 #include "wsm/wsmac_config.hpp"
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <tlhelp32.h>
 
 #include <nlohmann/json.hpp>
 
@@ -76,11 +78,13 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
                   << "\n";
         return 255;
     }
-    if (!wsmac::wait_for_guest(token, wsm::product::kApiPort, kGuestBootMs)) {
+    uint16_t ssh_port = 0;
+    if (!wsmac::wait_for_guest(token, wsm::product::kApiPort, kGuestBootMs, &ssh_port)) {
         std::cerr << "wsmac: the macOS guest did not answer within " << kGuestBootMs / 60000 << " minutes.\n";
         return 255;
     }
-    const auto g = wsm::runtime::guest_ssh_for_root(root);
+    auto g = wsm::runtime::guest_ssh_for_root(root);   // the instance wsmacd runs (wait_for_guest)
+    if (ssh_port) g.port = ssh_port;
     if (g.ssh_exe.empty()) { std::cerr << "wsmac: " << wsm::runtime::ssh_tools_missing_message() << "\n"; return 255; }
     if (g.key.empty()) { std::cerr << "wsmac: the guest SSH key is missing. Finish WSMac setup first.\n"; return 255; }
     std::error_code ec;
@@ -125,7 +129,8 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
     const auto session_mode = wsmac::choose_mode(GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != FALSE,
                                                  GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != FALSE);
     const wsmac::Heartbeat keep_awake(token, wsm::product::kApiPort);
-    return wsmac::run_session(g, session_mode, remote, spec.run_id);
+    return wsmac::run_session(g, session_mode, remote, spec.run_id, wsmac::process_std_handles(),
+                              [&token] { return wsmac::guest_still_running(token, wsm::product::kApiPort); });
 }
 
 // --install: Ctrl+C cancels setup (run_install posts /api/setup/cancel and exits 130).
@@ -152,11 +157,32 @@ int wmain(int argc, wchar_t** argv) {
     // Exit 3 before anything starts: the licence must be accepted on the command line.
     if (install && !parsed.opt.accept_license) return wsmac::run_install(parsed.opt, {}, wsm::product::kApiPort, std::cout, std::cerr);
     const std::string root = wsm::core::resolve_wsm_root();
+    if (verb == Verb::Quit) {
+        // P5 Q1: never starts the service it is asked to stop; only this install's wsmacd counts
+        // (the same full-path check as the tray code, never an image-name match).
+        const auto daemon_running = [] {
+            const auto exe = wsm::core::sibling_daemon_exe();
+            bool found = false;
+            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == INVALID_HANDLE_VALUE) return false;
+            PROCESSENTRY32W pe{sizeof(pe)};
+            for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+                found = _wcsicmp(pe.szExeFile, wsm::product::kDaemonExe) == 0 && wsm::core::process_runs_executable(pe.th32ProcessID, exe);
+            CloseHandle(snap);
+            return found;
+        };
+        if (!daemon_running()) { std::cout << "WSMac is not running.\n"; return 0; }
+        const auto t = wsm::core::read_api_token(root);
+        if (!t) { std::cerr << "wsmac: can't read WSMac's API token.\n"; return 1; }
+        return wsmac::run_quit(*t, wsm::product::kApiPort, std::cout, std::cerr, daemon_running);
+    }
     std::string token;
     if (guest || proxy || install || verb == Verb::Status || verb == Verb::Shutdown || verb == Verb::Terminate ||
         verb == Verb::List || verb == Verb::SetDefault || verb == Verb::Unregister || verb == Verb::Export ||
         verb == Verb::Import || verb == Verb::ImportInPlace || verb == Verb::Repair || verb == Verb::FileAccess ||
-        verb == Verb::MoveStorage || verb == Verb::ResizeDisk || verb == Verb::SetResources) {
+        verb == Verb::MoveStorage || verb == Verb::ResizeDisk || verb == Verb::SetResources || verb == Verb::Devtools ||
+        verb == Verb::XcodeInstall || verb == Verb::KeychainImport || verb == Verb::KeychainUnlock || verb == Verb::Snapshot ||
+        verb == Verb::Restore || verb == Verb::SnapshotDelete || verb == Verb::Clone) {
         if (const std::string why = wsm::api::ensure_service(exe_dir()); !why.empty()) {
             std::cerr << "wsmac: " << why << "\n";
             return guest || proxy || install ? 255 : 1;
@@ -176,23 +202,16 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (guest) return run_guest(parsed.opt, root, token);
     if (install) {
+        SetConsoleCtrlHandler(nullptr, FALSE);   // L-227: Ctrl+C cancels the install, also from Git Bash
         SetConsoleCtrlHandler(install_ctrl, TRUE);
         return wsmac::run_install(parsed.opt, token, wsm::product::kApiPort, std::cout, std::cerr, &g_install_cancelled);
     }
     if (proxy) {
         // F2: ssh -> stdin/stdout -> the guest sshd. The port is read per connection (it can move).
-        const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000);
-        if (!start || !start->is_object() || !start->value("ok", false)) {
-            std::cerr << "wsmac: the macOS runtime didn't start.\n";
-            return 255;
-        }
-        if (!wsmac::wait_for_guest(token, wsm::product::kApiPort, kGuestBootMs)) {
-            std::cerr << "wsmac: the macOS guest did not answer.\n";
-            return 255;
-        }
+        const auto ssh_port = wsmac::ssh_proxy_port(parsed.opt.instance, token, wsm::product::kApiPort, kGuestBootMs, std::cerr);
+        if (!ssh_port) return 255;
         wsmac::Heartbeat hb(token, wsm::product::kApiPort);
-        return wsmac::relay_ssh(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE),
-                                static_cast<uint16_t>(wsm::runtime::runtime_ssh_port(root)));
+        return wsmac::relay_ssh(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), *ssh_port);
     }
     if (verb == Verb::FileAccess) {
         // The probe and the System Settings pane need macOS running and its desktop up.
@@ -205,11 +224,62 @@ int wmain(int argc, wchar_t** argv) {
         const wsmac::Heartbeat keep_awake(token, wsm::product::kApiPort);
         return wsmac::run_file_access(parsed.opt, token, wsm::product::kApiPort, std::cout, std::cerr);
     }
+    if (verb == Verb::KeychainImport || verb == Verb::KeychainUnlock) {
+        // P4 K1: an identity's password from the console without echo, or the first line of a
+        // redirected stdin; never from the command line.
+        wsmac::Options o = parsed.opt;
+        if (verb == Verb::KeychainImport) {
+            const auto kind = wsm::runtime::keychain_item_kind(std::filesystem::path(o.args.at(0)));
+            if (!kind) { std::cerr << "wsmac: give a .p12, .pfx, .mobileprovision or .provisionprofile file.\n"; return 2; }
+            if (*kind == wsm::runtime::KeychainItem::Identity) {
+                HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+                DWORD mode = 0;
+                if (GetConsoleMode(in, &mode)) {
+                    std::cerr << "Password for " << wsmac::to_utf8(o.args[0]) << ": " << std::flush;
+                    SetConsoleMode(in, mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT));
+                    std::wstring line(1024, L'\0');
+                    DWORD got = 0;
+                    ReadConsoleW(in, line.data(), static_cast<DWORD>(line.size()), &got, nullptr);
+                    SetConsoleMode(in, mode);
+                    std::cerr << "\n";
+                    line.resize(got);
+                    while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r')) line.pop_back();
+                    o.password = wsmac::to_utf8(line);
+                    SecureZeroMemory(line.data(), line.size() * sizeof(wchar_t));
+                } else {
+                    std::getline(std::cin, o.password);
+                    if (!o.password.empty() && o.password.back() == '\r') o.password.pop_back();
+                }
+            }
+        }
+        const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000);
+        if (!start || !start->is_object() || !start->value("ok", false) ||
+            !wsmac::wait_for_guest(token, wsm::product::kApiPort, kGuestBootMs)) {
+            std::cerr << "wsmac: the macOS runtime didn't start.\n";
+            return 255;
+        }
+        const wsmac::Heartbeat keep_awake(token, wsm::product::kApiPort);
+        return wsmac::run_control(o, token, wsm::product::kApiPort, std::cout, std::cerr);
+    }
+    if (verb == Verb::Devtools) {
+        const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000);
+        if (!start || !start->is_object() || !start->value("ok", false)) {
+            std::cerr << "wsmac: the macOS runtime didn't start.\n";
+            return 255;
+        }
+        return wsmac::run_devtools(token, wsm::product::kApiPort, std::cout, std::cerr, kGuestBootMs);
+    }
     if (verb == Verb::Integrate) {
         const auto paths = wsmac::integrate_paths(root, std::filesystem::path(exe_dir()) / wsm::product::kUserCliExe, std::cerr);
         if (!paths) return 1;
         const bool ok = parsed.opt.remove ? wsmac::integrate_remove(*paths, std::cerr) : wsmac::integrate(*paths, std::cerr);
-        if (ok) std::cout << (parsed.opt.remove ? "Removed" : "Added") << " the Windows Terminal profile and the ssh entry \"wsmac\".\n";
+        if (ok && parsed.opt.remove) std::cout << "Removed the Windows Terminal profile and WSMac's ssh entries.\n";
+        if (ok && !parsed.opt.remove) {
+            std::cout << "Added the Windows Terminal profile and the ssh entry \"wsmac\" (" << paths->instance << ")";
+            for (const auto& h : paths->hosts)
+                if (!h.key.empty()) std::cout << ", \"wsmac-" << h.instance << "\"";
+            std::cout << ".\n";
+        }
         return ok ? 0 : 1;
     }
     return wsmac::run_control(parsed.opt, token, wsm::product::kApiPort, std::cout, std::cerr, current_shares(root));

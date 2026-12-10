@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -148,11 +149,23 @@ inline std::string ensure_service(const std::wstring& exe_dir, uint16_t port = w
     return "WSMac's service didn't start.";
 }
 
+// The instance wsmacd works on ("instance" of GET /api/vm/status; L-302): the Manager and wsmac
+// are separate processes and follow it instead of the default-instance file. nullopt when
+// wsmacd does not answer or sends no instance.
+inline std::optional<std::string> service_instance(const std::string& token, uint16_t port = wsm::product::kApiPort) {
+    const Reply r = request("GET", "/api/vm/status", token, {}, 5000, port);
+    const auto j = nlohmann::json::parse(r.body, nullptr, false);
+    if (r.status != 200 || !j.is_object() || !j.contains("instance") || !j["instance"].is_string()) return std::nullopt;
+    return j["instance"].get<std::string>();
+}
+
 // POSTs to a job route, then polls GET /api/jobs every 300 ms until the job ends, and returns
 // its result. A failed job gives {"ok":false,"error":...}; a reply that is not a job (an
 // immediate error such as 404) is returned as is; no reply or no end within timeout_ms: nullopt.
+// on_status, when set, sees each job status polled while the job runs ("stage", "percent").
 inline std::optional<nlohmann::json> run_job(const std::string& path, const nlohmann::json& body, const std::string& token,
-                                             DWORD timeout_ms, uint16_t port = wsm::product::kApiPort) {
+                                             DWORD timeout_ms, uint16_t port = wsm::product::kApiPort,
+                                             const std::function<void(const nlohmann::json&)>& on_status = {}) {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     auto left_ms = [&] {
@@ -173,6 +186,7 @@ inline std::optional<nlohmann::json> run_job(const std::string& path, const nloh
         const std::string state = st.value("state", "");
         if (state == "done") return st.value("result", nlohmann::json::object());
         if (state == "failed") return nlohmann::json{{"ok", false}, {"error", st.value("error", "")}};
+        if (on_status) on_status(st);
     }
     return std::nullopt;
 }

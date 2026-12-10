@@ -29,6 +29,7 @@ fs::path VmPaths::config_dir() const {
 }
 fs::path VmPaths::ready_marker() const { return config_dir() / "runtime-ready.json"; }
 fs::path VmPaths::setup_running() const { return config_dir() / "setup-running"; }
+fs::path VmPaths::maintenance_running() const { return config_dir() / "maintenance-running"; }
 fs::path VmPaths::guest_dir() const { return config_dir() / "guest"; }
 bool VmPaths::is_default() const { return name == wsm::product::kVmName; }
 

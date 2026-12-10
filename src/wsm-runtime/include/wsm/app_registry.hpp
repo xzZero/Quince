@@ -1,5 +1,6 @@
 #pragma once
 #include "wsm/paths.hpp"
+#include "wsm/vm_paths.hpp"
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -46,6 +47,11 @@ std::string arch_to_string(BinaryArch a);
 
 // Inspects a macOS .app bundle (Info.plist + Mach-O binary) or standalone Mach-O executable
 bool inspect_macos_app(const std::string& path, AppBundleInfo& out, std::string& err);
+
+// L-319: the instance's app list, <config_dir>\apps.json. The kVmName instance keeps P0's
+// runtime\config\apps.json. That file, the alpha's single list, moves to the default instance
+// once, when the kVmName instance no longer exists and the default instance has no list yet.
+std::string instance_apps_file(const VmPaths& vm);
 
 class AppRegistry {
 public:
