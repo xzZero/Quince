@@ -46,7 +46,7 @@ const SYSTEM_APPS = [
 const SYSTEM_APP_IDS = new Set(SYSTEM_APPS.map((app) => app.id));
 
 const state = {
-  apps: [], runtime: "unknown", busy: new Set(), running: new Set(),
+  apps: [], runtime: "unknown", instance: "", busy: new Set(), running: new Set(),
   menuFor: null, install: null, lastJobSeen: 0, justInstalled: new Set(),
 };
 
@@ -155,7 +155,7 @@ function installTile(job) {
   if (!node) {
     node = document.createElement("div");
     node.className = "tile installing";
-    node.innerHTML = `<span class="tile-icon"><span class="ring-box"><span class="ring"></span></span></span>
+    node.innerHTML = `<span class="tile-icon" aria-hidden="true"><span class="ring-box"><span class="ring"></span></span></span>
                       <span class="tile-name"></span><span class="tile-note"></span>`;
     $("shelf").appendChild(node);
   }
@@ -200,7 +200,7 @@ function renderApps() {
       s = document.createElement("button");
       s.className = "tile suggest-tile";
       s.dataset.builtin = b.id;
-      s.innerHTML = `<span class="tile-icon">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
+      s.innerHTML = `<span class="tile-icon" aria-hidden="true">${b.icon}</span><span class="tile-name"></span><span class="tile-note">Built into macOS · Add</span>`;
       s.querySelector(".tile-name").textContent = b.name;
       s.title = `Add ${b.name} to your apps`;
       s.onclick = () => addBuiltin(b);
@@ -214,7 +214,7 @@ function renderApps() {
     add = document.createElement("button");
     add.className = "tile add-tile";
     add.style.setProperty("--i", state.apps.length);
-    add.innerHTML = `<span class="tile-icon"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
+    add.innerHTML = `<span class="tile-icon" aria-hidden="true"><span class="add-box"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></span>
                      <span class="tile-name">Add app</span><span class="tile-note">or drop a file</span>`;
     add.onclick = addApp;
   }
@@ -227,7 +227,7 @@ function renderSystemApps(shelf) {
     folder = document.createElement("button");
     folder.className = "tile system-folder";
     folder.setAttribute("aria-haspopup", "dialog");
-    folder.innerHTML = `<span class="tile-icon"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
+    folder.innerHTML = `<span class="tile-icon" aria-hidden="true"><span class="folder-preview"></span></span><span class="tile-name">System Apps</span><span class="tile-note">${SYSTEM_APPS.length} apps</span>`;
     for (const app of SYSTEM_APPS.slice(0, 4)) {
       const mini = document.createElement("span");
       mini.className = "folder-mini";
@@ -420,13 +420,26 @@ document.addEventListener("drop", (e) => {
 // ---------- context menu ----------
 function showMenu(x, y, app) {
   const m = $("menu");
-  state.menuFor = app;
+  state.menuFor = app; state.menuFrom = document.activeElement;
   m.hidden = false;
   m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px";
   m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + "px";
   m.querySelector("button").focus();
 }
-function hideMenu() { $("menu").hidden = true; state.menuFor = null; }
+// Esc (focus still in the menu) goes back to the tile; a click elsewhere keeps its own focus.
+function hideMenu() {
+  const back = $("menu").contains(document.activeElement) && state.menuFrom;
+  $("menu").hidden = true; state.menuFor = null; state.menuFrom = null;
+  if (back) back.focus();
+}
+// A role="menu": Up and Down move between the items and wrap (A2-6 keyboard walk).
+$("menu").addEventListener("keydown", (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const items = [...$("menu").querySelectorAll("button")];
+  items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+});
 $("menu").addEventListener("click", async (e) => {
   const act = e.target.closest("button")?.dataset.act, app = state.menuFor;
   hideMenu();
@@ -452,12 +465,13 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 const PAGES = [
   { id: "general", title: "General", words: "runtime sleep shut down start with windows startup clipboard idle free memory updates tray", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshUpdate()] },
   { id: "appearance", title: "Appearance", words: "theme dark light accent colour color style fluent orchard mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
+  { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
-  { id: "ports", title: "Ports", words: "forwarded ports localhost listen server", refresh: () => [refreshWsmacConfig().then(refreshPorts)] },
+  { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics", refresh: () => [refreshResources(), refreshGpu()] },
   { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
-  { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth", refresh: () => [refreshUsbDevices()] },
+  { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
   { id: "about", title: "About", words: "version about licence license", refresh: () => [refreshUpdate()] },
@@ -1032,10 +1046,11 @@ async function refreshShareDrives() {
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
 const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
-  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath" };
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath",
+  "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };
-const CFG_WARNING_PAGES = { network: ["network.", "proxy."], interop: ["interop.", "user."], storage: ["automount."] };
+const CFG_WARNING_PAGES = { network: ["network.", "proxy."], interop: ["interop.", "user."], storage: ["automount."], keyboard: ["keyboard"] };
 let cfgFile = {};
 function portListError(v) {
   if (!v.trim()) return "";
@@ -1062,6 +1077,7 @@ async function refreshWsmacConfig() {
     use.onclick = () => { $(id).value = v; markDirty(id, false); fieldError(id, ""); };
     err.appendChild(use);
   }
+  refreshKeyboard(r);
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
@@ -1107,6 +1123,67 @@ $("cfg-proxy-mode").onchange = async () => {
   await refreshWsmacConfig();
 };
 
+// ---------- keyboard (KB-2) ----------
+// [keyboard] in .wsmacconfig: a preset, one override per key and two switches (in CFG_TOGGLES).
+// wsmacd applies each change at once and sends keyboard_map, what every key sends now; the test
+// box shows a key press as macOS gets it from that map.
+const KB_KEYS = ["leftCtrl", "rightCtrl", "leftWin", "rightWin", "leftAlt", "rightAlt", "capsLock"];
+const KB_CODES = { ControlLeft: "leftCtrl", ControlRight: "rightCtrl", MetaLeft: "leftWin", MetaRight: "rightWin", OSLeft: "leftWin",
+  OSRight: "rightWin", AltLeft: "leftAlt", AltRight: "rightAlt", CapsLock: "capsLock" };
+const KB_NAMES = { command: "Command", control: "Control", option: "Option", capsLock: "Caps Lock", escape: "Escape", none: "" };
+const KB_SHORTCUTS = "CVXZASFWTNQ";   // translateShortcuts: Ctrl plus one of these sends Command
+let kbMap = null, kbTranslate = false;
+const kbHeld = new Set();
+function refreshKeyboard(r) {
+  if (!r.keyboard_map) return;   // an older wsmacd
+  kbMap = r.keyboard_map;
+  kbTranslate = r.values["keyboard.translateShortcuts"] === true;
+  $("kb-preset").value = r.values["keyboard.preset"];
+  for (const k of KB_KEYS) {
+    $("kb-" + k).value = r.values["keyboard." + k] || "default";
+    $("kb-" + k + "-now").textContent = kbMap[k] === "none" ? "Sends nothing" : "Sends " + KB_NAMES[kbMap[k]];
+  }
+}
+async function saveKeyboard(key, value) {
+  const r = await saveConfig(key, value);
+  if (!r.ok) toast(r.error, "bad");
+  await refreshWsmacConfig();   // the refused value goes back to the file's; the "Sends" text follows
+}
+$("kb-preset").onchange = () => saveKeyboard("keyboard.preset", $("kb-preset").value);
+for (const k of KB_KEYS) $("kb-" + k).onchange = () => saveKeyboard("keyboard." + k, $("kb-" + k).value);
+// The held keys, in press order, as macOS gets them: "Control + C", or "Command + C" when Ctrl+C is
+// translated (never with Right Alt down: AltGr is a fake Left Ctrl plus Right Alt).
+function kbDescribe(codes) {
+  const letter = codes.map((c) => /^Key([A-Z])$/.exec(c)).find(Boolean);
+  const translate = kbTranslate && letter && KB_SHORTCUTS.includes(letter[1]) && !codes.includes("AltRight");
+  const names = [];
+  for (const c of codes) {
+    let n;
+    if (KB_CODES[c]) {
+      const to = kbMap ? kbMap[KB_CODES[c]] : "";
+      n = KB_NAMES[to] || "";
+      if (translate && to === "control" && /^Control/.test(c)) n = "Command";
+    } else if (/^Shift/.test(c)) n = "Shift";
+    else if (/^Key[A-Z]$/.test(c)) n = c.slice(3);
+    else if (/^Digit\d$/.test(c)) n = c.slice(5);
+    else n = c;
+    if (n && !names.includes(n)) names.push(n);
+  }
+  return names.join(" + ");
+}
+function kbShow() {
+  const d = kbDescribe([...kbHeld]);
+  $("kb-test-result").textContent = d ? "macOS gets: " + d : "Press a key or a shortcut in the box.";
+}
+$("kb-test").addEventListener("keydown", (e) => {
+  if (e.code === "Tab") { kbHeld.clear(); return; }   // keyboard users leave the box with Tab
+  e.preventDefault(); e.stopPropagation();             // no Ctrl+F search, no Escape leaving Settings
+  kbHeld.add(e.code);
+  kbShow();
+});
+$("kb-test").addEventListener("keyup", (e) => { kbShow(); kbHeld.delete(e.code); });
+$("kb-test").addEventListener("blur", () => { kbHeld.clear(); kbShow(); });
+
 // ---------- ports (UI-6) ----------
 // The forwarded ports, read every 3 s while the page shows. A port's switch edits
 // network.excludePorts, so it takes effect at the next start (wsmacd has no live stop).
@@ -1147,37 +1224,115 @@ async function refreshPorts() {
   if (currentPage === "ports") portsTimer = setTimeout(refreshPorts, 3000);
 }
 
+// ---------- port rules (B-5) ----------
+// Manual rules from [ports] rules: wsmacd checks each one, applies it to the running QEMU at once
+// and again at every start. A LAN rule or one to macOS port 22 is confirmed here first.
+const LAN_WARNING = "Devices on your network can reach this macOS service. Windows Firewall may ask you to allow WSMac's runtime.";
+async function refreshRules(focusIndex) {
+  let r; try { r = await api("/api/settings/ports"); } catch { r = null; }
+  const rules = r && Array.isArray(r.rules) ? r.rules : [];
+  const buttons = [];
+  $("rules-list").replaceChildren(...rules.map((rule) => {
+    const proto = String(rule.protocol).toUpperCase();
+    const row = document.createElement("div"); row.className = "row"; row.id = `rule-${rule.protocol}-${rule.host_port}`;
+    const text = document.createElement("div");
+    const title = document.createElement("div"); title.className = "row-title mono";
+    title.textContent = `${proto} ${rule.host_port} to macOS ${rule.guest_port}`;
+    const sub = document.createElement("div"); sub.className = "row-sub";
+    sub.textContent = rule.lan ? "Reachable from other devices" : "This PC only";
+    text.append(title, sub);
+    const rm = document.createElement("button");
+    rm.type = "button"; rm.className = "btn"; rm.id = `rule-remove-${rule.protocol}-${rule.host_port}`; rm.textContent = "Remove";
+    rm.setAttribute("aria-label", `Remove ${proto} rule for Windows port ${rule.host_port}`);
+    rm.onclick = async () => {
+      rm.disabled = true;
+      let res; try { res = await api("/api/settings/ports/remove", { method: "POST", json: { protocol: rule.protocol, host_port: rule.host_port } }); } catch { res = null; }
+      if (!res || !res.ok) toast((res && res.error) || "Couldn't remove the rule.", "bad");
+      await refreshRules(buttons.indexOf(rm));
+    };
+    buttons.push(rm);
+    row.append(text, rm);
+    return row;
+  }));
+  // After a remove, keyboard focus goes to the next Remove button, else back to the form.
+  if (focusIndex !== undefined) (buttons[Math.min(focusIndex, buttons.length - 1)] || $("rule-host")).focus();
+}
+setSwitch($("rule-lan"), false); $("rule-lan-warning").hidden = true;
+$("rule-lan").onclick = () => {
+  const on = $("rule-lan").getAttribute("aria-checked") !== "true";
+  setSwitch($("rule-lan"), on);
+  $("rule-lan-warning").hidden = !on;
+};
+const validPort = (v) => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
+async function addRule() {
+  const host = $("rule-host").value.trim(), guest = $("rule-guest").value.trim();
+  if (!validPort(host) || !validPort(guest)) { $("rule-error").textContent = "Ports are numbers from 1 to 65535."; return; }
+  const lan = $("rule-lan").getAttribute("aria-checked") === "true";
+  const body = { protocol: $("rule-protocol").value === "udp" ? "udp" : "tcp", host_port: Number(host), guest_port: Number(guest), lan };
+  const asks = [];
+  if (body.guest_port === 22) asks.push(`This opens the macOS SSH server at Windows port ${host}. Anyone who can reach that port can try to sign in to macOS.`);
+  if (lan) asks.push(LAN_WARNING);
+  if (asks.length && !confirm(`${asks.join("\n\n")}\n\nAdd this rule?`)) return;
+  body.confirm = asks.length > 0;
+  $("rule-add").disabled = true;
+  let r; try { r = await api("/api/settings/ports/add", { method: "POST", json: body }); } catch { r = null; }
+  $("rule-add").disabled = false;
+  if (!r || !r.ok) { $("rule-error").textContent = (r && r.error) || "Couldn't add the rule."; return; }
+  $("rule-error").textContent = "";
+  $("rule-host").value = ""; $("rule-guest").value = "";
+  setSwitch($("rule-lan"), false); $("rule-lan-warning").hidden = true;
+  toast(r.applies === "now" ? "Rule added." : "Rule saved. It applies when macOS starts.");
+  await refreshRules();
+}
+$("rule-form").addEventListener("submit", (e) => { e.preventDefault(); return addRule(); });
+
 // ---------- macOS instances (P6 U2) ----------
+// One row per instance: wsmacd's macOS name and version, its state, the Default badge, and "In use"
+// on the instance wsmacd runs now (/api/vm/status "instance") when that is not the default.
+// focusName puts focus on that instance's row after the list is drawn again.
 const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused", broken: "Needs repair" };
-async function refreshInstances() {
+async function refreshInstances(focusName) {
   let r, v;
   try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
   $("versions-list").textContent = versions.length ? versions.map((x) => x.name + (x.supported ? "" : " (not verified)")).join(", ") : "—";
-  if (!r || !Array.isArray(r.instances)) { $("instances-list").textContent = "Couldn't list the macOS instances."; return; }
-  const running = macosRunning();
-  $("instances-list").replaceChildren(...r.instances.map((i) => {
+  const list = $("instances-list");
+  if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
+  // The default can change only while no macOS runs (wsmacd answers 409 otherwise).
+  const running = macosRunning() || r.instances.some((i) => i.state === "running" || i.state === "paused");
+  $("instances-note").textContent = "Shut down macOS to change the default instance.";
+  $("instances-note").hidden = !running;
+  const f = document.activeElement;
+  const keep = focusName ? `instance-${focusName}` : f && list.contains(f) ? f.id : "";
+  list.replaceChildren(...r.instances.map((i) => {
     const row = document.createElement("div"); row.className = "row"; row.id = `instance-${i.name}`;
+    row.setAttribute("tabindex", "-1");   // focus target after a change; not in the Tab order
     const text = document.createElement("div");
     const title = document.createElement("div"); title.className = "row-title"; title.textContent = i.name;
     if (i.name === r.default) { const b = document.createElement("span"); b.className = "badge"; b.textContent = "Default"; title.append(" ", b); }
     const sub = document.createElement("div"); sub.className = "row-sub";
-    const macos = versions.find((x) => x.slug === i.macos)?.name || (i.macos === "unknown" ? "macOS (version unknown)" : i.macos) || "macOS";
-    sub.textContent = `${macos} · ${i.ready ? INSTANCE_STATE[i.state] || i.state : "Not set up"}`;
+    const macos = (i.macos_name || "macOS") + (i.macos_version ? ` ${i.macos_version}` : "");
+    const inUse = state.instance && i.name === state.instance && i.name !== r.default ? " · In use" : "";
+    sub.textContent = `${macos} · ${i.ready ? INSTANCE_STATE[i.state] || i.state : "Not set up"}${inUse}`;
     text.append(title, sub);
     const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = `make-default-${i.name}`;
     b.textContent = "Make default";
+    b.setAttribute("aria-label", `Make ${i.name} the default instance`);
     b.disabled = i.name === r.default || running;
-    if (running && i.name !== r.default) b.title = "Shut down macOS first.";
     b.onclick = async () => {
       b.disabled = true;
       let res; try { res = await api("/api/instances/default", { method: "POST", json: { name: i.name } }); } catch { res = null; }
-      if (!res || res.ok === false) toast((res && res.error) || "Couldn't change the default instance.", "bad");
-      refreshInstances();
+      const ok = res && res.ok === true;
+      toast(ok ? `${i.name} is now the default instance.` : (res && res.error) || "Couldn't change the default instance.", ok ? "" : "bad");
+      await refreshInstances(i.name);
+      // wsmacd now runs the new default: its app list (L-319) and runtime card follow.
+      if (ok) { refreshApps(); refreshRuntime(); }
     };
     row.append(text, b);
     return row;
   }));
+  const el = keep && document.getElementById(keep);
+  if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
 }
 
 // File access for wsmac (C0, L-314): WSMac opens the pane in macOS and reads the result; the user
@@ -1216,17 +1371,18 @@ async function refreshClipboard() {
 bindSwitch("clipboard-toggle", refreshClipboard, (on) => api("/api/settings/clipboard", { method: "POST", json: { enabled: on } }), "Couldn't change the clipboard setting.");
 async function refreshUsbDevices() {
   const list = $("usb-devices");
-  list.textContent = "Looking for Apple USB devices…";
+  list.textContent = "Looking for USB devices…";
   try {
     const r = await api("/api/usb/devices");
     if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
     list.replaceChildren();
-    if (!r.devices.length) { list.textContent = "No iPhone, iPad or USB Bluetooth adapter found."; return; }
+    if (!r.devices.length) { list.textContent = "No iPhone, iPad, USB Bluetooth adapter or USB serial device found."; return; }
     for (const d of r.devices) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
       const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
-      name.textContent = `${d.kind === "bluetooth" ? "Bluetooth adapter" : "Apple device"} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.address}`;
+      const kinds = { bluetooth: "Bluetooth adapter", serial: "Serial device (USB-serial, ESP32)", apple: "Apple device" };
+      name.textContent = `${kinds[d.kind] || kinds.apple} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.port ? "port " + d.port : d.address}`;
       const button = document.createElement("button"); button.className = "btn";
       button.textContent = d.attached ? "Disconnect" : "Connect";
       button.onclick = async () => {
@@ -1248,9 +1404,16 @@ $("open-shared").onclick = async () => {
   const r = await apiJob("/api/fs/open");
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
 };
+// P6 U4: the saved report's path, then Show in folder (wsmacd shows the file it saved last).
 $("export-report").onclick = async () => {
-  const r = await apiJob("/api/diagnostics/export");
-  toast(r.ok ? `Report saved to ${r.path}` : "Couldn't save the report.", r.ok ? "ok" : "bad");
+  let r; try { r = await apiJob("/api/diagnostics/export"); } catch { r = null; }
+  const ok = !!(r && r.ok);
+  $("report-saved").textContent = ok ? `Saved to ${r.path}` : (r && r.error) || "Couldn't save the report.";
+  $("report-show").hidden = !ok;
+};
+$("report-show").onclick = async () => {
+  let r; try { r = await api("/api/diagnostics/show", { method: "POST" }); } catch { r = null; }
+  if (!r || !r.ok) toast((r && r.error) || "Couldn't open File Explorer.", "bad");
 };
 $("show-runtime-password").onclick = () => {
   const input = $("runtime-password");
@@ -1291,7 +1454,11 @@ async function refreshApps() {
 async function refreshRuntime() {
   try {
     const [vm, wins] = await Promise.all([api("/api/vm/status"), api("/api/windows")]);
+    const was = state.runtime, wasInstance = state.instance;
     state.runtime = vm.vm_exists === false ? "not_installed" : vm.state;
+    state.instance = vm.instance || "";   // the instance wsmacd runs (B-1)
+    // States and Make default follow a start or stop; "In use" follows a switch of wsmacd's instance.
+    if (currentPage === "instances" && (state.runtime !== was || state.instance !== wasInstance)) refreshInstances();
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
     if (vm.macos_name) $("rt-version").textContent = vm.macos_name;   // the instance's recorded macOS (L-313)
     if (vm.ram_mb) {

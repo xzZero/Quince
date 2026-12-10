@@ -21,6 +21,46 @@ fail() { echo "ERROR $*" >&2; exit 1; }
 
 typeset -a installed
 
+# >>> sh-testable (POSIX sh only between these markers: tests/wsmac-install-xcode-tests.sh runs it)
+# Xcode: select it, allow debugging, and, only with the licence consent, accept the licence and
+# install the first-launch components now (otherwise the first open shows a licence sheet and an
+# "Install additional components" prompt, which sat behind other windows or ended with Xcode
+# quitting). The environment carries the consent (P4 X1):
+#   WSM_XCODE_LICENSE=accept  xcodebuild -license accept and -runFirstLaunch. The Manager's
+#                             drop-in sends it by default (owner, Q-P4-2); wsmac --xcode-install
+#                             only with --accept-license.
+#   WSM_XCODE_IOS=1           also the iOS platform (simulator runtime, several GB), with consent.
+xcode_first_launch() {
+    dev="$1/Contents/Developer"
+    stage "Preparing Xcode for its first launch"
+    sudo xcode-select -s "$dev" >/dev/null 2>&1
+    if [ "${WSM_XCODE_LICENSE-}" = accept ]; then
+        sudo "$dev/usr/bin/xcodebuild" -license accept >/dev/null 2>&1
+        sudo "$dev/usr/bin/xcodebuild" -runFirstLaunch >&2 2>&1 || true
+        if [ "${WSM_XCODE_IOS-}" = 1 ]; then
+            stage "Downloading the iOS platform for Xcode (several GB)"
+            "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >&2 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
+        fi
+    else
+        stage "Xcode is installed. Open it once in macOS to accept its licence."
+    fi
+    sudo /usr/sbin/DevToolsSecurity -enable >/dev/null 2>&1
+    sudo dseditgroup -o edit -a wsm -t user _developer >/dev/null 2>&1
+}
+
+# True when the app's main executable runs on this Intel runtime (has x86_64 code, or lipo can't
+# tell). Xcode 27 may be Apple silicon only: check before copying 10+ GB into /Applications.
+intel_runnable() {
+    plist="$1/Contents/Info.plist"
+    exe=$("${WSM_PLISTBUDDY:-/usr/libexec/PlistBuddy}" -c "Print :CFBundleExecutable" "$plist" 2>/dev/null)   # tests set WSM_PLISTBUDDY
+    [ -n "$exe" ] || return 0
+    archs=$(lipo -archs "$1/Contents/MacOS/$exe" 2>/dev/null)
+    case $archs in ''|*x86_64*) return 0 ;; esac
+    echo "ERROR ${1##*/} is built only for Apple silicon Macs ($archs) and can't run in WSMac" >&2
+    return 1
+}
+# <<< sh-testable
+
 # Make an installed app launchable in the runtime. Apps "appeared but never opened" when:
 #  - quarantine flags survived (Gatekeeper then blocks the first open with a hidden prompt),
 #  - the bundle came from Windows as a folder and lost its executable bits,
@@ -48,18 +88,7 @@ fixup_app() {
         stage "Repairing the signature of ${a:t:r}"
         sudo codesign --force --deep --sign - "$a" >/dev/null 2>&1 || true
     fi
-    # Xcode: accept its license and install its first-launch components now. Otherwise the first
-    # open shows a license sheet and an "Install additional components" prompt, which sat behind
-    # other windows or ended with Xcode quitting.
-    if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)" == com.apple.dt.Xcode ]]; then
-        stage "Preparing Xcode for its first launch"
-        local dev="$a/Contents/Developer"
-        sudo xcode-select -s "$dev" >/dev/null 2>&1
-        sudo "$dev/usr/bin/xcodebuild" -license accept >/dev/null 2>&1
-        sudo "$dev/usr/bin/xcodebuild" -runFirstLaunch >&2 2>&1 || true
-        sudo /usr/sbin/DevToolsSecurity -enable >/dev/null 2>&1
-        sudo dseditgroup -o edit -a wsm -t user _developer >/dev/null 2>&1
-    fi
+    [[ "$bid" == com.apple.dt.Xcode ]] && xcode_first_launch "$a"
     # Register with Launch Services so `open -b <id>` finds it at once.
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
     return 0
@@ -129,6 +158,7 @@ handle_file() {
             local out="$work/xip${RANDOM}"; mkdir -p "$out"
             ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
             rm -f "$x"
+            for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
             handle_dir "$out" ;;
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
             stage "Unpacking"

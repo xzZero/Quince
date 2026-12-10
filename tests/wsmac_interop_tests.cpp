@@ -2,6 +2,7 @@
 // decoding, and the router rules for the one route the guest may reach.
 #include "wsm/api_router.hpp"
 #include "wsm/interop.hpp"
+#include "wsm/runtime_storage.hpp"
 
 #include <windows.h>
 #include <aclapi.h>
@@ -117,6 +118,61 @@ static int run() {
     CHECK(!ok(plan({})));
     CHECK(!ok(plan({""})));
     CHECK(!ok(wsm::runtime::plan_interop({"code", "."}, "/Volumes/H/proj", kRules, {}, is_dir)));   // sharing off
+    {   // L-211: the signer check does not cover the DLLs beside Code.exe, so never run a signed
+        // program from a folder macOS can write: inside any read-write share, also an outer one.
+        using wsm::runtime::DriveAccess;
+        const std::vector<InteropRule> user_code = {
+            {"code", L"C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", {"-n"}, false, true},
+            {"explorer", L"C:\\Windows\\explorer.exe", {}, true}};
+        const auto with = [&](std::vector<wsm::runtime::Share> s, const char* name = "code") {
+            s.push_back({"H", L"H:\\", DriveAccess::ReadWrite});
+            return wsm::runtime::plan_interop({name, "/Volumes/H"}, "/Volumes/H", user_code, s, is_dir);
+        };
+        CHECK(ok(with({{"C", L"C:\\", DriveAccess::ReadOnly}})));
+        CHECK(ok(with({{"other", L"C:\\Users\\u2", DriveAccess::ReadWrite}})));
+        CHECK(ok(with({{"Prog", L"C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code 2", DriveAccess::ReadWrite}})));
+        const auto refused = with({{"C", L"C:\\", DriveAccess::ReadWrite}});
+        CHECK(!ok(refused) && std::get<std::string>(refused).find("read-only") != std::string::npos);
+        CHECK(!ok(with({{"c", L"c:\\users\\U", DriveAccess::ReadWrite}})));                     // without case
+        CHECK(!ok(with({{"C", L"C:\\", DriveAccess::ReadWrite}, {"app", L"C:\\Users\\u\\AppData", DriveAccess::ReadOnly}})));
+        CHECK(ok(with({{"C", L"C:\\", DriveAccess::ReadWrite}}, "explorer")));   // %WINDIR% is not the user's to write
+    }
+    {   // L-211 by final path: a share or VS Code's folder reached through a junction or an 8.3 name.
+        namespace fs = std::filesystem;
+        using wsm::runtime::DriveAccess;
+        const fs::path t = fs::path(wsm::runtime::share_final_path(fs::temp_directory_path()).value()) /
+                           ("wsmac-interop-l211-" + std::to_string(GetCurrentProcessId()));
+        std::error_code ec;
+        fs::remove_all(t, ec);
+        fs::create_directories(t / "real" / "Microsoft VS Code");
+        fs::create_directories(t / "link");
+        fs::create_directories(t / "other");
+        std::ofstream(t / "real" / "Microsoft VS Code" / "Code.exe") << "x";
+        CHECK(wsm::runtime::make_junction(t / "link", t / "real"));
+        const auto plan_with = [&](const fs::path& exe, const fs::path& share_root) {
+            const std::vector<InteropRule> rules = {{"code", exe.wstring(), {}, false, true}};
+            const std::vector<wsm::runtime::Share> shares = {{"H", L"H:\\", DriveAccess::ReadWrite},
+                                                             {"s", share_root, DriveAccess::ReadWrite}};
+            return wsm::runtime::plan_interop({"code", "/Volumes/H"}, "/Volumes/H", rules, shares, is_dir);
+        };
+        const fs::path vscode = t / "real" / "Microsoft VS Code";
+        const fs::path real_exe = vscode / "Code.exe";
+        const bool other_ok = ok(plan_with(real_exe, t / "other"));
+        const bool share_via_junction = ok(plan_with(real_exe, t / "link"));                            // the share is the junction
+        const bool exe_via_junction = ok(plan_with(t / "link" / "Microsoft VS Code" / "Code.exe", vscode));   // Code.exe through it
+        wchar_t shortname[MAX_PATH]{};
+        const DWORD n = GetShortPathNameW(vscode.c_str(), shortname, MAX_PATH);
+        const bool has_short = n > 0 && n < MAX_PATH && fs::path(shortname).filename() != vscode.filename();
+        const bool short_share = has_short && ok(plan_with(real_exe, shortname));
+        const bool short_exe = has_short && ok(plan_with(fs::path(shortname) / "Code.exe", vscode));
+        RemoveDirectoryW((t / "link").c_str());   // the junction itself, never its target's files
+        fs::remove_all(t, ec);
+        CHECK(other_ok);
+        CHECK(!share_via_junction);
+        CHECK(!exe_via_junction);
+        if (has_short) CHECK(!short_share && !short_exe);
+        else std::cout << "no 8.3 names in the temp folder: the 8.3 case of L-211 is skipped\n";
+    }
 
     // Body: base64 cwd and argv; anything else is an error.
     auto body = wsm::runtime::decode_interop_body(nlohmann::json{{"cwd", "L3RtcC94"}, {"argv", {"Y29kZQ==", "Lg=="}}});

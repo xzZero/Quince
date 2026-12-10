@@ -1,5 +1,5 @@
 diff --git a/target/i386/whpx/whpx-all.c b/target/i386/whpx/whpx-all.c
-index f2934bf..894183d 100644
+index f2934bf..3c5504c 100644
 --- a/target/i386/whpx/whpx-all.c
 +++ b/target/i386/whpx/whpx-all.c
 @@ -562,6 +562,40 @@ void whpx_set_registers(CPUState *cpu, WHPXStateLevel level)
@@ -43,7 +43,22 @@ index f2934bf..894183d 100644
      /*
       * Following MSRs have side effects on the guest or are too heavy for
       * runtime. Limit them to full state update.
-@@ -2942,6 +2976,21 @@ int whpx_vcpu_run(CPUState *cpu)
+@@ -696,7 +730,13 @@ void whpx_set_registers(CPUState *cpu, WHPXStateLevel level)
+                      hr);
+     }
+ 
+-    if (level >= WHPX_LEVEL_FULL_STATE) {
++    /*
++     * A reset too: a guest that enabled x2APIC (macOS) would otherwise leave
++     * Hyper-V's APIC base in x2APIC mode while QEMU's APIC is reset to xAPIC.
++     * The firmware then reads x2APIC mode, its first x2APIC MSR access gets
++     * a #GP, and it triple-faults (exit code 4).
++     */
++    if (level >= WHPX_LEVEL_RESET_STATE) {
+         WHV_REGISTER_VALUE apic_base = {};
+         apic_base.Reg64 = cpu_get_apic_base(X86_CPU(cpu)->apic_state);
+         whpx_set_reg(cpu, WHvX64RegisterApicBase, apic_base);
+@@ -2942,6 +2982,21 @@ int whpx_vcpu_run(CPUState *cpu)
              error_report("WHPX: Unexpected VP exit code %d",
                           vcpu->exit_ctx.ExitReason);
              whpx_get_registers(cpu, WHPX_LEVEL_FULL_STATE);

@@ -1,0 +1,31 @@
+# L-201: the bash the shell tests run under, or "" when there is none. In order: the bundled
+# MSYS2 bash; for each PATH folder, a bash.exe there or the Git bash beside a git.exe there (Git's
+# installer usually puts only Git\cmd on PATH); then Git's default install folder. WSL's bash.exe
+# launchers (System32, WindowsApps) are skipped: they run Linux, not the Windows tools the tests use.
+function(wsm_find_test_bash out source_dir)
+    set(candidates "${source_dir}/toolchains/msys64/usr/bin/bash.exe")
+    file(TO_CMAKE_PATH "$ENV{PATH}" path_dirs)
+    foreach(dir IN LISTS path_dirs)
+        string(TOLOWER "${dir}" lower)
+        if(dir STREQUAL "" OR lower MATCHES "/system32/?$|/windowsapps/?$")
+            continue()
+        endif()
+        # Git Bash's own PATH has Git\usr\bin: take Git\bin\bash.exe, which sets up PATH itself.
+        if(lower MATCHES "/usr/bin/?$" AND EXISTS "${dir}/../../bin/bash.exe")
+            list(APPEND candidates "${dir}/../../bin/bash.exe")
+        endif()
+        list(APPEND candidates "${dir}/bash.exe")
+        if(EXISTS "${dir}/git.exe")
+            list(APPEND candidates "${dir}/../bin/bash.exe")
+        endif()
+    endforeach()
+    list(APPEND candidates "C:/Program Files/Git/bin/bash.exe")
+    foreach(candidate IN LISTS candidates)
+        if(EXISTS "${candidate}" AND NOT IS_DIRECTORY "${candidate}")
+            get_filename_component(candidate "${candidate}" ABSOLUTE)
+            set(${out} "${candidate}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    set(${out} "" PARENT_SCOPE)
+endfunction()

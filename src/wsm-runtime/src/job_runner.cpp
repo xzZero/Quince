@@ -122,6 +122,13 @@ bool JobRunner::serial_busy() const {
     return false;
 }
 
+bool JobRunner::running(const std::string& kind) const {
+    std::lock_guard<std::mutex> lock(state_->m);
+    for (const auto& [id, job] : state_->jobs)
+        if (job.kind == kind && job.state == "running") return true;
+    return false;
+}
+
 std::optional<nlohmann::json> JobRunner::status(uint64_t id) const {
     std::lock_guard<std::mutex> lock(state_->m);
     auto it = state_->jobs.find(id);

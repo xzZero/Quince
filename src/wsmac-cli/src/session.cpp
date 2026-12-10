@@ -145,7 +145,11 @@ void interrupt_session() {
 }
 
 int run_session(const wsm::runtime::GuestSsh& g, Mode mode, const std::string& remote_command,
-                const std::string& run_id, StdHandles handles) {
+                const std::string& run_id, StdHandles handles, const std::function<bool()>& guest_running) {
+    // L-227: Git Bash starts programs with "ignore Ctrl+C" set, which would keep on_console_ctrl
+    // from ever running. Ctrl+C is how a session's guest command is stopped, so take it back; the
+    // flag is per process, so the parent's own choice is unchanged.
+    SetConsoleCtrlHandler(nullptr, FALSE);
     static const bool handler_installed = SetConsoleCtrlHandler(on_console_ctrl, TRUE) != FALSE;
     (void)handler_installed;
     std::wstring line = wsm::runtime::windows_command_line(session_argv(g, mode, remote_command));
@@ -182,7 +186,10 @@ int run_session(const wsm::runtime::GuestSsh& g, Mode mode, const std::string& r
     // 255 is ssh's own failure, or a guest command that really exited 255: a probe tells them apart.
     // Windows OpenSSH also gives 127 when the guest side died by a signal, as in a guest shutdown
     // (L-230); unreachable then means the session was cut, so it ends with 255 like a failed connect.
-    if ((code == 255 || code == 127) && side_call(g, "true") != 0) {
+    // During a macOS shutdown sshd still takes new connections for a moment, so the probe passes:
+    // wsmacd's view of the VM decides then. A session cut by a real guest shutdown ends with -1
+    // (0xFFFFFFFF, shown as 127 by Git Bash); no remote exit status is above 255 (B-2 T2).
+    if ((code == 255 || code == 127 || code > 255) &&(side_call(g, "true") != 0 || (guest_running && !guest_running()))) {
         std::cerr << "wsmac: cannot reach the macOS guest on 127.0.0.1:" << g.port << "\n";
         return 255;
     }

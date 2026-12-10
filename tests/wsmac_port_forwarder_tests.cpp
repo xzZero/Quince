@@ -93,6 +93,8 @@ static int run() {
     std::atomic<bool> port_free{true};
     wsm::runtime::WsmacConfig cfg;
     cfg.network_exclude_ports = {5173};
+    // B-5: a manual TCP rule owns host port 3001, so localhost forwarding leaves it alone.
+    cfg.port_rules = {{false, 3001, 80, false}};
     std::vector<std::string> log;
     std::mutex log_mu;
 
@@ -110,14 +112,17 @@ static int run() {
     const std::string cmd = wsm::runtime::port_watch_command();
     CHECK(watcher.back() == std::wstring(cmd.begin(), cmd.end()));
 
-    // P 3000: exactly one forward, bound to 127.0.0.1 only. 5173 is excluded, 22 never forwarded.
-    feed("noise\nP 22 3000 5173\n");
+    // P 3000: exactly one forward, bound to 127.0.0.1 only. 5173 is excluded, 22 never forwarded,
+    // 3001 belongs to a manual rule.
+    feed("noise\nP 22 3000 3001 5173\n");
     CHECK(eventually([] { return forwards().size() == 1; }));
+    Sleep(300);
+    CHECK(forwards().size() == 1);
     const auto fw = forwards()[0];
     CHECK(has(fw.argv, L"127.0.0.1:3000:localhost:3000") && has(fw.argv, L"ExitOnForwardFailure=yes"));
     CHECK(fw.argv[fw.argv.size() - 1] == L"wsm@127.0.0.1" && fw.argv[fw.argv.size() - 2] == L"--");
     CHECK(f.forwarded() == std::vector<uint16_t>{3000} && f.active());
-    feed("P 3000 5173\n");                          // same report: nothing new
+    feed("P 3000 3001 5173\n");                     // same report: nothing new
     Sleep(300);
     CHECK(forwards().size() == 1);
 

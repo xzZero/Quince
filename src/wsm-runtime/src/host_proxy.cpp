@@ -20,14 +20,20 @@ void free_wide(LPWSTR p) { if (p) GlobalFree(p); }
 } // namespace
 
 HostProxy read_host_proxy() {
-    // shortcut: "Automatically detect settings" (WPAD, fAutoDetect) is not followed; only a set
-    // proxy or a set script URL is. Revisit if users report WPAD-only networks.
     WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
     if (WinHttpGetIEProxyConfigForCurrentUser(&ie)) {
-        HostProxy hp = parse_host_proxy(utf8(ie.lpszProxy), utf8(ie.lpszProxyBypass), utf8(ie.lpszAutoConfigUrl));
+        const HostProxySettings s{ie.fAutoDetect != FALSE, utf8(ie.lpszProxy), utf8(ie.lpszProxyBypass), utf8(ie.lpszAutoConfigUrl)};
         free_wide(ie.lpszProxy);
         free_wide(ie.lpszProxyBypass);
         free_wide(ie.lpszAutoConfigUrl);
+        // WinHTTP caches the WPAD result; a network without WPAD answers in milliseconds then.
+        HostProxy hp = choose_host_proxy(s, [] {
+            LPWSTR url = nullptr;
+            if (!WinHttpDetectAutoProxyConfigUrl(WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A, &url)) return std::string();
+            std::string out = utf8(url);
+            free_wide(url);
+            return out;
+        });
         if (!hp.empty()) return hp;
     }
     WINHTTP_PROXY_INFO info{};

@@ -8,6 +8,17 @@ qemu-whpx-win10-startup-ipis.patch
 qemu-whpx-nested-virt-nonfatal.patch
 qemu-whpx-keep-vcpu0.patch (WSM: vCPU 0 is made once, never deleted and made again;
   Windows 10 19045 refused the second make with hr=80070057)
+qemu-whpx-win10-reset-state.patch (WSMac L-224: a guest warm reset also writes the APIC base
+  to Hyper-V, so a guest that enabled x2APIC (macOS) no longer leaves the firmware in x2APIC
+  mode, which triple-faulted it (exit code 4); where Hyper-V lacks WHvResetPartition
+  (Windows 10), a guest warm reset also clears the vCPU's pending interruption, interrupt
+  state, pending event, deliverability notifications and debug registers; every reset
+  clears QEMU's own event state; an unexpected VP exit logs where the vCPU stood.
+  docs/roadmap/reports/whpx-vp-exit-4.md)
+qemu-usbdk-backend.patch (WSMac H11: on Windows, usb-host asks libusb for its UsbDk backend
+  (LIBUSB_OPTION_USE_USBDK) right after libusb_init, so devices on usbser, CH34x or composite
+  drivers can be passed to the guest; without UsbDk, libusb keeps WinUSB and QEMU logs one
+  warning. docs/roadmap/reports/qemu-usbdk.md)
 qemu-vnc-60hz-refresh.patch (WSM: the VNC server checks for changes every 16 ms and backs off
   to at most 100 ms when idle, instead of 30 ms up to 3 s; WSM streams app windows from it,
   so animations and scrolling arrive at ~57 fps instead of ~31)

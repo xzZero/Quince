@@ -36,7 +36,8 @@ struct InputCadence {
         if (!key.empty()) {
             // Extended PC scancodes occupy two entries in QEMU's HID queue.
             static const std::set<std::string> extended = {"ctrl_r", "alt_r", "meta_l", "meta_r",
-                "insert", "delete", "home", "end", "pgup", "pgdn", "left", "right", "up", "down", "kp_divide"};
+                "insert", "delete", "home", "end", "pgup", "pgdn", "left", "right", "up", "down", "kp_divide",
+                "audiomute", "volumedown", "volumeup", "audioplay", "audionext", "audioprev", "menu", "print"};   // P6 N3
             // The keyboard is polled every 1 ms (WSM's QEMU, usb-kbd bInterval 4) and QEMU passes
             // one key change per poll: 2 ms keeps each change in a poll of its own.
             return extended.count(key) ? 3 : 2;

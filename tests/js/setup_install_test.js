@@ -98,6 +98,61 @@ const GENERIC = "WSMac couldn't start setup. Try again, or save a diagnostic rep
     check(w.document.getElementById("storage-error").textContent === "Choose an empty folder for the new runtime.", "storage error shown");
     check(!chooser.disabled, "Choose storage location… can be pressed again");
   }
+  {   // P6 U4: a failed setup shows its error with Try again, Save diagnostic report and Cancel.
+    const posts = [];
+    let progress = { state: "idle" }, begin = () => reply({ ok: true }), show = () => reply({ ok: true });
+    const fetch = async (url, init = {}) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (init.method === "POST") posts.push({ path, body: init.body ? JSON.parse(init.body) : null });
+      if (path === "/api/setup/progress") return reply(progress);
+      if (path === "/api/setup/begin") return begin();
+      if (path === "/api/diagnostics/export") return reply({ ok: true, job: 9 }, 202);
+      if (path === "/api/jobs?id=9") return reply({ id: 9, state: "done", result: { ok: true, path: "D:/Reports/WSMac-diagnostics-2.txt" } });
+      if (path === "/api/diagnostics/show") return show();
+      return reply({});
+    };
+    const w = load(file, { fetch, expose: ["S", "go"], before: (doc) => {
+      for (const s of ["welcome", "runtime", "review", "install"]) { const li = doc.createElement("li"); li.dataset.step = s; doc.getElementById("steps").appendChild(li); }
+    } });
+    await settle();
+    progress = { state: "failed", error: "macOS couldn't be downloaded." };
+    await w.exposed.go("install"); await settle();
+    const pane = w.document.getElementById("pane"), err = w.document.getElementById("err");
+    const labels = () => pane.querySelectorAll("button").map((b) => b.textContent).join("|");
+    const button = (label) => pane.querySelectorAll("button").find((b) => b.textContent === label);
+    check(err.textContent.startsWith("macOS couldn't be downloaded."), "failed view shows the error: " + err.textContent);
+    check(labels() === "Try again|Save diagnostic report|Cancel", "failed view buttons: " + labels());
+
+    await button("Save diagnostic report").click(); await settle();
+    check(err.textContent.includes("Saved to D:/Reports/WSMac-diagnostics-2.txt"), "saved path shown: " + err.textContent);
+    const showBtn = err.querySelectorAll("button").find((b) => b.textContent === "Show in folder");
+    check(!!showBtn, "Show in folder offered after saving");
+    if (showBtn) { await showBtn.click(); await settle(); }
+    check(posts.some((p) => p.path === "/api/diagnostics/show"), "Show in folder asks wsmacd");
+    show = () => reply({ ok: false, error: "Save a diagnostic report first." }, 404);
+    if (showBtn) { await showBtn.click(); await settle(); }
+    check(err.textContent.includes("Save a diagnostic report first."), "show error shown: " + err.textContent);
+
+    // try_again_refused_keeps_failed_view (P6 notes: a refused begin used to be ignored)
+    begin = () => reply({ ok: false, error: "Setup is already running." }, 409);
+    await button("Try again").click(); await settle();
+    check(err.textContent.startsWith("Setup is already running."), "refused retry shows the server's error: " + err.textContent);
+    check(labels() === "Try again|Save diagnostic report|Cancel", "refused retry keeps the failed view's buttons: " + labels());
+    begin = () => { throw new TypeError("Failed to fetch"); };
+    await button("Try again").click(); await settle();
+    check(err.textContent.startsWith(GENERIC), "rejected retry: generic error, got " + err.textContent);
+
+    begin = () => reply({ ok: true });
+    progress = { state: "installing", percent: 40 };
+    await button("Try again").click(); await settle();
+    check(posts.filter((p) => p.path === "/api/setup/begin").at(-1).body.retry === true, "Try again sends retry");
+    check(labels() === "Cancel" && err.textContent === "", "accepted retry: progress again with Cancel, got " + labels());
+
+    progress = { state: "failed", error: "Stopped." };
+    await button("Cancel").click(); await settle();   // stops setup; the next poll shows the failed view
+    await button("Cancel").click(); await settle();   // the failed view's Cancel leaves the wizard
+    check(w.ctx.location.href === "/", "Cancel goes back to WSMac: " + w.ctx.location.href);
+  }
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("setup_install_test");
 })().catch((e) => { console.error("setup_install_test: " + (e && e.stack || e)); process.exit(1); });

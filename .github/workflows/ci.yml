@@ -1,22 +1,27 @@
 name: WSMac CI
 
+# Actions minutes go only to CI on ready PRs to main (owner policy 2026-12-10, plan R-4): no push
+# or hand-started runs, no runs on draft PRs, none on docs-only PRs. No branch protection requires
+# this check, so a docs-only PR that starts no run is not left waiting.
 on:
-  push:
-    branches: [main, 'phase/**']
   pull_request:
     branches: [main]
-  workflow_dispatch:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['docs/**', '**/*.md']
 
 permissions:
   contents: read
 
 concurrency:
-  group: wsmac-ci-${{ github.workflow }}-${{ github.ref }}
+  # One run per PR (by number: two PRs from same-named branches must not share a group, G3);
+  # a new push cancels the run still going on the old commit.
+  group: wsmac-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   windows:
     name: Windows build and headless tests
+    if: github.event.pull_request.draft == false
     runs-on: windows-2022
     timeout-minutes: 20
     steps:

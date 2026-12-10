@@ -28,6 +28,7 @@ add_subdirectory(src/wsm-compositor)
 add_subdirectory(src/wsm-services)
 add_subdirectory(src/wsm-runtime)
 add_subdirectory(src/wsmac-cli)
+add_subdirectory(src/wsmac-bench)   # P5 H1: a development tool, never packaged
 
 enable_testing()
 add_subdirectory(tests)

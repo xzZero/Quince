@@ -3,26 +3,14 @@ name: WSMac QEMU build
 # Builds the Pascal-patched QEMU on GitHub's runner with the same steps as release.yml and
 # uploads it as an Actions artifact, so the owner can guest-test that exact binary and then pin
 # its stripped SHA-256 in packaging/qemu-manifest.json (L-808). No release, no tag.
+# Started by hand only, twice per QEMU, patch or lock change, to prove two runner builds are
+# bit-identical (owner minutes policy 2026-12-10, plan R-4). No concurrency group: the two
+# runs on the same ref must not cancel each other.
 on:
-  push:
-    branches: ['phase/**']
-    paths:
-      - 'scripts/build-qemu-reims*'
-      - 'scripts/reims-pins.env'
-      - 'scripts/install-msys2-pinned.sh'
-      - 'scripts/msys2-clang64.lock'
-      - 'packaging/patches/**'
-      - '.github/actions/build-qemu-reims/**'
-      - '.github/workflows/qemu-build.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  # Per event, so a push run and a hand-started run can build side by side for comparison.
-  group: wsmac-qemu-build-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
 
 jobs:
   qemu:

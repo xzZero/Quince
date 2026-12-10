@@ -40,8 +40,12 @@ public:
     explicit RuntimeHost(std::string wsm_root, std::string vm = wsm::product::kVmName);
 
     RtStatus status() const;
+    uint32_t pid() const;           // the selected instance's running QEMU, 0 = none
     // Running afterwards (resumes a paused runtime or boots one). Returns ms taken.
     bool ensure_running(std::string& err, uint64_t* took_ms = nullptr);
+    // Writes (on) or removes vm's maintenance marker under the same lock as a start (security
+    // review DL2): a start in progress finishes first, and a later one sees the marker and refuses.
+    void set_maintenance(const VmPaths& vm, bool on);
     bool pause(std::string& err);
     bool resume(std::string& err);
     bool shutdown(std::string& err);           // graceful, falls back to power-off after timeout
@@ -81,7 +85,6 @@ private:
     void apply_profile();          // once per runtime: WSMac's QEMU options (VNC frames, zero detection)
     // Moves the SSH forward to a free port when another program holds the configured one.
     void ensure_free_ssh_port();
-    uint32_t pid() const;
 
     std::string vm_name() const;
 

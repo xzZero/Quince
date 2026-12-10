@@ -12,6 +12,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -68,12 +69,13 @@ HANDLE stdin_with(const std::string& bytes) {
 }
 
 int session(const GuestSsh& g, const std::string& remote, const std::string& id, const std::string& in, const char* rc,
-            std::string* err_text = nullptr) {
+            std::string* err_text = nullptr, const std::function<bool()>& guest_running = {}) {
     _putenv_s("WSMAC_FAKE_SSH_RC", rc);
     HANDLE r = stdin_with(in);
     std::ostringstream captured;
     auto* old = std::cerr.rdbuf(captured.rdbuf());
-    const int code = wsmac::run_session(g, Mode::Pipe, remote, id, {r, GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)});
+    const int code = wsmac::run_session(g, Mode::Pipe, remote, id, {r, GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)},
+                                        guest_running);
     std::cerr.rdbuf(old);
     CloseHandle(r);
     if (err_text) *err_text = captured.str();
@@ -177,6 +179,21 @@ static int run() {
     err.clear();
     CHECK(session(g, "x", kId, "", "127", &err) == 127);
     CHECK(err.find("cannot reach") == std::string::npos);
+    // L-230 rest: during a macOS shutdown sshd still answers the probe; wsmacd's view decides. Asked
+    // only for 255 and 127, and only after the probe passed.
+    int asked = 0;
+    err.clear();
+    CHECK(session(g, "x", kId, "", "127", &err, [&] { ++asked; return false; }) == 255);
+    CHECK(asked == 1 && err.find("cannot reach the macOS guest on 127.0.0.1:2322") != std::string::npos);
+    err.clear();
+    CHECK(session(g, "x", kId, "", "127", &err, [&] { ++asked; return true; }) == 127);
+    CHECK(asked == 2 && err.find("cannot reach") == std::string::npos);
+    CHECK(session(g, "x", kId, "", "1", nullptr, [&] { ++asked; return false; }) == 1 && asked == 2);
+    // B-2 T2: a session cut by a real guest shutdown ends with ssh's exit code -1 (0xFFFFFFFF),
+    // which Git Bash shows as 127; no remote command can exit with it, so it is checked like 255.
+    err.clear();
+    CHECK(session(g, "x", kId, "", "-1", &err, [&] { ++asked; return false; }) == 255);
+    CHECK(asked == 3 && err.find("cannot reach the macOS guest on 127.0.0.1:2322") != std::string::npos);
     _putenv_s("WSMAC_FAKE_SSH_PROBE_RC", "");
 
     // Ctrl+C in pipe mode: SIGINT to the run's process group, then SIGTERM, then ssh is killed.
@@ -246,7 +263,8 @@ static int run_kill_parent() {
 static int child_ctrl_c() {
     GuestSsh g{WSMAC_FAKE_SSH, L"C:\\keys\\id_ed25519", L"C:\\kh", 2322};
     HANDLE in = stdin_with("");
-    SetConsoleCtrlHandler(nullptr, FALSE);   // a launcher may have set "ignore Ctrl+C", which children inherit
+    // L-227: start as a Git Bash child does, with "ignore Ctrl+C" inherited; run_session clears it.
+    SetConsoleCtrlHandler(nullptr, TRUE);
     std::thread t([] {
         const fs::path log = std::getenv("WSMAC_FAKE_SSH_LOG");   // the parent's log, not this pid's
         for (int i = 0; i < 500; ++i, Sleep(20)) {

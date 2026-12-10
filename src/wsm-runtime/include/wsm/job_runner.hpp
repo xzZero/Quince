@@ -47,6 +47,8 @@ public:
     Cancel cancel(uint64_t id);
     // True while a serial job runs; setup refuses to begin then.
     bool serial_busy() const;
+    // True while a job of this kind runs.
+    bool running(const std::string& kind) const;
     // {"id","kind","state":"running"|"done"|"failed"} plus "result" (done) or "error" (failed).
     // nullopt for an unknown id; the last 64 finished jobs are kept.
     std::optional<nlohmann::json> status(uint64_t id) const;

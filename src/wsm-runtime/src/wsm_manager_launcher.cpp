@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -105,6 +106,12 @@ void wake_runtime() {
     wsm::api::run_job("/api/vm/start", nlohmann::json::object(), g_api_token, 180000);
 }
 
+// L-302: the ready marker and the runtime password are the files of the instance wsmacd works on,
+// not of the default instance. Unchanged (the default) when wsmacd does not answer.
+void follow_service_instance() {
+    if (const auto instance = wsm::api::service_instance(g_api_token)) wsm::runtime::set_active_instance(*instance);
+}
+
 std::wstring exe_dir() {
     wchar_t buf[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -160,15 +167,50 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
-    // One manager window (TD-11): a second start brings the first one to the front.
-    const wsm::core::SingleInstance one_manager(wsm::product::kManagerMutex);
-    if (!one_manager.acquired()) {
-        if (HWND existing = FindWindowW(wsm::product::kManagerWindowClass, nullptr)) {
-            ShowWindow(existing, SW_RESTORE);
-            SetForegroundWindow(existing);
+    // One manager window (TD-11): a second start brings the first one to the front. L-326: while
+    // WSMac quits (wsmacd shuts macOS down, then closes the Manager and exits) it waits instead,
+    // at most 90 s, then starts normally, wsmacd included.
+    std::optional<wsm::core::SingleInstance> one_manager;
+    one_manager.emplace(wsm::product::kManagerMutex);
+    HWND notice = nullptr;
+    HANDLE waiting = nullptr;   // the marker wsmacd's quit skips; created before the notice
+    const ULONGLONG wait_start = GetTickCount64();
+    for (;;) {
+        const auto action = wsm::core::manager_start_action(one_manager->acquired(),
+                                                            wsm::core::event_exists(wsm::product::kQuittingEvent),
+                                                            GetTickCount64() - wait_start, 90000);
+        if (action == wsm::core::ManagerStart::Run) break;
+        if (action == wsm::core::ManagerStart::Activate) {
+            if (HWND existing = FindWindowW(wsm::product::kManagerWindowClass, nullptr)) {
+                ShowWindow(existing, SW_RESTORE);
+                SetForegroundWindow(existing);
+            }
+            return 0;
         }
-        return 0;
+        if (action == wsm::core::ManagerStart::GiveUp) {
+            if (notice) DestroyWindow(notice);
+            MessageBoxW(nullptr, L"WSMac is still closing. Start it again when it has finished.", L"WSMac",
+                        MB_OK | MB_ICONWARNING);
+            return 1;
+        }
+        if (!waiting)
+            waiting = CreateEventW(nullptr, TRUE, FALSE, wsm::core::manager_waiting_name(GetCurrentProcessId()).c_str());
+        if (!notice) {
+            const int nw = 360, nh = 80;
+            notice = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"WSMac is closing, will reopen\u2026",
+                                     WS_POPUP | WS_BORDER | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE,
+                                     (GetSystemMetrics(SM_CXSCREEN) - nw) / 2, (GetSystemMetrics(SM_CYSCREEN) - nh) / 2,
+                                     nw, nh, nullptr, nullptr, hInstance, nullptr);
+        }
+        MSG pending{};
+        while (PeekMessageW(&pending, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&pending); DispatchMessageW(&pending); }
+        Sleep(250);
+        // A held name stays held while any handle is open, ours too: close ours before asking again.
+        one_manager.reset();
+        one_manager.emplace(wsm::product::kManagerMutex);
     }
+    if (notice) DestroyWindow(notice);
+    if (waiting) CloseHandle(waiting);   // a running Manager: the next quit closes it as usual
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
@@ -255,6 +297,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             // Transparent WebView so the window's Mica backdrop shows through.
                             ComPtr<ICoreWebView2Controller2> c2;
                             if (SUCCEEDED(g_controller.As(&c2))) c2->put_DefaultBackgroundColor({0, 0, 0, 0});
+                            follow_service_instance();
                             const bool ready = std::filesystem::exists(wsm::runtime::active_vm(wsm::core::resolve_wsm_root()).ready_marker());
                             const std::wstring origin = L"http://127.0.0.1:" + std::to_wstring(wsm::product::kApiPort) + L"/";
                             std::wstring url = ready ? origin : origin + L"setup";
@@ -320,6 +363,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                                 set_caption_theme(hwnd, message == L"theme:dark");
                                                 return S_OK;
                                             }
+                                            if (message.rfind(L"runtime-password:", 0) == 0) follow_service_instance();
                                             if (message == L"runtime-password:get" &&
                                                 wsm::runtime::runtime_password_pending(wsm::core::resolve_wsm_root())) {
                                                 // An earlier change was interrupted: ask macOS which password it

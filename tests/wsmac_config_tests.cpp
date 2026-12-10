@@ -44,7 +44,21 @@ int main() {
     CHECK(d.interop_allow == std::vector<std::string>({"code", "explorer"}));
     CHECK(d.network_exclude_ports.empty());
     CHECK(d.user_default == "wsm");
+    CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
     CHECK(d.warnings.empty());
+    CHECK(parse_wsmac_config("[interop]\ngitCredentials = true\n").interop_git_credentials);
+    CHECK(!parse_wsmac_config("[interop]\ngitCredentials = yes\n").interop_git_credentials);
+    // A security boundary like interop.allow: file-only, never set from the Manager.
+    CHECK(wsm::runtime::find_settable_key("interop.gitCredentials") == nullptr);
+    // Security review M1: the hosts it may answer for, exact names with an optional port; empty
+    // by default (so nothing is shared), file-only too.
+    CHECK(d.interop_git_credential_hosts.empty());
+    const auto gh = parse_wsmac_config("[interop]\ngitCredentialHosts = github.com, Dev.Azure.com,git.example.com:8443\n");
+    CHECK(gh.interop_git_credential_hosts == std::vector<std::string>({"github.com", "dev.azure.com", "git.example.com:8443"}));
+    CHECK(gh.warnings.empty());
+    const auto bad = parse_wsmac_config("[interop]\ngitCredentialHosts = *.github.com, a b, x:, x:99999, ok.example\n");
+    CHECK(bad.interop_git_credential_hosts == std::vector<std::string>({"ok.example"}) && bad.warnings.size() == 4);
+    CHECK(wsm::runtime::find_settable_key("interop.gitCredentialHosts") == nullptr);
 
     // Plan vector.
     const auto n = parse_wsmac_config("[network]\nlocalhostForwarding=false\nexcludePorts=5432, 6379\n# c\n");
@@ -137,6 +151,70 @@ int main() {
     CHECK(wsmac_config_value_error("resources.maxDiskSize", "512G").empty());
     CHECK(!wsmac_config_value_error("resources.maxDiskSize", "lots").empty());
     CHECK(wsm::runtime::find_settable_key("resources.maxDiskSize")->now);
+
+    // KB-1 [keyboard]: preset, per-key overrides, translateShortcuts, captureSystemKeys.
+    {
+        using wsm::runtime::MacKey;
+        const auto k0 = wsm::runtime::parse_wsmac_config("").keyboard;
+        CHECK(!k0.mac_style && !k0.translate_shortcuts && !k0.capture_system_keys);
+        for (auto k : k0.keys) CHECK(k == MacKey::Preset);
+        const auto k1 = wsm::runtime::parse_wsmac_config(
+            "[keyboard]\npreset = mac-style\nleftAlt = command\nleftWin = option\ncapsLock = escape\nrightAlt = none\n"
+            "rightCtrl = default\ntranslateShortcuts = true\ncaptureSystemKeys = true\n");
+        CHECK(k1.warnings.empty());
+        CHECK(k1.keyboard.mac_style && k1.keyboard.translate_shortcuts && k1.keyboard.capture_system_keys);
+        CHECK(k1.keyboard.keys[4] == MacKey::Command && k1.keyboard.keys[2] == MacKey::Option);
+        CHECK(k1.keyboard.keys[6] == MacKey::Escape && k1.keyboard.keys[5] == MacKey::None && k1.keyboard.keys[1] == MacKey::Preset);
+        CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\npreset = windows-style\n").warnings.empty());
+        // Unknown keys and values are refused with a warning; the default stays.
+        const auto bad = wsm::runtime::parse_wsmac_config(
+            "[keyboard]\npreset = linux\nleftCtrl = cmd\nleftShift = command\ntranslateShortcuts = on\n");
+        CHECK(!bad.keyboard.mac_style && bad.keyboard.keys[0] == MacKey::Preset && !bad.keyboard.translate_shortcuts);
+        CHECK(bad.warnings.size() == 4);
+        CHECK(has_warning(bad.warnings, "keyboard.preset: 'linux' is not windows-style or mac-style"));
+        CHECK(has_warning(bad.warnings, "keyboard.leftCtrl: 'cmd' is not"));
+        CHECK(has_warning(bad.warnings, "keyboard.leftShift: unknown key"));
+        // A mapping that leaves no Command key is refused: the preset's own keys are used.
+        const auto no_cmd = wsm::runtime::parse_wsmac_config("[keyboard]\nleftCtrl = control\nrightCtrl = option\n");
+        CHECK(no_cmd.keyboard.keys[0] == MacKey::Preset && no_cmd.keyboard.keys[1] == MacKey::Preset);
+        CHECK(no_cmd.warnings.size() == 1 && no_cmd.warnings[0] == wsm::runtime::kKeyboardNoCommand);
+        CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\nleftCtrl = control\nrightCtrl = option\ncapsLock = command\n").warnings.empty());
+        // Settable from the Manager, applied at once (no macOS restart).
+        for (const char* key : {"keyboard.preset", "keyboard.leftCtrl", "keyboard.rightCtrl", "keyboard.leftWin", "keyboard.rightWin",
+                                "keyboard.leftAlt", "keyboard.rightAlt", "keyboard.capsLock", "keyboard.translateShortcuts",
+                                "keyboard.captureSystemKeys"})
+            CHECK(wsm::runtime::find_settable_key(key) && wsm::runtime::find_settable_key(key)->now);
+        CHECK(wsmac_config_value_error("keyboard.preset", "mac-style").empty());
+        CHECK(wsmac_config_value_error("keyboard.capsLock", "default").empty());
+        CHECK(!wsmac_config_value_error("keyboard.capsLock", "shift").empty());
+        CHECK(!wsmac_config_value_error("keyboard.leftShift", "command").empty());
+    }
+
+    {   // B-5: [ports] rules = protocol:hostPort:guestPort[:lan], one line, comma separated.
+        const auto c = parse_wsmac_config("[ports]\nrules = tcp:2222:22, udp:5000:5001:lan ,tcp:8080:80\n");
+        CHECK(c.warnings.empty());
+        CHECK(c.port_rules.size() == 3);
+        CHECK(!c.port_rules[0].udp && c.port_rules[0].host_port == 2222 && c.port_rules[0].guest_port == 22 && !c.port_rules[0].lan);
+        CHECK(c.port_rules[1].udp && c.port_rules[1].host_port == 5000 && c.port_rules[1].guest_port == 5001 && c.port_rules[1].lan);
+        CHECK(wsm::runtime::format_port_rules(c.port_rules) == "tcp:2222:22, udp:5000:5001:lan, tcp:8080:80");
+        CHECK(parse_wsmac_config("").port_rules.empty());
+        // Bad rules are dropped with a warning each; the good ones stay.
+        for (const char* bad : {"tcp:0:22", "tcp:65536:22", "tcp:22", "sctp:1:1", "TCP:1:1", "tcp:1:1:wan", "tcp:1:1:lan:x",
+                                "tcp:+1:1", "tcp:1:", "tcp:17521:1", "udp:17522:1"}) {
+            const auto one_bad = parse_wsmac_config(std::string("[ports]\nrules = tcp:9000:90, ") + bad + "\n");
+            CHECK(one_bad.port_rules.size() == 1 && one_bad.warnings.size() == 1);
+            CHECK(has_warning(one_bad.warnings, std::string("'") + bad + "'"));
+        }
+        // One rule per host port and protocol; TCP and UDP may share a port.
+        const auto dup = parse_wsmac_config("[ports]\nrules = tcp:2222:22, tcp:2222:23, udp:2222:22\n");
+        CHECK(dup.port_rules.size() == 2 && has_warning(dup.warnings, "repeats"));
+        std::string many = "[ports]\nrules = ";
+        for (int p = 1; p <= 70; ++p) many += "tcp:" + std::to_string(20000 + p) + ":80, ";
+        const auto capped = parse_wsmac_config(many + "\n");
+        CHECK(capped.port_rules.size() == wsm::runtime::kMaxPortRules && has_warning(capped.warnings, "more than 64"));
+        // Only the ports routes write rules, not the generic settings route.
+        CHECK(!wsm::runtime::find_settable_key("ports.rules"));
+    }
 
     // A missing file gives the defaults without warnings; an existing one is read.
     namespace fs = std::filesystem;

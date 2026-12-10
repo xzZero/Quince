@@ -24,3 +24,14 @@ endif()
 add_executable(wsmac src/main.cpp)
 target_link_libraries(wsmac PRIVATE wsmac-cli-lib)
 set_target_properties(wsmac PROPERTIES OUTPUT_NAME "${WSMAC_CLI_NAME}")
+
+# Version resource (ProductVersion = PROJECT_VERSION), read by verify-release.ps1 (A2-7 L3).
+# Compiled with rc.exe directly, as wsm.rc is (the Ninja RC rule passes "-I dir", which this rc rejects).
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/wsmac-version.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/wsmac-version.rc" @ONLY)
+set(WSMAC_VERSION_RES "${CMAKE_CURRENT_BINARY_DIR}/wsmac-version.res")
+add_custom_command(OUTPUT "${WSMAC_VERSION_RES}"
+    COMMAND "${CMAKE_RC_COMPILER}" /nologo /fo "${WSMAC_VERSION_RES}" "${CMAKE_CURRENT_BINARY_DIR}/wsmac-version.rc"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/wsmac-version.rc")
+add_custom_target(wsmac_version_res DEPENDS "${WSMAC_VERSION_RES}")
+add_dependencies(wsmac wsmac_version_res)
+target_link_options(wsmac PRIVATE "${WSMAC_VERSION_RES}")

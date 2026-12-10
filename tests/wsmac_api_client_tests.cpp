@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 
 #define CHECK(cond) do { \
@@ -67,6 +68,11 @@ static int run() {
     router.add({"GET", "/api/mib", [](const HttpRequest&, const nlohmann::json&) {
         return wsm::http::HttpResponse{200, std::string(1u << 20, 'y'), "text/plain", {}};
     }});
+    std::string status_instance = "sonoma-t";
+    router.add({"GET", "/api/vm/status", [&](const HttpRequest&, const nlohmann::json&) {
+        if (status_instance.empty()) return json_response(200, {{"state", "stopped"}});
+        return json_response(200, {{"state", "stopped"}, {"instance", status_instance}});
+    }});
     wsm::http::HttpServer server(router);
     std::string err;
     CHECK(server.listen(port, err));
@@ -83,6 +89,12 @@ static int run() {
     auto mib = wsm::api::request("GET", "/api/mib", "tok", {}, 5000, port);
     CHECK(mib.status == 200 && mib.body.size() == (1u << 20));                         // many recv() calls
     CHECK(wsm::api::request("GET", "/api/big", "tok", {}, 10000, port).status == 0);   // over the 16 MiB cap
+
+    // L-302: the Manager and the CLI take the instance from wsmacd, not from local files.
+    CHECK(wsm::api::service_instance("tok", port) == std::optional<std::string>("sonoma-t"));
+    CHECK(!wsm::api::service_instance("bad", port));            // 401
+    status_instance.clear();
+    CHECK(!wsm::api::service_instance("tok", port));            // no "instance" field
 
     // M3: the token goes only to this install's wsmacd. This test process is the listener here.
     wchar_t self[MAX_PATH]{};

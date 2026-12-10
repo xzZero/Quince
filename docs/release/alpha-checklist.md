@@ -31,7 +31,7 @@ owner chose a local build; `release.yml` stays unchanged and **the runner rebuil
 - reims-ctl source: the read-only copies from the owner's WSM 0.2.6 install were approved by the
   owner for this local build only ("Accept the copy", 2026-12-09).
 - `verify-release.ps1` on that folder, first run: PASS checksums, package (QEMU gate), GPL source
-  bundle, version, notices; SKIP installer (no innoextract); FAIL secrets on public upstream key
+  bundle, version, notices; SKIP installer (no innoextract); FAIL secrets on published upstream private key
   blocks in `reims-ctl.exe` and `libgnutls-30.dll`. Owner decision "Allow exact 11 keys": the
   check now accepts exactly those blocks, pinned by SHA-256 (L-811); `verify-release-tests.ps1`
   27/27. Second run: every check PASS, installer SKIP, "All release checks passed".
@@ -54,8 +54,8 @@ It prints PASS or FAIL with reasons for each check and exits 1 on any FAIL. Reco
 the evidence. It does not unpack the installer unless `innoextract` is on PATH (it prints SKIP);
 the installer packs the same stage as the zip.
 
-It also checks that the tag matches the `CMakeLists.txt` version and the packaged `wsmac --version`
-(run with an empty `WSMAC_ROOT`; it only asks a running wsmacd for its version), and that the
+It also checks that the tag matches the `CMakeLists.txt` version and the packaged `wsmac.exe`'s
+ProductVersion (read from its version resource; the downloaded file is never run), and that the
 package holds `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `LICENSES\` and
 `licenses\GPL-SOURCES.txt`. `docs/LEGAL.md` is not shipped; its sign-off is the owner item below.
 
@@ -149,27 +149,34 @@ package holds `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `LICENSES\` and
   - Evidence: unpack the zip, the installer and the source bundle, and search them for tokens,
     keys and passwords (`api-token`, `id_ed25519`, `password`, `BEGIN`, `ghp_`, `github_pat_`).
     Confirm that no data root, `runtime\config` or `.wsmacconfig` from a build machine is inside.
-  - The script matches `api-token`, `id_ed25519`, `password`, `.wsmacconfig`, `WSM-diagnostics-*.txt`
-    and data-root folders by file name, because the UI and guest scripts use those words. It
-    matches file contents for a `BEGIN ... PRIVATE KEY` block with its body and for `ghp_`-style
-    and `github_pat_` tokens. It does not look inside the gzip source archives (pinned by SHA-256
-    when the bundle is made), nor inside the installer without `innoextract`.
+  - The script matches `api-token`, `id_ed25519`, `password`, `.wsmacconfig`, `WSM-diagnostics-*.txt`,
+    `*.ppk` and data-root folders by file name, because the UI and guest scripts use those words. It
+    matches file contents, read as Latin-1 and as UTF-16LE, for a `BEGIN ... PRIVATE KEY` block with
+    its body (also `ENCRYPTED PRIVATE KEY` and `Proc-Type: 4,ENCRYPTED` keys), a PuTTY
+    `PuTTY-User-Key-File-` key, and `ghp_`-style and `github_pat_` tokens. It does not look inside
+    the gzip source archives (pinned by SHA-256 when the bundle is made), nor inside the installer
+    without `innoextract` (it prints SKIP; the installer packs the same stage as the zip).
 - [x] **`docs/LEGAL.md` owner sign-off.** Owner.
   - Evidence: the "Status: draft, pending owner review" line is replaced with the sign-off and its
     date ([LEGAL.md](../LEGAL.md); HUMAN-QUEUE item). Signed off by the owner on 2026-12-09.
 - [ ] **The GPL source bundle is present.** Agent (verify-release.ps1, `GPL source bundle` check).
   - The script checks that `patches\` holds exactly the `qemu-manifest.json` patches, the reims-ctl
-    patch and `QEMU-SOURCES.txt` (so no deferred `qemu-whpx-win10-reset-state.patch`), and that
-    `SOURCES.txt` and `archives\` cover the four pinned revisions.
+    patch and `QEMU-SOURCES.txt` (so no deferred `qemu-whpx-win10-reset-state.patch`), that
+    `SOURCES.txt` and `archives\` cover the nine pinned revisions (QEMU, reims-vgpu, metal2vulkan,
+    reims-util, and the firmware sources seabios, ipxe, qboot, edk2, openssl), that `msys2-sources\`
+    holds exactly the `packaging/msys2-sources.lock` packages with their SHA-256, and that
+    `source-map.txt` equals `packaging/source-map.txt` (L-802).
   - Evidence: `WSMac-<v>-gpl-sources.zip` is in the draft, and its `SOURCES.txt` names QEMU
     `4571bc5`, reims-vgpu `3731afd`, metal2vulkan `0b0ac58e`, reims-util `7867384c` and every
     patch in `packaging/patches`, including `metal2vulkan-pascal.patch`.
-- [ ] **The L-802 decision on firmware and DLL sources.** Owner.
+- [x] **The L-802 decision on firmware and DLL sources.** Owner.
   - Evidence: the HUMAN-QUEUE item for L-802 is decided. Either the bundle adds the QEMU
     `roms/seabios`, `roms/edk2` and `roms/ipxe` sources and the MSYS2 CLANG64 source packages of
     the shipped DLLs (their versions are in `scripts/msys2-clang64.lock`), or a written offer
     ships with the release.
-  - Note: open on 2026-12-09.
+  - Note: open on 2026-12-09. Decided 2026-12-10: add the submodule archives and the MSYS2 source
+    packages. Done on `fix/l802-full-sources` (no written offer needed); applies from the next
+    release, the published 0.1.0-alpha.1 bundle does not have them.
 - [ ] **The installer install and uninstall test (L-06, L-809).** Agent (runs), owner (checks the
   look).
   - Evidence: on a clean Windows account, the installer installs to

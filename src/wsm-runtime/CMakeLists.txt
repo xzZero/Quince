@@ -28,8 +28,12 @@ add_library(wsm-appman STATIC
     src/reims_args.cpp
     src/macos_profile.cpp
     src/instance_archive.cpp
+    src/instance_snapshot.cpp
+    src/keychain.cpp
+    src/runtime_password.cpp   # P4 K1: wsmacd reads the keychain password
     src/gpu_choice.cpp
     src/host_proxy.cpp
+    src/git_credential.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -47,6 +51,8 @@ target_link_libraries(wsm-appman PUBLIC
     psapi
     winhttp
     bcrypt
+    setupapi
+    cfgmgr32
 )
 
 add_executable(wsm src/wsm_cli.cpp)
@@ -69,6 +75,11 @@ target_link_libraries(wsmd PRIVATE
 add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp src/vm_toml.cpp src/vm_paths.cpp)
 target_include_directories(WsmManager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set(WSM_WEBVIEW2_DIR "${PROJECT_SOURCE_DIR}/third_party/webview2" CACHE PATH "Extracted Microsoft.Web.WebView2 SDK")
+# L-201: a fresh worktree has no third_party; say so at configure instead of C1083 at build.
+if(NOT EXISTS "${WSM_WEBVIEW2_DIR}/build/native/include/WebView2.h")
+    message(FATAL_ERROR "The WebView2 SDK is missing in ${WSM_WEBVIEW2_DIR}. Run scripts/fetch-webview2.ps1, "
+                        "or set -DWSM_WEBVIEW2_DIR=<an extracted Microsoft.Web.WebView2 package>.")
+endif()
 target_include_directories(WsmManager PRIVATE
     "${WSM_WEBVIEW2_DIR}/build/native/include"
 )

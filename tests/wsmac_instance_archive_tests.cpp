@@ -3,6 +3,7 @@
 #include "wsm/instance_archive.hpp"
 
 #include <windows.h>
+#include <aclapi.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -28,6 +29,21 @@ namespace fs = std::filesystem;
 static std::string slurp(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
+}
+
+// One ACE, not inherited (a protected DACL): what restrict_to_current_account leaves.
+static bool owner_only(const fs::path& p) {
+    PACL acl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (GetNamedSecurityInfoW(p.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl, nullptr, &sd) != ERROR_SUCCESS)
+        return false;
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    ACL_SIZE_INFORMATION info{};
+    const bool ok = acl && GetSecurityDescriptorControl(sd, &control, &revision) && (control & SE_DACL_PROTECTED) &&
+                    GetAclInformation(acl, &info, sizeof(info), AclSizeInformation) && info.AceCount == 1;
+    LocalFree(sd);
+    return ok;
 }
 
 // A qcow2 v3 header: magic, version, backing file offset at 8, incompatible features at 72.
@@ -244,6 +260,32 @@ static int run(const fs::path& root) {
     CHECK(mark_in_place(ip, err));
     CHECK(unregister_args(ip) == "delete inplace-1 --keep-files --yes");
     CHECK(unregister_args(*vm_paths(root, "other-1")) == "delete other-1 --yes");
+
+    // P4 V2: a clone of src-1 has the five VM files, WSMac's own vm.toml with the new name, a new
+    // MAC and the given port, and the guest key folder; setup-running is never copied.
+    fs::create_directories(vm.guest_dir());
+    std::ofstream(vm.guest_dir() / "known_hosts") << "[wsmac-guest] ssh-ed25519 AAAA\n";
+    std::ofstream(vm.guest_dir() / "id_ed25519", std::ios::binary) << "PRIVATE KEY (test)";
+    std::ofstream(vm.config_dir() / "macos") << "tahoe\n";
+    std::ofstream(vm.setup_running()) << "1";
+    const auto clone = *vm_paths(root, "clone-1");
+    CHECK(clone_instance(vm, clone, copy, 53300, err));
+    for (const char* f : {"disk.qcow2", "opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd", "vm.toml"}) CHECK(fs::exists(clone.vm_dir() / f));
+    CHECK(!fs::exists(clone.vm_dir() / "qemu.log"));
+    const std::string ctoml = slurp(clone.vm_dir() / "vm.toml");
+    CHECK(ctoml.find("name = \"clone-1\"") != std::string::npos && ctoml.find("ssh_port = 53300") != std::string::npos);
+    CHECK(ctoml.find("52:54:00:12:34:56") == std::string::npos && ctoml.find("C:\\") == std::string::npos);
+    CHECK(slurp(clone.guest_dir() / "known_hosts") == slurp(vm.guest_dir() / "known_hosts"));
+    // Security review L4: the copied guest key and its folder are the current account's only, at once.
+    CHECK(slurp(clone.guest_dir() / "id_ed25519") == "PRIVATE KEY (test)");
+    CHECK(owner_only(clone.guest_dir()) && owner_only(clone.guest_dir() / "id_ed25519"));
+    CHECK(slurp(clone.config_dir() / "macos") == slurp(vm.config_dir() / "macos") && !fs::exists(clone.setup_running()));
+    CHECK(!clone_instance(vm, clone, copy, 53301, err) && err == "An instance named clone-1 exists.");   // dst exists
+    // A failing disk copy leaves no folder behind.
+    const Compact broken = [](const fs::path&, const fs::path&, std::string& e) { e = "qemu-img couldn't copy the disk: full"; return false; };
+    const auto clone2 = *vm_paths(root, "clone-2");
+    CHECK(!clone_instance(vm, clone2, broken, 53302, err) && err == "qemu-img couldn't copy the disk: full");
+    CHECK(!fs::exists(clone2.vm_dir()) && !fs::exists(clone2.config_dir()));
     return 0;
 }
 

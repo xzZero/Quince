@@ -1,0 +1,23 @@
+--- a/hw/usb/host-libusb.c
++++ b/hw/usb/host-libusb.c
+@@ -402,6 +402,20 @@
+     if (rc != 0) {
+         return -1;
+     }
++#if defined(CONFIG_WIN32) && LIBUSB_API_VERSION >= 0x01000106
++    /*
++     * WSMac (local): use UsbDk where it is installed. libusb's default
++     * WinUSB backend opens only devices bound to WinUSB, so a device on
++     * usbser, a vendor serial driver (CH34x) or a composite driver never
++     * reached the guest. Without UsbDk libusb returns LIBUSB_ERROR_NOT_FOUND
++     * and keeps the WinUSB backend; nothing is open yet at this point.
++     */
++    rc = libusb_set_option(ctx, LIBUSB_OPTION_USE_USBDK);
++    if (rc != LIBUSB_SUCCESS) {
++        warn_report("usb-host: UsbDk backend unavailable (%s), using WinUSB",
++                    libusb_error_name(rc));
++    }
++#endif
+ #if LIBUSB_API_VERSION >= 0x01000106
+     libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, loglevel);
+ #else

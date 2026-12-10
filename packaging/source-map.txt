@@ -1,0 +1,196 @@
+# Where each file in the packaged QEMU folder (runtime\reims-ctl\qemu\current) comes from, and
+# where its source is in the GPL source bundle (L-802). One line per file of qemu-manifest.json
+# `files`, plus qemu-system-x86_64.exe (pinned by stripped_sha256).
+#
+# Columns, separated by " | ":
+#   file    path under the QEMU folder
+#   origin  an MSYS2 CLANG64 package of scripts/msys2-clang64.lock (name-version), or the pinned
+#           revision it is built from (QEMU's firmware comes prebuilt from QEMU 4571bc5's pc-bios/;
+#           QEMU builds each blob from the roms/ submodule revision that commit records)
+#   licence MSYS2 package metadata (spdx: prefix removed) or the upstream licence
+#   source  where the bundle holds the source: archives/<name>-<rev>.tar.gz (make-source-bundle.ps1
+#           pins), msys2-sources/<file> (packaging/msys2-sources.lock), patches/, or "notice" when
+#           the licence asks for no source (MIT, BSD, Apache-2.0, Zlib, custom permissive). A
+#           package with GPL, LGPL or MPL in its licence always has its source here, also where it
+#           is dual-licensed with a permissive licence (freetype, xz, zstd).
+# Licence texts: the package holds each MSYS2 package's under LICENSES/third-party/qemu-libs/<package>/
+# and seabios, ipxe and qboot's under LICENSES/third-party/firmware/<name>/ (THIRD_PARTY_NOTICES.md).
+# Mapping: `pacman -Qo` against an MSYS2 install of the same package versions, and for jbigkit,
+# lerc, libc++-runtime, libunwind and libwinpthread (other versions installed) the file list of
+# the exact lock package. packaging/tests/packaging-tests.ps1 checks this file against the
+# manifest and both lock files.
+bin/qemu-system-x86_64.exe | QEMU 4571bc5 + reims-vgpu 3731afd + metal2vulkan 0b0ac58, patched | GPL-2.0 (QEMU); reims-vgpu, metal2vulkan GPL-2.0-or-later OR LGPL-3.0-or-later | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz archives/reims-vgpu-3731afd9b13416a24f74ec27a90b3913aef2dcc0.tar.gz archives/metal2vulkan-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699.tar.gz patches/
+bin/libLerc.dll | mingw-w64-clang-x86_64-lerc-4.3.0-1 | Apache-2.0 | notice
+bin/libatk-1.0-0.dll | mingw-w64-clang-x86_64-atk-2.62.2-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-at-spi2-core-2.62.2-1.src.tar.zst
+bin/libbrotlicommon.dll | mingw-w64-clang-x86_64-brotli-1.2.1-1 | MIT | notice
+bin/libbrotlidec.dll | mingw-w64-clang-x86_64-brotli-1.2.1-1 | MIT | notice
+bin/libbrotlienc.dll | mingw-w64-clang-x86_64-brotli-1.2.1-1 | MIT | notice
+bin/libbz2-1.dll | mingw-w64-clang-x86_64-bzip2-1.0.8-4 | custom | notice
+bin/libc++.dll | mingw-w64-clang-x86_64-libc++-runtime-23.1.7-1 | Apache-2.0 WITH LLVM-exception | notice
+bin/libcairo-2.dll | mingw-w64-clang-x86_64-cairo-1.18.6-2 | LGPL-2.1-or-later OR MPL-1.1 | msys2-sources/mingw-w64-cairo-1.18.6-2.src.tar.zst
+bin/libcairo-gobject-2.dll | mingw-w64-clang-x86_64-cairo-1.18.6-2 | LGPL-2.1-or-later OR MPL-1.1 | msys2-sources/mingw-w64-cairo-1.18.6-2.src.tar.zst
+bin/libcrypto-4-x64.dll | mingw-w64-clang-x86_64-openssl-4.1.1-2 | Apache-2.0 | notice
+bin/libcurl-4.dll | mingw-w64-clang-x86_64-curl-8.23.0-3 | MIT | notice
+bin/libdatrie-1.dll | mingw-w64-clang-x86_64-libdatrie-0.2.14-1 | LGPL | msys2-sources/mingw-w64-libdatrie-0.2.14-1.src.tar.zst
+bin/libdeflate.dll | mingw-w64-clang-x86_64-libdeflate-1.27-1 | MIT | notice
+bin/libepoxy-0.dll | mingw-w64-clang-x86_64-libepoxy-1.5.10-7 | MIT | notice
+bin/libexpat-1.dll | mingw-w64-clang-x86_64-expat-2.11.0-1 | MIT | notice
+bin/libffi-8.dll | mingw-w64-clang-x86_64-libffi-3.8.3-1 | MIT | notice
+bin/libfontconfig-1.dll | mingw-w64-clang-x86_64-fontconfig-2.18.4-1 | custom | notice
+bin/libfreetype-6.dll | mingw-w64-clang-x86_64-freetype-2.15.0-1 | GPL-2.0-or-later OR FTL | msys2-sources/mingw-w64-freetype-2.15.0-1.src.tar.zst
+bin/libfribidi-0.dll | mingw-w64-clang-x86_64-fribidi-1.0.18-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-fribidi-1.0.18-1.src.tar.zst
+bin/libgdk-3-0.dll | mingw-w64-clang-x86_64-gtk3-3.24.52-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-gtk3-3.24.52-1.src.tar.zst
+bin/libgdk_pixbuf-2.0-0.dll | mingw-w64-clang-x86_64-gdk-pixbuf2-2.44.8-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-gdk-pixbuf2-2.44.8-1.src.tar.zst
+bin/libgio-2.0-0.dll | mingw-w64-clang-x86_64-glib2-2.90.2-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-glib2-2.90.2-1.src.tar.zst
+bin/libglib-2.0-0.dll | mingw-w64-clang-x86_64-glib2-2.90.2-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-glib2-2.90.2-1.src.tar.zst
+bin/libgmodule-2.0-0.dll | mingw-w64-clang-x86_64-glib2-2.90.2-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-glib2-2.90.2-1.src.tar.zst
+bin/libgmp-10.dll | mingw-w64-clang-x86_64-gmp-6.3.0-2 | LGPL3 GPL | msys2-sources/mingw-w64-gmp-6.3.0-2.src.tar.zst
+bin/libgnutls-30.dll | mingw-w64-clang-x86_64-gnutls-3.8.14-1 | GPL-3.0-or-later LGPL-2.1-or-later | msys2-sources/mingw-w64-gnutls-3.8.14-1.src.tar.zst
+bin/libgobject-2.0-0.dll | mingw-w64-clang-x86_64-glib2-2.90.2-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-glib2-2.90.2-1.src.tar.zst
+bin/libgraphite2.dll | mingw-w64-clang-x86_64-graphite2-1.3.15-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-graphite2-1.3.15-1.src.tar.zst
+bin/libgtk-3-0.dll | mingw-w64-clang-x86_64-gtk3-3.24.52-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-gtk3-3.24.52-1.src.tar.zst
+bin/libharfbuzz-0.dll | mingw-w64-clang-x86_64-harfbuzz-15.2.0-1 | MIT | notice
+bin/libhogweed-7.dll | mingw-w64-clang-x86_64-nettle-4.0-1 | GPL-2.0-or-later LGPL-3.0-or-later | msys2-sources/mingw-w64-nettle-4.0-1.src.tar.zst
+bin/libiconv-2.dll | mingw-w64-clang-x86_64-libiconv-1.19.1-1 | LGPL-2.1-or-later documentation:GPL-3.0-or-later | msys2-sources/mingw-w64-libiconv-1.19.1-1.src.tar.zst
+bin/libidn2-0.dll | mingw-w64-clang-x86_64-libidn2-2.3.8-5 | GPL-2.0-or-later LGPL-3.0-or-later | msys2-sources/mingw-w64-libidn2-2.3.8-5.src.tar.zst
+bin/libintl-8.dll | mingw-w64-clang-x86_64-gettext-runtime-1.0-1 | GPL-3.0-or-later AND LGPL-2.1-or-later | msys2-sources/mingw-w64-gettext-1.0-1.src.tar.zst
+bin/libjbig-0.dll | mingw-w64-clang-x86_64-jbigkit-2.2-1 | GPL-2.0 | msys2-sources/mingw-w64-jbigkit-2.2-1.src.tar.zst
+bin/libjpeg-8.dll | mingw-w64-clang-x86_64-libjpeg-turbo-3.2.1-1 | custom:BSD-like | notice
+bin/liblzma-5.dll | mingw-w64-clang-x86_64-xz-5.8.5-1 | 0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later | msys2-sources/mingw-w64-xz-5.8.5-1.src.tar.zst
+bin/liblzo2-2.dll | mingw-w64-clang-x86_64-lzo2-2.10-3 | GPL-2.0-or-later | msys2-sources/mingw-w64-lzo2-2.10-3.src.tar.zst
+bin/libncursesw6.dll | mingw-w64-clang-x86_64-ncurses-6.6-5 | MIT | notice
+bin/libnettle-9.dll | mingw-w64-clang-x86_64-nettle-4.0-1 | GPL-2.0-or-later LGPL-3.0-or-later | msys2-sources/mingw-w64-nettle-4.0-1.src.tar.zst
+bin/libnghttp2-14.dll | mingw-w64-clang-x86_64-nghttp2-1.71.0-1 | MIT | notice
+bin/libnghttp3-9.dll | mingw-w64-clang-x86_64-nghttp3-1.19.0-1 | MIT | notice
+bin/libngtcp2-16.dll | mingw-w64-clang-x86_64-ngtcp2-1.26.0-3 | MIT | notice
+bin/libngtcp2_crypto_ossl-0.dll | mingw-w64-clang-x86_64-ngtcp2-1.26.0-3 | MIT | notice
+bin/libp11-kit-0.dll | mingw-w64-clang-x86_64-p11-kit-0.26.6-1 | BSD-3-Clause | notice
+bin/libpango-1.0-0.dll | mingw-w64-clang-x86_64-pango-1.59.0-1 | LGPL-2.1 | msys2-sources/mingw-w64-pango-1.59.0-1.src.tar.zst
+bin/libpangocairo-1.0-0.dll | mingw-w64-clang-x86_64-pango-1.59.0-1 | LGPL-2.1 | msys2-sources/mingw-w64-pango-1.59.0-1.src.tar.zst
+bin/libpangoft2-1.0-0.dll | mingw-w64-clang-x86_64-pango-1.59.0-1 | LGPL-2.1 | msys2-sources/mingw-w64-pango-1.59.0-1.src.tar.zst
+bin/libpangowin32-1.0-0.dll | mingw-w64-clang-x86_64-pango-1.59.0-1 | LGPL-2.1 | msys2-sources/mingw-w64-pango-1.59.0-1.src.tar.zst
+bin/libpcre2-8-0.dll | mingw-w64-clang-x86_64-pcre2-10.49-2 | BSD-3-Clause | notice
+bin/libpixman-1-0.dll | mingw-w64-clang-x86_64-pixman-0.46.4-3 | MIT | notice
+bin/libpng16-16.dll | mingw-w64-clang-x86_64-libpng-1.6.59-2 | custom | notice
+bin/libpsl-5.dll | mingw-w64-clang-x86_64-libpsl-0.23.3-1 | MIT | notice
+bin/libsharpyuv-0.dll | mingw-w64-clang-x86_64-libwebp-1.6.0-1 | BSD-3-Clause | notice
+bin/libslirp-0.dll | mingw-w64-clang-x86_64-libslirp-4.9.8-1 | BSD-3-Clause | notice
+bin/libssh2-1.dll | mingw-w64-clang-x86_64-libssh2-1.11.1-4 | BSD-3-Clause | notice
+bin/libssl-4-x64.dll | mingw-w64-clang-x86_64-openssl-4.1.1-2 | Apache-2.0 | notice
+bin/libtasn1-6.dll | mingw-w64-clang-x86_64-libtasn1-4.21.0-2 | GPL-3.0-or-later AND LGPL-2.1-or-later | msys2-sources/mingw-w64-libtasn1-4.21.0-2.src.tar.zst
+bin/libthai-0.dll | mingw-w64-clang-x86_64-libthai-0.1.30-1 | LGPL-2.1-or-later | msys2-sources/mingw-w64-libthai-0.1.30-1.src.tar.zst
+bin/libtiff-6.dll | mingw-w64-clang-x86_64-libtiff-4.7.2-2 | MIT | notice
+bin/libunistring-5.dll | mingw-w64-clang-x86_64-libunistring-1.5-1 | LGPL-3.0-or-later OR GPL-3.0-or-later | msys2-sources/mingw-w64-libunistring-1.5-1.src.tar.zst
+bin/libunwind.dll | mingw-w64-clang-x86_64-libunwind-23.1.7-1 | Apache-2.0 WITH LLVM-exception | notice
+bin/libusb-1.0.dll | mingw-w64-clang-x86_64-libusb-1.0.30-1 | LGPL-2.1 | msys2-sources/mingw-w64-libusb-1.0.30-1.src.tar.zst
+bin/libva.dll | mingw-w64-clang-x86_64-libva-2.24.1-1 | MIT | notice
+bin/libva_win32.dll | mingw-w64-clang-x86_64-libva-2.24.1-1 | MIT | notice
+bin/libwebp-7.dll | mingw-w64-clang-x86_64-libwebp-1.6.0-1 | BSD-3-Clause | notice
+bin/libwinpthread-1.dll | mingw-w64-clang-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2 | MIT AND BSD-3-Clause | notice
+bin/libz-1.dll | mingw-w64-clang-x86_64-zlib-1.4-2 | Zlib | notice
+bin/libzstd.dll | mingw-w64-clang-x86_64-zstd-1.6.0-1 | BSD-3-Clause OR GPL-2.0-or-later | msys2-sources/mingw-w64-zstd-1.6.0-1.src.tar.zst
+bin/qemu-img.exe | QEMU 4571bc5, patched | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz patches/
+bin/reims-vgpu-compile.exe | reims-vgpu 3731afd + metal2vulkan 0b0ac58, patched | GPL-2.0-or-later OR LGPL-3.0-or-later | archives/reims-vgpu-3731afd9b13416a24f74ec27a90b3913aef2dcc0.tar.gz archives/metal2vulkan-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699.tar.gz patches/
+bin/vaon12_drv_video.dll | mingw-w64-clang-x86_64-mesa-26.3.1-1 | MIT | notice
+bin/zlib1.dll | mingw-w64-clang-x86_64-zlib-1.4-2 | Zlib | notice
+share/applications/qemu.desktop | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/bios-256k.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/bios-microvm.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/bios.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/dtb/bamboo.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/dtb/canyonlands.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/dtb/pegasos1.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/dtb/pegasos2.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/dtb/petalogix-ml605.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/dtb/petalogix-s3adsp1800.dtb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/edk2-licenses.txt | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/edk2-x86_64-code.fd | QEMU roms/edk2 2970e56 (edk2-stable202608, OvmfPkgX64) + its openssl submodule 8cf17aa (OpenSSL 3.5.7) | BSD-2-Clause-Patent AND Apache-2.0 | archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz archives/openssl-8cf17aaeb4599f8af87fefd810b5b5fee90fe69e.tar.gz
+share/edk2-x86_64-secure-code.fd | QEMU roms/edk2 2970e56 (edk2-stable202608, OvmfPkgX64) + its openssl submodule 8cf17aa (OpenSSL 3.5.7) | BSD-2-Clause-Patent AND Apache-2.0 | archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz archives/openssl-8cf17aaeb4599f8af87fefd810b5b5fee90fe69e.tar.gz
+share/efi-e1000.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-e1000e.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-eepro100.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-ne2k_pci.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-pcnet.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-rtl8139.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-virtio.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/efi-vmxnet3.rom | QEMU roms/ipxe 4bd064d (EFI image wrapped by edk2 EfiRom) | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz
+share/firmware/50-edk2-x86_64-secure.json | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/firmware/60-edk2-aarch64.json | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/firmware/60-edk2-loongarch64.json | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/firmware/60-edk2-riscv64.json | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/firmware/60-edk2-x86_64.json | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/128x128/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/16x16/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/24x24/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/256x256/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/32x32/apps/qemu.bmp | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/32x32/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/48x48/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/512x512/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/64x64/apps/qemu.png | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/icons/hicolor/scalable/apps/qemu.svg | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/ar | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/bepo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/cz | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/da | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/de | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/de-ch | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/en-gb | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/en-us | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/es | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/et | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fi | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fr | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fr-be | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fr-ca | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/fr-ch | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/hr | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/hu | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/is | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/it | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/ja | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/lt | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/lv | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/mk | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/nl | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/no | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/pl | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/pt | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/pt-br | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/ru | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/sl | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/sv | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/th | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/keymaps/tr | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/kvmvapic.bin | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/linuxboot_dma.bin | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/bg/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/de_DE/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/fr_FR/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/hu/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/it/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/sv/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/tr/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/uk/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/locale/zh_CN/LC_MESSAGES/qemu.mo | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/multiboot_dma.bin | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/pvh.bin | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/pxe-e1000.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/pxe-eepro100.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/pxe-ne2k_pci.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/pxe-pcnet.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/pxe-rtl8139.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/pxe-virtio.rom | QEMU roms/ipxe 4bd064d | GPL-2.0-or-later (iPXE, some files GPL-2.0-or-later WITH UBDL) | archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz
+share/qboot.rom | QEMU roms/qboot 8ca302e | GPL-2.0 | archives/qboot-8ca302e86d685fa05b16e2b208888243da319941.tar.gz
+share/qemu-nsis.bmp | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/trace-events-all | QEMU 4571bc5 tree (pc-bios/, ui/, po/, trace) | GPL-2.0 | archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+share/vgabios-ati.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-bochs-display.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-cirrus.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-qxl.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-ramfb.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-stdvga.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-virtio.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios-vmware.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz
+share/vgabios.bin | QEMU roms/seabios b52ca86 (SeaBIOS 1.17.0) | LGPL-3.0-or-later | archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz

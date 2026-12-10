@@ -12,6 +12,7 @@
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
     <symbol id="g-general" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="7" cy="12" r="1.5" fill="currentColor"/></symbol>
     <symbol id="g-appearance" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></symbol>
+    <symbol id="g-keyboard" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5h.01M6.5 6.5h.01M9.5 6.5h.01M12 6.5h.01M5 9.5h6"/></symbol>
     <symbol id="g-network" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c-2.2 2.4-2.2 8.6 0 11M8 2.5c2.2 2.4 2.2 8.6 0 11"/></symbol>
     <symbol id="g-ports" viewBox="0 0 16 16"><path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/></symbol>
     <symbol id="g-storage" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></symbol>
@@ -92,6 +93,7 @@
         <ul>
           <li><a id="nav-general" href="#settings/general"><svg class="nav-ico" aria-hidden="true"><use href="#g-general"/></svg>General</a></li>
           <li><a id="nav-appearance" href="#settings/appearance"><svg class="nav-ico" aria-hidden="true"><use href="#g-appearance"/></svg>Appearance</a></li>
+          <li><a id="nav-keyboard" href="#settings/keyboard"><svg class="nav-ico" aria-hidden="true"><use href="#g-keyboard"/></svg>Keyboard</a></li>
           <li><a id="nav-network" href="#settings/network"><svg class="nav-ico" aria-hidden="true"><use href="#g-network"/></svg>Network</a></li>
           <li><a id="nav-ports" href="#settings/ports"><svg class="nav-ico" aria-hidden="true"><use href="#g-ports"/></svg>Ports</a></li>
           <li><a id="nav-storage" href="#settings/storage"><svg class="nav-ico" aria-hidden="true"><use href="#g-storage"/></svg>Storage</a></li>
@@ -188,6 +190,123 @@
           </div>
         </section>
 
+        <!-- Keyboard (KB-2) -->
+        <section class="page" id="page-keyboard" aria-labelledby="page-keyboard-title" hidden>
+          <h2 id="page-keyboard-title" tabindex="-1">Keyboard</h2>
+          <p class="note warn-note cfg-warnings" id="cfg-warnings-keyboard" role="status" aria-live="polite"></p>
+          <div class="row">
+            <div><div class="row-title" id="t-kb-preset">Layout</div><div class="row-sub" id="d-kb-preset">Windows style: Ctrl works as Command, so Ctrl+C copies. Mac layout: Ctrl is Control and the Windows key is Command, as on a Mac keyboard.</div><span class="badge" id="kb-preset-badge" data-applies="now">Applies now</span></div>
+            <select id="kb-preset" aria-labelledby="t-kb-preset" aria-describedby="d-kb-preset">
+              <option value="windows-style">Windows style</option>
+              <option value="mac-style">Mac layout</option>
+            </select>
+          </div>
+          <h3 class="group-title">Keys</h3>
+          <p class="row-sub">Change what a single key sends to macOS. At least one key must send Command.</p>
+          <div class="row">
+            <div><label class="row-title" for="kb-leftCtrl">Left Ctrl</label><div class="row-sub" id="kb-leftCtrl-now">—</div></div>
+            <select id="kb-leftCtrl" aria-describedby="kb-leftCtrl-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-rightCtrl">Right Ctrl</label><div class="row-sub" id="kb-rightCtrl-now">—</div></div>
+            <select id="kb-rightCtrl" aria-describedby="kb-rightCtrl-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-leftWin">Left Windows key</label><div class="row-sub" id="kb-leftWin-now">—</div></div>
+            <select id="kb-leftWin" aria-describedby="kb-leftWin-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-rightWin">Right Windows key</label><div class="row-sub" id="kb-rightWin-now">—</div></div>
+            <select id="kb-rightWin" aria-describedby="kb-rightWin-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-leftAlt">Left Alt</label><div class="row-sub" id="kb-leftAlt-now">—</div></div>
+            <select id="kb-leftAlt" aria-describedby="kb-leftAlt-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-rightAlt">Right Alt (AltGr)</label><div class="row-sub" id="kb-rightAlt-now">—</div></div>
+            <select id="kb-rightAlt" aria-describedby="kb-rightAlt-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="kb-capsLock">Caps Lock</label><div class="row-sub" id="kb-capsLock-now">—</div></div>
+            <select id="kb-capsLock" aria-describedby="kb-capsLock-now">
+                <option value="default">Same as the preset</option>
+                <option value="command">Command</option>
+                <option value="control">Control</option>
+                <option value="option">Option</option>
+                <option value="capsLock">Caps Lock</option>
+                <option value="escape">Escape</option>
+                <option value="none">Nothing</option>
+            </select>
+          </div>
+          <h3 class="group-title">Shortcuts</h3>
+          <div class="row">
+            <div><div class="row-title" id="t-kb-translate">Ctrl shortcuts as Command</div><div class="row-sub" id="d-kb-translate">With the Mac layout, Ctrl plus C, V, X, Z, A, S, F, W, T, N or Q sends Command instead, so Windows habits keep working.</div><span class="badge" id="cfg-kb-translate-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-kb-translate" type="button" role="switch" aria-checked="false" aria-labelledby="t-kb-translate" aria-describedby="d-kb-translate">Off</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-kb-capture">Send Windows shortcuts to macOS</div><div class="row-sub" id="d-kb-capture">While a Mac app has focus, Alt+Tab, Win+Tab, Win+D and the Windows key go to macOS instead of Windows. Win+L always locks Windows.</div><span class="badge" id="cfg-kb-capture-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-kb-capture" type="button" role="switch" aria-checked="false" aria-labelledby="t-kb-capture" aria-describedby="d-kb-capture">Off</button>
+          </div>
+          <h3 class="group-title">Try it</h3>
+          <div class="row stacked">
+            <div>
+              <label class="row-title" for="kb-test">Press a key</label>
+              <div class="row-sub" id="d-kb-test">Shows what macOS gets for a key or shortcut. Tab leaves the box. Keys that Windows keeps, such as the Windows key alone, may not reach it.</div>
+              <input id="kb-test" class="field" type="text" readonly autocomplete="off" aria-describedby="d-kb-test kb-test-result" />
+              <div class="row-sub" id="kb-test-result" role="status" aria-live="polite">Press a key or a shortcut in the box.</div>
+            </div>
+          </div>
+        </section>
+
         <!-- Network -->
         <section class="page" id="page-network" aria-labelledby="page-network-title" hidden>
           <h2 id="page-network-title" tabindex="-1">Network</h2>
@@ -232,6 +351,28 @@
         <!-- Ports -->
         <section class="page" id="page-ports" aria-labelledby="page-ports-title" hidden>
           <h2 id="page-ports-title" tabindex="-1">Ports</h2>
+          <h3 class="group-title">Forwarding rules</h3>
+          <p class="row-sub">Forward a port on Windows to a port in macOS, for TCP or UDP. A rule applies at once while macOS runs, and again at every start.</p>
+          <form class="row stacked" id="rule-form" aria-labelledby="t-rule-form" novalidate>
+            <div>
+              <div class="row-title" id="t-rule-form">Add rule</div>
+              <label class="field-label" for="rule-protocol">Protocol</label>
+              <select id="rule-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+              <label class="field-label" for="rule-host">Windows port</label>
+              <input id="rule-host" class="field" type="text" inputmode="numeric" maxlength="5" placeholder="2222" autocomplete="off" aria-describedby="rule-error" />
+              <label class="field-label" for="rule-guest">macOS port</label>
+              <input id="rule-guest" class="field" type="text" inputmode="numeric" maxlength="5" placeholder="22" autocomplete="off" aria-describedby="rule-error" />
+              <div class="row-line">
+                <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this PC can use the port.</div></div>
+                <button class="switch" id="rule-lan" type="button" role="switch" aria-checked="false" aria-labelledby="t-rule-lan" aria-describedby="d-rule-lan rule-lan-warning">Off</button>
+              </div>
+              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Windows Firewall may ask you to allow WSMac's runtime.</p>
+              <button class="btn primary" id="rule-add" type="submit">Add rule</button>
+              <div class="field-error" id="rule-error" role="status" aria-live="polite"></div>
+            </div>
+          </form>
+          <div id="rules-list"></div>
+          <h3 class="group-title">Forwarded automatically</h3>
           <p class="row-sub">Ports that programs in macOS listen on, opened at localhost on Windows. Turning one off adds it to Ports not to forward on the Network page; it stops at the next start.</p>
           <p class="row-sub" id="ports-note" role="status" aria-live="polite"></p>
           <div id="ports-list"></div>
@@ -375,7 +516,7 @@
         <section class="page" id="page-devices" aria-labelledby="page-devices-title" hidden>
           <h2 id="page-devices-title" tabindex="-1">Devices</h2>
           <div class="row"><div><div class="row-title">iPhone, iPad and Bluetooth (experimental)</div>
-            <div class="row-sub">Give an iPhone, iPad or a separate USB Bluetooth adapter to macOS. A WinUSB driver may be required, and Windows can't use the device while it's connected. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
+            <div class="row-sub">Give an iPhone, iPad, a separate USB Bluetooth adapter or a USB serial device (USB-serial adapter, ESP32 board) to macOS. A WinUSB or UsbDk driver may be required, and Windows can't use the device while it's connected. Network adapters, hubs, keyboards, mice and disks are never listed. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
             <button class="btn" id="usb-refresh">Refresh</button></div>
           <div id="usb-devices" aria-live="polite" class="row-sub"></div>
         </section>
@@ -383,7 +524,8 @@
         <!-- macOS instances -->
         <section class="page" id="page-instances" aria-labelledby="page-instances-title" hidden>
           <h2 id="page-instances-title" tabindex="-1">macOS instances</h2>
-          <div id="instances-list" aria-live="polite"></div>
+          <div id="instances-list"></div>
+          <p class="row-sub" id="instances-note" hidden></p>
           <p class="row-sub">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
           <div class="row"><div><div class="row-title">macOS versions</div><div class="row-sub" id="versions-list">—</div></div></div>
           <div class="row stacked" id="macos-account-settings" hidden>
@@ -410,8 +552,9 @@
         <section class="page" id="page-developer" aria-labelledby="page-developer-title" hidden>
           <h2 id="page-developer-title" tabindex="-1">Developer</h2>
           <div class="row">
-            <div><div class="row-title">Diagnostic report</div><div class="row-sub">Collects logs with your user name and file paths removed.</div></div>
-            <button class="btn" id="export-report">Save</button>
+            <div><div class="row-title">Diagnostic report</div><div class="row-sub">Collects logs with your user name and file paths removed.</div>
+              <div class="row-sub" id="report-saved" role="status" aria-live="polite"></div></div>
+            <div class="row-control"><button class="btn" id="export-report" type="button">Save</button><button class="btn" id="report-show" type="button" hidden>Show in folder</button></div>
           </div>
           <div class="row">
             <div><div class="row-title">Repair the runtime</div><div class="row-sub">Reinstalls the macOS runtime. Files in the shared folder are kept.</div></div>
@@ -439,7 +582,7 @@
 
   <template id="tile-tpl">
     <button class="tile">
-      <span class="tile-icon"><img alt="" /><span class="run-dot" aria-hidden="true"></span></span>
+      <span class="tile-icon" aria-hidden="true"><img alt="" /><span class="run-dot" aria-hidden="true"></span></span>
       <span class="tile-name"></span>
       <span class="tile-note"></span>
     </button>

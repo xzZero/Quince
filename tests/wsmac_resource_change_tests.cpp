@@ -14,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond) do { \
@@ -146,6 +147,12 @@ int host_grow(const fs::path& base, const fs::path& fake_qemu_img) {
     std::ofstream(runtime.current().setup_running()) << "1";
     CHECK(!runtime.grow_disk(160 * GiB, err) && err == "macOS is still being set up.");
     fs::remove(runtime.current().setup_running());
+    // Security review L3: no start while a snapshot, restore or clone job works on the instance.
+    std::ofstream(vm / "vm.toml") << "name = \"" << wsm::product::kVmName << "\"\ncpus = 2\nmemory_mib = 4096\n";
+    std::ofstream(runtime.current().maintenance_running()) << "1";
+    CHECK(!runtime.ensure_running(err) && err == "WSMac is changing this instance. Try again when it is done.");
+    fs::remove(runtime.current().maintenance_running());
+    fs::remove(vm / "vm.toml");
     // failed_check_stops_before_resize
     std::ofstream(bin / "fail-check") << "1";
     CHECK(!runtime.grow_disk(160 * GiB, err) && err.find("has errors") != std::string::npos);
@@ -175,10 +182,42 @@ int host_grow(const fs::path& base, const fs::path& fake_qemu_img) {
     return 0;
 }
 
+// Security review DL2: a start in progress holds RuntimeHost's lock, and marking an instance for
+// a job waits for it; the job's own "not running" check then sees the started QEMU.
+int mark_waits_for_start(const fs::path& base, const fs::path& fake_reims) {
+    const auto root = base / "dl2";
+    const auto bin = root / "cache" / "cargo" / "bin";
+    fs::create_directories(bin);
+    fs::copy_file(fake_reims, bin / "reims-ctl.exe");
+    RuntimeHost runtime(root.string());
+    const VmPaths vm = runtime.current();
+    fs::create_directories(vm.vm_dir());
+    std::ofstream(vm.vm_toml()) << "name = \"" << wsm::product::kVmName << "\"\ncpus = 2\nmemory_mib = 4096\n";
+    std::ofstream(bin / "start-gate") << "1";   // the fake's "start" waits while this file exists
+    bool start_ok = false;
+    std::thread start([&] { std::string e; start_ok = runtime.ensure_running(e); });
+    for (int i = 0; i < 400 && !fs::exists(bin / "start-entered"); ++i) Sleep(25);
+    const bool entered = fs::exists(bin / "start-entered");
+    std::thread mark([&] { runtime.set_maintenance(vm, true); });
+    Sleep(500);   // the start still waits at the gate: the mark must not be written yet
+    const bool marked_during_start = fs::exists(vm.maintenance_running());
+    fs::remove(bin / "start-gate");
+    start.join();
+    mark.join();
+    if (!entered || marked_during_start) std::cerr << "entered " << entered << ", marked during start " << marked_during_start << "\n";
+    CHECK(entered && start_ok && !marked_during_start && fs::exists(vm.maintenance_running()));
+    // ...and a start after the mark refuses (the check runs under the same lock).
+    std::string err;
+    CHECK(!runtime.ensure_running(err) && err == "WSMac is changing this instance. Try again when it is done.");
+    runtime.set_maintenance(vm, false);
+    CHECK(!fs::exists(vm.maintenance_running()));
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::cerr << "usage: wsmac_resource_change_tests <fake_qemu_img.exe>\n"; return 2; }
+    if (argc < 3) { std::cerr << "usage: wsmac_resource_change_tests <fake_qemu_img.exe> <fake_reims_ctl.exe>\n"; return 2; }
     const auto base = fs::temp_directory_path() / ("wsmac-resource-tests-" + std::to_string(GetCurrentProcessId()));
     std::error_code ec;
     fs::remove_all(base, ec);
@@ -187,6 +226,7 @@ int main(int argc, char** argv) {
     if (!rc) rc = restart_order();
     if (!rc) rc = guest_grow(base);
     if (!rc) rc = host_grow(base, argv[1]);
+    if (!rc) rc = mark_waits_for_start(base, argv[2]);
     fs::remove_all(base, ec);
     if (!rc) std::cout << "wsmac_resource_change_tests passed\n";
     return rc;

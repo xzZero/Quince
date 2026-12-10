@@ -19,6 +19,42 @@ if (-not $Sources) { $Sources = Join-Path $here 'patches\QEMU-SOURCES.txt' }
 if (-not $PatchDir) { $PatchDir = Join-Path $here 'patches' }
 if (-not $QemuExe -and -not $QemuDir) { throw 'qemu-gate.ps1 needs -QemuExe and/or -QemuDir' }
 $m = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
+# Provenance (owner 2026-12-10). A runner pin names two or more qemu-build.yml runs that built
+# stripped_sha256. A local pin records two or more local builds whose stripped exe and staged
+# file list both match this manifest, and the SHA-256 of each patch in "patches" order, checked
+# against $PatchDir. A build's files_sha256 is the SHA-256 of "<sha256>  <path>`n" lines (sha256sum
+# format, lowercase, '/' paths, sorted by ordinal path) over "files". Neither relaxes the checks below.
+$hex = '^[0-9a-fA-F]{64}$'
+switch ([string]$m.provenance) {
+    { $_ -in '', 'runner' } {
+        $runs = @($m.source_runs | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^[0-9]+$' } | Select-Object -Unique)
+        if ($runs.Count -lt 2) { throw 'qemu-manifest.json runner pin needs two or more source_runs that built stripped_sha256: packaging refused' }
+    }
+    'local' {
+        if ($m.source_runs) { throw 'qemu-manifest.json local pin must not list source_runs: packaging refused' }
+        $builds = @($m.local_pin.builds)
+        if ($builds.Count -lt 2 -or @($builds | ForEach-Object { [string]$_.name } | Select-Object -Unique).Count -ne $builds.Count) {
+            throw 'qemu-manifest.json local pin needs two or more distinct local builds: packaging refused'
+        }
+        $names = [string[]]@($m.files.PSObject.Properties | ForEach-Object { $_.Name })
+        [Array]::Sort($names, [StringComparer]::Ordinal)
+        $list = -join ($names | ForEach-Object { "$(([string]$m.files.$_).ToLowerInvariant())  $_`n" })
+        $digest = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($list)) | ForEach-Object { $_.ToString('x2') })
+        foreach ($b in $builds) {
+            if ([string]$b.stripped_sha256 -notmatch $hex -or [string]$b.stripped_sha256 -ne [string]$m.stripped_sha256) { throw "local build $($b.name): stripped SHA-256 does not match stripped_sha256: packaging refused" }
+            if ([string]$b.files_sha256 -ne $digest) { throw "local build $($b.name): staged file list does not match the pinned files: packaging refused" }
+            if ([string]$b.build_log_sha256 -notmatch $hex) { throw "local build $($b.name) has no build-log SHA-256: packaging refused" }
+        }
+        $lpPatches = @($m.local_pin.patches)
+        if ((@($lpPatches | ForEach-Object { [string]$_.name }) -join '|') -ne (@($m.patches) -join '|')) { throw 'qemu-manifest.json local pin patches differ from "patches" (names or order): packaging refused' }
+        foreach ($p in $lpPatches) {
+            $f = Join-Path $PatchDir $p.name
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "patch listed in qemu-manifest.json is missing: $($p.name)" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne ([string]$p.sha256).ToUpperInvariant()) { throw "patch $($p.name) is not the one the local pin was built with: packaging refused" }
+        }
+    }
+    default { throw "qemu-manifest.json provenance '$($m.provenance)' is not runner or local: packaging refused" }
+}
 if ($QemuExe) {
     $want = [string]$m.stripped_sha256
     if ($want -notmatch '^[0-9a-fA-F]{64}$') { throw "qemu-manifest.json has no approved QEMU SHA-256 yet ('$want'): packaging refused" }

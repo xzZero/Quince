@@ -278,6 +278,8 @@ const PHASES = [
   { name: "Finishing touches", at: 92 },
 ];
 
+const START_FAILED = "WSMac couldn't start setup. Try again, or save a diagnostic report in Settings.";
+
 // Goes to the install view only when setup really started (TD-51): a refusal, a reply that is
 // not JSON or a failed request shows an error, and Install can be pressed again.
 async function startInstall(button) {
@@ -288,7 +290,7 @@ async function startInstall(button) {
   button.disabled = false;
   pane.querySelector(".install-error")?.remove();
   const box = document.createElement("div"); box.className = "err install-error"; box.setAttribute("role", "alert");
-  box.textContent = (r && typeof r.error === "string" && r.error) || "WSMac couldn't start setup. Try again, or save a diagnostic report in Settings.";
+  box.textContent = (r && typeof r.error === "string" && r.error) || START_FAILED;
   pane.appendChild(box);
 }
 
@@ -318,6 +320,41 @@ function addCancel() {
   S.cancelFoot = f;
 }
 
+// A failed setup (P6 U4): its error, then Try again, Save diagnostic report and Cancel. Try again
+// goes back to progress only when wsmacd accepted it; a refusal shows its error here instead.
+function showFailed(text) {
+  const err = document.getElementById("err");
+  err.innerHTML = "";
+  const box = document.createElement("div"); box.className = "err"; box.setAttribute("role", "alert"); box.textContent = text;
+  const report = document.createElement("div"); report.className = "detail"; report.setAttribute("role", "status");
+  err.append(box, report);
+  const f = foot(
+    ["Try again", async () => {
+      f.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      let r;
+      try { r = await api("/api/setup/begin", { method: "POST", json: { runtime: S.runtime, license_accepted: true, retry: true } }); } catch { r = null; }
+      f.remove();
+      if (r && r.ok === true) { err.innerHTML = ""; addCancel(); poll(); return; }
+      showFailed((r && typeof r.error === "string" && r.error) || START_FAILED);
+    }, true],
+    ["Save diagnostic report", () => saveReport(report)],
+    ["Cancel", () => (location.href = "/")]);
+}
+
+// Saves the diagnostic report, then offers to show it in File Explorer. wsmacd shows the file it
+// saved last; no path goes back to it.
+async function saveReport(target) {
+  let r; try { r = await apiJob("/api/diagnostics/export"); } catch { r = null; }
+  if (!r || !r.ok) { target.textContent = (r && r.error) || "Couldn't save the report."; return; }
+  target.textContent = "Saved to " + r.path + " ";
+  const show = document.createElement("button"); show.type = "button"; show.className = "btn quiet"; show.textContent = "Show in folder";
+  show.onclick = async () => {
+    let s; try { s = await api("/api/diagnostics/show", { method: "POST" }); } catch { s = null; }
+    if (!s || !s.ok) target.replaceChildren("Saved to " + r.path + ". " + ((s && s.error) || "Couldn't open File Explorer."), " ", show);
+  };
+  target.append(show);
+}
+
 async function poll() {
   clearTimeout(S.timer);
   const s = await api("/api/setup/progress");
@@ -339,16 +376,8 @@ async function poll() {
     li.classList.toggle("done", phasePct >= next || s.state === "ready");
     li.classList.toggle("now", phasePct >= at && phasePct < next && s.state !== "ready");
   });
-  const err = document.getElementById("err");
   if (s.state === "failed" || s.state === "ready") { S.cancelFoot?.remove(); S.cancelFoot = null; }
-  if (s.state === "failed") {
-    err.innerHTML = "";
-    const box = document.createElement("div"); box.className = "err"; box.textContent = s.error || "Setup stopped.";
-    err.appendChild(box);
-    const f = foot(["Try again", async () => { f.remove(); err.innerHTML = ""; await api("/api/setup/begin", { method: "POST", json: { runtime: S.runtime, license_accepted: true, retry: true } }); addCancel(); poll(); }, true],
-                   ["Save diagnostic report", async () => { const r = await apiJob("/api/diagnostics/export"); box.textContent = r.ok ? "Report saved to " + r.path : "Couldn't save the report."; }]);
-    return;
-  }
+  if (s.state === "failed") { showFailed(s.error || "Setup stopped."); return; }
   if (s.state === "ready") { setTimeout(() => go("access"), 700); return; }
   S.timer = setTimeout(poll, 2000);
 }

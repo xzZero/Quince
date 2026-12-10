@@ -59,6 +59,24 @@ inline std::variant<InteropPlan, std::string> plan_interop(
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
     const auto rule = std::find_if(allow.begin(), allow.end(), [&](const InteropRule& r) { return r.name == name; });
     if (rule == allow.end()) return argv[0] + ": not an allowed Windows program";
+    // L-211: the signer check covers the .exe only, not the DLLs beside it or which signed program
+    // sits there. Never run it from a folder inside a share macOS can write (an outer one counts).
+    // Compared by final path too (share_final_path), so a junction, symlink or 8.3 name on either
+    // side is caught. A program folder Windows cannot resolve is refused; a share root it cannot
+    // resolve (e.g. a drive not plugged in) is compared as written.
+    if (rule->microsoft_signed) {
+        const std::filesystem::path folder = std::filesystem::path(rule->exe).parent_path();
+        const auto final_folder = share_final_path(folder);
+        if (!final_folder) return rule->name + ": Windows can't resolve its program folder";
+        for (const auto& s : shares) {
+            if (s.access != DriveAccess::ReadWrite) continue;
+            Share resolved = s;
+            if (const auto root = share_final_path(s.root)) resolved.root = *root;
+            if (!share_guest_path({s}, folder).empty() || !share_guest_path({resolved}, *final_folder).empty())
+                return rule->name + ": its program folder is in a share macOS can change (" + s.name +
+                       "). Make that share read-only to use " + rule->name + " from macOS.";
+        }
+    }
 
     // A guest path -> a Windows path inside a share, or nothing.
     const auto map = [&](const std::string& guest) -> std::optional<std::wstring> {
@@ -102,26 +120,30 @@ inline std::variant<InteropPlan, std::string> plan_interop(
     return plan;
 }
 
+// A base64 JSON string from the guest, decoded; nullopt when it is not a string, not base64 or
+// holds a NUL byte.
+inline std::optional<std::string> decode_interop_base64(const nlohmann::json& v) {
+    if (!v.is_string()) return std::nullopt;
+    const std::string in = v.get<std::string>();
+    if (in.empty()) return std::string();
+    if (in.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != std::string::npos)
+        return std::nullopt;
+    DWORD n = 0;
+    if (!CryptStringToBinaryA(in.data(), static_cast<DWORD>(in.size()), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr))
+        return std::nullopt;
+    std::string out(n, '\0');
+    if (!CryptStringToBinaryA(in.data(), static_cast<DWORD>(in.size()), CRYPT_STRING_BASE64,
+                              reinterpret_cast<BYTE*>(out.data()), &n, nullptr, nullptr))
+        return std::nullopt;
+    out.resize(n);
+    if (out.find('\0') != std::string::npos) return std::nullopt;
+    return out;
+}
+
 // {"cwd":"<base64>","argv":["<base64>",...]} -> (cwd, argv). Base64 keeps the guest shim free of
 // JSON escaping. nullopt on any malformed field.
 inline std::optional<std::pair<std::string, std::vector<std::string>>> decode_interop_body(const nlohmann::json& body) {
-    const auto b64 = [](const nlohmann::json& v) -> std::optional<std::string> {
-        if (!v.is_string()) return std::nullopt;
-        const std::string in = v.get<std::string>();
-        if (in.empty()) return std::string();
-        if (in.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != std::string::npos)
-            return std::nullopt;
-        DWORD n = 0;
-        if (!CryptStringToBinaryA(in.data(), static_cast<DWORD>(in.size()), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr))
-            return std::nullopt;
-        std::string out(n, '\0');
-        if (!CryptStringToBinaryA(in.data(), static_cast<DWORD>(in.size()), CRYPT_STRING_BASE64,
-                                  reinterpret_cast<BYTE*>(out.data()), &n, nullptr, nullptr))
-            return std::nullopt;
-        out.resize(n);
-        if (out.find('\0') != std::string::npos) return std::nullopt;
-        return out;
-    };
+    const auto& b64 = decode_interop_base64;
     if (!body.is_object() || !body.contains("cwd") || !body.contains("argv") || !body["argv"].is_array()) return std::nullopt;
     auto cwd = b64(body["cwd"]);
     if (!cwd) return std::nullopt;

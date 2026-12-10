@@ -141,8 +141,11 @@ bool Provisioner::claim_run() {
     return true;
 }
 
-void Provisioner::pause_ms(DWORD ms) const {
-    if (cancel_.wait_for(std::chrono::milliseconds(ms))) throw SetupCancelled{};
+void Provisioner::pause_ms(DWORD ms, std::source_location at) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool cancelled = cancel_.wait_for(std::chrono::milliseconds(ms));
+    sleeps_.add(at.line(), static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+    if (cancelled) throw SetupCancelled{};
 }
 
 void Provisioner::run_cancellable(const std::function<void()>& body) {
@@ -161,6 +164,9 @@ void Provisioner::run_cancellable(const std::function<void()>& body) {
             (stop.timed_out ? std::string("timed out") : std::to_string(stop.exit_code)));
         fail("Setup was cancelled. Your download and disk are kept; press Install to continue.");
     }
+    // P5 W1: where this setup (or repair) waited, ready, failed or cancelled alike.
+    if (const std::string line = sleep_ledger_line(sleeps_.top(10)); !line.empty()) log(line);
+    sleeps_.clear();
 }
 
 void Provisioner::log(const std::string& line) const {
@@ -243,7 +249,8 @@ ProvPlan Provisioner::plan() const {
     const auto storage = runtime_storage_path(root_);
     p.drive = storage.root_name().string();
     ULARGE_INTEGER freeb{};
-    if (GetDiskFreeSpaceExW(storage.c_str(), &freeb, nullptr, nullptr)) p.free_bytes = freeb.QuadPart;
+    // L-118: a new data root has no storage folder yet; ask its nearest existing parent.
+    if (GetDiskFreeSpaceExW(existing_ancestor(storage).c_str(), &freeb, nullptr, nullptr)) p.free_bytes = freeb.QuadPart;
     p.minutes = p.reuse_installer ? 45 : 75;
     p.drive_kind = drive_kind(p.drive);
     if (p.drive_kind == "hdd" || p.drive_kind == "usb") {
@@ -359,7 +366,7 @@ uint64_t Provisioner::runtime_free_bytes() const {
     ULARGE_INTEGER freeb{};
     std::wstring dir = fs::path(vm_dir_).wstring();
     std::error_code ec;
-    if (!fs::exists(vm_dir_, ec)) dir = runtime_storage_path(root_).wstring();
+    if (!fs::exists(vm_dir_, ec)) dir = existing_ancestor(runtime_storage_path(root_)).wstring();
     if (GetDiskFreeSpaceExW(dir.c_str(), &freeb, nullptr, nullptr)) return freeb.QuadPart;
     return UINT64_MAX;
 }

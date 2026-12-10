@@ -12,11 +12,14 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 #include "wsm/compositor.hpp"
+#include "wsm/input_map.hpp"
+#include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -24,6 +27,7 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +46,34 @@ inline std::string dq_home(const std::string& p) {
         o += c;
     }
     return o + "\"";
+}
+
+// One item dropped on a macOS app window (L-110). share_guest: its path in a share ("" when no
+// share covers it or sharing is off); name: its file name in UTF-8. Inside a share it opens in
+// place; a file outside every share is first copied to ~/Downloads/WSM/<copy_name> (letters,
+// digits and ".-_" kept, every other byte "_"). nullopt: a folder outside every share, or a name
+// that is empty or dots only.
+struct DropPlan {
+    std::string open_path;   // for dq_home
+    std::string copy_name;   // "" = no copy
+};
+inline std::optional<DropPlan> plan_drop(const std::string& share_guest, const std::string& name, bool is_dir) {
+    if (!share_guest.empty()) return DropPlan{share_guest, {}};
+    if (is_dir) return std::nullopt;
+    std::string safe;
+    for (char c : name) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
+    if (safe.find_first_not_of('.') == std::string::npos) return std::nullopt;   // "", ".", "..": would leave Downloads/WSM
+    return DropPlan{"$HOME/Downloads/WSM/" + safe, safe};
+}
+
+// The guest command that opens the dropped items (args: " " + dq_home(path) each). Finder
+// reveals them, any other app opens them; a bundle id with other characters is not used.
+inline std::string drop_open_command(const std::string& bundle, const std::string& args) {
+    bool ok = !bundle.empty();
+    for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok = false;
+    if (ok && bundle == "com.apple.finder") return "open -R" + args;
+    if (ok) return "open -b " + bundle + args;
+    return "open" + args;
 }
 
 // A link in the Mac home folder ("Windows Desktop", ...) and its target under $HOME/Windows,
@@ -124,6 +156,8 @@ public:
     bool on_mouse_button(const proto::InputMouseButtonEvent& ev);
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
+    // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
+    void set_keyboard(const KeyboardMap& map);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -193,8 +227,11 @@ private:
         uint64_t last_hash = 0;
         int64_t changed_ms = 0;   // last geometry change in the runtime
         int z = 0;                // stacking order in the runtime (higher = in front)
-        int min_x = 49, min_y = 26;   // macOS minimize ("yellow") button centre, client px
-        int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
+        // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
+        // profile values (geometry_, A2-5) until the window's frames show the buttons.
+        int min_x = 49, min_y = 26;
+        int zoom_x = 72, zoom_y = 26;
+        bool buttons_seen = false;   // its frames showed them; until then hit_caption takes both profile layouts
         bool created = false;
         int missing = 0;
         bool menubar_child = false;   // a menu opened from WSMac's menu bar: placed under it
@@ -265,6 +302,7 @@ private:
     compositor::RootlessCompositor& compositor_;
     std::string root_;
     std::string ppm_path_;
+    WindowGeometry geometry_;   // the running instance's macOS (L-313); guarded by mu_
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
@@ -279,9 +317,15 @@ private:
     // Diagnostics (ms): last screendump's duration, and input -> first presented change.
     std::atomic<int64_t> diag_dump_ms_{0}, diag_lat_ms_{0}, diag_cycle_ms_{0};
     std::atomic<bool> diag_wait_{false};
+    std::atomic<uint64_t> diag_lat_samples_{0};   // P5 H1: input_to_frame_ms values stored so far
+    // P5 H1: frames presented per guest window (wsmac-bench's launch and fps metrics). Its own
+    // mutex, taken alone or after mu_ (debug_json), never before it.
+    mutable std::mutex presented_mu_;
+    std::map<uint32_t, uint64_t> presented_;
 public:
     std::string latency_json() const {
-        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) + "}";
+        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) +
+               ",\"input_samples\":" + std::to_string(diag_lat_samples_.load()) + "}";
     }
 private:
     mutable std::atomic<int64_t> last_activity_ms_{0};
@@ -331,6 +375,7 @@ private:
     // clicks and typing turned into Control shortcuts.
     std::mutex held_mu_;
     std::map<std::string, uint32_t> held_keys_;
+    KeyMapper keys_;   // (held_mu_) [keyboard]: Windows keys to the Mac keys (KB-1)
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
@@ -343,6 +388,9 @@ private:
     // is started hidden, so opening it only has to show a window that already exists.
     void prewarm_apps();
     void fetch_system_icons();
+    // P5 W3 (L-20): returns when WSMac's own first-run work (job names it in the log) may start:
+    // a quiet guest and no user launch waiting, read every 15 s, or after 10 minutes.
+    void wait_for_quiet_guest(const char* job);
     // iOS Simulator devices without Liquid Glass blurs and background indexing (wsm-sim-tune.sh).
     void tune_simulators();
     std::atomic<int64_t> sim_tune_ms_{0};
@@ -366,6 +414,7 @@ private:
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };

@@ -1,0 +1,29 @@
+# MSYS2 source packages of the GPL/LGPL/MPL CLANG64 packages whose DLLs ship beside QEMU (L-802,
+# packaging/source-map.txt). Each is the exact version of scripts/msys2-clang64.lock, from
+# https://repo.msys2.org/mingw/sources/ (PKGBUILD, MSYS2 patches and the upstream source tarball).
+# make-source-bundle.ps1 downloads each, checks this SHA-256 (as downloaded on 2026-12-10) and adds
+# it to the bundle under msys2-sources\. Format: sha256sum. Refresh with msys2-clang64.lock.
+cc3a8ac372096bc7a27562fe263cedde6813ac0e09d7757390c21eeb6c671d67  mingw-w64-at-spi2-core-2.62.2-1.src.tar.zst
+ff7124c2155b1169fe102a1dcba1cd7a21f69dace3adf88f1dd8f85ef7ad1e19  mingw-w64-cairo-1.18.6-2.src.tar.zst
+2f09c60b72bd249642d055aa5a34edf2577392e592415f3f4730dd37990b47ad  mingw-w64-freetype-2.15.0-1.src.tar.zst
+7cd0b6290516a7d61b1508d79c18d2661170a0e3189582ded99bd9879cc159b2  mingw-w64-fribidi-1.0.18-1.src.tar.zst
+fb6637834e846c35879df9c137f8fc8da2174377657d88c64eb4676a7342e9ab  mingw-w64-gdk-pixbuf2-2.44.8-1.src.tar.zst
+cca0d0c8f60353faccc5ad40405240014e4a7ccc8b1c6ca9f4626aef3097d26e  mingw-w64-gettext-1.0-1.src.tar.zst
+7278d2499669280a25257a86c8d15c62654b15dc9d6ea97e41ccd7d1114a7934  mingw-w64-glib2-2.90.2-1.src.tar.zst
+f288f944fd9609db220bcf6a8dd0703a5674eeb906ef35eb8485bb8192135994  mingw-w64-gmp-6.3.0-2.src.tar.zst
+2e72998f38e4a41b4e46f8c74dc3129e888a38b5f7dd7fa1d3e96fbbbe62ac94  mingw-w64-gnutls-3.8.14-1.src.tar.zst
+eb76ce274c68ea6bad0883144c21e44a803ec94fed9dc0f6584feb0a8415a1d6  mingw-w64-graphite2-1.3.15-1.src.tar.zst
+b87574f9f86e5afd18dca456e951062f8ade1d2d6b7cd1c0489738b892a24b09  mingw-w64-gtk3-3.24.52-1.src.tar.zst
+e178cb1bc49ff50d9a8d4040b61f9a4784baf0b25618e8a3a03c09b83f42c0cb  mingw-w64-jbigkit-2.2-1.src.tar.zst
+da58ca439051a8cfb1d7f15cdd82af104e1ea1eeefdb090e608d2305a747df7d  mingw-w64-libdatrie-0.2.14-1.src.tar.zst
+ed46bb1b524ad9bd9d843091bf7b18ab23e5cd21fef6de743c8c943bdc11dabe  mingw-w64-libiconv-1.19.1-1.src.tar.zst
+0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec  mingw-w64-libidn2-2.3.8-5.src.tar.zst
+05f997ad59b7416a575be33e7cd5b1a1d0d46b4cb2872fc1eb4ce5eaf92ec324  mingw-w64-libtasn1-4.21.0-2.src.tar.zst
+e4f8d840fca132eb47aed311fc2c36dc59604b9ecd0aa310161b9d1e2cee4d03  mingw-w64-libthai-0.1.30-1.src.tar.zst
+fb3b29814966cc85ae2e44a4e66f59336d38fa597f3262de960d20e3984756ea  mingw-w64-libunistring-1.5-1.src.tar.zst
+e1052bbff0fe7a7ce25b847ca5f69d7ecafe1c644a3d07f971e770c3a44724f6  mingw-w64-libusb-1.0.30-1.src.tar.zst
+b26fd2e44589ca9af78921d429404f7d0e7738a1b67ad18e11cd1025bc466176  mingw-w64-lzo2-2.10-3.src.tar.zst
+453187e86139bce3c5b94542cc709ead7f523f0fc33ce4cc2b8fe9d5a9719cdd  mingw-w64-nettle-4.0-1.src.tar.zst
+99421bcb6c201325352833da83685fb94ffcab52073646ba9fcdb060ef808e31  mingw-w64-pango-1.59.0-1.src.tar.zst
+6282f600288c6bcc476881abe892b47f3f8a5b17bec0f78eef4e17978a4935bc  mingw-w64-xz-5.8.5-1.src.tar.zst
+cbb7c46ed61864321b58e272f7330d8c9926d19697d79398d24c91c05e8d459d  mingw-w64-zstd-1.6.0-1.src.tar.zst

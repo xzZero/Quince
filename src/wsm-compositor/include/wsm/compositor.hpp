@@ -107,6 +107,14 @@ public:
     bool window_screen_rect(uint64_t window_id, int& left, int& top, int& right, int& bottom) const;
     // Puts an app window into Windows fullscreen or takes it out (as its green button does).
     void set_fullscreen(uint64_t window_id, bool on);
+    // KB-1 [keyboard] captureSystemKeys: while an app window has focus, a low-level keyboard
+    // hook takes Alt+Tab, the Windows key and Win shortcuts (not Win+L) from Windows and gives
+    // them to that window. The hook exists only while an app window has focus and the setting
+    // is on; it goes on focus loss, when the setting goes off, and at stop().
+    void set_capture_system_keys(bool on);
+    // The key is down for Windows (GetAsyncKeyState) or held by the capture hook, whose keys
+    // Windows never sees.
+    bool key_down(uint32_t vk) const;
 
 private:
     struct Impl;

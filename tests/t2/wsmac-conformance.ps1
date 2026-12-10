@@ -37,15 +37,16 @@ function Interrupt-Case([string]$name, [bool]$pty) {
     $marker = 100 + (Get-Random -Maximum 800)   # a unique sleep, so pgrep finds only this one
     $p = Start-Wsmac @('sleep', "$marker") $pty
     $up = $false
-    # One word: wsmac joins words shell-style, like ssh, so the quotes must reach the guest shell.
-    $pgrep = "pgrep -f '^sleep $marker`$'"
-    for ($i = 0; $i -lt 30 -and -not $up; $i++) { Start-Sleep 1; $up = (Run @($pgrep)).rc -eq 0 }
+    # Separate words: since L-323 wsmac quotes each argument for the guest shell, so one word
+    # "pgrep -f '...'" would be looked up as a command name (rc 127).
+    $pgrep = @('pgrep', '-f', "^sleep $marker`$")
+    for ($i = 0; $i -lt 30 -and -not $up; $i++) { Start-Sleep 1; $up = (Run $pgrep).rc -eq 0 }
     $sent = CtrlC $p.Id $pty
     $exited = $p.WaitForExit(10000)
     $rc = if ($exited) { $p.ExitCode } else { 'running' }
     if (-not $exited) { $p.Kill() }
     Start-Sleep 2
-    $orphan = (Run @($pgrep)).rc
+    $orphan = (Run $pgrep).rc
     Result $name ($up -and $sent -eq 0 -and $exited -and $rc -eq 130 -and $orphan -eq 1) "(up=$up sent=$sent rc=$rc pgrep=$orphan)"
 }
 

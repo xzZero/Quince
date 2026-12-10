@@ -55,6 +55,15 @@ using ImageInfo = std::function<bool(const std::filesystem::path& image, std::st
 // port (L-320). On failure only what it extracted is removed.
 bool import_instance(const std::filesystem::path& file, std::string_view name, const std::filesystem::path& dir,
                      const ImageInfo& info, int ssh_port, std::string& err);
+// P4 V2 (decision D-5): a full copy of the stopped instance src as dst (dst.vm_dir() must not
+// exist). copy_disk writes disk.qcow2 (wsmacd: qemu-img convert -O qcow2, no -c; the source's
+// snapshots are not copied); opencore.qcow2 and the OVMF files are copied as they are; vm.toml is
+// WSMac's own with dst's name, a new MAC and ssh_port (as an import's, L-320). From src's config
+// folder only guest\ (key, password, pinned host key), the ready marker, macos and devtools are
+// copied, so the clone needs no repair; setup-running never is. On any failure dst's folders are
+// removed.
+bool clone_instance(const VmPaths& src, const VmPaths& dst, const Compact& copy_disk, int ssh_port, std::string& err);
+
 // The macOS slug in dir's wsmac-instance.json when WSMac knows it, else "" (L-320: unknown, never Tahoe).
 std::string exported_macos(const std::filesystem::path& dir);
 

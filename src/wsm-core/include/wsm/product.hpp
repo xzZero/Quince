@@ -30,6 +30,8 @@ inline constexpr const wchar_t* kRootlessWindowClass = L"WsmacRootlessWindowClas
 
 inline constexpr const wchar_t* kDaemonMutex = L"Local\\WSMac.wsmacd";
 inline constexpr const wchar_t* kManagerMutex = L"Local\\WSMac.WsmacManager";
+// L-326: exists from a Quit request until wsmacd exits, so a Manager started meanwhile waits.
+inline constexpr const wchar_t* kQuittingEvent = L"Local\\WSMac.Quitting";
 inline constexpr const char* kGuestHostKeyAlias = "wsmac-guest";
 
 inline constexpr const wchar_t* kDaemonExe = L"wsmacd.exe";

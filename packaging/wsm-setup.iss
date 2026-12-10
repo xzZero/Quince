@@ -41,6 +41,11 @@ RestartApplications=no
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourcePath}user-path.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 
+[UninstallDelete]
+; The Manager's WebView2 profile only (owner decision 2026-12-10). logs\ and runtime\config\ are
+; user data and stay (L-06); packaging-tests.ps1 checks this is the only entry.
+Type: filesandordirs; Name: "{app}\cache\webview2"
+
 #ifndef UpgradeSmokeTest
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked

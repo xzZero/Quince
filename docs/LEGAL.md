@@ -1,6 +1,6 @@
 # Legal notice
 
-**Status: approved by the owner on 2026-12-09**
+**Status: approved by the owner on 2026-12-09; re-approved on 2026-12-10 for 0.1.0-alpha.2 (after the L-802 and Orchard changes, 83d1173 and 4b1ced0)**
 
 This document states facts about the WSMac project. It is not legal advice. If you need advice about your situation, ask a lawyer.
 
@@ -21,7 +21,7 @@ This document states facts about the WSMac project. It is not legal advice. If y
 
 - Original WSM and WSMac code and documentation: Apache-2.0 (see `LICENSE` and `NOTICE`).
 - Bundled and linked third-party components (QEMU, reims-vgpu, metal2vulkan, EDK2, Microsoft WebView2 and others) keep their own licenses. See `THIRD_PARTY_NOTICES.md` and `LICENSES/third-party/`.
-- Some components are GPL or LGPL. Source and patches for each release are to be provided with that release (roadmap item P8.2, not done yet).
+- Some components are GPL, LGPL or MPL. From the release after 0.1.0-alpha.1, each release ships a source bundle, `WSMac-<version>-gpl-sources.zip`, with the pinned sources and patches of QEMU and its integration, the firmware sources (SeaBIOS, iPXE, qboot, EDK2 with OpenSSL) and the MSYS2 source packages of the GPL/LGPL/MPL libraries beside QEMU. `packaging/source-map.txt` maps every shipped QEMU file to its source.
 - WSMac is provided "as is", without warranty, as set out in Apache-2.0 sections 7 and 8.
 
 ## Interface artwork

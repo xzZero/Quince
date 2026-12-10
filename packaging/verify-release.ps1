@@ -8,19 +8,19 @@
 # from this repository. Each check prints PASS or FAIL with its reasons; any FAIL exits 1.
 # Everything is unpacked into a fresh temp folder that is deleted at the end. Nothing is installed.
 # Secret findings name the file and the pattern, never the matched text.
-# -Manifest is for the tests (a QEMU manifest with a fake pin); releases use the default.
-# -KnownKeySha256 is for the tests too: comma-separated extra key-block pins (see $knownKeys).
+# There is no override parameter: the pins are always the files next to this script
+# (qemu-manifest.json, release-key-pins.psd1, msys2-sources.lock), so a pass is always a real
+# verification. The tests run a copy of the packaging folder that holds their own pin files (A2-7 L1).
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
-    [Parameter(Mandatory = $true)][string]$Tag,
-    [string]$Manifest,
-    [string]$KnownKeySha256 = ''
+    [Parameter(Mandatory = $true)][string]$Tag
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in param defaults under -File.
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $here
-if (-not $Manifest) { $Manifest = Join-Path $here 'qemu-manifest.json' }
+$Manifest = Join-Path $here 'qemu-manifest.json'
+$Msys2Lock = Join-Path $here 'msys2-sources.lock'
 . (Join-Path $here 'stage-utils.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -107,7 +107,7 @@ try {
         Write-Host "SKIP installer: innoextract is not on PATH, so $setupName is not unpacked or scanned (the zip holds the same stage)"
     }
 
-    Step "GPL source bundle: $srcName holds the pinned archives, SOURCES.txt and exactly the built patches" {
+    Step "GPL source bundle: $srcName holds the pinned archives, the MSYS2 source packages, source-map.txt, SOURCES.txt and exactly the built patches" {
         $zip = Join-Path $Dir $srcName
         if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { return "missing $srcName" }
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $work 'src'))
@@ -117,17 +117,36 @@ try {
         $have = @(Get-ChildItem -LiteralPath (Join-Path $bundle 'patches') -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
         foreach ($n in $want) { if ($have -notcontains $n) { "patches\$n is missing" } }
         foreach ($n in $have) { if ($want -notcontains $n) { "patches\$n is not part of the shipped build" } }
-        # The four revisions pinned in make-source-bundle.ps1: named in SOURCES.txt, archived under archives\.
-        $revs = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $here 'make-source-bundle.ps1') -Raw), "Rev = '([0-9a-f]{40})'") |
-                  ForEach-Object { $_.Groups[1].Value })
-        if ($revs.Count -ne 4) { return "expected 4 pinned revisions in make-source-bundle.ps1, found $($revs.Count)" }
+        # The nine revisions pinned in make-source-bundle.ps1 (QEMU, reims-vgpu, metal2vulkan, reims-util
+        # and the firmware sources seabios, ipxe, qboot, edk2, openssl; L-802): named in SOURCES.txt,
+        # archived under archives\ with the SHA-256 pinned next to each Rev (A2-7 I3).
+        $pinsRaw = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $here 'make-source-bundle.ps1') -Raw), "Rev = '([0-9a-f]{40})'\s+Sha256 = '([0-9a-f]{64})'"))
+        $revs = @($pinsRaw | ForEach-Object { $_.Groups[1].Value })
+        $revSha = @{}; foreach ($m in $pinsRaw) { $revSha[$m.Groups[1].Value] = $m.Groups[2].Value }
+        if ($revs.Count -ne 9) { return "expected 9 pinned revisions with SHA-256 in make-source-bundle.ps1, found $($revs.Count)" }
+        # The MSYS2 source packages of msys2-sources.lock, exactly, each with its pinned SHA-256.
+        $msys2 = @(Get-Msys2SourcePins $Msys2Lock)
+        $srcDir = Join-Path $bundle 'msys2-sources'
+        $haveSrc = @(Get-ChildItem -LiteralPath $srcDir -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+        foreach ($p in $msys2) {
+            $f = Join-Path $srcDir $p.File
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { "msys2-sources\$($p.File) is missing"; continue }
+            if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne $p.Sha256.ToUpperInvariant()) { "msys2-sources\$($p.File) is not the pinned source package" }
+        }
+        foreach ($n in $haveSrc) { if (@($msys2 | Where-Object { $_.File -eq $n }).Count -eq 0) { "msys2-sources\$n is not in msys2-sources.lock" } }
+        $map = Join-Path $bundle 'source-map.txt'
+        if (-not (Test-Path -LiteralPath $map -PathType Leaf)) { 'no source-map.txt' }
+        # Line endings ignored: the bundle and this checkout may differ in git's autocrlf.
+        elseif (((Get-Content -LiteralPath $map) -join "`n") -cne ((Get-Content -LiteralPath (Join-Path $here 'source-map.txt')) -join "`n")) { 'source-map.txt differs from packaging\source-map.txt' }
         $sources = Join-Path $bundle 'SOURCES.txt'
         $text = ''
         if (Test-Path -LiteralPath $sources -PathType Leaf) { $text = Get-Content -LiteralPath $sources -Raw } else { 'no SOURCES.txt' }
         $archives = @(Get-ChildItem -LiteralPath (Join-Path $bundle 'archives') -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
         foreach ($r in $revs) {
             if ($text -and -not $text.Contains($r)) { "SOURCES.txt does not name $r" }
-            if (@($archives | Where-Object { $_ -like "*-$r.tar.gz" }).Count -ne 1) { "archives\ has no archive of $r" }
+            $a = @($archives | Where-Object { $_ -like "*-$r.tar.gz" })
+            if ($a.Count -ne 1) { "archives\ has no archive of $r"; continue }
+            if ((Get-FileHash -LiteralPath (Join-Path $bundle "archives\$($a[0])") -Algorithm SHA256).Hash -ne $revSha[$r].ToUpperInvariant()) { "archives\$($a[0]) is not the pinned archive of $r" }
         }
         if ($archives.Count -ne $revs.Count) { "archives\ holds $($archives.Count) files, expected $($revs.Count)" }
     }
@@ -137,84 +156,80 @@ try {
         # File and folder names: what a build machine's data root holds. Content would be too noisy
         # for these (the UI and guest scripts handle passwords and ssh keys by name).
         $badNames = @('id_ed25519*', 'id_rsa*', 'password', 'api-token', '.wsmacconfig', 'apps.json', 'runtime-ready.json',
-                      'license-acceptance.json', 'recent-apps.txt', 'root.txt', '*diagnostics-*.txt', '*.qcow2', '*.img', '*.dmg')
+                      'license-acceptance.json', 'recent-apps.txt', 'root.txt', '*diagnostics-*.txt', '*.qcow2', '*.img', '*.dmg', '*.ppk')
         $badPath = '\\(runtime\\config|webview2|EBWebView|vms|installers|base|snapshots)(\\|$)'
         # Content: secrets in a form that cannot be legitimate in a package. A PEM header alone is
         # in the TLS DLLs, so a key block needs its base64 body.
         $badText = [ordered]@{
             'ghp_/gho_/ghs_/ghu_/ghr_ GitHub token' = 'gh[pousr]_[A-Za-z0-9]{36}'
             'github_pat_ GitHub token' = 'github_pat_[A-Za-z0-9_]{22,}'
+            'PuTTY private key' = 'PuTTY-User-Key-File-[0-9]+: '
         }
-        $keyHead = '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}'
+        # [A-Z0-9 ]* takes ENCRYPTED PRIVATE KEY too; the optional "Name: value" lines are the
+        # RFC 1421 headers of a legacy encrypted key (Proc-Type: 4,ENCRYPTED, DEK-Info: ...).
+        $keyHead = '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\s+(?:[A-Za-z-]+: [^\r\n]*\s+)*[A-Za-z0-9+/=]{40}'
         $keyBlock = $keyHead + '[A-Za-z0-9+/=\s]*?-----END [A-Z0-9 ]*PRIVATE KEY-----'
-        # Public keys that upstream binaries embed on purpose (owner decision 2026-12-09, L-811),
-        # pinned by the SHA-256 of the whole block with whitespace removed. Any other key block, or
-        # one without its END line, fails.
-        $knownKeys = @(
-            # reims-ctl.exe: reims-vgpu 3731afd crates/reims-restore/keys/project-root.key,
-            # project-intermediate.key and project-leaf.key, the LocalPolicy keys anchors.rs builds
-            # into every VM (public by design).
-            '82c6a4ba76b41dd95bdae7276880ef75fc229d6d27df2e79276a0f1263400afe',
-            '6e776caca06a07c2b32ef4071652e0991acf138eb57b14415dc8b549ae6a535e',
-            '17414d02effa5cc730b752a57cfe74efbc6fea332d8a5814eedfe40b8e4f2d2d',
-            # libgnutls-30.dll: the gnutls 3.8.14 lib/crypto-selftests-pk.c test keys.
-            'c3459defde59823bfe13d6edb7f2d776775dc0489de98ca9c4322f948e278730',
-            '05d6b9b8355fb9d7e8d6f4f49fa5aab89b23b63e9442f15da8be7894fac07f4b',
-            'ea71262809fc57fca49da9608b04e834c1fefb1741262d382aa996b43da86853',
-            '795e587670696549d1291e624987ae3a8aa224cd8182b853c3469e751f59afa0',
-            'ab992f3966bc6b664d19b9638b88af9b213d4f4be61cd6657de49eff32108c24',
-            '66aefba13ce815a6ff26663773b4fdce1faff87be51daa28930b31a63645de8c',
-            '7d1af1e9fa2e1dc983e22c66894ef86c21e3e2ce4f8f7660401da96ef3596fcf',
-            '003cc63927b31514f9365c3d8d8b279d2fa287617eccdf5eb7f499521c95cc67'
-        ) + @($KnownKeySha256 -split ',' | Where-Object { $_ })
+        # The key blocks upstream binaries embed on purpose: release-key-pins.psd1, each bound to
+        # its file's path in the package. Any other key block, a pinned one in another file, or one
+        # without its END line, fails.
+        $keyPins = Import-PowerShellDataFile -LiteralPath (Join-Path $here 'release-key-pins.psd1')
+        $pkgRoots = @($pkg, (Join-Path $work 'setup\app'))   # the zip's folder, the installer's {app}
         $sha256 = [Security.Cryptography.SHA256]::Create()
         $latin1 = [Text.Encoding]::GetEncoding(28591)   # one char per byte, so binaries scan too
         foreach ($item in Get-ChildItem -LiteralPath $work -Recurse -Force) {
             $rel = $item.FullName.Substring($work.Length + 1)
+            $inPkg = @($pkgRoots | Where-Object { $item.FullName.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) } |
+                       ForEach-Object { $item.FullName.Substring($_.Length + 1) })
+            $knownKeys = @($keyPins.Keys | Where-Object { $inPkg -contains $_ } | ForEach-Object { $keyPins[$_] })
             if ($rel -match $badPath) { "${rel}: build-machine data folder" }
             foreach ($n in $badNames) { if ($item.Name -like $n) { "${rel}: name matches $n" } }
             if ($item.PSIsContainer) { continue }
-            # shortcut: the pinned upstream archives are gzip, so a text scan sees nothing; their names
-            # are checked above and make-source-bundle.ps1 checks their SHA-256 when it builds the bundle.
-            if ($rel -like 'src\*\archives\*.tar.gz') { continue }
-            $text = $latin1.GetString([IO.File]::ReadAllBytes($item.FullName))
-            foreach ($k in $badText.Keys) { if ($text -match $badText[$k]) { "${rel}: contains a $k" } }
-            # Every key head must sit in a pinned block; the message never shows the key.
-            $heads = [regex]::Matches($text, $keyHead).Count
-            if ($heads) {
-                $pinned = @([regex]::Matches($text, $keyBlock) | Where-Object {
-                    $h = ($sha256.ComputeHash($latin1.GetBytes(($_.Value -replace '\s', ''))) | ForEach-Object { $_.ToString('x2') }) -join ''
-                    $knownKeys -contains $h }).Count
-                if ($heads -gt $pinned) { "${rel}: contains a BEGIN ... PRIVATE KEY block" }
-            }
+            # shortcut: the pinned upstream archives are gzip or zstd, so a text scan sees nothing; each
+            # one's SHA-256 is checked against its pin in the GPL step above.
+            if ($rel -like 'src\*\archives\*.tar.gz' -or $rel -like 'src\*\msys2-sources\*.src.tar.zst') { continue }
+            $bytes = [IO.File]::ReadAllBytes($item.FullName)
+            # Latin-1, then UTF-16LE at both byte alignments (Windows resources, .reg exports).
+            $views = @($latin1.GetString($bytes))
+            if ($bytes.Length -gt 2) { $views += [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
+            $found = @(foreach ($text in $views) {
+                foreach ($k in $badText.Keys) { if ($text -match $badText[$k]) { "${rel}: contains a $k" } }
+                # Every key head must sit in a pinned block; the message never shows the key.
+                $heads = [regex]::Matches($text, $keyHead).Count
+                if ($heads) {
+                    $pinned = @([regex]::Matches($text, $keyBlock) | Where-Object {
+                        $h = ($sha256.ComputeHash($latin1.GetBytes(($_.Value -replace '\s', ''))) | ForEach-Object { $_.ToString('x2') }) -join ''
+                        $knownKeys -contains $h }).Count
+                    if ($heads -gt $pinned) { "${rel}: contains a BEGIN ... PRIVATE KEY block" }
+                }
+            })
+            $found | Select-Object -Unique
         }
     }
 
-    Step "version: $v matches CMakeLists.txt and bin\wsmac.exe --version" {
+    Step "version: $v matches CMakeLists.txt and bin\wsmac.exe's ProductVersion" {
         $cmake = [regex]::Match((Get-Content -LiteralPath (Join-Path $repo 'CMakeLists.txt') -Raw), 'project\(WSMac VERSION ([0-9.]+)').Groups[1].Value
         # The rule release.yml applies to the tag.
         if ($v -ne $cmake -and -not $v.StartsWith("$cmake-")) { "tag version $v does not start with the CMakeLists.txt version $cmake" }
         $wsmac = Join-Path $pkg 'bin\wsmac.exe'
         if (-not (Test-Path -LiteralPath $wsmac -PathType Leaf)) { return 'no bin\wsmac.exe in the package' }
-        # Only --version. WSMAC_ROOT points at an empty temp folder so it never reads this PC's API
-        # token; it still asks 127.0.0.1:17521/api/health, best effort, and prints "wsmacd:" if one answers.
-        $psi = New-Object Diagnostics.ProcessStartInfo $wsmac, '--version'
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.CreateNoWindow = $true
-        $psi.EnvironmentVariables['WSMAC_ROOT'] = Join-Path $work 'no-root'
-        $p = [Diagnostics.Process]::Start($psi)
-        $out = $p.StandardOutput.ReadToEndAsync()
-        if (-not $p.WaitForExit(15000)) { $p.Kill(); return 'wsmac --version did not exit within 15 s' }
-        if ($p.ExitCode -ne 0) { "wsmac --version exited with $($p.ExitCode)" }
-        $m = [regex]::Match($out.Result, '(?m)^WSMac version: (\S+)')
-        if (-not $m.Success) { 'wsmac --version printed no "WSMac version:" line' }
-        elseif ($v -ne $m.Groups[1].Value -and -not $v.StartsWith("$($m.Groups[1].Value)-")) { "wsmac --version reports $($m.Groups[1].Value), the tag is $v" }
+        # Read from the version resource (src/wsmac-cli/wsmac-version.rc.in), never by running the
+        # downloaded file: it may be the replaced binary this script exists to catch (A2-7 L3).
+        $pv = (Get-Item -LiteralPath $wsmac).VersionInfo.ProductVersion
+        if (-not $pv) { 'bin\wsmac.exe has no ProductVersion' }
+        elseif ($v -ne $pv -and -not $v.StartsWith("$pv-")) { "bin\wsmac.exe ProductVersion is $pv, the tag is $v" }
     }
 
-    Step 'notices: licences and third-party notices are in the package' {
+    Step 'notices: licences and third-party notices, including every QEMU DLL and firmware licence text, are in the package' {
         if (-not (Test-Path -LiteralPath $pkg)) { return 'the package was not unpacked (see above)' }
-        foreach ($rel in @(Get-ReleaseNoticeFiles) + @('licenses/GPL-SOURCES.txt', 'licenses/edk2-licenses.txt')) {
+        # Get-ReleaseNoticeFiles includes LICENSES/third-party/qemu-libs and firmware (L-802), each
+        # file compared with this checkout's copy so a truncated or swapped text fails too.
+        foreach ($rel in @(Get-ReleaseNoticeFiles)) {
+            $f = Join-Path $pkg $rel
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { "missing $rel"; continue }
+            if ($rel -like 'LICENSES/third-party/*' -and
+                ([IO.File]::ReadAllText($f) -replace "`r`n", "`n") -cne ([IO.File]::ReadAllText((Join-Path $repo $rel)) -replace "`r`n", "`n")) { "$rel differs from the repository's" }
+        }
+        foreach ($rel in @('licenses/GPL-SOURCES.txt', 'licenses/edk2-licenses.txt')) {
             if (-not (Test-Path -LiteralPath (Join-Path $pkg $rel) -PathType Leaf)) { "missing $rel" }
         }
     }

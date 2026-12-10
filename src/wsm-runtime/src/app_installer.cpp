@@ -149,7 +149,7 @@ AppInstaller::~AppInstaller() {
     if (worker_.joinable()) worker_.join();
 }
 
-uint64_t AppInstaller::start(const std::string& raw, bool open_after) {
+uint64_t AppInstaller::start(const std::string& raw, bool open_after, bool accept_xcode_license, bool ios_platform) {
     if (busy_.exchange(true)) return 0;
     std::string path = raw;
     while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '"')) path.pop_back();
@@ -163,9 +163,11 @@ uint64_t AppInstaller::start(const std::string& raw, bool open_after) {
         st_.file = utf8_filename(path);
         st_.stage = "Getting ready";
         st_.opens = open_after;
+        st_.accept_xcode_license = accept_xcode_license;
+        st_.ios_platform = ios_platform;
     }
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, path, open_after, false);
+    worker_ = std::thread(&AppInstaller::run, this, job, path, open_after, false, accept_xcode_license, ios_platform);
     return job;
 }
 
@@ -182,7 +184,7 @@ uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
         st_.opens = open_after;
     }
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true);
+    worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true, true, false);
     return job;
 }
 
@@ -197,7 +199,9 @@ std::string AppInstaller::status_json() const {
     o << "{\"job\":" << s.job << ",\"running\":" << (s.running ? "true" : "false")
       << ",\"done\":" << (s.done ? "true" : "false") << ",\"ok\":" << (s.ok ? "true" : "false")
       << ",\"percent\":" << s.percent << ",\"stage\":\"" << jesc(s.stage) << "\",\"error\":\"" << jesc(s.error)
-      << "\",\"file\":\"" << jesc(s.file) << "\",\"opens\":" << (s.opens ? "true" : "false") << ",\"apps\":[";
+      << "\",\"file\":\"" << jesc(s.file) << "\",\"opens\":" << (s.opens ? "true" : "false")
+      << ",\"accept_xcode_license\":" << (s.accept_xcode_license ? "true" : "false")
+      << ",\"ios_platform\":" << (s.ios_platform ? "true" : "false") << ",\"apps\":[";
     for (size_t i = 0; i < s.app_ids.size(); ++i)
         o << (i ? "," : "") << "{\"id\":\"" << jesc(s.app_ids[i]) << "\",\"name\":\"" << jesc(s.app_names[i]) << "\"}";
     o << "]}";
@@ -218,7 +222,7 @@ void AppInstaller::fail(const std::string& error) {
     st_.error = error;
 }
 
-void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin) {
+void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin, bool xcode_license, bool ios_platform) {
     struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
     std::error_code ec;
     fs::path source;
@@ -294,7 +298,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
 
     // 3. Install inside macOS.
     set(45, "Installing");
-    install_cmd = "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
+    // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
+    const std::string consent = std::string(xcode_license ? "WSM_XCODE_LICENSE=accept " : "") +
+                                (xcode_license && ios_platform ? "WSM_XCODE_IOS=1 " : "");
+    install_cmd = consent + "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
                   "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
     }
     struct Found { std::string id, name, ver, app, png; };

@@ -3,5 +3,8 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    # One grouped PR a month, so action bumps cost one CI run (plan R-4).
+    groups:
+      github-actions:
+        patterns: ['*']
