@@ -205,4 +205,8 @@ Source: https://github.com/Graphify-Labs/graphify
 
 ## 13. Repository-specific configuration
 
-Discover the project's build system, target platforms, test commands, directory conventions, and deployment restrictions from existing documentation. Add stable project-specific instructions to this section as they become known and are approved. Do not invent defaults or silently rewrite these standing instructions.
+- Build and test: `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`.
+- Dev root: `~/Working_2/.quince-dev` (`tmp/`, `data/`, `config/`, `cache/`, `toolchains/`, `vms/`).
+- Working_2 rule: everything for Quince stays in `~/Working_2`. Never use `/tmp`, `~/.local`, `~/.config` or `~/.cache` for project files; scratch goes in `~/Working_2/.quince-dev/tmp`.
+- Ledger rule: log every install, download, build output and VM as one line in `~/Working_2/.quince-dev/LEDGER.tsv` (columns `date`, `kind`, `what`, `where`, `size`, `remove`; kind in apt|download|toolchain|build|vm|clone; `remove` is the exact undo command). The ledger is gitignored. `scripts/quince-cleanup.sh` reads it.
+- No history, no keys: no WSMac history in the public repo (Quince's `main` is an orphan branch; upstream fixes arrive by `git cherry-pick`), and no keys or secrets committed. Never push a branch that contains WSMac history. Never push `upstream`.

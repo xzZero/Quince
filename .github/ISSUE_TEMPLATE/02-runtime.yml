@@ -1,4 +1,4 @@
-name: WSM runtime or Mac app problem
+name: Quince runtime or Mac app problem
 description: App launching, windows, input, performance, sharing, updates or devices.
 title: "[Runtime]: "
 labels: [bug]
@@ -8,7 +8,7 @@ body:
       value: |
         For initial macOS installation failures use the Setup form instead.
         Do not publish vulnerabilities or credentials here. Review diagnostic files before attaching them.
-        [How to collect diagnostics](https://github.com/xzZero/WSMac/blob/main/SUPPORT.md).
+        [How to collect diagnostics](https://github.com/xzZero/Quince/blob/main/SUPPORT.md).
   - type: checkboxes
     id: searched
     attributes:
@@ -19,7 +19,7 @@ body:
   - type: input
     id: versions
     attributes:
-      label: WSM and Windows versions
+      label: Quince version and Linux kernel (`uname -r`)
     validations:
       required: true
   - type: input
@@ -33,7 +33,7 @@ body:
     id: environment
     attributes:
       label: Relevant environment
-      description: Include CPU/GPU/RAM, runtime drive type, display scaling and connected device/driver where relevant.
+      description: Include CPU/GPU/RAM, runtime drive type, display scaling, `ls -l /dev/kvm` and connected device/driver where relevant.
     validations:
       required: true
   - type: textarea
@@ -52,8 +52,8 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: WSM diagnostic report
-      description: In WSM Settings save a diagnostic report and attach WSMac-diagnostics-*.txt plus relevant companion images. If export fails, explain and provide available logs. Remove private data first.
+      label: Diagnostics
+      description: Attach relevant `journalctl --user -u quinced` output and any diagnostic report. If none is available, explain why. Remove private data first.
     validations:
       required: true
   - type: textarea

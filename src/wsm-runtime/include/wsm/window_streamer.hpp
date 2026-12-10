@@ -11,7 +11,7 @@
 //     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
-#include "wsm/compositor.hpp"
+namespace wsm::compositor { class RootlessCompositor; }  // compositor deleted on Linux (P3 Wayland replaces it)
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"

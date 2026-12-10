@@ -87,3 +87,11 @@ WSM-diagnostics-*.txt
 runtime/config/api-token
 runtime/config/api-token.tmp-*
 WSMac-diagnostics-*.txt
+
+# Quince: dev root, graph, keys
+.quince-dev/
+graphify-out/
+*.pem
+*.key
+*.pub
+id_*
