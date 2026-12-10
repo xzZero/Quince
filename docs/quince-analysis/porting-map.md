@@ -28,7 +28,7 @@ P7 iOS, P8 release and packaging.
 | --- | --- | --- | --- |
 | `src/wsm-compositor/` | delete | P0 | DirectComposition/DXGI `RootlessCompositor`; P3 Wayland client takes its role. `window_streamer.hpp` and `wsm_cli.cpp` include `wsm/compositor.hpp`: B3 must cut that include |
 | `src/wsm-services/` | delete | P0 | Win32 services, `ClipboardBridge`; P3 uses `wl-copy`/`wl-paste` |
-| `src/wsm-core/CMakeLists.txt` | port | P0 | Linux CMake build |
+| `src/wsm-core/CMakeLists.txt` | port | P1 | Linux CMake build |
 | `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock) |
 | `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc` |
 | `src/wsm-core/include/wsm/api_token.hpp` | port | P1 | token stored through `secret_file` (0600 file) instead of DPAPI |
@@ -179,7 +179,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/src/session.cpp` | port | P2 | |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | |
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests |
-| `tests/fake_qemu_img.cpp` | builds | P0 | |
+| `tests/fake_qemu_img.cpp` | port | P1 | |
 | `tests/fake_reims_ctl.cpp` | port | P1 | |
 | `tests/fake_ssh.cpp` | port | P1 | |
 | `tests/fixtures/hygiene-instance/` | delete | P0 | fixture of `tests/fork_hygiene_check.ps1` (delete) |
@@ -268,18 +268,18 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh` |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
-| `scripts/build-qemu-reims.sh` | port | P0 | MSYS2/WHPX build → Linux KVM build (feasibility G1) |
+| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
 | `scripts/msys2-clang64.lock` | delete | P0 | MSYS2 |
 | `scripts/porting-map-check.sh` | builds | P0 | checks this map |
 | `scripts/quince-cleanup.sh` | builds | P0 | added by Task B1 |
 | `scripts/reims-pins.env` | builds | P0 | |
-| `scripts/test-qemu-reims.sh` | port | P0 | WHPX checks → KVM (feasibility G1) |
+| `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script |
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
-| `packaging/patches/QEMU-SOURCES.txt` | port | P0 | drop the WHPX patches from the list |
+| `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list |
 | `packaging/patches/metal2vulkan-pascal.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/qemu-display-latency.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
