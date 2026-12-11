@@ -29,13 +29,14 @@ int main() {
     for (int i = 0; i < 53; ++i) wide += "\xC3\xAB";   // 54 characters, 107 UTF-8 bytes
     wide += "xx";                                       // 109 bytes
     CHECK(!unix_socket_path_fits(wide));                // bytes, not characters
-    // The CTest sandbox's XDG_RUNTIME_DIR is used as given; make sure it is private.
-    CHECK(std::getenv("XDG_RUNTIME_DIR") != nullptr);
-    ::chmod(std::getenv("XDG_RUNTIME_DIR"), 0700);
+    const auto rt0 = tmp / "rt0";   // test-owned: never chmod the caller's real runtime dir
+    fs::create_directories(rt0);
+    ::chmod(rt0.c_str(), 0700);
+    setenv("XDG_RUNTIME_DIR", rt0.c_str(), 1);
     const auto d = runtime_socket_dir("/home/u/.local/share/quince");
     CHECK(!d.empty());
     CHECK(d == runtime_socket_dir("/home/u/.local/share/quince/.") && d != runtime_socket_dir("/home/u/other"));
-    CHECK(d.rfind(std::string(std::getenv("XDG_RUNTIME_DIR")) + "/quince/", 0) == 0 && mode_of(d) == 0700);
+    CHECK(d.rfind(rt0.string() + "/quince/", 0) == 0 && mode_of(d) == 0700);
     setenv("QUINCE_ROOT", "/home/u/.local/share/quince", 1);
     CHECK(wsm::core::daemon_lock_name() == "quinced-" + d.substr(d.size() - 8) + ".lock");
     unsetenv("QUINCE_ROOT");

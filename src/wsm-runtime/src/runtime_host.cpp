@@ -319,9 +319,9 @@ void RuntimeHost::apply_profile() {
     }
     const std::string sockets = runtime_socket_dir(root_);
     const ExtraArgs own{false, {}, sockets, graphics == "vmware-svga"};
-    // Until E4 the socket dir is "": only the display option is then managed (added, or removed again).
+    // Without a safe socket dir ("") only the display option is managed (added, or removed again).
     const bool has_display = std::find(saved.extra_args.begin(), saved.extra_args.end(), "-display") != saved.extra_args.end();
-    // This replaces the whole list, so before E4 any other extra args go too (as WSMac's H1 rule does).
+    // This replaces the whole list, so any other extra args go too (as WSMac's H1 rule does).
     if ((!sockets.empty() || own.no_display || has_display) && saved.extra_args != extra_args_list(own))
         reims(set_extra_args(current(), own));
     std::string v = profile_state();

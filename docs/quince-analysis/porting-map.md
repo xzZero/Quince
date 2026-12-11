@@ -118,7 +118,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/runtime_host.hpp` | port | P1 | backslash VM paths (`qemu_log_path`, `qmp_socket`). Compiles now; K1 set `qemu_log_path` to `<vm>/logs/qemu.log` (for `wsmac_gpu_choice_tests`); P1 done C1 |
 | `src/wsm-runtime/include/wsm/runtime_idle.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/runtime_password.hpp` | builds | P0 | DPAPI use is in `runtime_password.cpp` |
-| `src/wsm-runtime/include/wsm/runtime_sockets.hpp` | port | P1 | `%LOCALAPPDATA%` → `$XDG_RUNTIME_DIR/quince`; K1: `<windows.h>` dropped, `runtime_socket_dir` returns "" until E4 |
+| `src/wsm-runtime/include/wsm/runtime_sockets.hpp` | port | P1 | `%LOCALAPPDATA%` → `$XDG_RUNTIME_DIR/quince`; `runtime_socket_dir` = checked `$XDG_RUNTIME_DIR/quince/<8 hex of root_id>` (E4), "" when unsafe; P1 done E4 |
 | `src/wsm-runtime/include/wsm/runtime_storage.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_assistant.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_memory.hpp` | builds | P0 | |
@@ -303,7 +303,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1 |
 | `tests/wsmac_remote_command_tests.cpp` | port | P2 | |
 | `tests/wsmac_resource_change_tests.cpp` | port | P4 | |
-| `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | |
+| `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets |
 | `tests/wsmac_session_tests.cpp` | port | P2 | |
 | `tests/wsmac_setup_payload_tests.cpp` | port | P1 | |
