@@ -15,7 +15,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P0 | B6 | Graphify, phase review and PR | done | 184b71a | 2026-12-10 |
 | P0 | beta.1 | Import WSMac 0.1.0-beta.1 tree (PR #3) | in_progress | 145a69f | 2026-12-11 |
 | P1 | S0 | Phase start, sandbox and the test-registration guard | in_progress | | 2026-12-11 |
-| P1 | K1 | Names, XDG paths and the `wsm-core` build | todo | | 2026-12-11 |
+| P1 | K1 | Names, XDG paths and the `wsm-core` build | done | 52e2deb | 2026-12-11 |
 | P1 | K4 | Linux GPU list and fallback on a hybrid laptop (NVIDIA plan insert) | todo | | 2026-12-11 |
 | P1 | K2 | KVM host probe, storage and VM detection | todo | | 2026-12-11 |
 | P1 | C0 | Owned child processes (job objects → process groups) | todo | | 2026-12-11 |
