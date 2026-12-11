@@ -454,6 +454,16 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             CHECK(!e.contains("reims_metal") && !e.contains("gpu"));
         }
         CHECK(v.at("versions")[2].at("slug") == "sonoma" && v.at("versions")[2].at("graphics") == "vmware-svga");
+        // CLI-only mode: [runtime] graphics = vmware-svga is what Tahoe runs too (graphics_for).
+        const auto conf = wsm::runtime::wsmac_config_path();
+        fs::create_directories(conf.parent_path());
+        const bool had = fs::exists(conf);
+        if (had) fs::rename(conf, fs::path(conf) += ".keep");
+        std::ofstream(conf) << "[runtime]\ngraphics = vmware-svga\n";
+        const auto cli = nlohmann::json::parse(router.dispatch(req("GET", "/api/versions", H)).body);
+        fs::remove(conf);
+        if (had) fs::rename(fs::path(conf) += ".keep", conf);
+        CHECK(cli.at("versions")[0].at("slug") == "tahoe" && cli.at("versions")[0].at("graphics") == "vmware-svga");
     }
     {   // P3 R3: the GPU choice, from reims-ctl's list (the fake lists two); applied at the next start.
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/gpu", with(H, json_ct), body)); };
@@ -526,7 +536,9 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         }
         fs::create_directories(root_path / "logs");
         std::ofstream(root_path / "logs" / "runtime.log", std::ios::app)
-            << "GET http://10.0.2.2:17622/0123456789abcdef0123456789abcdef/Documents 200\nAuthorization: Bearer abc\n";
+            << "GET http://10.0.2.2:17622/0123456789abcdef0123456789abcdef/Documents 200\nAuthorization: Bearer abc\n"
+            << "GET /x?token=QTOKEN1&a=1 /y?a=1&token=QTOKEN2#f /z#token=QTOKEN3\n"
+            << "GET /fedcba9876543210fedcba9876543210&q /fedcba9876543210fedcba9876543211#frag\n";
         fs::create_symlink(root_path / "api-token", root_path / "logs" / "planted.log");   // a link is never followed
         std::ofstream(base / "openprofile" / "quince" / "quince.conf", std::ios::app)
             << "[proxy]\nmode = manual\nserver = http://alice:hunter2@proxy.example:3128\n";
@@ -554,6 +566,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         for (const auto& [p, text] : secrets) CHECK(all.find(text) == std::string::npos);
         CHECK(all.find("0123456789abcdef0123456789abcdef") == std::string::npos && all.find("Bearer abc") == std::string::npos);
         CHECK(all.find("/<redacted>/Documents") != std::string::npos && all.find("hunter2") == std::string::npos);
+        CHECK(all.find("QTOKEN") == std::string::npos && all.find("fedcba9876543210fedcba98765432") == std::string::npos);
+        CHECK(all.find("?token=<redacted>&a=1") != std::string::npos);
         CHECK(!fs::exists(root_path / "cache/tmp") || [&] {   // the staging folder is gone
             for (const auto& e : fs::directory_iterator(root_path / "cache/tmp"))
                 if (e.path().filename().string().rfind("diagnostics-", 0) == 0) return false;
@@ -781,6 +795,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             CHECK(ran.size() == 1 && ran[0] == "pkill -f '/Applications/Hello World.app/Contents/MacOS/'; sudo rm -rf '/Applications/Hello World.app'");
         }
         CHECK(slurp(root_path / "runtime/config/hidden-apps.txt").find("com.example.Hello\n") != std::string::npos);
+        struct stat hst{};   // through the secret writer: 0600
+        CHECK(stat((root_path / "runtime/config/hidden-apps.txt").c_str(), &hst) == 0 && (hst.st_mode & 0777) == 0600);
         CHECK(router.dispatch(req("GET", "/api/apps/icon?id=com.example.Hello", H)).status == 404);
         ctx.guest_command = nullptr;
         ctx.on_app_removed = nullptr;

@@ -466,7 +466,7 @@ uint64_t Provisioner::disk_bytes() const {
 
 bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     std::string ppm = (fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), err;
-    fs::create_directories((fs::path(root_) / "cache/tmp").string());
+    wsm::core::ensure_private_dir(fs::path(root_) / "cache/tmp");
     // QEMU writes into an existing file and keeps its mode: the guest's screen stays 0600 (and so
     // do the logs/*.ppm copies, which copy_file makes with the same mode).
     if (const int fd = open(ppm.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {

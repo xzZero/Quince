@@ -170,12 +170,14 @@ Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false
 
 Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job(ctx, std::move(kind), std::move(work), true); }
 
-// A log line with every /<32 or 64 hex>/ URL segment (API, share and interop tokens) and every
-// "Bearer <...>" value replaced by <redacted>.
+// A log line with every /<32 or 64 hex>/ URL segment (API, share and interop tokens), every
+// token=<...> query or fragment value and every "Bearer <...>" value replaced by <redacted>.
 std::string redact_log_line(const std::string& line) {
-    static const std::regex hex_segment("/[0-9A-Fa-f]{32}([0-9A-Fa-f]{32})?(?=[/\\s\"'?]|$)");
+    static const std::regex hex_segment("/[0-9A-Fa-f]{32}([0-9A-Fa-f]{32})?(?=[/\\s\"'?&#]|$)");
+    static const std::regex token_param("([?&#]token=)[^&#\\s\"']+", std::regex::icase);
     static const std::regex bearer("Bearer\\s+\\S+", std::regex::icase);
-    return std::regex_replace(std::regex_replace(line, hex_segment, "/<redacted>"), bearer, "Bearer <redacted>");
+    const std::string no_params = std::regex_replace(line, token_param, "$1<redacted>");
+    return std::regex_replace(std::regex_replace(no_params, hex_segment, "/<redacted>"), bearer, "Bearer <redacted>");
 }
 
 // quince.conf with the [proxy] credentials (user:password@ in a proxy URL) replaced by <redacted>.
@@ -261,7 +263,8 @@ int systemctl_user(const std::vector<std::string>& args) {
     argv.insert(argv.end(), args.begin(), args.end());
     argv.push_back(wsm::product::kDaemonUnit);
     const pid_t pid = spawn_owned(argv);
-    const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::seconds(20));
+    // 8 s plus the kill grace stays inside the calling route's 10 s timeout (kDefault).
+    const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::seconds(8));
     if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
     return rc.value_or(-1);
 }
@@ -604,10 +607,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     r.add({"GET", "/api/versions", [&ctx](const HttpRequest& req, const json& j) {
         json versions = json::array();
+        const std::string configured = load_wsmac_config(wsmac_config_path()).runtime_graphics;
         for (const auto& p : wsm::runtime::macos_profiles()) {
             // K5: reims-ctl's graphics for this version, the only GPU key.
-            json v{{"slug", p.slug}, {"name", p.name}, {"supported", p.supported},
-                   {"graphics", p.reims_metal ? "reims-vgpu" : "vmware-svga"}};
+            json v{{"slug", p.slug}, {"name", p.name}, {"supported", p.supported}, {"graphics", graphics_for(&p, configured)}};
             if (!p.supported) v["reason"] = "Not verified on a real VM yet.";
             versions.push_back(v);
         }
@@ -944,8 +947,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto ppm = std::filesystem::path(ctx.root) / "cache/tmp/wsm_setup_frame.ppm";
         const std::string ppm_path = ppm.string();
         // C2: QEMU writes into an existing file and keeps its mode, so the guest's screen stays 0600.
-        std::error_code dec;
-        std::filesystem::create_directories(ppm.parent_path(), dec);
+        wsm::core::ensure_private_dir(ppm.parent_path());
         if (const int fd = ::open(ppm_path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
             const bool narrowed = fchmod(fd, 0600) == 0;
             ::close(fd);
@@ -1025,10 +1027,22 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             if (const auto png = wsm::runtime::app_icon_file(ctx.root, gone.id, ".png"); !png.empty()) std::filesystem::remove(png, rec);
         }
         bool removed;
-        { std::lock_guard<std::mutex> lock(ctx.apps_mu); removed = ctx.apps.remove_app(app_id); }
-        // Taken off on purpose: the app sync mustn't bring it back (Apple's apps stay in macOS;
-        // others until their removal there has finished).
-        if (removed) std::ofstream(std::filesystem::path(ctx.root) / "runtime/config/hidden-apps.txt", std::ios::app) << app_id << "\n";
+        {
+            // apps_mu also guards hidden-apps.txt: the app sync rewrites it under the same lock.
+            std::lock_guard<std::mutex> lock(ctx.apps_mu);
+            removed = ctx.apps.remove_app(app_id);
+            // Taken off on purpose: the app sync mustn't bring it back (Apple's apps stay in macOS;
+            // others until their removal there has finished).
+            if (removed) {
+                const auto file = std::filesystem::path(ctx.root) / "runtime/config/hidden-apps.txt";
+                std::string text;
+                {
+                    std::ifstream in(file);
+                    for (std::string l; std::getline(in, l);) if (!l.empty() && l != app_id) text += l + "\n";
+                }
+                wsm::core::write_secret_file(file, text + app_id + "\n");
+            }
+        }
         resp = http_response(200, "OK", std::string("{\"ok\":") + (removed ? "true" : "false") + "}");
         return resp;
     }, kDefault, true, false});

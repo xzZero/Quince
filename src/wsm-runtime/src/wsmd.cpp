@@ -270,16 +270,19 @@ int main() {
             const int rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
             app_sync_busy = false;
             if (rc != 0) continue;
-            std::set<std::string> hidden;
+            wsm::runtime::AppSyncPlan plan;
             {
+                // Read, plan and rewrite under apps_mu, as /api/apps/remove adds to the file: no lost update.
+                std::lock_guard<std::mutex> lk(apps_mu);
+                std::set<std::string> hidden;
                 std::ifstream in(hidden_file);
                 for (std::string l; std::getline(in, l);) if (!l.empty()) hidden.insert(l);
-            }
-            const auto plan = wsm::runtime::plan_app_sync(out, hidden);
-            if (plan.hidden_changed) {
-                std::string text;
-                for (const auto& h : plan.hidden) text += h + "\n";
-                wsm::core::write_secret_file(hidden_file, text);
+                plan = wsm::runtime::plan_app_sync(out, hidden);
+                if (plan.hidden_changed) {
+                    std::string text;
+                    for (const auto& h : plan.hidden) text += h + "\n";
+                    wsm::core::write_secret_file(hidden_file, text);
+                }
             }
             for (const auto& [id, path] : plan.add) {
                 wsm::runtime::AppBundleInfo known;
