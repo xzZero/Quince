@@ -56,8 +56,10 @@ body="{\"cwd\":\"$(b64 "$cwd")\",\"argv\":[\"$(b64 "$name")\""
 for a in "$@"; do body="$body,\"$(b64 "$a")\""; done
 body="$body]}"
 
+header=
+trap '[ -z "$header" ] || rm -f "$header"' EXIT
+trap 'exit 1' INT TERM HUP   # through the EXIT trap: sh skips it when a signal ends the shell
 header=$( (umask 077; mktemp "${TMPDIR:-/tmp}/wsmac-interop.XXXXXXXX") ) || exit 1
-trap 'rm -f "$header"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" > "$header"
 # --noproxy: a wsmac session exports http_proxy (alpha T2), and 10.0.2.2 is never behind it.
 reply=$(printf '%s' "$body" | "$curl" -sS -m 15 --noproxy '*' -H "@$header" -H 'Content-Type: application/json' \
@@ -66,6 +68,7 @@ reply=$(printf '%s' "$body" | "$curl" -sS -m 15 --noproxy '*' -H "@$header" -H '
 case $reply in
     *'"ok":true'*) exit 0 ;;
 esac
-error=$(printf '%s' "$reply" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
-echo "$name: ${error:-no reply from WSMac on the host}" >&2
+# The JSON string up to its first unescaped quote, then \" and \\ unescaped (BSD and GNU sed -E).
+error=$(printf '%s' "$reply" | sed -nE 's/.*"error":"(([^"\\]|\\.)*)".*/\1/p' | sed 's/\\\(.\)/\1/g')
+printf '%s: %s\n' "$name" "${error:-no reply from WSMac on the host}" >&2   # not echo: some sh echo builtins read backslash escapes
 exit 1

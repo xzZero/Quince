@@ -21,10 +21,12 @@ cat > "$base/bin/curl" <<'EOF'
 for a in "$@"; do printf '%s\n' "$a" >> "$STUB_DIR/args"; done
 prev=
 for a in "$@"; do
-    case $prev in -H) case $a in @*) cat "${a#@}" > "$STUB_DIR/header"; echo "${a#@}" > "$STUB_DIR/header-path" ;; esac ;; esac
+    case $prev in -H) case $a in @*) cat "${a#@}" > "$STUB_DIR/header"; stat -c %a "${a#@}" > "$STUB_DIR/header-mode"
+                                    echo "${a#@}" > "$STUB_DIR/header-path" ;; esac ;; esac
     prev=$a
 done
 cat > "$STUB_DIR/stdin"
+[ -z "${STUB_SLEEP-}" ] || sleep "$STUB_SLEEP"
 printf '%s' "$STUB_REPLY"
 EOF
 chmod +x "$base/bin/curl"
@@ -40,6 +42,18 @@ expected="{\"cwd\":\"$cwd64\",\"argv\":[\"eGRnLW9wZW4=\",\"Lg==\"]}"
 grep -q "$token" "$base/args" && { echo "FAIL token in curl argv"; fail=1; }
 grep -qx "Authorization: Bearer $token" "$base/header" || { echo "FAIL header file: $(cat "$base/header")"; fail=1; }
 [ ! -e "$(cat "$base/header-path")" ] || { echo "FAIL header file left behind"; fail=1; }
+[ "$(cat "$base/header-mode")" = 600 ] || { echo "FAIL header file mode: $(cat "$base/header-mode")"; fail=1; }
+
+# S1 (D2 minor): TERM or HUP while curl runs: the shim still removes the header file.
+for sig in TERM HUP; do
+    rm -f "$base/header-path"
+    (cd "$base/x" && STUB_SLEEP=1 exec sh "$base/bin/xdg-open" .) & pid=$!
+    i=0
+    while [ ! -s "$base/header-path" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    kill -$sig $pid
+    wait $pid
+    [ -s "$base/header-path" ] && [ ! -e "$(cat "$base/header-path")" ] || { echo "FAIL $sig: header file left behind"; fail=1; }
+done
 grep -qx 'http://10.0.2.2:17521/api/interop/exec' "$base/args" || { echo "FAIL url: $(cat "$base/args")"; fail=1; }
 # Alpha T2: a wsmac session sets http_proxy; the host is never reached through a proxy.
 grep -A1 -x -- '--noproxy' "$base/args" | grep -qx '*' || { echo "FAIL proxy: $(cat "$base/args")"; fail=1; }
@@ -76,6 +90,11 @@ export STUB_REPLY='{"ok":false,"error":"no graphical session"}'
 out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
 [ $rc -eq 1 ] && [ "$out" = "xdg-open: no graphical session" ] || { echo "FAIL no session: exit $rc [$out]"; fail=1; }
 
+# S1 (D2 minor): an error with JSON-escaped quotes and backslashes is printed whole.
+export STUB_REPLY='{"ok":false,"error":"a \"b c\" d\\e: not a path in a shared folder"}'
+out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
+[ $rc -eq 1 ] && [ "$out" = 'xdg-open: a "b c" d\e: not a path in a shared folder' ] || { echo "FAIL escaped error: exit $rc [$out]"; fail=1; }
+
 # No reply (curl fails): exit 1.
 export STUB_REPLY=''
 (cd "$base/x" && sh "$base/bin/xdg-open" . 2>/dev/null); [ $? -eq 1 ] || { echo "FAIL no reply"; fail=1; }
@@ -93,6 +112,7 @@ case $out in *"interop is turned off"*) ;; *) echo "FAIL disabled: message [$out
 rm -f "$base/etc/wsmac.conf" "$base/home/.wsmac/interop-token"
 out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
 [ $rc -eq 1 ] && [ ! -e "$base/args" ] || { echo "FAIL no token: exit $rc"; fail=1; }
+case $out in "xdg-open: no interop token in ~/.wsmac/interop-token"*) ;; *) echo "FAIL no token: message [$out]"; fail=1 ;; esac
 
 [ $fail -eq 0 ] && echo "wsmac-interop-shim-tests: ok"
 exit $fail
