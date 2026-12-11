@@ -948,7 +948,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const std::string ppm_path = ppm.string();
         // C2: QEMU writes into an existing file and keeps its mode, so the guest's screen stays 0600.
         wsm::core::ensure_private_dir(ppm.parent_path());
-        if (const int fd = ::open(ppm_path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
+        if (const int fd = wsm::core::secret_detail::open_retry(ppm_path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
             const bool narrowed = fchmod(fd, 0600) == 0;
             ::close(fd);
             if (!narrowed) return wsm::http::json_response(503, {{"error", "The setup screen file couldn't be made private."}});

@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -96,7 +97,8 @@ inline std::string drive_kind(const std::string& path) {
     if (stat(path.c_str(), &st) != 0) return {};
     if (auto kind = drive_kind_of_dev(major(st.st_dev), minor(st.st_dev)); !kind.empty()) return kind;
     const auto mounts = read_mounts();
-    const auto point = mount_point_of(std::filesystem::absolute(path), mounts);
+    std::error_code ec;   // canonical: a storage folder behind a symlink is judged by its target
+    const auto point = mount_point_of(std::filesystem::weakly_canonical(path, ec), mounts);
     for (auto it = mounts.rbegin(); it != mounts.rend(); ++it)   // the last mount on a point is the visible one
         if (it->point == point) return source_drive_kind(it->source);
     return {};
@@ -105,7 +107,8 @@ inline std::string drive_kind(const std::string& path) {
 inline bool drive_kind_is_fast(const std::string& kind) { return kind == "nvme" || kind == "ssd"; }
 
 // The fastest other writable block-device filesystem with at least `needed` bytes free ("" if
-// none): NVMe before SATA SSD, then the most free space. Returns its mount point.
+// none) whose mount point this user can write: NVMe before SATA SSD, then the most free space.
+// Returns its mount point.
 inline std::string faster_drive_with_space(const std::string& current, uint64_t needed, std::string* kind_out = nullptr,
                                            uint64_t* free_out = nullptr, const std::vector<MountEntry>& mounts = read_mounts()) {
     std::string best, best_kind;
@@ -113,7 +116,7 @@ inline std::string faster_drive_with_space(const std::string& current, uint64_t 
     struct stat cur{};
     const bool have_cur = stat(current.c_str(), &cur) == 0;
     for (const auto& m : mounts) {
-        if (m.read_only || m.point == current) continue;
+        if (m.read_only || m.point == current || access(m.point.c_str(), W_OK) != 0) continue;
         struct stat st{};
         if (stat(m.point.c_str(), &st) != 0 || (have_cur && st.st_dev == cur.st_dev)) continue;   // same filesystem
         const std::string kind = source_drive_kind(m.source);

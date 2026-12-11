@@ -335,7 +335,7 @@ ProvPlan Provisioner::plan() const {
     const auto storage = runtime_storage_path(root_);
     // L-118: a new data root has no storage folder yet; ask its nearest existing parent.
     const auto existing = existing_ancestor(storage);
-    p.drive = mount_point_of(fs::absolute(existing), read_mounts());
+    p.drive = mount_point_of(fs::weakly_canonical(existing, ec), read_mounts());
     if (const auto f = free_bytes(existing)) p.free_bytes = *f;
     p.minutes = p.reuse_installer ? 45 : 75;
     p.drive_kind = drive_kind(existing.string());
@@ -469,7 +469,7 @@ bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     wsm::core::ensure_private_dir(fs::path(root_) / "cache/tmp");
     // QEMU writes into an existing file and keeps its mode: the guest's screen stays 0600 (and so
     // do the logs/*.ppm copies, which copy_file makes with the same mode).
-    if (const int fd = open(ppm.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
+    if (const int fd = wsm::core::secret_detail::open_retry(ppm.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
         if (fchmod(fd, 0600) != 0) log("screen dump: couldn't restrict " + ppm);
         close(fd);
     }
@@ -1136,7 +1136,7 @@ namespace {
 int run_quiet(const std::vector<std::string>& argv, uint32_t timeout_ms) {
     SpawnOptions o;
     o.unset_env = kHeadlessUnsetEnv;
-    const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    const int null_fd = wsm::core::secret_detail::open_retry("/dev/null", O_RDWR | O_CLOEXEC);
     if (null_fd < 0) return -1;
     o.stdio = {-1, null_fd, null_fd};
     const pid_t pid = spawn_owned(argv, o);
@@ -1149,7 +1149,7 @@ int run_quiet(const std::vector<std::string>& argv, uint32_t timeout_ms) {
 
 // Writes a payload file 0600 (never through a symlink), whatever the umask.
 bool write_private_file(const fs::path& file, const std::string& data) {
-    const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const int fd = wsm::core::secret_detail::open_retry(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return false;
     bool ok = fchmod(fd, 0600) == 0;
     for (size_t done = 0; ok && done < data.size();) {
