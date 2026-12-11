@@ -89,7 +89,7 @@ add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
 target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
 add_test(NAME wsm_recovery_script_tests COMMAND wsm_recovery_script_tests "${QUINCE_TEST_BASH}")
 target_compile_definitions(wsmac_guest_setup_tests PRIVATE WSMAC_AGENT_DIR="${PROJECT_SOURCE_DIR}/src/wsm-guest/agent"
-    WSMAC_TEST_BASH="${QUINCE_TEST_BASH}" WSMAC_SETUP_TESTS="${CMAKE_CURRENT_SOURCE_DIR}/wsmac-guest-setup-tests.sh")
+    QUINCE_TEST_BASH="${QUINCE_TEST_BASH}" WSMAC_SETUP_TESTS="${CMAKE_CURRENT_SOURCE_DIR}/wsmac-guest-setup-tests.sh")
 add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
 target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")

@@ -147,7 +147,7 @@ int main() {
     std::ofstream(base / "first", std::ios::binary) << in;
     std::ofstream(base / "second", std::ios::binary) << guest_setup_stdin(*files, kSecond, false, kToken, 17521, "v-test");
     // Paths from the build and the test's own temp dir: no quote in them.
-    const std::string cmd = std::string("'") + WSMAC_TEST_BASH + "' '" + WSMAC_SETUP_TESTS + "' '" + (base / "first").string() +
+    const std::string cmd = std::string("'") + QUINCE_TEST_BASH + "' '" + WSMAC_SETUP_TESTS + "' '" + (base / "first").string() +
                             "' '" + (base / "second").string() + "'";
     const int rc = std::system(cmd.c_str());
     fs::remove_all(base, ec);
