@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# P8 B3: packaging/qemu-gate.sh on a fake QEMU tree, plus the checked-in manifest and workflow.
+set -u
+root=${1:-.}
+gate=$root/packaging/qemu-gate.sh
+rc=0
+fail() { echo "FAIL $*"; rc=1; }
+t=${TMPDIR:-$HOME/Working_2/.quince-dev/tmp}/qemu-gate.$$; rm -rf "$t"; mkdir -p "$t/patches" "$t/tree/bin" "$t/tree/share/qemu"
+trap 'rm -rf "$t"' EXIT
+echo one >"$t/patches/qemu-a.patch"; echo two >"$t/patches/metal2vulkan-b.patch"
+pa=$(sha256sum "$t/patches/qemu-a.patch" | cut -d' ' -f1); pb=$(sha256sum "$t/patches/metal2vulkan-b.patch" | cut -d' ' -f1)
+printf 'baseline\nqemu-a.patch %s\n  (text)\nmetal2vulkan-b.patch %s\n' "$pa" "$pb" >"$t/sources.txt"
+echo qemu >"$t/tree/bin/qemu-system-x86_64"; echo img >"$t/tree/bin/qemu-img"; echo bios >"$t/tree/share/qemu/bios.bin"
+echo ignored >"$t/tree/SHA256SUMS"
+h() { sha256sum "$1" | cut -d' ' -f1; }
+qs=$(h "$t/tree/bin/qemu-system-x86_64")
+files=$(jq -n --arg a "$(h "$t/tree/bin/qemu-img")" --arg b "$(h "$t/tree/share/qemu/bios.bin")" '{"bin/qemu-img":$a,"share/qemu/bios.bin":$b}')
+fh=$(jq -cS . <<<"$files" | sha256sum | cut -d' ' -f1)
+# mk NAME JQ_EXPR: a manifest = the good runner one, edited by the jq expression.
+mk() {
+  jq -n --arg qs "$qs" --argjson f "$files" --arg pa "$pa" --arg pb "$pb" --arg fh "$fh" '{
+    provenance:"runner", source_runs:["1","2"], sources:{"reims-vgpu":"a","metal2vulkan":"b","qemu-reims-vgpu":"c","reims-util":"d"},
+    patches:[{name:"qemu-a.patch",sha256:$pa},{name:"metal2vulkan-b.patch",sha256:$pb}],
+    stripped_sha256:$qs, files:$f, _fh:$fh}' | jq "$2" >"$t/$1.json"
+}
+run() { "$gate" --dir "${DIR:-$t/tree}" --manifest "$t/$1.json" --sources "$t/sources.txt" --patches "$t/patches" 2>&1; }
+# expect NAME EXIT [TEXT]
+expect() {
+  out=$(run "$1"); code=$?
+  [[ $code == "$2" ]] || fail "$1: exit $code, want $2: $out"
+  [[ -z ${3:-} ]] || grep -q -- "$3" <<<"$out" || fail "$1: no '$3' in: $out"
+}
+[[ -x $gate ]] || { echo "FAIL $gate missing or not executable"; exit 1; }
+
+mk good .;                                                        expect good 0
+mk other_hash '.stripped_sha256="1"+.stripped_sha256[1:]';        expect other_hash 1 "stripped SHA-256"
+mk placeholder '.stripped_sha256=("0"*64)';                       DIR=$t/tree expect placeholder 1 "placeholder"
+mk one_run '.source_runs=["1"]';                                  expect one_run 1 "source_runs"
+mk bad_patch '.patches[0].sha256=("f"*64)';                       expect bad_patch 1 "qemu-a.patch"
+mk extra_patch '.patches+=[{name:"x.patch",sha256:("f"*64)}]';    expect extra_patch 1 "x.patch"
+mk missing_patch '.patches=.patches[:1]';                         expect missing_patch 1 "metal2vulkan-b.patch"
+mk bad_file '.files["bin/qemu-img"]=("f"*64)';                    expect bad_file 1 "bin/qemu-img"
+mk gone '.files["bin/nope"]=("f"*64)';                            expect gone 1 "bin/nope"
+mk local_ok '.provenance="local"|del(.source_runs)|.local_pin={builds:[{name:"a",stripped_sha256:.stripped_sha256,files_sha256:._fh},{name:"b",stripped_sha256:.stripped_sha256,files_sha256:._fh}]}'
+expect local_ok 0
+jq '.local_pin.builds[1].files_sha256=("e"*64)' "$t/local_ok.json" >"$t/local_diff.json"
+expect local_diff 1 "files_sha256"
+mk bogus '.provenance="x"';                                       expect bogus 1 "provenance"
+
+# A changed byte in the binary, an unlisted file and a missing file in the tree.
+cp -r "$t/tree" "$t/t2"; echo x >>"$t/t2/bin/qemu-system-x86_64"; DIR=$t/t2 expect good 1 "stripped SHA-256"
+cp -r "$t/tree" "$t/t3"; echo x >"$t/t3/lib.so"; mkdir "$t/t3/lib"; echo x >"$t/t3/lib/libx.so"; DIR=$t/t3 expect good 1 "not listed"
+cp -r "$t/tree" "$t/t4"; rm "$t/t4/share/qemu/bios.bin"; DIR=$t/t4 expect good 1 "bios.bin"
+
+# The checked-in files.
+m=$root/packaging/qemu-manifest.json
+jq -e . "$m" >/dev/null || fail "qemu-manifest.json is not JSON"
+for k in reims-vgpu:REIMS_REV metal2vulkan:M2V_REV qemu-reims-vgpu:QEMU_REV reims-util:UTIL_REV; do
+  want=$(sed -n "s/^${k#*:}=//p" "$root/scripts/reims-pins.env")
+  [[ $(jq -r --arg k "${k%%:*}" '.sources[$k]' "$m") == "$want" ]] || fail "manifest source ${k%%:*} differs from reims-pins.env"
+done
+"$gate" --check-manifest-only --manifest "$m" --sources "$root/packaging/patches/QEMU-SOURCES.txt" --patches "$root/packaging/patches" >/dev/null 2>&1 \
+  || fail "the checked-in manifest's patches differ from QEMU-SOURCES.txt"
+w=$root/.github/workflows/qemu-build.yml
+grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
+grep -q '^  workflow_dispatch:' "$w" || fail "workflow: workflow_dispatch"
+grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"
+! grep -qE '^  (push|pull_request|pull_request_target|release|schedule):|concurrency:' "$w" || fail "workflow: extra trigger or concurrency"
+! grep -E 'uses:' "$w" | grep -vqE '@[0-9a-f]{40}( |$)' || fail "workflow: action not pinned by SHA"
+exit $rc

@@ -245,6 +245,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
 | `tests/notices-tests.sh` | builds | P8 | tests NOTICE, THIRD_PARTY_NOTICES.md, docs/LEGAL.md and `packaging/copy-notices.sh`; added by P8 N1 |
+| `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |
 | `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
@@ -359,6 +360,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
 | `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
+| `packaging/qemu-gate.sh` | builds | P8 | ship gate: only the pinned QEMU build is packaged; added by P8 B3 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
@@ -396,6 +398,6 @@ P7 iOS, P8 release and packaging.
 | `packaging/winget/` | delete | P0 | winget |
 | `packaging/wsm-setup.iss` | delete | P0 | Inno Setup; P8 AppImage or user install script |
 | `.github/workflows/ci.yml` | port | P0 | `ubuntu-latest`, headless tests; K1: `QUINCE_MIN_TESTS` 41 |
-| `.github/workflows/qemu-build.yml` | delete | P0 | Windows QEMU build; P8 adds a Linux one |
+| `.github/workflows/qemu-build.yml` | replace | P8 | Linux QEMU build, owner-dispatched (P8 B3) |
 | `.github/workflows/release.yml` | delete | P0 | Windows release; P8 adds a Linux one |
 | `.github/actions/build-qemu-reims/` | delete | P0 | Windows QEMU build action |
