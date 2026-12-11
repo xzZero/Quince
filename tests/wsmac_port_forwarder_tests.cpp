@@ -151,7 +151,7 @@ static int run() {
                     [&](uint16_t) { return port_free.load(); });
     // B3 carry: quinced's idle decision, with extra_busy wired as in wsmd.cpp.
     const auto idle = [&] {
-        return wsm::runtime::runtime_idle_ready(true, true, 0, wsm::runtime::runtime_busy(false, false, false, [&] { return f.active(); }),
+        return wsm::runtime::runtime_idle_ready(true, true, 0, wsm::runtime::runtime_busy(false, false, [&] { return f.active(); }),
                                                 900000, 900000);
     };
     f.start();

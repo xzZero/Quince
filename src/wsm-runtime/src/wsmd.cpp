@@ -253,18 +253,14 @@ int main() {
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
             // P3: windows come from the window streamer; headless there are none.
             const int64_t keepalive = cli_keepalive_ms.load();
-            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), app_sync_busy.load(), ctx.extra_busy);
+            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), ctx.extra_busy);
             const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
                               !fs::exists(config_dir / "no-autopause");
-            if (!idle) { idle_since = 0; continue; }
-            if (idle_since == 0) idle_since = now;
-            if (now - idle_since > 3 * 60 * 1000) {
-                idle_since = 0;
-                // P4: the maintenance compact (compact-pending) moves here with wsmd_routes_instances.cpp.
-                if (runtime.pause(e)) idle_paused_at = clock_ms(CLOCK_MONOTONIC);
-            }
+            // P4: the maintenance compact (compact-pending) moves here with wsmd_routes_instances.cpp.
+            if (wsm::runtime::idle_pause_due(idle_since, now, idle, app_sync_busy.load()) && runtime.pause(e))
+                idle_paused_at = clock_ms(CLOCK_MONOTONIC);
         }
     }).detach();
 
