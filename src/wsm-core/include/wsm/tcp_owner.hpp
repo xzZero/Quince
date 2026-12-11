@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -47,7 +48,7 @@ inline std::optional<std::string> tcp_inode(const std::filesystem::path& proc, c
 }
 
 // Every pid with an fd linking to socket:[inode] (a socket can be shared, e.g. inherited across
-// fork); unreadable processes are skipped. Raw openat/readlinkat (~2.5x faster than
+// fork); unreadable processes are skipped. Raw openat/readlinkat (about 2x faster than
 // std::filesystem here): with thousands of fds this walk runs on every API call (P2-PROC). No
 // uid prefilter: the kernel's own EACCES on <pid>/fd is the check, and it keeps every pid a
 // CAP_SYS_PTRACE caller (root) can read.
@@ -55,21 +56,22 @@ inline std::vector<pid_t> socket_owners(const std::filesystem::path& proc, const
     const std::string target = "socket:[" + inode + "]";
     std::vector<pid_t> pids;
     const int proc_fd = ::open(proc.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    DIR* proc_dir = proc_fd < 0 ? nullptr : ::fdopendir(proc_fd);
+    using Dir = std::unique_ptr<DIR, int (*)(DIR*)>;   // closedir on every exit, an exception too
+    Dir proc_dir(proc_fd < 0 ? nullptr : ::fdopendir(proc_fd), &::closedir);
     if (!proc_dir) {
         if (proc_fd >= 0) ::close(proc_fd);
         return pids;
     }
-    while (const dirent* e = ::readdir(proc_dir)) {
+    while (const dirent* e = ::readdir(proc_dir.get())) {
         const std::string_view name = e->d_name;
         if (name.empty() || name.size() > 9 || name.find_first_not_of("0123456789") != std::string_view::npos) continue;
         const int fd_fd = ::openat(proc_fd, (std::string(name) + "/fd").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        DIR* fd_dir = fd_fd < 0 ? nullptr : ::fdopendir(fd_fd);
+        Dir fd_dir(fd_fd < 0 ? nullptr : ::fdopendir(fd_fd), &::closedir);
         if (!fd_dir) {
             if (fd_fd >= 0) ::close(fd_fd);
             continue;
         }
-        while (const dirent* f = ::readdir(fd_dir)) {
+        while (const dirent* f = ::readdir(fd_dir.get())) {
             char link[64];   // longer than any socket:[<u64>]; a longer link fills it and cannot match
             const ssize_t n = ::readlinkat(fd_fd, f->d_name, link, sizeof link);
             if (n == static_cast<ssize_t>(target.size()) && target.compare(0, target.size(), link, n) == 0) {
@@ -77,9 +79,7 @@ inline std::vector<pid_t> socket_owners(const std::filesystem::path& proc, const
                 break;
             }
         }
-        ::closedir(fd_dir);
     }
-    ::closedir(proc_dir);
     return pids;
 }
 
