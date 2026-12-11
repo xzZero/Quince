@@ -65,7 +65,8 @@ bool snapshot_create(const VmPaths& vm, std::string_view snap, const RunTool& ru
     if (!tool(run, "snapshot -c " + std::string(snap) + " " + disk_arg(vm), "make the snapshot", err)) return false;
     std::error_code ec;
     fs::create_directories(snapshot_vars_file(vm, snap).parent_path(), ec);
-    if (!fs::copy_file(vm.vm_dir() / "OVMF_VARS.fd", snapshot_vars_file(vm, snap), fs::copy_options::overwrite_existing, ec)) {
+    if (!fs::copy_file(vm.vm_dir() / "OVMF_VARS.fd", snapshot_vars_file(vm, snap), fs::copy_options::overwrite_existing, ec)
+        || (fs::permissions(snapshot_vars_file(vm, snap), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec), ec)) {
         err = "The UEFI variables couldn't be saved with the snapshot: " + ec.message();
         std::string ignored;
         tool(run, "snapshot -d " + std::string(snap) + " " + disk_arg(vm), "remove the half-made snapshot", ignored);

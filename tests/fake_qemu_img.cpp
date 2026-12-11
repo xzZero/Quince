@@ -6,6 +6,8 @@
 //   create -f qcow2 <file> <bytes>      writes a 512-byte qcow2 header ("QFI\xfb") with that size
 //   convert [options] <src> <dst>       copies src to dst
 //   info --output=json <file>           prints {"virtual-size","actual-size","format","filename"}
+//   snapshot -l <file> | -c|-a|-d <tag> <file>   tags kept in <file>.snaps, -l in the qemu-img format
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +15,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -47,6 +51,30 @@ int main(int argc, char** argv) {
         std::error_code ec;
         fs::copy_file(argv[argc - 2], argv[argc - 1], fs::copy_options::overwrite_existing, ec);
         return ec ? 1 : 0;
+    }
+    if (cmd == "snapshot" && argc >= 4) {
+        // snapshot -l <file> | -c|-a|-d <tag> <file>; tags live one per line in <file>.snaps.
+        const std::string op = argv[2];
+        const fs::path snaps = std::string(argv[argc - 1]) + ".snaps";
+        std::vector<std::string> tags;
+        { std::ifstream in(snaps); for (std::string t; std::getline(in, t);) if (!t.empty()) tags.push_back(t); }
+        if (op == "-l") {
+            if (tags.empty()) return 0;   // qemu-img prints nothing without snapshots
+            std::cout << "Snapshot list:\nID        TAG               VM SIZE                DATE     VM CLOCK     ICOUNT\n";
+            for (size_t i = 0; i < tags.size(); ++i)
+                std::cout << i + 1 << "         " << tags[i] << "                 0 B 2026-12-10 10:00:00  00:00:00.000          0\n";
+            return 0;
+        }
+        if (argc < 5) return 2;
+        const std::string tag = argv[3];
+        const auto it = std::find(tags.begin(), tags.end(), tag);
+        if (op == "-c") { if (it != tags.end()) return 1; tags.push_back(tag); }
+        else if (op == "-d") { if (it == tags.end()) return 1; tags.erase(it); }
+        else if (op == "-a") { if (it == tags.end()) return 1; return 0; }
+        else return 2;
+        std::ofstream out(snaps, std::ios::trunc);
+        for (const auto& t : tags) out << t << "\n";
+        return out ? 0 : 1;
     }
     if (cmd == "info" && argc >= 4 && std::strcmp(argv[2], "--output=json") == 0) {
         std::ifstream f(argv[3], std::ios::binary);

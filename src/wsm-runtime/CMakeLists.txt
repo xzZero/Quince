@@ -14,6 +14,7 @@ add_library(quince-core STATIC
     src/log_file.cpp
     src/host_proxy.cpp
     src/http_message.cpp
+    src/instance_snapshot.cpp
     src/job_runner.cpp
     src/keychain.cpp
     src/macos_profile.cpp

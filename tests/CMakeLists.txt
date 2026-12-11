@@ -73,6 +73,12 @@ add_test(NAME wsmac_share_mount_tests COMMAND wsmac_share_mount_tests)
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 # C2: setup. fake_qemu_img stands in for qemu-img (info, convert, create, resize, check).
 add_executable(fake_qemu_img fake_qemu_img.cpp)
+# P4 A2: offline snapshots; the round trip spawns fake_qemu_img.
+add_executable(wsmac_instance_snapshot_tests wsmac_instance_snapshot_tests.cpp)
+target_link_libraries(wsmac_instance_snapshot_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_instance_snapshot_tests PRIVATE WSMAC_SNAPSHOT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-img-snapshot-l.txt" WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
+add_dependencies(wsmac_instance_snapshot_tests fake_qemu_img)
+add_test(NAME wsmac_instance_snapshot_tests COMMAND wsmac_instance_snapshot_tests)
 add_executable(wsmac_recovery_robust_tests wsmac_recovery_robust_tests.cpp)
 target_link_libraries(wsmac_recovery_robust_tests PRIVATE quince-core)
 add_test(NAME wsmac_recovery_robust_tests COMMAND wsmac_recovery_robust_tests)
@@ -275,7 +281,6 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_instance_archive_tests.cpp
-    wsmac_instance_snapshot_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
