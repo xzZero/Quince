@@ -53,6 +53,11 @@ static HttpRequest req(std::string method, std::string target, Headers headers, 
     return r;
 }
 
+static std::string read_text(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
 static Headers with(Headers a, const Headers& b) {
     for (const auto& [k, v] : b) a[k] = v;
     return a;
@@ -170,7 +175,8 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
             {"GET", "/api/settings/clipboard"}, {"POST", "/api/settings/clipboard"}, {"GET", "/api/settings/ui-scale"},
             {"POST", "/api/settings/ui-scale"},
             {"GET", "/api/settings/file-associations"}, {"POST", "/api/settings/file-associations"},
-            {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"}};
+            {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"},
+            {"GET", "/api/usb/devices"}, {"POST", "/api/usb/attach"}, {"POST", "/api/usb/detach"}};
         const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
                                {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
         for (const auto& [m, p] : routes) {
@@ -221,6 +227,63 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
     CHECK(!fs::exists(clip_off));
     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":"no"})")).status == 400);
     CHECK((clipboard_set == std::vector<bool>{false, true}));
+    {   // D2: USB passthrough through reims-ctl usb, on a fake sysfs (an iPhone on 3-2, a hub, a keyboard).
+        const fs::path sys = base / "sys", usb = sys / "bus" / "usb" / "devices";
+        const auto put = [](const fs::path& dir, const std::map<std::string, std::string>& files) {
+            fs::create_directories(dir);
+            for (const auto& [k, v] : files) std::ofstream(dir / k) << v << "\n";
+        };
+        const auto dev = [&](const std::string& name, const std::string& vid, const std::string& pid, const std::string& cls, const std::string& ifc) {
+            put(usb / name, {{"idVendor", vid}, {"idProduct", pid}, {"bDeviceClass", cls}, {"bDeviceSubClass", "00"},
+                             {"bDeviceProtocol", "00"}, {"busnum", "3"}, {"devnum", "5"}});
+            put(usb / (name + ":1.0"), {{"bInterfaceClass", ifc.substr(0, 2)}, {"bInterfaceSubClass", ifc.substr(3, 2)}, {"bInterfaceProtocol", ifc.substr(6, 2)}});
+        };
+        dev("3-2", "05ac", "12a8", "00", "06/01/01");
+        dev("3-3", "05e3", "0610", "09", "09/00/00");
+        dev("3-4", "046d", "c31c", "00", "03/01/01");
+        fs::create_directories(sys / "class" / "net");
+        ctx.usb_sysfs = sys.string();
+        const fs::path calls = bin / "calls.log", listing = bin / "usb-list";
+        std::ofstream(calls, std::ios::trunc).close();
+        const auto log = [&] { return read_text(calls); };
+        auto list = router.dispatch(req("GET", "/api/usb/devices", H));
+        CHECK(list.status == 200);
+        auto devices = json::parse(list.body).at("devices");
+        CHECK(devices.is_array() && devices.size() == 1);                       // hub and keyboard never listed
+        CHECK(devices[0] == json({{"id", "3-p2-4776"}, {"kind", "apple"}, {"vendor", 0x05ac}, {"product", 0x12a8}, {"attached", false},
+                                  {"bus", 3}, {"address", 5}, {"port", "2"}}));
+        CHECK(log() == "usb " + std::string(wsm::product::kVmName) + "\n");    // attached comes from reims-ctl usb <vm>
+        const auto post = [&](const char* p, const std::string& body) { return router.dispatch(req("POST", p, with(H, json_ct), body)); };
+        std::ofstream(calls, std::ios::trunc).close();
+        CHECK(post("/api/usb/attach", R"({"id":"3-p4-49948"})").status == 404);   // the keyboard: refused, so unknown
+        CHECK(post("/api/usb/attach", R"({"id":"3-p9-1"})").status == 404);
+        CHECK(post("/api/usb/attach", R"({"id":7})").status == 400);
+        CHECK(post("/api/usb/detach", R"({})").status == 400);
+        CHECK(log().find("--add") == std::string::npos);                          // nothing reached reims-ctl
+        {   // not during setup (beta.1)
+            const auto setup = runtime.current().setup_running();
+            fs::create_directories(setup.parent_path());
+            std::ofstream(setup) << "1";
+            CHECK(post("/api/usb/attach", R"({"id":"3-p2-4776"})").status == 409);
+            fs::remove(setup);
+        }
+        auto r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
+        CHECK(r.status == 200 && json::parse(r.body) == json({{"ok", true}, {"applies", "next-start"}}));   // macOS not running
+        CHECK(log().find("usb " + std::string(wsm::product::kVmName) + " --add 3-2\n") != std::string::npos);
+        std::ofstream(listing) << " 1. [x] Apple iPhone  [05ac:12a8]\nGive it one with: reims-ctl usb NAME --add NUMBER\n";
+        CHECK(json::parse(router.dispatch(req("GET", "/api/usb/devices", H)).body).at("devices")[0].at("attached") == true);
+        std::ofstream(calls, std::ios::trunc).close();
+        CHECK(post("/api/usb/detach", R"({"id":"3-p2-4776"})").status == 200);
+        CHECK(log().find("usb " + std::string(wsm::product::kVmName) + " --remove 3-2\n") != std::string::npos);
+        // reims-ctl took the choice but this user can't open the device (L-310: no udev rule or kvm group).
+        std::ofstream(listing, std::ios::trunc) << "quince-default: Apple iPhone can't be the guest's: you can't open /dev/bus/usb/003/005: add yourself to kvm\n";
+        r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
+        CHECK(r.status == 409 && json::parse(r.body).at("error").get<std::string>().find("can't open /dev/bus/usb/003/005") != std::string::npos);
+        fs::remove(listing);
+        fs::remove(calls);
+        ctx.usb_sysfs = (base / "nosys").string();
+        CHECK(json::parse(router.dispatch(req("GET", "/api/usb/devices", H)).body).at("devices") == json::array());
+    }
     auto wins = router.dispatch(req("GET", "/api/windows", H));
     CHECK(wins.status == 200 && json::parse(wins.body).is_array());                                  // valid JSON array
     for (const auto& [name, value] : wins.headers) CHECK(name.find("Access-Control") == std::string::npos);

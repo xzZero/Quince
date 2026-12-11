@@ -1,5 +1,6 @@
 // quinced's desktop route group (P3): app windows, the stream and the UI settings. Moved from
-// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives).
+// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives);
+// USB passthrough since P3 D2.
 // It registers none of the core routes (/api/apps, /api/apps/icon, /api/apps/install*,
 // /api/apps/add-builtin, /api/apps/remove, /api/diagnostics/show stay in wsmd_routes.cpp; round 6 I3).
 // /api/apps/import (host-side .app registration) is deleted (decision 15): a .app goes through
@@ -7,6 +8,7 @@
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/clipboard_bridge.hpp"
+#include "wsm/usb_passthrough.hpp"
 #include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
 
@@ -261,83 +263,62 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                 {"owner", w.owner}, {"bundle", w.bundle}, {"width", w.w}, {"height", w.h}});
         return HttpResponse{200, list.dump(-1, ' ', false, json::error_handler_t::replace), "application/json", {}};
     }, kDefault, true, false});
+
+    // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Only a
+    // device in the filtered list made at request time can be attached: hubs, keyboards and mice,
+    // disks and the host's network adapters never appear (usb_device_kind), so no route reaches them.
+    const auto usb_devices = [&ctx] {
+        const std::filesystem::path sys(ctx.usb_sysfs);
+        std::vector<UsbDevice> out;
+        if (!std::filesystem::is_directory(sys / "class" / "net")) return out;   // host adapters unknown: offer nothing
+        const auto net = host_network_usb_ids_sysfs(sys / "class" / "net");
+        for (const auto& d : enumerate_usb_sysfs(sys / "bus" / "usb" / "devices"))
+            if (const auto kind = usb_device_kind(d, net)) out.push_back({d.bus, d.address, d.product, d.vendor, *kind, d.port});
+        return out;
+    };
+    r.add({"GET", "/api/usb/devices", [&ctx, usb_devices](const HttpRequest& req, const json& j) {
+        const auto devices = usb_devices();
+        std::string listing;   // reims-ctl usb <vm>: the VM's chosen devices
+        // shortcut: each poll is a reims-ctl run and a runtime-log entry (every 2 s while Devices shows); read vm.toml's [[usb]] if the log grows too fast.
+        if (!devices.empty()) ctx.runtime.reims_command("usb " + ctx.runtime.current().name, &listing);
+        const auto chosen = reims_usb_chosen(listing);
+        json list = json::array();
+        for (const auto& d : devices)
+            list.push_back({{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
+                            {"attached", usb_chosen(chosen, d)}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}});
+        return json_response(200, {{"ok", true}, {"devices", list}});   // beta.1's envelope: quince -l --usb reads it
+    }, kDefault, false, false});   // polled every 2 s: not behind the exclusive routes
+    for (const bool add : {true, false})
+        r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_devices, add](const HttpRequest& req, const json& j) {
+            const auto it = j.find("id");
+            if (it == j.end() || !it->is_string()) return fail(400, "Send the device's id.");
+            if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
+            for (const auto& d : usb_devices()) {
+                if (usb_device_id(d) != it->get<std::string>()) continue;
+                const bool running = ctx.runtime.pid() != 0;
+                std::string args, out;
+                for (const auto& a : reims_usb_args(ctx.runtime.current().name, add, d)) args += (args.empty() ? "" : " ") + a;
+                const int rc = ctx.runtime.reims_command(args, &out);
+                // reims-ctl keeps the choice and exits 0 when this user can't open the device (L-310).
+                static const std::string cant = "can't be the guest's: ";
+                const auto why = out.find(cant);
+                if (rc == 0 && why == std::string::npos) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
+                std::string line = why != std::string::npos ? out.substr(why + cant.size()) : out;
+                while (!line.empty() && (line.back() == '\n' || line.back() == ' ')) line.pop_back();
+                if (why == std::string::npos && line.rfind('\n') != std::string::npos) line = line.substr(line.rfind('\n') + 1);   // its last line
+                return fail(409, "macOS can't use the device: " + line.substr(0, line.find('\n')));
+            }
+            return fail(404, "No such USB device. Refresh the list.");
+        }, std::chrono::seconds(30), true, false});
 }
 
 
-// N1 (port rules, J5b) and D2 (USB) finish these beta.1 handlers, moved here verbatim by P1 A5a; they
-// are not built until then (port_rules.hpp and usb_passthrough.hpp are their beta.1 imports).
+// N1 (port rules, J5b) finishes these beta.1 handlers, moved here verbatim by P1 A5a; they
+// are not built until then (port_rules.hpp is their beta.1 import).
 #if 0
 void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
-    const Handler usb = [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const std::string& method = req.method;
-        const std::string& path = req.path;
-        // These QMP devices last only for the current QEMU process.
-        static std::string usb_vm_pid;
-        static std::set<std::string> attached_usb;
-        std::string pid = read_file_text(ctx.runtime.vm_dir() + "/qemu.pid");
-        if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
-        std::vector<wsm::runtime::UsbDevice> devices;
-        if (!wsm::runtime::enumerate_usb(ctx.root, devices)) {
-            resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
-        } else if (method == "GET") {
-            json list = json::array();
-            for (const auto& d : devices)
-                list.push_back({{"bus", d.bus}, {"address", d.address}, {"product", d.product}, {"vendor", d.vendor},
-                                {"kind", d.kind}, {"port", d.port},
-                                {"attached", attached_usb.count(wsm::runtime::usb_device_id(d)) > 0}});
-            resp = http_response(200, "OK", json{{"ok", true}, {"devices", list}}.dump());
-        } else {
-            // Body: {"bus","address","product"[,"vendor"]}; a wrong type is a 400 from the router.
-            const long long bus_in = j.at("bus").get<long long>(), address_in = j.at("address").get<long long>(),
-                            product_in = j.at("product").get<long long>(), vendor_in = j.value("vendor", 0x05acLL);
-            const bool valid = bus_in >= 0 && bus_in <= 255 && address_in >= 0 && address_in <= 255 &&
-                               product_in >= 0 && product_in <= 65535 && vendor_in >= 0 && vendor_in <= 65535;
-            const unsigned bus = valid ? static_cast<unsigned>(bus_in) : 0, address = valid ? static_cast<unsigned>(address_in) : 0,
-                           product = valid ? static_cast<unsigned>(product_in) : 0, vendor = valid ? static_cast<unsigned>(vendor_in) : 0;
-            // Only a device the filter lists can be attached (usb_device_kind: never the host's
-            // network adapters, hubs, input devices or disks). Its port keys the id, so a device
-            // that re-enumerated (new address, same port) is still found attached.
-            unsigned found = 0;
-            wsm::runtime::UsbDevice target{bus, address, product, vendor, {}, {}};
-            for (const auto& d : devices)
-                if (d.bus == bus && d.address == address && d.product == product && d.vendor == vendor) { ++found; target = d; }
-            const std::string id = wsm::runtime::usb_device_id(target);
-            const std::string qid = wsm::runtime::usb_qom_id(target);
-            bool attach = path == "/api/usb/attach";
-            if (!valid || (found != 1 && attach) || pid.empty() ||
-                std::filesystem::exists(ctx.runtime.current().setup_running()) ||
-                (attach && attached_usb.count(id)) || (!attach && !attached_usb.count(id))) {
-                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Device unavailable. Refresh the list and start macOS.\"}");
-            } else {
-                const std::string command = attach ? wsm::runtime::usb_host_add_command(target) :
-                    "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
-                std::string result;
-                wsm::core::QmpUnixClient qmp(ctx.runtime.qmp_socket());
-                bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
-                if (!ok && attach) {
-                    // Bus/address as QEMU's libusb backend sees them may still differ (a
-                    // re-plugged phone): the one matching device by vendor and product id.
-                    unsigned same = 0;
-                    for (const auto& d : devices) if (d.vendor == vendor && d.product == product) ++same;
-                    if (same == 1) {
-                        const std::string by_id = "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid +
-                            "\",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}";
-                        result.clear();
-                        ok = qmp.execute(by_id, result, 10000) && result.find("\"return\"") != std::string::npos;
-                    }
-                }
-                if (!ok) std::cerr << "[wsmd] USB " << (attach ? "attach" : "detach") << " failed: " << result << "\n";
-                if (ok) { if (attach) attached_usb.insert(id); else attached_usb.erase(id); }
-                resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict", ok ? "{\"ok\":true}" :
-                    "{\"ok\":false,\"error\":\"Could not connect the device. It may need a compatible WinUSB driver or be in use by Windows.\"}");
-            }
-        }
-        return resp;
-    };
-    r.add({"GET", "/api/usb/devices", usb, kDefault, true, false});
-    r.add({"POST", "/api/usb/attach", usb, kUsb, true, false});
-    r.add({"POST", "/api/usb/detach", usb, kUsb, true, false});
+    // D2: the beta.1 USB handler (raw QMP device_add, libusb list) is replaced by /api/usb/* in
+    // register_desktop_routes, through reims-ctl usb.
 
     // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
     const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";

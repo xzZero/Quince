@@ -162,6 +162,14 @@ target_link_libraries(wsmac_wsmd_routes_desktop_tests PRIVATE quince-wayland)
 add_dependencies(wsmac_wsmd_routes_desktop_tests fake_reims_ctl)
 add_test(NAME wsmac_wsmd_routes_desktop_tests COMMAND wsmac_wsmd_routes_desktop_tests $<TARGET_FILE:fake_reims_ctl>)
 
+# D2: the beta.1 USB filter, and the sysfs enumeration and reims-ctl usb arguments on a fake sysfs tree.
+add_executable(wsmac_usb_filter_tests wsmac_usb_filter_tests.cpp)
+target_link_libraries(wsmac_usb_filter_tests PRIVATE quince-core)
+add_test(NAME wsmac_usb_filter_tests COMMAND wsmac_usb_filter_tests)
+add_executable(quince_usb_sysfs_tests quince_usb_sysfs_tests.cpp)
+target_link_libraries(quince_usb_sysfs_tests PRIVATE quince-core)
+add_test(NAME quince_usb_sysfs_tests COMMAND quince_usb_sysfs_tests)
+
 # W5: clipboard pure parts, caps, echo, the guest paste through wsmac_fake_ssh.
 add_executable(quince_clipboard_tests quince_clipboard_tests.cpp)
 target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
@@ -271,7 +279,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
-    wsmac_usb_filter_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )
 

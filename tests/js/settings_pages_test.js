@@ -324,6 +324,46 @@ function world(over = {}) {
     check(d.getElementById("nav-devices").hidden === noDev, "Devices nav hidden=" + noDev);
   }
 
+  // ---- P3 D2: Devices lists the filtered USB devices, attaches by id, and refreshes every 2 s while shown ----
+  {
+    const u = world();
+    let usb = [{ id: "3-p2-4776", kind: "apple", vendor: 0x05ac, product: 0x12a8, attached: false }];
+    const base = u.fetch;
+    u.fetch = async (url, init = {}) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/usb/devices") return reply({ ok: true, devices: usb });
+      if (path === "/api/usb/attach" || path === "/api/usb/detach") {
+        const body = JSON.parse(init.body); u.posts.push({ path, body });
+        if (body.id !== "3-p2-4776") return reply({ ok: false, error: "No such USB device. Refresh the list." }, 404);
+        usb[0].attached = path === "/api/usb/attach";
+        return reply({ ok: true, applies: "next-start" });
+      }
+      return base(url, init);
+    };
+    const ticks = [];
+    const wu = load(file, { fetch: u.fetch, extra: { setInterval: (fn, ms) => { ticks.push([fn, ms]); return 0; }, quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    const $u = (id) => wu.document.getElementById(id);
+    wu.ctx.location.hash = "#settings/devices"; fire(wu.ctx, "hashchange"); await settle();
+    const rows = () => $u("usb-devices").children;
+    check(rows().length === 1 && rows()[0].children[0].textContent.includes("Apple device") && rows()[0].children[0].textContent.includes("05ac:12a8"), "iPhone listed: " + $u("usb-devices").textContent);
+    const btn = rows()[0].children[1];
+    check(btn.textContent === "Connect" && btn.getAttribute("aria-label") === "Connect Apple device 05ac:12a8", "Connect button and its name");
+    await btn.click(); await settle();
+    check(u.posts.some((p) => p.path === "/api/usb/attach" && JSON.stringify(p.body) === '{"id":"3-p2-4776"}'), "attach posts only the id");
+    check(rows()[0].children[1].textContent === "Disconnect" && /next start/.test($u("toast").textContent), "attached, applies next start: " + $u("toast").textContent);
+    // Hot-plug: a 2 s poll while the page is shown; a new device appears without a click.
+    const poll = ticks.find(([, ms]) => ms === 2000);
+    check(!!poll, "a 2 s poll is set");
+    usb = [...usb, { id: "3-p1-60000", kind: "serial", vendor: 0x10c4, product: 0xea60, attached: false }];
+    await poll[0](); await settle();
+    check(rows().length === 2 && rows()[1].children[0].textContent.includes("10c4:ea60"), "poll refreshed the list");
+    wu.ctx.location.hash = "#settings/general"; fire(wu.ctx, "hashchange"); await settle();
+    usb = [];
+    await poll[0](); await settle();
+    check(rows().length === 2, "no refresh while another page is shown");
+  }
+
   // ---- P3 M3: banners from /api/vm/status ----
   const s3 = world();
   const base = s3.fetch;

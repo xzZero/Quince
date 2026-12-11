@@ -1,9 +1,9 @@
 #pragma once
-#include <windows.h>
-#include <cfgmgr32.h>
-#include <setupapi.h>
+#include <algorithm>
 #include <cstdint>
-#include <cwchar>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <set>
 #include <string>
@@ -12,14 +12,14 @@
 #include <nlohmann/json.hpp>
 
 namespace wsm::runtime {
-// A USB device as libusb describes it, before the filter. Interface classes come from the active
-// (else the first) configuration; empty when libusb could not read it.
+// A USB device as sysfs describes it (beta.1: libusb), before the filter. Interface classes come from
+// the active configuration (sysfs lists only its interfaces).
 struct UsbInterfaceClass { uint8_t cls = 0, sub = 0, protocol = 0; };
 struct UsbDeviceInfo {
     unsigned bus = 0, address = 0, vendor = 0, product = 0;
     uint8_t cls = 0, sub = 0, protocol = 0;          // device descriptor class triple
     std::vector<UsbInterfaceClass> interfaces;
-    std::string port;                                // QEMU's hostport ("1.4.2"); empty if unknown
+    std::string port;                                // Linux's port path after "<bus>-" ("1.4.2"); empty if unknown
 };
 
 // A device WSMac offers to macOS. kind: "apple" (iPhone, iPad), "bluetooth" (an adapter: Windows
@@ -30,7 +30,7 @@ struct UsbDevice { unsigned bus, address, product, vendor; std::string kind, por
 inline uint32_t usb_vid_pid(unsigned vendor, unsigned product) { return ((vendor & 0xFFFF) << 16) | (product & 0xFFFF); }
 
 // The filter (H11-2). Returns the kind, or nullopt when the device is refused. host_network holds
-// the vid:pid of every USB device that backs a Windows network adapter (host_network_usb_ids).
+// the vid:pid of every USB device that backs a host network adapter (host_network_usb_ids_sysfs).
 // Refusals come first and win over every allow rule:
 //  - hubs; HID boot devices (the keyboard and mouse in use); mass storage (the host's disks);
 //  - any device Windows uses as a network adapter, and any device with a network interface
@@ -92,116 +92,145 @@ inline std::string usb_host_add_command(const UsbDevice& d) {
     return nlohmann::json{{"execute", "device_add"}, {"arguments", a}}.dump();
 }
 
-// vid:pid of the USB device behind one Windows network adapter. chain: the adapter's device
-// instance ID, then its parents'. The first "USB\VID_xxxx&PID_yyyy" wins. A Bluetooth PAN
-// adapter (BTH\...) is skipped: every Bluetooth radio has one.
-inline std::optional<uint32_t> usb_id_of_network_adapter(const std::vector<std::wstring>& chain) {
-    if (chain.empty() || _wcsnicmp(chain[0].c_str(), L"BTH", 3) == 0) return std::nullopt;
-    for (const auto& id : chain) {
-        unsigned vid = 0, pid = 0;
-        if (_wcsnicmp(id.c_str(), L"USB\\VID_", 8) == 0 && swscanf_s(id.c_str() + 8, L"%4x&PID_%4x", &vid, &pid) == 2)
-            return usb_vid_pid(vid, pid);
-    }
-    return std::nullopt;
+// P3 D2: Linux reads the devices from sysfs (no libusb), and attaches through reims-ctl usb.
+namespace usb_detail {
+inline std::string attr(const std::filesystem::path& p) {   // a sysfs attribute's first line; "" when unreadable
+    std::ifstream in(p);
+    std::string s;
+    std::getline(in, s);
+    return s;
 }
-
-// Every present Windows network adapter (device class Net) that sits on a USB device. False when
-// the list cannot be read: the caller then lists nothing (fail closed).
-inline bool host_network_usb_ids(std::set<uint32_t>& out) {
-    static const GUID net = {0x4d36e972, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};  // GUID_DEVCLASS_NET
-    HDEVINFO set = SetupDiGetClassDevsW(&net, nullptr, nullptr, DIGCF_PRESENT);
-    if (set == INVALID_HANDLE_VALUE) return false;
-    SP_DEVINFO_DATA info{}; info.cbSize = sizeof(info);
-    DWORD i = 0;
-    for (; SetupDiEnumDeviceInfo(set, i, &info); ++i) {
-        std::vector<std::wstring> chain;
-        DEVINST node = info.DevInst;
-        for (int depth = 0; depth < 8; ++depth) {
-            wchar_t id[MAX_DEVICE_ID_LEN + 1] = {};
-            if (CM_Get_Device_IDW(node, id, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) break;
-            chain.emplace_back(id);
-            if (CM_Get_Parent(&node, node, 0) != CR_SUCCESS) break;
-        }
-        if (auto v = usb_id_of_network_adapter(chain)) out.insert(*v);
+// Exactly `digits` hex digits (idVendor "05ac", bDeviceClass "09"), else nullopt.
+inline std::optional<unsigned> hex(const std::string& s, size_t digits) {
+    if (s.size() != digits) return std::nullopt;
+    unsigned v = 0;
+    for (char c : s) {
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) return std::nullopt;
+        v = v * 16 + static_cast<unsigned>(d);
     }
-    const bool ok = GetLastError() == ERROR_NO_MORE_ITEMS;
-    SetupDiDestroyDeviceInfoList(set);
-    return ok;
+    return v;
 }
+// 1 to 3 decimal digits, no leading zero (a bus, port or address number), else nullopt.
+inline std::optional<unsigned> dec(const std::string& s) {
+    if (s.empty() || s.size() > 3 || s[0] == '0') return std::nullopt;
+    unsigned v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return std::nullopt;
+        v = v * 10 + static_cast<unsigned>(c - '0');
+    }
+    return v;
+}
+// Linux's name for a device by its port, "3-2.1" (reims-ctl's parse_usb_port): the bus, then 1 to 7
+// port numbers. Root hubs ("usb3") and interfaces ("3-2:1.0") are not.
+inline bool port_name(const std::string& n, unsigned& bus, std::string& ports) {
+    const auto dash = n.find('-');
+    const auto b = dash == std::string::npos ? std::nullopt : dec(n.substr(0, dash));
+    if (!b) return false;
+    ports = n.substr(dash + 1);
+    size_t count = 0;
+    for (size_t start = 0;; ++count) {
+        const auto dot = ports.find('.', start);
+        if (!dec(ports.substr(start, dot == std::string::npos ? std::string::npos : dot - start))) return false;
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    bus = *b;
+    return count < 7;
+}
+} // namespace usb_detail
 
-// Enumerate the devices WSMac offers, using the same libusb shipped with QEMU. Listing does not
-// open or rebind a device. Attaching still requires a suitable Windows driver and an explicit user action.
-inline bool enumerate_usb(const std::string& root, std::vector<UsbDevice>& result) {
-    std::set<uint32_t> host_network;
-    if (!host_network_usb_ids(host_network)) return false;
-    const std::string dll = root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\libusb-1.0.dll";
-    HMODULE lib = LoadLibraryA(dll.c_str());
-    if (!lib) return false;
-    struct Descriptor { uint8_t len, type; uint16_t usb; uint8_t cls, sub, protocol, packet;
-        uint16_t vendor, product, release; uint8_t manufacturer, name, serial, configs; };
-    static_assert(sizeof(Descriptor) == 18, "libusb descriptor layout");
-    // libusb.h's libusb_interface_descriptor, libusb_interface and libusb_config_descriptor.
-    struct IfDesc { uint8_t len, type, number, alt, endpoints, cls, sub, protocol, name;
-        const void* endpoint; const unsigned char* extra; int extra_length; };
-    struct Interface { const IfDesc* altsetting; int num_altsetting; };
-    struct Config { uint8_t len, type; uint16_t total; uint8_t interfaces, value, name, attributes, power;
-        const Interface* ifaces; const unsigned char* extra; int extra_length; };
-    using Init = int (*)(void**); using Exit = void (*)(void*);
-    using List = intptr_t (*)(void*, void***); using Free = void (*)(void**, int);
-    using Desc = int (*)(void*, Descriptor*); using Number = uint8_t (*)(void*);
-    using Ports = int (*)(void*, uint8_t*, int);
-    using ActiveConfig = int (*)(void*, Config**); using GetConfig = int (*)(void*, uint8_t, Config**);
-    using FreeConfig = void (*)(Config*);
-    auto init = reinterpret_cast<Init>(GetProcAddress(lib, "libusb_init"));
-    auto exit = reinterpret_cast<Exit>(GetProcAddress(lib, "libusb_exit"));
-    auto list = reinterpret_cast<List>(GetProcAddress(lib, "libusb_get_device_list"));
-    auto free_list = reinterpret_cast<Free>(GetProcAddress(lib, "libusb_free_device_list"));
-    auto desc = reinterpret_cast<Desc>(GetProcAddress(lib, "libusb_get_device_descriptor"));
-    auto bus = reinterpret_cast<Number>(GetProcAddress(lib, "libusb_get_bus_number"));
-    auto address = reinterpret_cast<Number>(GetProcAddress(lib, "libusb_get_device_address"));
-    auto ports = reinterpret_cast<Ports>(GetProcAddress(lib, "libusb_get_port_numbers"));
-    auto active_config = reinterpret_cast<ActiveConfig>(GetProcAddress(lib, "libusb_get_active_config_descriptor"));
-    auto get_config = reinterpret_cast<GetConfig>(GetProcAddress(lib, "libusb_get_config_descriptor"));
-    auto free_config = reinterpret_cast<FreeConfig>(GetProcAddress(lib, "libusb_free_config_descriptor"));
-    // QEMU's usb-host turns on libusb's UsbDk backend on Windows (LIBUSB_OPTION_USE_USBDK = 1)
-    // when UsbDk is installed, with packaging/patches/qemu-usbdk-backend.patch (L-1104).
-    // UsbDk numbers buses and addresses differently from the default WinUSB backend (a
-    // Bluetooth adapter: bus 1 addr 7 here, bus 2 addr 15 for QEMU), so the list must use the same backend or device_add looks for the wrong device: iPhones never
-    // connected. UsbDk also opens devices that Apple's own Windows driver holds.
-    using SetOption = int (*)(void*, int, ...);
-    auto set_option = reinterpret_cast<SetOption>(GetProcAddress(lib, "libusb_set_option"));
-    bool ok = init && exit && list && free_list && desc && bus && address && ports && active_config && get_config && free_config;
-    void* context = nullptr; void** devices = nullptr;
-    if (ok) ok = init(&context) == 0;
-    if (ok && set_option) set_option(context, 1 /*LIBUSB_OPTION_USE_USBDK*/);   // fails harmlessly without UsbDk
-    if (ok) {
-        intptr_t count = list(context, &devices); ok = count >= 0;
-        for (intptr_t i = 0; i < count; ++i) {
-            Descriptor d{};
-            if (desc(devices[i], &d) != 0) continue;
-            UsbDeviceInfo info;
-            info.bus = bus(devices[i]); info.address = address(devices[i]);
-            info.vendor = d.vendor; info.product = d.product; info.cls = d.cls; info.sub = d.sub; info.protocol = d.protocol;
-            // libusb caches these descriptors at enumeration: reading them does not open the device.
-            Config* config = nullptr;
-            if (active_config(devices[i], &config) != 0 && get_config(devices[i], 0, &config) != 0) config = nullptr;
-            if (config) {
-                for (int f = 0; f < config->interfaces; ++f)
-                    for (int a = 0; a < config->ifaces[f].num_altsetting; ++a) {
-                        const IfDesc& s = config->ifaces[f].altsetting[a];
-                        info.interfaces.push_back({s.cls, s.sub, s.protocol});
-                    }
-                free_config(config);
+// From sysfs, without libusb: /sys/bus/usb/devices/<bus>-<port path> with idVendor, idProduct,
+// bDeviceClass/SubClass/Protocol, busnum, devnum, and each "<dev>:<cfg>.<if>/bInterface{Class,SubClass,Protocol}".
+// Port is the path after "<bus>-" with '.' kept ("4.2"), "" when longer than 15 characters.
+// Device ids are untrusted: an entry with a malformed name, attribute or interface is skipped whole.
+inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::path& sys_usb) {
+    namespace fs = std::filesystem;
+    using namespace usb_detail;
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(sys_usb, ec), end; !ec && it != end; it.increment(ec)) names.push_back(it->path().filename().string());
+    std::sort(names.begin(), names.end());
+    std::vector<UsbDeviceInfo> out;
+    for (const auto& name : names) {
+        UsbDeviceInfo d;
+        std::string ports;
+        if (!port_name(name, d.bus, ports)) continue;
+        const auto a = [&](const std::string& n, const char* f) { return attr(sys_usb / n / f); };
+        const auto vid = hex(a(name, "idVendor"), 4), pid = hex(a(name, "idProduct"), 4), cls = hex(a(name, "bDeviceClass"), 2),
+                   sub = hex(a(name, "bDeviceSubClass"), 2), proto = hex(a(name, "bDeviceProtocol"), 2);
+        const auto bus = dec(a(name, "busnum")), address = dec(a(name, "devnum"));
+        if (!vid || !pid || !cls || !sub || !proto || !bus || *bus != d.bus || !address) continue;
+        bool ok = true;
+        for (const auto& i : names)
+            if (i.rfind(name + ":", 0) == 0) {
+                const auto ic = hex(a(i, "bInterfaceClass"), 2), is = hex(a(i, "bInterfaceSubClass"), 2), ip = hex(a(i, "bInterfaceProtocol"), 2);
+                if (!ic || !is || !ip) { ok = false; break; }   // unread, it could be a keyboard: not offered
+                d.interfaces.push_back({static_cast<uint8_t>(*ic), static_cast<uint8_t>(*is), static_cast<uint8_t>(*ip)});
             }
-            uint8_t path[7] = {};
-            info.port = usb_port_path(path, ports(devices[i], path, 7));
-            if (auto kind = usb_device_kind(info, host_network))
-                result.push_back({info.bus, info.address, info.product, info.vendor, *kind, info.port});
-        }
-        if (devices) free_list(devices, 1);
-        exit(context);
+        if (!ok) continue;
+        d.address = *address; d.vendor = *vid; d.product = *pid;
+        d.cls = static_cast<uint8_t>(*cls); d.sub = static_cast<uint8_t>(*sub); d.protocol = static_cast<uint8_t>(*proto);
+        d.port = ports.size() > 15 ? std::string() : ports;
+        out.push_back(std::move(d));
     }
-    FreeLibrary(lib);
-    return ok;
+    return out;
+}
+
+// vid:pid of every USB device behind /sys/class/net/*/device (the interface's parent device).
+inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path& sys_class_net) {
+    namespace fs = std::filesystem;
+    std::set<uint32_t> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(sys_class_net, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e;
+        const fs::path dev = fs::canonical(it->path() / "device", e);
+        if (e) continue;   // lo and other virtual devices
+        for (const fs::path& p : {dev, dev.parent_path()}) {
+            const auto vid = usb_detail::hex(usb_detail::attr(p / "idVendor"), 4), pid = usb_detail::hex(usb_detail::attr(p / "idProduct"), 4);
+            if (vid && pid) { out.insert(usb_vid_pid(*vid, *pid)); break; }
+        }
+    }
+    return out;
+}
+
+// reims-ctl usb's arguments: by Linux's port name ("3-2") when known, else by "vvvv:pppp".
+inline std::vector<std::string> reims_usb_args(const std::string& vm, bool add, const UsbDevice& d) {
+    char id[10];
+    std::snprintf(id, sizeof id, "%04x:%04x", d.vendor & 0xFFFFu, d.product & 0xFFFFu);
+    return {"usb", vm, add ? "--add" : "--remove", d.port.empty() ? std::string(id) : std::to_string(d.bus) + "-" + d.port};
+}
+
+// The VM's chosen devices from `reims-ctl usb <vm>`: rows " 1. [x] <name>  [vvvv:pppp]  <notes>".
+// The ids are the line's last bracket (a device names itself, so its name may hold brackets); the
+// port is the "port 3-2" note, printed only when another device has the same ids.
+struct UsbChoice { uint32_t ids = 0; std::string port; };
+inline std::vector<UsbChoice> reims_usb_chosen(const std::string& listing) {
+    std::vector<UsbChoice> out;
+    size_t pos = 0;
+    while (pos < listing.size()) {
+        const auto eol = listing.find('\n', pos);
+        const std::string line = listing.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+        pos = eol == std::string::npos ? listing.size() : eol + 1;
+        const auto dot = line.find(". [x] ");
+        const auto open = line.rfind('[');
+        if (dot == std::string::npos || line.find_first_not_of(" 0123456789") != dot || dot == 0 || open == std::string::npos ||
+            open < dot + 6 || line.size() < open + 11 || line[open + 5] != ':' || line[open + 10] != ']')
+            continue;
+        const auto vid = usb_detail::hex(line.substr(open + 1, 4), 4), pid = usb_detail::hex(line.substr(open + 6, 4), 4);
+        if (!vid || !pid) continue;
+        UsbChoice c{usb_vid_pid(*vid, *pid), {}};
+        const std::string notes = line.substr(open + 11);
+        if (const auto p = notes.find("port "); p != std::string::npos)
+            c.port = notes.substr(p + 5, notes.find(',', p) == std::string::npos ? std::string::npos : notes.find(',', p) - p - 5);
+        out.push_back(c);
+    }
+    return out;
+}
+inline bool usb_chosen(const std::vector<UsbChoice>& chosen, const UsbDevice& d) {
+    for (const auto& c : chosen)
+        if (c.ids == usb_vid_pid(d.vendor, d.product) && (c.port.empty() || (!d.port.empty() && c.port == std::to_string(d.bus) + "-" + d.port)))
+            return true;
+    return false;
 }
 }

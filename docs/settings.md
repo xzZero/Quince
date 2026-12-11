@@ -132,7 +132,7 @@ Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| USB devices | Settings > Devices; `quince -l --usb` lists them | None | Gives an iPhone, iPad, a USB Bluetooth adapter or a USB serial board to macOS (reims-ctl `usb --add` / `--remove`, kept for the next start). Only devices in the current filtered list can be attached. Now while macOS runs, else next start. |
+| USB devices | Settings > Devices (refreshed every 2 s while shown); `quince -l --usb` lists them | None | Gives an iPhone, iPad, a USB Bluetooth adapter or a USB serial board to macOS (reims-ctl `usb <vm> --add` / `--remove`, by Linux port name such as `3-2`, else `vvvv:pppp`; kept for the next start, and a re-plug on the same port comes back). Quince reads the devices from `/sys/bus/usb/devices` and offers only what WSMac's filter allows: hubs, keyboards and mice (HID boot), disks, network-interface devices and any USB device behind a host network adapter (`/sys/class/net/*/device`) are never listed, so they can't be attached. Now while macOS runs, else next start. Needs reims-ctl's udev rule and the `kvm` group (L-310). |
 
 ## macOS instances
 
@@ -218,6 +218,6 @@ translateShortcuts = true
 | `GET /api/settings/ports`, `POST .../add`, `POST .../remove` | `{"protocol", "host_port", "guest_port", "lan", "confirm"}`, `{"protocol", "host_port"}` | `port_rule_error` (400 with the reason); 409 `needs_confirm` for macOS port 22 or `lan`; 500 with QEMU's message when QEMU refuses (nothing is saved). |
 | `GET /api/settings/storage`, `POST .../move`, `/move/resume`, `/move/rollback`, `/cleanup`; `GET`/`POST /api/settings/disk` | `{"path"}`, `{"size_gib", "restart"}` | `check_move_destination`, `disk_grow_error`. |
 | `GET`/`POST /api/settings/ssh` | `{"enabled": bool}`, `{"port"}` | See SSH above. |
-| `GET /api/usb/devices`, `POST /api/usb/attach`, `/detach` | `{"id"}` | The id must be in the current filtered list. |
+| `GET /api/usb/devices`, `POST /api/usb/attach`, `/detach` | `{"id"}` | The id must be in the filtered list made at request time (else 404; a non-string id is 400). 409 with reims-ctl's reason when it fails or this user can't open the device. `{"ok", "devices": [{id, kind, vendor, product, attached, bus, address, port}]}`; `applies` `now` or `next-start`. |
 | `POST /api/diagnostics/export`, `POST /api/diagnostics/show` | none | The report's folder only; never a path from the request. |
 | `GET /api/health` | | `version` for About. |

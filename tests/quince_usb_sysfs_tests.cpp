@@ -1,0 +1,133 @@
+// P3 D2: the USB devices Quince offers, read from a fake sysfs tree under $TMPDIR (laid out as
+// Linux does: device folders under devices/, symlinks in bus/usb/devices and class/net), and the
+// reims-ctl usb arguments that attach one.
+#include "wsm/usb_passthrough.hpp"
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
+        return 1; \
+    } \
+} while (0)
+
+namespace fs = std::filesystem;
+using namespace wsm::runtime;
+
+namespace {
+
+void put(const fs::path& dir, const std::map<std::string, std::string>& files) {
+    fs::create_directories(dir);
+    for (const auto& [k, v] : files) std::ofstream(dir / k) << v << "\n";
+}
+
+// One device on bus 3 at sysfs name `name`, with its interfaces ("cc/ss/pp" each, hex).
+fs::path device(const fs::path& sys, const std::string& name, const std::string& vid, const std::string& pid,
+                const std::string& cls, const std::vector<std::string>& ifs, const std::string& busnum = "3") {
+    const fs::path dir = sys / "devices" / "usb3" / name;
+    put(dir, {{"idVendor", vid}, {"idProduct", pid}, {"bDeviceClass", cls}, {"bDeviceSubClass", "00"},
+              {"bDeviceProtocol", "00"}, {"busnum", busnum}, {"devnum", "5"}});
+    fs::create_directories(sys / "bus" / "usb" / "devices");
+    fs::create_directory_symlink(dir, sys / "bus" / "usb" / "devices" / name);
+    for (size_t i = 0; i < ifs.size(); ++i) {
+        const std::string in = name + ":1." + std::to_string(i);
+        put(dir / in, {{"bInterfaceClass", ifs[i].substr(0, 2)}, {"bInterfaceSubClass", ifs[i].substr(3, 2)},
+                       {"bInterfaceProtocol", ifs[i].substr(6, 2)}});
+        fs::create_directory_symlink(dir / in, sys / "bus" / "usb" / "devices" / in);
+    }
+    return dir;
+}
+
+int run(const fs::path& sys) {
+    const fs::path usb = sys / "bus" / "usb" / "devices", net = sys / "class" / "net";
+    put(sys / "devices" / "usb3" / "usb3", {{"idVendor", "1d6b"}, {"idProduct", "0003"}, {"bDeviceClass", "09"}, {"busnum", "3"}, {"devnum", "1"}});
+    device(sys, "3-2", "05ac", "12a8", "00", {"06/01/01", "ff/fe/02"});                 // iPhone
+    device(sys, "3-1", "10c4", "ea60", "00", {"ff/00/00"});                             // CP210x
+    device(sys, "3-3", "05e3", "0610", "09", {"09/00/00"});                             // hub
+    device(sys, "3-4", "046d", "c31c", "00", {"03/01/01"});                             // keyboard
+    device(sys, "3-5", "0781", "5567", "00", {"08/06/50"});                             // USB stick
+    const fs::path rtl = device(sys, "3-6", "0bda", "b851", "00", {"e0/01/01", "e0/01/01", "ff/ff/ff"});   // Wi-Fi + BT
+    device(sys, "3-11.12.13.14.15.1", "0403", "6001", "00", {"ff/ff/ff"});              // port over 15 characters
+    device(sys, "3-7", "zz10", "ea60", "00", {"ff/00/00"});                             // not hex: skipped
+    device(sys, "3-8", "10c4", "ea60", "00", {"ff/00/00"}, "4");                        // busnum not the name's bus
+    device(sys, "3-09", "10c4", "ea60", "00", {"ff/00/00"});                            // not Linux's port form
+    fs::create_directories(net / "wlan0");
+    fs::create_directory_symlink(rtl / "3-6:1.2", net / "wlan0" / "device");           // the interface, as Linux links it
+    fs::create_directories(sys / "devices" / "pci0000:00" / "0000:00:1f.6");
+    fs::create_directories(net / "eth0");
+    fs::create_directory_symlink(sys / "devices" / "pci0000:00" / "0000:00:1f.6", net / "eth0" / "device");
+    fs::create_directories(net / "lo");                                                  // no device link
+
+    const auto host_net = host_network_usb_ids_sysfs(net);
+    CHECK((host_net == std::set<uint32_t>{usb_vid_pid(0x0BDA, 0xB851)}));
+    CHECK(host_network_usb_ids_sysfs(sys / "missing").empty());
+
+    const auto infos = enumerate_usb_sysfs(usb);
+    CHECK(enumerate_usb_sysfs(sys / "missing").empty());
+    const auto find = [&](unsigned vid, unsigned pid) {
+        return std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& d) { return d.vendor == vid && d.product == pid; });
+    };
+    // Every well-formed device is read, before the filter; the malformed ones are not.
+    CHECK(infos.size() == 7);
+    CHECK(find(0x1D6B, 0x0003) == infos.end());                                          // usbN is a root hub, not a port
+    const auto iphone = find(0x05AC, 0x12A8);
+    CHECK(iphone != infos.end() && iphone->bus == 3 && iphone->address == 5 && iphone->port == "2");
+    CHECK(iphone->interfaces.size() == 2 && iphone->interfaces[0].cls == 0x06 && iphone->interfaces[1].sub == 0xFE);
+    CHECK(find(0x0403, 0x6001)->port.empty());
+
+    // What Quince offers: the filter on the sysfs list with the host's network devices.
+    std::map<std::string, std::string> kinds;
+    std::vector<UsbDevice> offered;
+    for (const auto& d : infos)
+        if (auto k = usb_device_kind(d, host_net)) {
+            char id[10];
+            std::snprintf(id, sizeof id, "%04x:%04x", d.vendor, d.product);
+            kinds[id] = *k;
+            offered.push_back({d.bus, d.address, d.product, d.vendor, *k, d.port});
+        }
+    CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}}));
+    // The RTL8851BU has Bluetooth interfaces but backs wlan0: never offered.
+    CHECK(usb_device_kind(*find(0x0BDA, 0xB851), {}) == std::optional<std::string>("bluetooth"));
+    CHECK(!usb_device_kind(*find(0x0BDA, 0xB851), host_net));
+
+    const UsbDevice ip{3, 5, 0x12A8, 0x05AC, "apple", "2"};
+    CHECK((reims_usb_args("quince-default", true, ip) == std::vector<std::string>{"usb", "quince-default", "--add", "3-2"}));
+    CHECK((reims_usb_args("quince-default", false, ip) == std::vector<std::string>{"usb", "quince-default", "--remove", "3-2"}));
+    const UsbDevice deep{3, 5, 0x6001, 0x0403, "serial", ""};
+    CHECK((reims_usb_args("work", true, deep) == std::vector<std::string>{"usb", "work", "--add", "0403:6001"}));
+    CHECK(usb_device_id(ip) == "3-p2-4776");
+
+    // reims-ctl usb <vm>'s list: the chosen rows' IDs and, where printed, ports.
+    const std::string listing =
+        " 1. [x] Apple iPhone  [05ac:12a8]\n"
+        " 2. [ ] CP2102 [x] fake  [10c4:ea60]\n"
+        " 3. [x] FT232R  [0403:6001]  serial, port 3-4\n"
+        " 4. [x] Gone  [1a86:7523]  not plugged in\n"
+        "Give quince-default one with: reims-ctl usb quince-default --add NUMBER\n";
+    const auto chosen = reims_usb_chosen(listing);
+    CHECK(chosen.size() == 3);
+    CHECK(usb_chosen(chosen, ip));
+    CHECK(!usb_chosen(chosen, {3, 5, 0xEA60, 0x10C4, "serial", "1"}));                   // a name holding "[x]" is not chosen
+    CHECK(usb_chosen(chosen, {3, 6, 0x6001, 0x0403, "serial", "4"}));                    // its port
+    CHECK(!usb_chosen(chosen, {3, 6, 0x6001, 0x0403, "serial", "5"}));                   // its twin on another port
+    return 0;
+}
+
+} // namespace
+
+int main() {
+    const fs::path base = fs::temp_directory_path() / ("quince-usb-sysfs-" + std::to_string(getpid()));
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    const int rc = run(base);
+    fs::remove_all(base, ec);
+    if (rc == 0) std::cout << "quince_usb_sysfs_tests passed\n";
+    return rc;
+}

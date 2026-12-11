@@ -11,6 +11,8 @@
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
 //   list --json, gpus   reims-ctl's output shapes
+//   usb [args]     prints usb-list beside this exe when it exists (reims-ctl usb's listing or its
+//                  message), and logs the call to calls.log like create (P3 D2)
 //   create, stop, set   stubs: print their arguments, exit 0; each also appends them as one line
 //                       to calls.log beside this exe when that file exists (K5's setup tests);
 //                       set exits 1 while set-fails exists beside this exe
@@ -132,7 +134,14 @@ int main(int argc, char** argv) {
                     "Give a VM one with: reims-ctl set NAME --gpu NUMBER\n");
         return 0;
     }
-    if (verb == "create" || verb == "stop" || verb == "set") {
+    if (verb == "usb") {
+        if (FILE* in = std::fopen((self_dir() + "usb-list").c_str(), "rb")) {
+            char buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, in)) > 0;) std::fwrite(buf, 1, n, stdout);
+            std::fclose(in);
+        }
+    }
+    if (verb == "create" || verb == "stop" || verb == "set" || verb == "usb") {
         for (int i = 1; i < argc; ++i) std::printf(i > 1 ? " %s" : "%s", argv[i]);
         std::printf("\n");
         const std::string log = self_dir() + "calls.log";

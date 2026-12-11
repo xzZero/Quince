@@ -72,6 +72,8 @@ WSMac history: see upstream.
 
 - **L-327 Pin to dash needs quinced to have the desktop session bus.** `POST /api/apps/pin` runs `gsettings` as quinced. A quinced started by `systemctl --user` without `DBUS_SESSION_BUS_ADDRESS` in its environment cannot read or write `org.gnome.shell favorite-apps` (the same for the system accent of the theme, which then falls back to the default blue). Pin then answers 500 with "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session." The systemd unit is not changed. T2 step (not run): on a real GNOME session, pin an app from the library and check the dash.
 
+- **L-310 USB passthrough needs reims-ctl's udev rule and the kvm group.** QEMU runs as you and opens the device file `/dev/bus/usb/BBB/DDD`, which only root may write by default. reims-ctl's install adds `/etc/udev/rules.d/70-reims-ctl-usb.rules` (non-hub USB devices to the `kvm` group and to the user at the screen), and you must be in `kvm` (`sudo usermod -aG kvm $USER`, then log in again). Without them Settings > Devices still lists the devices and reims-ctl keeps the choice, but Connect answers "macOS can't use the device: you can't open /dev/bus/usb/..." and macOS never sees it. Quince runs no `sudo` itself. A device given to macOS is gone from Linux until it is disconnected or macOS stops. Workaround: install the rule and join `kvm` (HUMAN-QUEUE P3 (b)). Fix: none planned (a permission the owner grants). T2 step (not run, waits for P3 (b)): see the D2 report.
+
 ## Resolved
 
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.
