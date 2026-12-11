@@ -188,21 +188,30 @@ check_bundle() {
 check_bundle; done_check "GPL source bundle"
 
 # --- secrets: names the file and the pattern, never the match
+# File names (api-token, known_hosts, .quince-dev): checked everywhere in the tree. Content, by path:
+#   usr/lib/quince/runtime/lib/**  no content check (unmodified third-party Ubuntu libraries)
+#   usr/lib/quince/runtime/bin/**  token, api-token value, known_hosts line and .quince-dev only (no /home/, no PEM header)
+#   everything else                all content checks (Quince's own ELFs, scripts, notices)
 check_secrets() {
-  local f label pat
+  local f label pat scope rt=$tree/usr/lib/quince/runtime
   (( have_tree )) || { no "no tree to scan"; return; }
   # Real secret material only. Never literal names such as api-token or known_hosts: Quince's own binaries contain those strings.
   while IFS= read -r -d '' f; do no "${f#"$tree"/}: file name is a credential store"; done \
     < <(find "$tree" \( -name api-token -o -name known_hosts -o -name .quince-dev \) -print0)
-  while IFS='|' read -r label pat; do
-    while IFS= read -r -d '' f; do no "${f#"$tree"/}: $label"; done < <(grep -rlaZE -e "$pat" "$tree" 2>/dev/null)
+  # Content scope: runtime/lib holds unmodified Ubuntu libraries (libgtk-4 embeds a /home/ path, libgnutls the PEM header
+  # strings it parses), so no content check reads it. runtime/bin holds QEMU and reims, whose paths B2 remaps and
+  # whose PEM/TLS code carries the header strings, so /home/ and PEM skip it; token shapes still read it.
+  while IFS='|' read -r scope label pat; do
+    local prune=(! -path "$rt/lib/*"); [[ $scope == own ]] && prune+=(! -path "$rt/bin/*")
+    while IFS= read -r -d '' f; do no "${f#"$tree"/}: $label"; done \
+      < <(find "$tree" -type f "${prune[@]}" -exec grep -laZE -e "$pat" {} + 2>/dev/null)
   done <<'PATTERNS'
-private key|-----BEGIN [A-Z ]*PRIVATE KEY-----
-token|(ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[0-9A-Za-z-]{10,}
-api-token value|api-token[]"' ]*[=:][ "']*[A-Za-z0-9+/_=-]{32,}
-known_hosts line|(^|[[:space:]])(ssh-(rsa|ed25519)|ecdsa-sha2-nistp[0-9]+) AAAA[A-Za-z0-9+/=]{40,}
-.quince-dev path|[.]quince-dev
-/home/ path|/home/
+own|private key|-----BEGIN [A-Z ]*PRIVATE KEY-----
+all|token|(ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[0-9A-Za-z-]{10,}
+all|api-token value|api-token[]"' ]*[=:][ "']*[A-Za-z0-9+/_=-]{32,}
+all|known_hosts line|(^|[[:space:]])(ssh-(rsa|ed25519)|ecdsa-sha2-nistp[0-9]+) AAAA[A-Za-z0-9+/=]{40,}
+all|.quince-dev path|[.]quince-dev
+own|/home/ path|/home/
 PATTERNS
 }
 check_secrets; done_check secrets

@@ -132,6 +132,10 @@ if (( ${#RB[@]} == 3 )); then
   mkcase real_bins 'mkdir -p "$c/tree/usr/lib/quince/real"; cp "${RB[@]}" "$c/tree/usr/lib/quince/real/"'
   out=$(run); grep -q "^PASS secrets" <<<"$out" || fail "real_bins: $out"
 else fail "real_bins: pass the built quince, quinced and quince-debug as arguments 2-4"; fi
+# third-party libs and QEMU may carry /home/ and PEM header strings; Quince's own files may not
+mkcase thirdparty_strings 'printf "\177ELF\0/home/x/a.svg\0-----BEGIN RSA PRIVATE KEY-----\0" >"$c/tree/usr/lib/quince/runtime/lib/libfoo.so.1"'; expect thirdparty_strings 0 "PASS secrets"
+mkcase planted_in_own_elf 'printf "\177ELF\0-----BEGIN RSA PRIVATE KEY-----\0" >"$c/tree/usr/bin/own"'; expect planted_in_own_elf 1 "FAIL secrets" "usr/bin/own"
+mkcase planted_token_beside_lib 'echo "ghp_0123456789abcdefghijklmnopqrstuvwxyz" >>"$c/tree/usr/lib/quince/runtime/lib/x.txt"; printf "ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$c/tree/usr/share/quince/t"'; expect planted_token_beside_lib 1 "FAIL secrets" "share/quince/t"
 mkcase tag_bad : ':'; TAG=v0.1.0-alpha.2 expect tag_bad 1 "FAIL"
 mkcase tag_syntax : ':'; TAG='../x' expect tag_syntax 2
 exit $rc
