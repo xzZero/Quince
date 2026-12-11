@@ -312,7 +312,7 @@ static int run() {
         const auto before = calls.size();
         const auto t0 = std::chrono::steady_clock::now();
         { wsmac::Heartbeat hb(tok, port); std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
-        CHECK(calls.size() == before + 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+        CHECK(calls.size() == before + 1 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));   // P2 B3: brief bound 1 s
     }
     {   // L2: a wsmacd that accepts but never answers holds one heartbeat for about 2 s at most.
         const int silent = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);

@@ -197,7 +197,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2; P2 done B2 (session.cpp built) |
 | `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept) |
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2 |
-| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2 |
+| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3 |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | |
 | `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3) |
@@ -277,7 +277,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2 |
-| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2 |
+| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3 |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
