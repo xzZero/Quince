@@ -246,6 +246,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/contrast_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/fake_dom.js` | builds | P0 | |
 | `tests/js/instances_test.js` | builds | P0 | passes under node on Linux |
+| `tests/js/version_badge_test.js` | port | P3 | B1: the macOS version and GPU badge |
 | `tests/js/library_menu_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/quit_notice_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_keyboard_test.js` | builds | P0 | passes under node on Linux |
