@@ -151,7 +151,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
 | `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
+| `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it; P3 done W2 (WindowSink, POSIX, parse_watch_line; input W3, window behaviour W4, clipboard W5, drops W6) |
 | `src/wsm-runtime/include/wsm/wsmac_config.hpp` | port | P1 | `%USERPROFILE%\.wsmacconfig` → `$XDG_CONFIG_HOME/quince`; P1 done K1; P2 done D1 (interop.allow default xdg-open, code; F-09); P2 done F1 |
 | `src/wsm-runtime/include/wsm/wsmd_routes.hpp` | port | P1 | P1 done A5a; P2 done D1 (interop_token, interop_launch, guest_script, git_credential; register_interop_routes) |
 | `src/wsm-runtime/src/api_router.cpp` | port | P1 | P1 done A2 |
@@ -188,7 +188,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/vm_toml.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
-| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP |
+| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops) |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 adds a WebKitGTK `quince-manager` |
@@ -253,6 +253,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/quince_wayland_host_tests.cpp` | builds | P3 | new in P3 W1 |
+| `tests/quince_window_streamer_tests.cpp` | builds | P3 | new in P3 W2: parse caps, FakeSink window list, no host spawn, fake VNC/QMP peers, icon tar |
 | `tests/support/fake_sink.hpp` | builds | P3 | new in P3 W1: `FakeSink` for the streamer tests (W2 to W7) |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |

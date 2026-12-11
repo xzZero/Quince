@@ -16,6 +16,8 @@ public:
 
     void upsert(const WinDesc& d) override {
         log("upsert " + std::to_string(d.id) + " " + d.app_id + " " + std::to_string(d.w_pt) + "x" + std::to_string(d.h_pt));
+        std::lock_guard<std::mutex> l(mu_);
+        descs_[d.id] = d;
     }
     void destroy(uint64_t id) override { log("destroy " + std::to_string(id)); }
     bool present(uint64_t id, int w_px, int h_px, int, const uint8_t*, Rect r) override {
@@ -42,12 +44,16 @@ public:
 
     std::vector<std::string> calls() const { std::lock_guard<std::mutex> l(mu_); return calls_; }
     void clear() { std::lock_guard<std::mutex> l(mu_); calls_.clear(); }
+    // W2: the last WinDesc upserted for id (title, popup, parent), and stats() answers.
+    WinDesc desc(uint64_t id) const { std::lock_guard<std::mutex> l(mu_); auto it = descs_.find(id); return it == descs_.end() ? WinDesc{} : it->second; }
+    void set_stats(uint64_t id, Stats s) { std::lock_guard<std::mutex> l(mu_); stats_[id] = s; }
 
 private:
     void log(std::string s) { std::lock_guard<std::mutex> l(mu_); calls_.push_back(std::move(s)); }
     mutable std::mutex mu_;
     std::vector<std::string> calls_;
     std::map<uint64_t, Stats> stats_;
+    std::map<uint64_t, WinDesc> descs_;
 };
 
 } // namespace wsm::desktop

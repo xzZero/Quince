@@ -462,7 +462,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                              ",\"setup_needs_attention\":" + (ctx.streamer.setup_needs_attention() ? "true" : "false") +
                              ",\"windows\":" + std::to_string(ctx.streamer.window_count()) +
                              ",\"frames\":" + std::to_string(ctx.streamer.frames_presented()) +
-                             ",\"transport\":\"" + (ctx.streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
+                             ",\"transport\":\"" + (ctx.streamer.vnc_live() ? "vnc" : "screendump") + "\",\"latency_end\":\"commit\"}");
         return resp;
     }, kDefault, false, false});
 

@@ -103,6 +103,9 @@ private:
     std::string pending_;
 };
 
+// How a guest ssh is started: detail::spawn_ssh, or a test stub (P3 W2, WindowStreamer::set_spawn_for_tests).
+using GuestSpawn = std::function<pid_t(const std::vector<std::string>& argv, int* stdout_read, int* stdin_write, bool merge_stderr)>;
+
 namespace detail {
 // ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>; nullopt when the first connection
 // is refused: before the host key is pinned, the port must be served by Quince's QEMU.
@@ -128,14 +131,16 @@ inline std::optional<std::vector<std::string>> guest_argv(const GuestSsh& g, con
 // timeout_rc is returned when timeout_ms ran out and ssh was killed.
 inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
                      const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr,
-                     int timeout_rc = -1) {
+                     int timeout_rc = -1, const GuestSpawn* spawn = nullptr) {
     const auto planned = guest_argv(g, remote, !stdin_text);
     if (!planned) return -1;
     const auto& argv = *planned;
 
     int out_fd = -1, in_fd = -1;
     // spawn_owned_ssh / spawn_owned_ssh_stdin with both pipes at once (stdin text and output together).
-    const pid_t pid = detail::spawn_ssh(argv, sink ? &out_fd : nullptr, stdin_text ? &in_fd : nullptr, merge_stderr);
+    int* const out_p = sink ? &out_fd : nullptr;
+    int* const in_p = stdin_text ? &in_fd : nullptr;
+    const pid_t pid = spawn ? (*spawn)(argv, out_p, in_p, merge_stderr) : detail::spawn_ssh(argv, out_p, in_p, merge_stderr);
     if (pid < 0) return -1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     const auto left_ms = [&] {

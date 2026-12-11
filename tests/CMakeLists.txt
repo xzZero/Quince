@@ -140,6 +140,10 @@ add_test(NAME quince_wayland_display_tests COMMAND quince_wayland_display_tests)
 add_executable(quince_wayland_host_tests quince_wayland_host_tests.cpp)
 target_link_libraries(quince_wayland_host_tests PRIVATE quince-wayland)
 add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
+# W2: the window streamer against a FakeSink and fake VNC/QMP peers; spawns go to a counting stub.
+add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
+target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
+add_test(NAME quince_window_streamer_tests COMMAND quince_window_streamer_tests)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)

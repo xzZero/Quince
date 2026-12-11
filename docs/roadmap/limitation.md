@@ -44,6 +44,8 @@ WSMac history: see upstream.
 
 ### P3
 
+- **L-303 Window titles are app names.** Each Mac window's title on Linux (the window list, Alt+Tab, the dock tooltip) is its app's name ("TextEdit"), not the document's ("Untitled 2"): macOS gives per-window titles only to a process with the Screen Recording permission, and the JXA window watcher runs without it. Two windows of one app look alike in the switcher. Workaround: none. Fix: a guest agent with Screen Recording consent (after P3).
+
 - **L-307 The pointer is the host arrow.** Over a Mac window the pointer is the cursor theme's `default` shape (`libwayland-cursor`), not the shape macOS draws: no I-beam over text, no resize arrows at window edges, no custom app cursors. Clicks still land where the arrow points. Workaround: none. Fix: send the guest's cursor shape to the host (after P3).
 
 ## Resolved
