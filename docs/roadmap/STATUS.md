@@ -71,9 +71,9 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | S2 | Sweep S2: remaining minors and its fix round | done | 2623b62..ab00dcf | 2026-12-11 |
 | P2 | P2-SYNC | Merge the WSMac 0.2.0 import; L-405 (3 h devtools limit, exit 258) | done | f74c6f7..a3dec4e | 2026-12-11 |
 | P2 | FW | Final whole-branch review fix wave | done | e15b511..3689387 | 2026-12-11 |
-| P2 | G1 | Xcode in the guest (owner) | blocked | owner installs Xcode | 2026-12-11 |
-| P2 | G2 | [T2] xcodebuild sample app | blocked | Xcode (G1) | 2026-12-11 |
-| P2 | G3 | [T2 spike] iOS Simulator | blocked | Xcode (G1) | 2026-12-11 |
+| P2 | G1 | Xcode in the guest (owner) | done | Xcode 26.6 (17F113), /Applications/Xcode.app 4.8G (`quince du -sh`), Tahoe 26.7.3, T2 lane a | 2026-12-11 |
+| P2 | G2 | [T2] xcodebuild sample app (conformance case 14) | done | see G2 report | 2026-12-11 |
+| P2 | G3 | [T2 spike] iOS Simulator | blocked | owner approval of the ~8 GB iOS platform download (HUMAN-QUEUE P2 (i)); preflight: Metal 3 on the reims GPU, 100 GiB free, no runtime installed | 2026-12-11 |
 | P2 | Z1 | [T2] P2 conformance (lane a 11P/0F/4S, lane b 11P/0F; B3 idle FAIL -> L-205), review, report, PR (#8) | done | c9fa11d | 2026-12-11 |
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 83ff0ae..952ee21 | 2026-12-11 |
 | P2 | P2-L114 | Online (Recovery) installer route: `WSM_INSTALL_ONLINE=1` staging, Recovery's `startosinstall` downloads macOS in the guest (L-114 resolved; T2 lane c: Sequoia from the online DMG alone to "macOS is ready", 3 h 8 min; conformance 1-11 on lane c, see P2 report) | done | 947241f.. | 2026-12-11 |

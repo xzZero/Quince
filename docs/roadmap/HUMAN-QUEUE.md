@@ -33,6 +33,7 @@ P2 entries (S0, 2026-12-11; each is blocked until the owner acts):
 - P2 (f) X2 developer tools: the owner runs `quince --devtools --accept-license` in lane a (Apple's Command Line Tools licence; the guest downloads the CLT from Apple and MacPorts 2.12.7 from GitHub; the job may run up to 3 hours). Date: 2026-12-11.
 - P2 (g) Sequoia and Sonoma: no approval needed. Approved 2026-12-11; the recovery installers are in `~/Working_2/.quince-dev/data/installers/{sequoia,sonoma}/macOS-*-online-installer.dmg` (ledgered). Golden images come from P4; A2 Step 6b's install matrix uses these files.
 - P2 (h) A2 Step 6b `quince --install`: approve the macOS download from Apple during the install of Tahoe (several GB, VM network on; the online installer DMG is already local). The owner runs `quince --install --version tahoe --accept-license` in root `~/Working_2/.quince-dev/vms/p2-install` with lane a stopped; it runs alone (HDD). Date: 2026-12-11.
+- P2 (i) G3 iOS Simulator spike: approve `xcodebuild -downloadPlatform iOS` (the iOS 26.5 Simulator runtime, about 8 GB, from Apple's servers via Xcode, no Apple ID needed) in lane a. Why: S2.7 needs a runtime; `simctl list runtimes` is empty and the guest has Metal 3 and 100 GiB free. G3 stays blocked until then. Remove later: `quince xcrun simctl runtime delete <id>`. Recommendation: approve. Date: 2026-12-11.
 
 ## Resolved
 
