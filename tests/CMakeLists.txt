@@ -173,6 +173,11 @@ add_test(NAME wsmac_cwd_tests COMMAND wsmac_cwd_tests)
 add_executable(wsmac_env_tests wsmac_env_tests.cpp)
 target_link_libraries(wsmac_env_tests PRIVATE wsmac-cli-lib quince-core)
 add_test(NAME wsmac_env_tests COMMAND wsmac_env_tests)
+
+# F2: --integrate (ssh Include block, desktop launcher) and the --ssh-proxy relay, under $TMPDIR only.
+add_executable(wsmac_integrate_tests wsmac_integrate_tests.cpp)
+target_link_libraries(wsmac_integrate_tests PRIVATE wsmac-cli-lib quince-core)
+add_test(NAME wsmac_integrate_tests COMMAND wsmac_integrate_tests)
 # D1: guest-to-Linux interop (plan, launch argv) and its routes; the host git credential run (R1).
 foreach(_t wsmac_interop_tests wsmac_wsmd_routes_interop_tests wsmac_git_credential_tests)
     add_executable(${_t} ${_t}.cpp)
@@ -195,7 +200,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
-    wsmac_integrate_tests.cpp
     wsmac_keychain_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp

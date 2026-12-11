@@ -5,7 +5,7 @@ add_library(wsmac-cli-lib STATIC
     src/session.cpp
     src/cwd.cpp
     src/wsmacenv.cpp
-    # shortcut: added in F2: src/integrate.cpp
+    src/integrate.cpp
 )
 target_include_directories(wsmac-cli-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsmac-cli-lib PUBLIC quince-core nlohmann_json)   # quince-core: the share policy, guest paths

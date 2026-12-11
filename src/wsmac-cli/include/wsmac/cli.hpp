@@ -57,34 +57,42 @@ ParseResult parse_args(const std::vector<std::string>& argv);   // argv[0] exclu
 // The guest user for run/shell: -u if given, else user.default when it is not "wsm" (the ssh login user), else none.
 std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg);
 
-// --integrate (F2): WSMac's block in ~/.ssh/config and WSMac's Windows Terminal fragment. The block
-// has "Host wsmac" for the default instance and, L-317, "Host wsmac-<name>" for every instance.
+// --integrate (F2): an Include line at the top of ~/.ssh/config pointing at Quince's own ssh
+// config ("Host quince-guest"), and a .desktop shell launcher (Linux's take on WSMac's Windows
+// Terminal profile). F-20: other instances (runtime/config/instances/*, P4) get
+// "Host quince-guest-<name>" in the same Quince-owned file.
 struct IntegrateHost {
     std::string instance;
-    std::filesystem::path key;           // empty: not set up, no entry
+    std::filesystem::path key;
     std::filesystem::path known_hosts;
 };
 struct IntegratePaths {
-    std::filesystem::path ssh_config;    // %USERPROFILE%\.ssh\config
-    std::filesystem::path fragment;      // %LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\WSMac\wsmac.json
-    std::filesystem::path exe;           // this wsmac.exe
-    std::filesystem::path key;           // "Host wsmac": the default instance's guest key
-    std::filesystem::path known_hosts;   // P1 E3's pinned guest host key
-    std::string instance;                // the default instance; empty: --ssh-proxy without a name
-    std::vector<IntegrateHost> hosts;    // "Host wsmac-<instance>", one per instance
+    std::filesystem::path ssh_config;    // $HOME/.ssh/config (written through its realpath if it is a symlink)
+    std::filesystem::path include_file;  // $XDG_CONFIG_HOME/quince/ssh_config (Quince-owned, rewritten whole)
+    std::filesystem::path desktop_file;  // $XDG_DATA_HOME/applications/quince-shell.desktop
+    std::filesystem::path exe;           // /proc/self/exe
+    std::filesystem::path key;           // ssh_private_key_path(root); empty: setup not finished
+    std::filesystem::path known_hosts;   // I12: the pinned guest host key
+    std::vector<IntegrateHost> hosts;    // F-20: the other instances that have a guest key
 };
-// From the known folders (Profile, LocalAppData), or for tests from WSMAC_TEST_PROFILE_DIR (both
-// under it, LocalAppData as <dir>\AppData\Local); nullopt (and why, on err) when one is missing.
-// The instances are the data root's: the default one and runtime\config\instances\*, by name.
-std::optional<IntegratePaths> integrate_paths(const std::string& root, const std::filesystem::path& exe, std::ostream& err);
+// Empty (or relative) XDG values fall back to $HOME/.config and $HOME/.local/share; an empty or
+// relative home gives nullopt (and why, on err).
+std::optional<IntegratePaths> integrate_paths(const std::string& home, const std::string& xdg_config_home,
+                                              const std::string& xdg_data_home, const std::string& root,
+                                              const std::filesystem::path& exe, std::ostream& err);
+// Single-quoted for sh (' -> '\''), % -> %%; nullopt if it holds a newline or '"'.
+std::optional<std::string> ssh_config_quote(const std::string& path);
+// "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
+std::string desktop_exec_quote(const std::string& path);
 // Backs the config up once (or notes that there was none), then writes exactly one block, in the
-// file's own line ends. remove takes the block out and gives back the original bytes when the
-// file was not edited since; otherwise it keeps the edits. Both are safe to repeat.
+// file's own line ends, before its first Host/Match/Include line. remove takes the block out and
+// gives back the original bytes when the file was not edited since; otherwise it keeps the edits.
+// Both are safe to repeat.
 bool integrate(const IntegratePaths& p, std::ostream& err);
 bool integrate_remove(const IntegratePaths& p, std::ostream& err);
-// --ssh-proxy: copies in -> 127.0.0.1:port and back to out until the guest closes. 0, or 255 when
-// nothing answers on port.
-int relay_ssh(void* in, void* out, uint16_t port);
+// --ssh-proxy: copies in_fd -> 127.0.0.1:port and back to out_fd until the guest closes; EOF on
+// in_fd half-closes. 0, or 255 when nothing answers on port (nothing is written to out_fd then).
+int relay_ssh(int in_fd, int out_fd, uint16_t port);
 
 // The guest working folder (C3): --cd ~ or ~/dir as is; an absolute --cd whose realpath lies in a
 // share root's realpath is mapped, any other absolute --cd is a guest path as is; without --cd the
