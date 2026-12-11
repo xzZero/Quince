@@ -123,6 +123,20 @@ static int run() {
     CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, yes, [] { return pid_t(0); }).empty()); // same file still passes
     unsetenv("APPIMAGE");
     CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty()); // not an AppImage: unchanged
+    // daemon_running (quit): AppImage mode follows the unit's MainPID, not the file.
+    {
+        auto file_yes = [] { return true; };
+        auto file_no = [] { return false; };
+        unsetenv("APPIMAGE");
+        CHECK(wsm::api::daemon_running([] { return pid_t(0); }, file_yes));
+        CHECK(!wsm::api::daemon_running([] { return getpid(); }, file_no));    // not an AppImage: MainPID is ignored
+        setenv("APPIMAGE", "/nonexistent/Quince.AppImage", 1);
+        CHECK(wsm::api::daemon_running([] { return getpid(); }, file_no));     // the unit's quinced is alive
+        CHECK(!wsm::api::daemon_running([] { return pid_t(0); }, file_yes));   // no MainPID: not running
+        CHECK(!wsm::api::daemon_running([] { return pid_t(2147483646); }, file_yes));   // dead pid
+        CHECK(!wsm::api::daemon_running({}, file_yes));
+        unsetenv("APPIMAGE");
+    }
     // A hung systemctl must not block the CLI: the read has a deadline, and the child is ended.
     {
         const std::string dir = std::filesystem::temp_directory_path().string() + "/mainpid-" + std::to_string(getpid());

@@ -89,6 +89,17 @@ inline bool listener_is_unit(const std::vector<pid_t>& pids, const std::function
     });
 }
 
+// Is this install's quinced running? AppImage mode: the unit's quinced runs from another mount, so
+// the file check cannot see it; it is running when MainPID is a live process of this user (the same
+// rule as listener_is_unit). Otherwise `by_file` (a process running this install's quinced file).
+inline bool daemon_running(const std::function<pid_t()>& main_pid, const std::function<bool()>& by_file) {
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image) return by_file();
+    const pid_t mp = main_pid ? main_pid() : 0;
+    struct stat st {};
+    return mp > 0 && ::stat(("/proc/" + std::to_string(mp)).c_str(), &st) == 0 && st.st_uid == ::geteuid();
+}
+
 // One request to http://127.0.0.1:<port><path> with Connection: close. timeout_ms bounds the
 // whole exchange. POST sends Content-Type: application/json and "{}" when json_body is empty.
 // With a token, the request is sent only when every owner of the server end of this connection

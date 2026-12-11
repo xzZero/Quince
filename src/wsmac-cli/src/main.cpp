@@ -142,10 +142,10 @@ int main(int argc, char** argv) {
     }
     if (verb == Verb::Quit) {
         // P5 Q1: never starts the service it is asked to stop; only this install's quinced counts
-        // (by file identity, never by name).
+        // (by file identity, never by name; in an AppImage by the unit's MainPID).
         const auto daemon = wsm::core::sibling_daemon_exe();
         const auto daemon_running = [&daemon] {
-            return !daemon.empty() && !wsm::runtime::processes_running_executable(daemon).empty();
+            return wsm::api::daemon_running(wsm::api::unit_main_pid, [&daemon] { return !daemon.empty() && !wsm::runtime::processes_running_executable(daemon).empty(); });
         };
         if (!daemon_running()) { std::cout << "Quince is not running.\n"; return 0; }
         const auto t = wsm::core::read_api_token(root);
