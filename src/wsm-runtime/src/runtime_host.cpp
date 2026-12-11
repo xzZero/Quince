@@ -198,7 +198,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
             log_file.seekg(end > std::streamoff(8192) ? end - std::streamoff(8192) : std::streampos(0));
             tail.assign(std::istreambuf_iterator<char>(log_file), {});
         }
-        if (tail.find("WHPX: Unexpected VP exit code 4") == std::string::npos) {
+        if (tail.find("KVM internal error") == std::string::npos && tail.find("emulation failure") == std::string::npos) {
             err = "The macOS runtime remains paused. Save a diagnostic report in Settings.";
             return false;
         }
