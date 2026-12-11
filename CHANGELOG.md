@@ -15,6 +15,21 @@
     (`.dmg`, `.pkg`, `.app`); no system proxy (L-101).
   - Open limits: L-101 to L-113 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
     [docs/roadmap/reports/P1.md](docs/roadmap/reports/P1.md).
+- Quince P2, the `quince` command line:
+  - Status and power verbs; guest commands over the system `ssh` with exact exit codes, pipes, a PTY and
+    Ctrl+C that stops the guest command (130); keep-alive while a command runs.
+  - The share at `/Volumes/Quince-share`, the current folder mapped automatically, `--cd`, `quincepath`
+    and `quince --path`; `QUINCEENV`.
+  - Guest-to-Linux interop: `xdg-open <folder>` shows a shared folder (`FileManager1.ShowFolders`),
+    `code` opens shared files in VS Code; automatic localhost port forwarding (one `ssh -N -L` per port,
+    at most 64).
+  - `quince --integrate` (an `Include` block in `~/.ssh/config`, a `.desktop` shell launcher),
+    `--ssh-proxy`; `quince-debug` (`doctor` with the NVIDIA check, `vm-cmd`, `apps`).
+  - The beta.1 developer verbs on Linux: `--keychain-import`/`--keychain-unlock`, `--devtools` (CLT and
+    MacPorts), guest Git credentials from the host's `git credential`.
+  - P4 verbs print "available in a later Quince release (P4)" and exit 2.
+  - Open limits: L-201 to L-210 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
+    [docs/roadmap/reports/P2.md](docs/roadmap/reports/P2.md).
 
 Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
 [docs/release/alpha-notes.md](docs/release/alpha-notes.md). Limitation numbers (L-...) refer to
