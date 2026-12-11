@@ -1,5 +1,5 @@
 #pragma once
-// WSMac's guest helpers (P2 C2): wsmac-guest-setup.sh with its payloads (wsmacpath, the interop
+// WSMac's guest helpers (P2 C2): wsmac-guest-setup.sh with its payloads (wsmacpath, wsmac-sim, the interop
 // shim, the boot hook and its LaunchDaemon) goes to "ssh ... /bin/sh -s" on stdin, together with
 // the share table and the interop token. Nothing secret is in a command line or a file copy.
 #include "wsm/guest_ssh.hpp"
@@ -23,6 +23,7 @@ struct GuestSetupFiles {
     std::string boot;        // wsmac-boot.sh
     std::string plist;       // com.wsmac.boot.plist
     std::string git_credential;   // git-credential-wsmac.sh (P4 E3)
+    std::string sim;              // wsmac-sim.sh (P7-A)
 };
 
 // Reads the files from the agent folder (asset_dir()/guest/agent); nullopt if one is missing or

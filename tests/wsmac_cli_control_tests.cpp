@@ -385,10 +385,10 @@ static int run() {
         auto failed = install({L"--install", L"--name", L"fail-1", L"--accept-license"});
         CHECK(failed.rc == 1 && has(failed.err, "x-setup-failed"));
         {   // P4 D2: --install --devtools posts the developer tools job only after setup is ready.
-            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"clt", "26.1"}, {"brew", "7.0.20"}}; }
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"clt", "26.1"}, {"port", "2.12.7"}}; }
             const auto at = calls.size();
             auto dt = install({L"--install", L"--name", L"ok-1", L"--accept-license", L"--devtools"});
-            CHECK(dt.rc == 0 && has(dt.out, "macOS is ready\n") && has(dt.out, "Command Line Tools 26.1 and Homebrew 7.0.20 are installed."));
+            CHECK(dt.rc == 0 && has(dt.out, "macOS is ready\n") && has(dt.out, "Command Line Tools 26.1 and MacPorts 2.12.7 are installed."));
             const std::vector<std::string> seen(calls.begin() + static_cast<std::ptrdiff_t>(at), calls.end());
             const auto begin = std::find(seen.begin(), seen.end(), "POST /api/setup/begin");
             const auto tools = std::find(seen.begin(), seen.end(), "POST /api/devtools/install");
@@ -397,9 +397,11 @@ static int run() {
             auto nodt = install({L"--install", L"--name", L"fail-1", L"--accept-license", L"--devtools"});
             CHECK(nodt.rc == 1 && std::count(calls.begin() + static_cast<std::ptrdiff_t>(at_fail), calls.end(),
                                              std::string("POST /api/devtools/install")) == 0);
-            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Homebrew's installer has the wrong SHA-256 (00)."}}; }
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "MacPorts' installer has the wrong SHA-256 (00)."}}; }
             auto bad = ctl({L"--devtools", L"--accept-license"}, tok, port);
             CHECK(bad.rc == 1 && has(bad.err, "wrong SHA-256"));
+            // L-405: wsmac waits longer than wsmacd's 3-hour devtools limit, so the job's own error is shown.
+            static_assert(wsmac::kDevtoolsWaitMs > 3u * 60 * 60 * 1000);
             { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
         }
         {   // P4 X1: --xcode-install sends the consent and the iOS platform, prints each stage once.

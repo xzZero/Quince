@@ -51,6 +51,8 @@ check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
 check test "$(readlink "$base/Volumes/.dot")" = /Users/wsm/Windows/.dot
 check grep -qxF "proj b	/home/u/Code/proj b" "$base/usr/local/wsmac/shares"
 check test -x "$base/usr/local/wsmac/bin/wsmacpath"
+check test -x "$base/usr/local/wsmac/bin/wsmac-sim"
+check grep -q '^# wsmac-sim (P7)' "$base/usr/local/wsmac/bin/wsmac-sim"
 check test -x "$base/usr/local/wsmac/interop/wsmac-interop"
 check grep -qx 'port=17521' "$base/usr/local/wsmac/interop/wsmac-interop"
 check test "$(readlink "$base/usr/local/wsmac/interop/code")" = wsmac-interop

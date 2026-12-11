@@ -66,6 +66,8 @@ int main() {
     CHECK(in.find("WSMAC_TOKEN='" + kToken + "'\n") != std::string::npos);
     CHECK(in.find("WSMAC_API_PORT='17521'\n") != std::string::npos && in.find("WSMAC_APPEND_PATH='true'\n") != std::string::npos);
     CHECK(in.find("wsmac_payload_interop() {") != std::string::npos);
+    // P7-A: the iOS Simulator helper rides along as /usr/local/wsmac/bin/wsmac-sim.
+    CHECK(in.find("wsmac_payload_sim() {\ncat <<'WSMAC_PAYLOAD_END'\n#!/bin/sh\n# wsmac-sim (P7)") != std::string::npos);
     CHECK(in.find(files->setup) != std::string::npos && in.find(files->setup) > in.find("wsmac_payload_plist() {"));
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("WSMAC_SHARES=''\nWSMAC_APPEND_PATH='false'\n", 0) == 0);
 
@@ -77,6 +79,9 @@ int main() {
     CHECK(rejected(*files, kSecond, kToken.substr(0, 31) + "'"));
     auto broken = *files;
     broken.wsmacpath += "\nWSMAC_PAYLOAD_END\n";   // would end the heredoc early
+    CHECK(rejected(broken, kSecond, kToken));
+    broken = *files;
+    broken.sim += "\nWSMAC_PAYLOAD_END\n";
     CHECK(rejected(broken, kSecond, kToken));
 
     {   // A guest line is cut at kMaxGuestLine bytes; the rest of it is dropped, CR removed.
@@ -121,10 +126,10 @@ int main() {
     CHECK(wsm::runtime::run_guest_setup(g, in) == 3);
     {   // run_guest_script: the same call, with each output line handed over without its CR.
         fs::remove(log, ec);
-        setenv("WSMAC_FAKE_SSH_STDOUT", "STAGE a\r\nDEVTOOLS clt=1 brew=2", 1);
+        setenv("WSMAC_FAKE_SSH_STDOUT", "STAGE a\r\nDEVTOOLS clt=1 port=2", 1);
         std::vector<std::string> lines;
         CHECK(wsm::runtime::run_guest_script(g, "SCRIPT\n", 10000, [&](const std::string& l) { lines.push_back(l); }) == 3);
-        CHECK((lines == std::vector<std::string>{"STAGE a", "DEVTOOLS clt=1 brew=2"}));
+        CHECK((lines == std::vector<std::string>{"STAGE a", "DEVTOOLS clt=1 port=2"}));
         CHECK(slurp(log).find("arg:/bin/sh -s\n--stdin--\nSCRIPT\n--end--\n") != std::string::npos);
         // stderr lines reach on_line too.
         unsetenv("WSMAC_FAKE_SSH_STDOUT");
