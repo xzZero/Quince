@@ -464,7 +464,7 @@ int run_xcode_install(const Options& o, const std::string& token, uint16_t port,
     }
 }
 
-std::string read_secret_line(int fd, const std::string& prompt) {
+std::optional<std::string> read_secret_line(int fd, const std::string& prompt) {
     constexpr int kSignals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};   // each would leave echo off
     struct sigaction old[std::size(kSignals)] {};
     const bool tty = ::isatty(fd) == 1 && ::tcgetattr(fd, &g_saved_tty) == 0;
@@ -481,12 +481,13 @@ std::string read_secret_line(int fd, const std::string& prompt) {
         ::tcsetattr(fd, TCSAFLUSH, &quiet);
     }
     // One byte at a time: nothing after the line is consumed. At most 4096 bytes (a tty's own
-    // line limit), so a redirected stdin without a newline cannot grow memory.
+    // line limit), so a redirected stdin without a newline cannot grow memory; such a line is refused.
     std::string line;
+    bool ended = false;   // a newline or EOF before 4096 bytes
     for (char c; line.size() < 4096;) {
         const ssize_t n = ::read(fd, &c, 1);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0 || c == '\n') break;
+        if (n <= 0 || c == '\n') { ended = true; break; }
         line += c;
     }
     if (tty) {
@@ -494,6 +495,7 @@ std::string read_secret_line(int fd, const std::string& prompt) {
         for (size_t i = 0; i < std::size(kSignals); ++i) ::sigaction(kSignals[i], &old[i], nullptr);
         std::cerr << "\n";
     }
+    if (!ended) return std::nullopt;
     if (!line.empty() && line.back() == '\r') line.pop_back();
     return line;
 }

@@ -198,8 +198,11 @@ int main(int argc, char** argv) {
         if (verb == Verb::KeychainImport) {
             const auto kind = wsm::runtime::keychain_item_kind(std::filesystem::path(o.args.at(0)));
             if (!kind) { std::cerr << "quince: give a .p12, .pfx, .mobileprovision or .provisionprofile file.\n"; return 2; }
-            if (*kind == wsm::runtime::KeychainItem::Identity)
-                o.password = wsmac::read_secret_line(STDIN_FILENO, "Password for " + o.args[0] + ": ");
+            if (*kind == wsm::runtime::KeychainItem::Identity) {
+                const auto pw = wsmac::read_secret_line(STDIN_FILENO, "Password for " + o.args[0] + ": ");
+                if (!pw) { std::cerr << "quince: password too long (4096 bytes or more).\n"; return 2; }
+                o.password = *pw;
+            }
         }
         const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000, port);
         if (!start || !start->is_object() || !start->value("ok", false) || !wsmac::wait_for_guest(token, port, kGuestBootMs)) {

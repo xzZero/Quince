@@ -110,8 +110,9 @@ int run_control(const Options&, const std::string& token, uint16_t port, std::os
 
 // P2 X1 (--keychain-import): one line from fd without its "\n" and one trailing "\r". On a tty it
 // prints prompt to stderr and reads with echo off; the terminal is restored after, also on SIGINT,
-// SIGTERM, SIGHUP and SIGQUIT. At most 4096 bytes are read.
-std::string read_secret_line(int fd, const std::string& prompt);
+// SIGTERM, SIGHUP and SIGQUIT. At most 4096 bytes are read: nullopt when they hold no newline (a
+// password too long is refused, never cut).
+std::optional<std::string> read_secret_line(int fd, const std::string& prompt);
 
 // --install (P3 H2): POST /api/setup/begin, then one line per change of /api/setup/progress every
 // `poll` until setup ends. Exit codes: 0 ready, 1 setup failed, 2 usage, 3 --accept-license missing,

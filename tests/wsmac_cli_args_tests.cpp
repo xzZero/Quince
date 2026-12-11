@@ -218,14 +218,21 @@ int main() {
         const std::string piped = "pw\r\nrest";
         CHECK(::write(fds[1], piped.data(), piped.size()) == static_cast<ssize_t>(piped.size()));
         ::close(fds[1]);
-        CHECK(wsmac::read_secret_line(fds[0], "Password for x.p12: ") == "pw");
+        CHECK(wsmac::read_secret_line(fds[0], "Password for x.p12: ") == std::optional<std::string>("pw"));
         ::close(fds[0]);
-        // S1 (X1 minor): a line is cut at 4096 bytes, so endless stdin cannot grow memory.
+        // S1 (X1 minor), S1r-4: 4096 bytes without a newline is refused (nullopt), never cut, and no
+        // more is read, so endless stdin cannot grow memory. 4095 bytes and a newline are a line.
         CHECK(::pipe(fds) == 0);
         const std::string endless(5000, 'a');
         CHECK(::write(fds[1], endless.data(), endless.size()) == static_cast<ssize_t>(endless.size()));
         ::close(fds[1]);
-        CHECK(wsmac::read_secret_line(fds[0], "") == std::string(4096, 'a'));
+        CHECK(!wsmac::read_secret_line(fds[0], "").has_value());
+        ::close(fds[0]);
+        CHECK(::pipe(fds) == 0);
+        const std::string longest = std::string(4095, 'b') + "\n";
+        CHECK(::write(fds[1], longest.data(), longest.size()) == static_cast<ssize_t>(longest.size()));
+        ::close(fds[1]);
+        CHECK(wsmac::read_secret_line(fds[0], "") == std::optional<std::string>(std::string(4095, 'b')));
         ::close(fds[0]);
         // S1 (X1 minor): SIGTERM, SIGHUP and SIGQUIT, like SIGINT, turn echo back on before they end
         // the process (a pty stands in for the terminal).
