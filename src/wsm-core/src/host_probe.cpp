@@ -1,80 +1,24 @@
 #include "wsm/host_probe.hpp"
 
-#include <windows.h>
-#include <WinHvPlatform.h>
-#include <dxgi1_6.h>
-#include <psapi.h>
-#include <wrl/client.h>
+#include <fcntl.h>
+#include <linux/kvm.h>
+#include <sys/ioctl.h>
+#include <sys/sysinfo.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
-#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <sstream>
-#include <vector>
-
-#pragma comment(lib, "WinHvPlatform.lib")
-#pragma comment(lib, "dxgi.lib")
+#include <strings.h>
+#include <thread>
 
 namespace wsm::core {
 
 namespace {
-
-// Minimal Vulkan types for dynamic loading (no Vulkan SDK required at compile time)
-using VkResult = int32_t;
-using VkFlags = uint32_t;
-using VkInstance = void*;
-using VkPhysicalDevice = void*;
-
-struct VkApplicationInfo {
-    uint32_t sType;
-    const void* pNext;
-    const char* pApplicationName;
-    uint32_t applicationVersion;
-    const char* pEngineName;
-    uint32_t engineVersion;
-    uint32_t apiVersion;
-};
-
-struct VkInstanceCreateInfo {
-    uint32_t sType;
-    const void* pNext;
-    VkFlags flags;
-    const VkApplicationInfo* pApplicationInfo;
-    uint32_t enabledLayerCount;
-    const char* const* ppEnabledLayerNames;
-    uint32_t enabledExtensionCount;
-    const char* const* ppEnabledExtensionNames;
-};
-
-struct VkPhysicalDeviceProperties {
-    uint32_t apiVersion;
-    uint32_t driverVersion;
-    uint32_t vendorID;
-    uint32_t deviceID;
-    uint32_t deviceType;
-    char deviceName[256];
-    uint8_t pipelineCacheUUID[16];
-    uint8_t limits_and_sparse[1024]; // oversized padding for ABI safety
-};
-
-struct VkExtensionProperties {
-    char extensionName[256];
-    uint32_t specVersion;
-};
-
-using PFN_vkCreateInstance = VkResult(__stdcall*)(const VkInstanceCreateInfo*, const void*, VkInstance*);
-using PFN_vkDestroyInstance = void(__stdcall*)(VkInstance, const void*);
-using PFN_vkEnumeratePhysicalDevices = VkResult(__stdcall*)(VkInstance, uint32_t*, VkPhysicalDevice*);
-using PFN_vkGetPhysicalDeviceProperties = void(__stdcall*)(VkPhysicalDevice, VkPhysicalDeviceProperties*);
-using PFN_vkEnumerateDeviceExtensionProperties = VkResult(__stdcall*)(VkPhysicalDevice, const char*, uint32_t*, VkExtensionProperties*);
-
-std::string wide_to_utf8(const wchar_t* wstr) {
-    if (!wstr || !*wstr) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
-    if (len <= 1) return {};
-    std::string out(static_cast<size_t>(len - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), len, nullptr, nullptr);
-    return out;
-}
 
 std::string json_escape(const std::string& s) {
     std::string out;
@@ -92,306 +36,145 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
-std::string read_cpu_brand_string() {
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-                      "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                      0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return "Unknown x86_64 CPU";
-    }
-    char buf[256] = {};
-    DWORD size = sizeof(buf) - 1;
-    DWORD type = 0;
-    std::string result = "Unknown x86_64 CPU";
-    if (RegQueryValueExA(hKey, "ProcessorNameString", nullptr, &type,
-                         reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS) {
-        result = buf;
-    }
-    RegCloseKey(hKey);
-    return result;
+std::string read_first_line(const std::filesystem::path& p) {
+    std::ifstream f(p);
+    std::string line;
+    std::getline(f, line);
+    return line;
 }
 
 std::string read_os_version() {
-    HKEY hKey = nullptr;
-    std::string product = "Windows 11";
-    std::string build = "unknown";
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-                      "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
-                      0, KEY_READ, &hKey) == ERROR_SUCCESS) {
-        char buf[128] = {};
-        DWORD size = sizeof(buf) - 1;
-        if (RegQueryValueExA(hKey, "ProductName", nullptr, nullptr,
-                             reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS) {
-            product = buf;
-        }
-        size = sizeof(buf) - 1;
-        if (RegQueryValueExA(hKey, "CurrentBuildNumber", nullptr, nullptr,
-                             reinterpret_cast<LPBYTE>(buf), &size) == ERROR_SUCCESS) {
-            build = buf;
-        }
-        RegCloseKey(hKey);
+    std::ifstream f("/etc/os-release");
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
+        std::string v = line.substr(12);
+        if (v.size() >= 2 && (v.front() == '"' || v.front() == '\'') && v.back() == v.front()) v = v.substr(1, v.size() - 2);
+        return v;
     }
-    return product + " (Build " + build + ")";
+    return "Linux";
 }
+
+uint32_t parse_hex(const std::string& s) { return static_cast<uint32_t>(std::strtoul(s.c_str(), nullptr, 16)); }
 
 } // namespace
 
-WhpxCapabilities probe_whpx(bool verify_partition_lifecycle) {
-    WhpxCapabilities caps{};
-
-    HMODULE hWhp = LoadLibraryW(L"WinHvPlatform.dll");
-    if (!hWhp) {
-        caps.error_detail = "WinHvPlatform.dll not found. Enable Windows Hypervisor Platform.";
-        caps.failed_step = "dll";
+KvmCapabilities probe_kvm(const char* device) {
+    KvmCapabilities caps{};
+    struct stat st{};
+    if (stat(device, &st) != 0) {
+        caps.error_detail = std::strerror(errno);
+        caps.failed_step = "device";
         return caps;
     }
-    caps.dll_present = true;
-    FreeLibrary(hWhp);
-
-    WHV_CAPABILITY cap{};
-    UINT32 written = 0;
-    HRESULT hr = WHvGetCapability(WHvCapabilityCodeHypervisorPresent, &cap, sizeof(cap), &written);
-    if (FAILED(hr) || !cap.HypervisorPresent) {
-        std::ostringstream oss;
-        oss << "WHvGetCapability(HypervisorPresent) failed or false (hr=0x"
-            << std::hex << static_cast<uint32_t>(hr) << ")";
-        caps.error_detail = oss.str();
-        caps.failed_step = "hypervisor";
+    caps.device_present = true;
+    const int fd = open(device, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        caps.error_detail = std::strerror(errno);
+        caps.failed_step = "access";
         return caps;
     }
-    caps.hypervisor_present = true;
-
-    std::memset(&cap, 0, sizeof(cap));
-    if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof(cap), &written))) {
-        caps.features_mask = cap.Features.AsUINT64;
+    const int version = ioctl(fd, KVM_GET_API_VERSION, 0);
+    close(fd);
+    if (version != 12) {
+        caps.error_detail = version < 0 ? std::strerror(errno) : "KVM API version " + std::to_string(version);
+        caps.failed_step = "api";
+        return caps;
     }
-
-    std::memset(&cap, 0, sizeof(cap));
-    if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof(cap), &written))) {
-        caps.extended_vm_exits_mask = cap.ExtendedVmExits.AsUINT64;
-    }
-
-    std::memset(&cap, 0, sizeof(cap));
-    if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeProcessorVendor, &cap, sizeof(cap), &written))) {
-        caps.processor_vendor = static_cast<uint32_t>(cap.ProcessorVendor);
-    }
-
-    if (verify_partition_lifecycle) {
-        auto failed = [&](const char* step, HRESULT code) {
-            std::ostringstream oss;
-            oss << step << " failed (hr=0x" << std::hex << static_cast<uint32_t>(code) << ")";
-            caps.error_detail = oss.str();
-            caps.failed_step = "partition";
-        };
-        WHV_PARTITION_HANDLE partition = nullptr;
-        hr = WHvCreatePartition(&partition);
-        if (SUCCEEDED(hr) && partition != nullptr) {
-            WHV_PARTITION_PROPERTY prop{};
-            prop.ProcessorCount = 1;
-            hr = WHvSetPartitionProperty(partition, WHvPartitionPropertyCodeProcessorCount, &prop, sizeof(prop));
-            if (SUCCEEDED(hr)) {
-                hr = WHvSetupPartition(partition);
-                if (SUCCEEDED(hr)) {
-                    hr = WHvCreateVirtualProcessor(partition, 0, 0);
-                    if (SUCCEEDED(hr)) {
-                        caps.partition_create_verified = true;
-                        WHvDeleteVirtualProcessor(partition, 0);
-                    } else {
-                        failed("WHvCreateVirtualProcessor", hr);
-                    }
-                } else {
-                    failed("WHvSetupPartition", hr);
-                }
-            } else {
-                failed("WHvSetPartitionProperty(ProcessorCount)", hr);
-            }
-            WHvDeletePartition(partition);
-        } else {
-            failed("WHvCreatePartition", hr);
-        }
-    }
-
+    caps.device_usable = true;
     return caps;
 }
 
+std::string kvm_unavailable_message(const KvmCapabilities& caps) {
+    if (caps.device_usable) return "";
+    if (caps.failed_step == "device")
+        return "This computer has no /dev/kvm. Turn on CPU virtualization in BIOS/UEFI (\"Intel Virtualization Technology\" / "
+               "\"VT-x\" on Intel, \"SVM Mode\" / \"AMD-V\" on AMD), then load the kvm module (sudo modprobe kvm_intel or kvm_amd).";
+    if (caps.failed_step == "access")
+        return "You are not allowed to use /dev/kvm (" + caps.error_detail + "). Run \"sudo usermod -aG kvm $USER\", then log out and back in.";
+    return "/dev/kvm opened but is not a working KVM device (" + caps.error_detail +
+           "). Check that the kvm kernel modules are loaded and that no other hypervisor holds the CPU virtualization features.";
+}
+
 bool host_is_arm64() {
-    USHORT process = 0, native = 0;
-    return IsWow64Process2(GetCurrentProcess(), &process, &native) && native == IMAGE_FILE_MACHINE_ARM64;
+    utsname u{};
+    return uname(&u) == 0 && std::strcmp(u.machine, "aarch64") == 0;
 }
 
 bool runtime_emulated() {
     if (host_is_arm64()) return true;
-    char v[16]{};
-    const DWORD n = GetEnvironmentVariableA("REIMS_ACCEL", v, sizeof(v));
-    return n > 0 && n < sizeof(v) && _stricmp(v, "tcg") == 0;
+    const char* v = std::getenv("REIMS_ACCEL");
+    return v && strcasecmp(v, "tcg") == 0;
 }
 
-std::string whpx_unavailable_message(const WhpxCapabilities& caps) {
-    if (caps.hypervisor_present && caps.partition_create_verified) return "";
-    if (caps.failed_step == "dll")
-        return "Windows Hypervisor Platform is turned off. Turn on \"Windows Hypervisor Platform\" and \"Virtual Machine Platform\" "
-               "in Windows Features (Turn Windows features on or off), then restart Windows.";
-    if (caps.failed_step == "hypervisor")
-        return "Windows Hypervisor Platform is installed, but the Windows hypervisor isn't running. Turn on CPU virtualization in "
-               "BIOS/UEFI: on AMD PCs it is called \"SVM Mode\" or \"AMD-V\" and is often off by default; on Intel PCs \"Intel "
-               "Virtualization Technology\" or \"VT-x\". If it is already on, open Command Prompt as administrator, run "
-               "\"bcdedit /set hypervisorlaunchtype auto\" and restart Windows.";
-    return "Windows Hypervisor Platform is on, but Windows refused to create a virtual machine (" + caps.error_detail +
-           "). Restart Windows and try again; if it keeps failing, install the latest Windows updates and update "
-           "or close other virtualization software (older VirtualBox or VMware, Android emulators).";
+uint64_t host_total_ram_bytes() {
+    struct sysinfo si{};
+    return sysinfo(&si) == 0 ? static_cast<uint64_t>(si.totalram) * si.mem_unit : 0;
 }
 
-namespace {
-std::vector<HMODULE> loaded_modules() {
-    std::vector<HMODULE> mods(1024);
-    DWORD needed = 0;
-    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &needed))
-        return {};
-    mods.resize(std::min<size_t>(mods.size(), needed / sizeof(HMODULE)));
-    return mods;
+uint64_t host_avail_ram_bytes() {
+    // sysinfo's freeram leaves out reclaimable page cache; MemAvailable is the figure that matters for a VM.
+    std::ifstream f("/proc/meminfo");
+    std::string key;
+    uint64_t kb = 0;
+    while (f >> key >> kb) {
+        if (key == "MemAvailable:") return kb * 1024;
+        f.ignore(256, '\n');
+    }
+    struct sysinfo si{};
+    return sysinfo(&si) == 0 ? static_cast<uint64_t>(si.freeram) * si.mem_unit : 0;
 }
-} // namespace
 
-GpuAdapterInfo probe_primary_gpu() {
+std::string host_cpu_name(const std::filesystem::path& cpuinfo) {
+    std::ifstream f(cpuinfo);
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("model name", 0) != 0) continue;
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const auto start = line.find_first_not_of(" \t", colon + 1);
+        return start == std::string::npos ? std::string() : line.substr(start);
+    }
+    return "Unknown CPU";
+}
+
+GpuAdapterInfo probe_primary_gpu(const std::filesystem::path& drm) {
     GpuAdapterInfo info{};
-
-    // 1. DXGI probe for discrete GPU + VRAM
-    Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
-    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        for (UINT idx = 0;
-             factory->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                                 IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND;
-             ++idx) {
-            DXGI_ADAPTER_DESC1 desc{};
-            if (SUCCEEDED(adapter->GetDesc1(&desc))) {
-                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-                    adapter.Reset();
-                    continue;
-                }
-                info.name = wide_to_utf8(desc.Description);
-                info.vendor_id = desc.VendorId;
-                info.device_id = desc.DeviceId;
-                info.dedicated_vram_bytes = static_cast<uint64_t>(desc.DedicatedVideoMemory);
-                info.is_discrete = (desc.DedicatedVideoMemory >= 1024ULL * 1024ULL * 1024ULL);
-                break;
-            }
-            adapter.Reset();
-        }
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(drm, ec)) {
+        const auto n = e.path().filename().string();
+        // card0, card1 ... but not card0-HDMI-A-1 (connectors)
+        if (n.rfind("card", 0) != 0 || n.find('-') != std::string::npos) continue;
+        const auto dev = e.path() / "device";
+        if (read_first_line(dev / "boot_vga") != "1") continue;
+        info.vendor_id = parse_hex(read_first_line(dev / "vendor"));
+        info.device_id = parse_hex(read_first_line(dev / "device"));
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%04x:%04x", info.vendor_id, info.device_id);
+        info.name = buf;
+        break;
     }
-
-    // 2. Vulkan dynamic probe (vulkan-1.dll) for API version and Win32 external memory extensions
-    HMODULE hVk = LoadLibraryW(L"vulkan-1.dll");
-    if (hVk) {
-        auto fnCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(GetProcAddress(hVk, "vkCreateInstance"));
-        auto fnDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(GetProcAddress(hVk, "vkDestroyInstance"));
-        auto fnEnumPhys = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(GetProcAddress(hVk, "vkEnumeratePhysicalDevices"));
-        auto fnGetProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(GetProcAddress(hVk, "vkGetPhysicalDeviceProperties"));
-        auto fnEnumExt = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(GetProcAddress(hVk, "vkEnumerateDeviceExtensionProperties"));
-
-        if (fnCreateInstance && fnDestroyInstance && fnEnumPhys && fnGetProps && fnEnumExt) {
-            VkApplicationInfo appInfo{};
-            appInfo.sType = 0; // VK_STRUCTURE_TYPE_APPLICATION_INFO
-            appInfo.pApplicationName = "WSMac";
-            appInfo.applicationVersion = 1;
-            appInfo.pEngineName = "WSMac";
-            appInfo.engineVersion = 1;
-            appInfo.apiVersion = (1u << 22) | (3u << 12); // Vulkan 1.3
-
-            VkInstanceCreateInfo ci{};
-            ci.sType = 1; // VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
-            ci.pApplicationInfo = &appInfo;
-
-            const auto modules_before = loaded_modules();
-            VkInstance inst = nullptr;
-            if (fnCreateInstance(&ci, nullptr, &inst) == 0 && inst != nullptr) {
-                uint32_t devCount = 0;
-                if (fnEnumPhys(inst, &devCount, nullptr) == 0 && devCount > 0) {
-                    std::vector<VkPhysicalDevice> devs(devCount);
-                    if (fnEnumPhys(inst, &devCount, devs.data()) == 0) {
-                        VkPhysicalDevice chosen = devs[0];
-                        VkPhysicalDeviceProperties chosenProps{};
-                        for (auto d : devs) {
-                            VkPhysicalDeviceProperties p{};
-                            fnGetProps(d, &p);
-                            if (p.deviceType == 2) { // VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
-                                chosen = d;
-                                chosenProps = p;
-                                break;
-                            }
-                            if (chosen == d) chosenProps = p;
-                        }
-                        info.vulkan_supported = true;
-                        info.vulkan_api_major = (chosenProps.apiVersion >> 22) & 0x7Fu;
-                        info.vulkan_api_minor = (chosenProps.apiVersion >> 12) & 0x3FFu;
-                        info.vulkan_api_patch = chosenProps.apiVersion & 0xFFFu;
-                        if (info.name.empty()) {
-                            info.name = chosenProps.deviceName;
-                            info.vendor_id = chosenProps.vendorID;
-                            info.device_id = chosenProps.deviceID;
-                        }
-
-                        uint32_t extCount = 0;
-                        if (fnEnumExt(chosen, nullptr, &extCount, nullptr) == 0 && extCount > 0) {
-                            std::vector<VkExtensionProperties> exts(extCount);
-                            if (fnEnumExt(chosen, nullptr, &extCount, exts.data()) == 0) {
-                                for (const auto& e : exts) {
-                                    if (std::strcmp(e.extensionName, "VK_KHR_external_memory_win32") == 0) {
-                                        info.ext_external_memory_win32 = true;
-                                    } else if (std::strcmp(e.extensionName, "VK_KHR_external_semaphore_win32") == 0) {
-                                        info.ext_external_semaphore_win32 = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                // The drivers the instance loaded stay loaded: NVIDIA's nvoglv64.dll starts a thread
-                // at instance creation, and when vkDestroyInstance unloads it before that thread
-                // runs, the process crashes (seen on a busy host).
-                for (HMODULE m : loaded_modules()) {
-                    HMODULE pinned = nullptr;
-                    if (std::find(modules_before.begin(), modules_before.end(), m) == modules_before.end())
-                        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                           reinterpret_cast<LPCWSTR>(m), &pinned);
-                }
-                fnDestroyInstance(inst, nullptr);
-            }
-        }
-        FreeLibrary(hVk);
-    }
-
     return info;
 }
 
 HostSystemReport probe_host_system(const std::string& wsm_root) {
     HostSystemReport r{};
     r.os_version = read_os_version();
-    r.cpu_name = read_cpu_brand_string();
+    r.cpu_name = host_cpu_name();
     r.wsm_root = wsm_root;
-
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    r.logical_cpus = si.dwNumberOfProcessors;
-
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    if (GlobalMemoryStatusEx(&ms)) {
-        r.total_ram_bytes = ms.ullTotalPhys;
-        r.avail_ram_bytes = ms.ullAvailPhys;
-    }
-
-    ULARGE_INTEGER freeBytes{};
-    if (GetDiskFreeSpaceExA(wsm_root.c_str(), &freeBytes, nullptr, nullptr)) {
-        r.storage_free_bytes = freeBytes.QuadPart;
-    }
-
-    r.whpx = probe_whpx(true);
+    r.logical_cpus = std::thread::hardware_concurrency();
+    r.total_ram_bytes = host_total_ram_bytes();
+    r.avail_ram_bytes = host_avail_ram_bytes();
+    std::error_code ec;
+    const auto sp = std::filesystem::space(wsm_root, ec);
+    if (!ec) r.storage_free_bytes = sp.available;
+    r.kvm = probe_kvm();
     r.primary_gpu = probe_primary_gpu();
     return r;
 }
 
 std::string host_report_to_json(const HostSystemReport& r) {
+    auto b = [](bool v) { return v ? "true" : "false"; };
     std::ostringstream oss;
     oss << "{\n"
         << "  \"os_version\": \"" << json_escape(r.os_version) << "\",\n"
@@ -401,26 +184,16 @@ std::string host_report_to_json(const HostSystemReport& r) {
         << "  \"avail_ram_mb\": " << (r.avail_ram_bytes / (1024ULL * 1024ULL)) << ",\n"
         << "  \"wsm_root\": \"" << json_escape(r.wsm_root) << "\",\n"
         << "  \"storage_free_gb\": " << (r.storage_free_bytes / (1024ULL * 1024ULL * 1024ULL)) << ",\n"
-        << "  \"whpx\": {\n"
-        << "    \"dll_present\": " << (r.whpx.dll_present ? "true" : "false") << ",\n"
-        << "    \"hypervisor_present\": " << (r.whpx.hypervisor_present ? "true" : "false") << ",\n"
-        << "    \"partition_create_verified\": " << (r.whpx.partition_create_verified ? "true" : "false") << ",\n"
-        << "    \"features_mask\": " << r.whpx.features_mask << ",\n"
-        << "    \"extended_vm_exits_mask\": " << r.whpx.extended_vm_exits_mask << ",\n"
-        << "    \"error_detail\": \"" << json_escape(r.whpx.error_detail) << "\"\n"
+        << "  \"kvm\": {\n"
+        << "    \"device_present\": " << b(r.kvm.device_present) << ",\n"
+        << "    \"device_usable\": " << b(r.kvm.device_usable) << ",\n"
+        << "    \"failed_step\": \"" << json_escape(r.kvm.failed_step) << "\",\n"
+        << "    \"error_detail\": \"" << json_escape(r.kvm.error_detail) << "\"\n"
         << "  },\n"
         << "  \"gpu\": {\n"
         << "    \"name\": \"" << json_escape(r.primary_gpu.name) << "\",\n"
         << "    \"vendor_id\": " << r.primary_gpu.vendor_id << ",\n"
-        << "    \"device_id\": " << r.primary_gpu.device_id << ",\n"
-        << "    \"dedicated_vram_mb\": " << (r.primary_gpu.dedicated_vram_bytes / (1024ULL * 1024ULL)) << ",\n"
-        << "    \"is_discrete\": " << (r.primary_gpu.is_discrete ? "true" : "false") << ",\n"
-        << "    \"vulkan_supported\": " << (r.primary_gpu.vulkan_supported ? "true" : "false") << ",\n"
-        << "    \"vulkan_api\": \"" << r.primary_gpu.vulkan_api_major << "."
-                                    << r.primary_gpu.vulkan_api_minor << "."
-                                    << r.primary_gpu.vulkan_api_patch << "\",\n"
-        << "    \"ext_external_memory_win32\": " << (r.primary_gpu.ext_external_memory_win32 ? "true" : "false") << ",\n"
-        << "    \"ext_external_semaphore_win32\": " << (r.primary_gpu.ext_external_semaphore_win32 ? "true" : "false") << "\n"
+        << "    \"device_id\": " << r.primary_gpu.device_id << "\n"
         << "  }\n"
         << "}";
     return oss.str();

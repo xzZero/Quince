@@ -5,6 +5,12 @@ endforeach()
 file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home")
 file(CHMOD "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 
+foreach(_t wsm_core_tests wsm_runtime_storage_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE quince-core)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+
 add_executable(quince_test_sandbox_check quince_test_sandbox_check.cpp)
 target_compile_definitions(quince_test_sandbox_check PRIVATE QUINCE_DEV_ROOT="${QUINCE_DEV_ROOT}")
 add_test(NAME quince_test_sandbox_check COMMAND quince_test_sandbox_check)
@@ -66,11 +72,9 @@ endif()
 set(QUINCE_TESTS_NOT_PORTED
     wsm_app_sync_tests.cpp
     wsm_child_process_tests.cpp
-    wsm_core_tests.cpp
     wsm_qmp_inheritance_tests.cpp
     wsm_qmp_input_tests.cpp
     wsm_recovery_script_tests.cpp
-    wsm_runtime_storage_tests.cpp
     wsmac-guest-setup-tests.sh
     wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh

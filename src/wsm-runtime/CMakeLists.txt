@@ -9,6 +9,7 @@ add_library(quince-core STATIC
     src/macos_profile.cpp
     src/reims_args.cpp
     src/resource_change.cpp
+    src/runtime_storage.cpp
     src/setup_assistant.cpp
     src/vm_paths.cpp
     src/vm_toml.cpp

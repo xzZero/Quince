@@ -1,17 +1,15 @@
 #include "wsm/host_probe.hpp"
 #include "wsm/protocol.hpp"
-#include "wsm/compositor.hpp"
-#include "wsm/app_registry.hpp"
-#include "wsm/shell_integration.hpp"
+#include "wsm/vm_manager.hpp"
 
-#include <windows.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include <cassert>
-#include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <vector>
+#include <tuple>
 
 #define WSM_CHECK(cond) do { \
     if (!(cond)) { \
@@ -21,8 +19,12 @@
 } while (0)
 
 int main() {
-    std::cout << std::unitbuf;
-    std::cout << "[test] 1. Protocol header validation...\n";
+    namespace fs = std::filesystem;
+    const char* td = std::getenv("TMPDIR");
+    const fs::path tmp = fs::path(td ? td : ".") / ("wsm_core_tests-" + std::to_string(getpid()));
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
     wsm::proto::FrameHeader hdr{};
     hdr.channel = static_cast<uint16_t>(wsm::proto::Channel::Window);
     hdr.type = static_cast<uint16_t>(wsm::proto::MsgType::WindowFrame);
@@ -31,53 +33,51 @@ int main() {
     hdr.payload_size = wsm::proto::WSM_MAX_PAYLOAD_SIZE + 1;
     WSM_CHECK(!wsm::proto::validate_header(hdr));
 
-    std::cout << "[test] 2. WHPX live partition verification...\n";
-    auto whpx = wsm::core::probe_whpx(true);
-    WSM_CHECK(whpx.dll_present);
-    WSM_CHECK(whpx.hypervisor_present);
-    WSM_CHECK(whpx.partition_create_verified);
-
-    std::cout << "[test] 3. Vulkan & discrete GPU verification...\n";
-    auto gpu = wsm::core::probe_primary_gpu();
-    WSM_CHECK(gpu.vulkan_supported);
-    WSM_CHECK(gpu.dedicated_vram_bytes > 0);
-    std::cout << "       GPU=" << gpu.name
-              << " Vulkan=" << gpu.vulkan_api_major << "." << gpu.vulkan_api_minor << "." << gpu.vulkan_api_patch
-              << " Win32ExtMem=" << gpu.ext_external_memory_win32 << "\n";
-
-    std::cout << "[test] 4. Mach-O x86_64 & ARM64 & Universal header parser...\n";
-    const auto tmp = std::filesystem::temp_directory_path() / "wsmac_core_tests";
-    std::filesystem::create_directories(tmp);
-    auto write_u32s = [](const std::string& p, const std::vector<uint32_t>& words) {
-        std::ofstream f(p, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(uint32_t));
-    };
-    write_u32s((tmp / "test_x64.macho").string(), {0xFEEDFACFu, 0x01000007u});
-    write_u32s((tmp / "test_arm64.macho").string(), {0xFEEDFACFu, 0x0100000Cu});
-    WSM_CHECK(wsm::runtime::inspect_macho_architecture((tmp / "test_x64.macho").string()) == wsm::runtime::BinaryArch::X86_64);
-    WSM_CHECK(wsm::runtime::inspect_macho_architecture((tmp / "test_arm64.macho").string()) == wsm::runtime::BinaryArch::Arm64);
-
-    std::cout << "[test] 5. VK -> macOS keycode translation...\n";
-    WSM_CHECK(wsm::compositor::vk_to_mac_keycode('A') == 0x00);
-    WSM_CHECK(wsm::compositor::vk_to_mac_keycode(VK_RETURN) == 0x24);
-    WSM_CHECK(wsm::compositor::vk_to_mac_keycode(VK_LWIN) == 0x37);
-
-    std::cout << "[test] 6. Apple .icns -> Windows .ico converter...\n";
-    {
-        // Construct a minimal valid .icns containing an ic08 PNG chunk
-        std::vector<uint8_t> icns = {
-            'i','c','n','s', 0,0,0,32,
-            'i','c','0','8', 0,0,0,24,
-            0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,
-            0,0,0,0, 0,0,0,0
-        };
-        std::ofstream f((tmp / "test.icns").string(), std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(icns.data()), icns.size());
-        f.close();
-        WSM_CHECK(wsm::runtime::convert_icns_to_ico((tmp / "test.icns").string(), (tmp / "test.ico").string()));
-        WSM_CHECK(std::filesystem::file_size((tmp / "test.ico").string()) == 22 + 16);
+    // KVM probe against fake device paths.
+    auto none = wsm::core::probe_kvm((tmp / "nokvm").c_str());
+    WSM_CHECK(!none.device_present && none.failed_step == "device");
+    WSM_CHECK(!wsm::core::kvm_unavailable_message(none).empty());
+    std::ofstream(tmp / "fakekvm") << "x";
+    auto notkvm = wsm::core::probe_kvm((tmp / "fakekvm").c_str());  // opens, ioctl fails
+    WSM_CHECK(notkvm.device_present && !notkvm.device_usable && notkvm.failed_step == "api");
+    if (geteuid() != 0) {  // root ignores mode 0
+        chmod((tmp / "fakekvm").c_str(), 0);
+        auto denied = wsm::core::probe_kvm((tmp / "fakekvm").c_str());
+        WSM_CHECK(denied.failed_step == "access");
+        const auto msg = wsm::core::kvm_unavailable_message(denied);
+        WSM_CHECK(msg.find("usermod -aG kvm") != std::string::npos);
+        WSM_CHECK(msg.find("log out and back in") != std::string::npos);
     }
 
-    std::cout << "[test] ALL 6 CORE & INTEGRATION TESTS PASSED!\n";
+    WSM_CHECK(wsm::core::host_total_ram_bytes() > 0);
+    WSM_CHECK(wsm::core::host_avail_ram_bytes() > 0);
+
+    std::ofstream(tmp / "cpuinfo") << "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+        "model name\t: Intel(R) Xeon(R) CPU E3-1505M v6 @ 3.00GHz\nprocessor\t: 1\nmodel name\t: other\n";
+    WSM_CHECK(wsm::core::host_cpu_name(tmp / "cpuinfo") == "Intel(R) Xeon(R) CPU E3-1505M v6 @ 3.00GHz");
+
+    // Fake DRM tree: card0 is not the boot GPU, card1 is.
+    for (auto [card, boot, ven, dev] : {std::tuple{"card0", "0", "0x8086", "0x591b"}, {"card1", "1", "0x10de", "0x1430"}}) {
+        fs::create_directories(tmp / "drm" / card / "device");
+        std::ofstream(tmp / "drm" / card / "device/boot_vga") << boot << "\n";
+        std::ofstream(tmp / "drm" / card / "device/vendor") << ven << "\n";
+        std::ofstream(tmp / "drm" / card / "device/device") << dev << "\n";
+    }
+    auto gpu = wsm::core::probe_primary_gpu(tmp / "drm");
+    WSM_CHECK(gpu.vendor_id == 0x10de && gpu.device_id == 0x1430 && gpu.name == "10de:1430");
+    WSM_CHECK(wsm::core::probe_primary_gpu(tmp / "nodrm").name.empty());
+
+    // Whole report: os-release, free space, kvm.
+    auto rep = wsm::core::probe_host_system(tmp.string());
+    WSM_CHECK(!rep.os_version.empty() && rep.logical_cpus > 0 && rep.total_ram_bytes > 0 && rep.storage_free_bytes > 0);
+    WSM_CHECK(wsm::core::host_report_to_json(rep).find("\"kvm\"") != std::string::npos);
+
+    // QEMU command builder uses KVM.
+    wsm::core::VmConfig cfg;
+    const auto cmd = wsm::core::VmManager{}.build_qemu_command(cfg);
+    WSM_CHECK(cmd.find("-accel kvm") != std::string::npos && cmd.find("whpx") == std::string::npos);
+
+    fs::remove_all(tmp);
+    std::cout << "wsm_core_tests passed\n";
     return 0;
 }

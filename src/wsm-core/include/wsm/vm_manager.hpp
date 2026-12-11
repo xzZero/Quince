@@ -23,7 +23,7 @@ struct VmConfig {
     uint32_t display_height = 1080;
     bool headless = true; // REIMS_VGPU_WINDOW=0 for rootless mode
     bool enable_reims_vgpu = true;
-    bool enable_whpx = true;
+    bool enable_kvm = true;
 
     uint16_t qmp_port = 4444;
     uint16_t agent_port = 4445;     // Host <-> Guest WSMac agent bridge
