@@ -64,7 +64,11 @@ struct ProvPlan {
     std::string graphics;                    // K5: graphics_for(the chosen macOS, [runtime] graphics)
 };
 
+// Test-only access to the cancel token and SetupCancelled (wsmac_setup_payload_tests).
+struct ProvisionerTestAccess;
+
 class Provisioner {
+    friend struct ProvisionerTestAccess;
 public:
     explicit Provisioner(std::string wsm_root);
     ~Provisioner();

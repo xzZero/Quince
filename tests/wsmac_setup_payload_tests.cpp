@@ -77,6 +77,22 @@ static void make_dmg(const fs::path& f, uint64_t size, bool koly) {
     hashed[{size, koly}] = slurp(sidecar).substr(0, 64);
 }
 
+// Cancels p, then runs its create step: "cancelled" when it ends with SetupCancelled (the normal
+// cancel outcome), else "returned: <error>".
+namespace wsm::runtime {
+struct ProvisionerTestAccess {
+    static std::string cancelled_create(Provisioner& p) {
+        p.cancel_.cancel();
+        try {
+            p.step_create_runtime();
+            return "returned: " + p.snapshot().error;
+        } catch (const Provisioner::SetupCancelled&) {
+            return "cancelled";
+        }
+    }
+};
+} // namespace wsm::runtime
+
 int main(int argc, char** argv) {
     if (argc < 2) { std::cerr << "usage: wsmac_setup_payload_tests <fake_reims_ctl>\n"; return 2; }
     const fs::path fake = argv[1];
@@ -169,6 +185,17 @@ int main(int argc, char** argv) {
         CHECK(c.calls.find("create quince-default --installer " + dmg.string() + " ") != std::string::npos);
         CHECK(c.calls.find("--graphics vmware-svga") != std::string::npos && c.calls.find("--network true") != std::string::npos);
         CHECK(c.calls.find("--offline") == std::string::npos && c.calls.find("--macos") == std::string::npos);
+    }
+    {   // a cancel during "Checking the installer" is setup's cancel, not a failed check
+        const fs::path r = base / "k5-cancel";
+        fs::create_directories(r / "cache/cargo/bin");
+        fs::copy_file(fake, r / "cache/cargo/bin/reims-ctl");
+        const auto vm = wsm::runtime::active_vm(r.string());
+        fs::create_directories(vm.config_dir());
+        std::ofstream(vm.config_dir() / "macos") << "sonoma\n";
+        sonoma_dmg(r);
+        wsm::runtime::Provisioner p(r.string());
+        CHECK(wsm::runtime::ProvisionerTestAccess::cancelled_create(p) == "cancelled");
     }
     {   // a wrong sidecar: refused before create
         const auto c = create("sonoma", [&](const fs::path& r) {

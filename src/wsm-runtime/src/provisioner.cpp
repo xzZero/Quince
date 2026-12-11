@@ -692,7 +692,11 @@ bool Provisioner::step_create_runtime() {
     if (p.reuse_installer && p.installer_online) {
         set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
         const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path, cancel_);
-        if (got.empty()) { fail("Quince couldn't check the macOS installer " + p.installer_path + "."); return false; }
+        if (got.empty()) {
+            if (cancel_.cancelled()) throw SetupCancelled{};   // the user's cancel, not a failed check
+            fail("Quince couldn't check the macOS installer " + p.installer_path + ".");
+            return false;
+        }
         if (got != want) { fail("The macOS installer " + p.installer_path + " does not match its recorded SHA-256."); return false; }
     }
     if (!p.reuse_installer && !reims_catalog_has(setup_macos())) {
