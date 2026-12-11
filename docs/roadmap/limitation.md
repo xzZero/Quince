@@ -42,6 +42,10 @@ WSMac history: see upstream.
 - **L-209 A hard-killed `quince` can leave the terminal raw.** In a terminal session `ssh -tt` puts the tty in raw mode; `quince` saves the mode first and puts it back once ssh has ended, also when it had to SIGKILL ssh. A `quince` that is itself SIGKILLed cannot do that, so the terminal may stay raw (no echo, no line editing). Workaround: type `stty sane` and press Enter (or `reset`). Fix: none planned (no process can act on its own SIGKILL).
 - **L-210 QUINCEENV values are visible to other local users.** The variables `QUINCEENV` names travel to the guest inside the remote command, which is an argument of the host `ssh` process; while the command runs, any local user can read them from `/proc/<pid>/cmdline` (and `ps`). Workaround: do not pass secrets (tokens, passwords) through `QUINCEENV`; put them in a guest file or the guest keychain instead. Fix: P8 (send the environment over ssh's stdin or `SendEnv`, never argv).
 
+### P8
+
+- **L-801 Kernel-7.0 workaround is tested on 7.0.0-34 and 7.0.0-44 only.** With `QUINCE_REIMS_KERNEL_70=1` the shipped patches (`qemu-reims-kernel70.patch`, `reims-ctl-kernel70.patch`) keep guest RAM on 4 KiB pages and accept Linux below 7.2 (L-001). Below 7.0 it is unknown. Workaround: use kernel 7.0.0-34 or -44, or 7.2 or later. Fix: retest on other kernels as hosts report them.
+
 ## Resolved
 
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.

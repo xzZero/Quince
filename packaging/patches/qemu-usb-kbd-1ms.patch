@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0-or-later (QEMU's terms)
 --- a/hw/usb/dev-hid.c
 +++ b/hw/usb/dev-hid.c
 @@ -255,7 +255,12 @@

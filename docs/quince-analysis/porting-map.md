@@ -243,6 +243,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/setup_install_test.js` | builds | P0 | passes under node on Linux |
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
+| `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
@@ -341,6 +342,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
+| `scripts/cmake-sdl-wrapper.sh` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: Apache-2.0 |
 | `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
@@ -365,6 +367,8 @@ P7 iOS, P8 release and packaging.
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/qemu-display-latency.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-usb-kbd-1ms.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
+| `packaging/patches/qemu-reims-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later |
+| `packaging/patches/reims-ctl-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
 | `packaging/patches/qemu-usbdk-backend.patch` | delete | P0 | Windows usbdk; Linux uses QEMU usb-host |
 | `packaging/patches/qemu-vnc-60hz-refresh.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-whpx-keep-vcpu0.patch` | delete | P0 | WHPX |
