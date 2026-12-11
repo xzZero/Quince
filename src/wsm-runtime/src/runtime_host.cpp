@@ -306,16 +306,22 @@ void RuntimeHost::apply_profile() {
     // CLI-only mode (ruling 11): [runtime] graphics, set on the VM when vm.toml saves another value.
     // vmware-svga also gets -display none, so QEMU opens no window and uses no udmabuf.
     const auto cfg = load_wsmac_config(wsmac_config_path());
+    static std::atomic<bool> graphics_warned{false};   // one warning per process, not one per start
     for (const auto& w : cfg.warnings)
-        if (w.rfind("runtime.graphics", 0) == 0) append_log(runtime_log(root_), "quince.conf: " + w + "\n");
+        if (w.rfind("runtime.graphics", 0) == 0 && !graphics_warned.exchange(true))
+            append_log(runtime_log(root_), "quince.conf: " + w + "\n");
     // shortcut: the configured value only; K5 makes it graphics_for(macos_profile(instance_macos(...)), configured).
-    const std::string graphics = cfg.runtime_graphics;
+    std::string graphics = cfg.runtime_graphics;
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
-    if (saved.graphics != graphics) reims(set_graphics_args(current(), graphics));
+    if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
+        append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " + saved.graphics + "\n");
+        graphics = saved.graphics;   // so -display below matches the graphics the VM really has
+    }
     const std::string sockets = runtime_socket_dir(root_);
     const ExtraArgs own{false, {}, sockets, graphics == "vmware-svga"};
     // Until E4 the socket dir is "": only the display option is then managed (added, or removed again).
     const bool has_display = std::find(saved.extra_args.begin(), saved.extra_args.end(), "-display") != saved.extra_args.end();
+    // This replaces the whole list, so before E4 any other extra args go too (as WSMac's H1 rule does).
     if ((!sockets.empty() || own.no_display || has_display) && saved.extra_args != extra_args_list(own))
         reims(set_extra_args(current(), own));
     std::string v = profile_state();

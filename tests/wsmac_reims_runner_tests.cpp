@@ -3,15 +3,21 @@
 #include "wsm/product.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_runner.hpp"
+#include "wsm/runtime_host.hpp"
+#include "wsm/ssh_port.hpp"
 #include "wsm/wsmac_config.hpp"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <signal.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -128,6 +134,71 @@ int main(int argc, char** argv) {
     CHECK(wsm::runtime::parse_wsmac_config("").runtime_graphics == "reims-vgpu");
     const auto bad = wsm::runtime::parse_wsmac_config("[runtime]\ngraphics = metal\n");
     CHECK(bad.runtime_graphics == "reims-vgpu" && bad.warnings.size() == 1 && bad.warnings[0].find("runtime.graphics") == 0);
+
+    // RuntimeHost before each start (fix round 1): the CLI-only graphics and -display none, through
+    // the fake reims-ctl at the root's dev path (tool_path's fallback); its calls land in runtime.log.
+    {
+        namespace fs = std::filesystem;
+        const fs::path h = fs::temp_directory_path() / "reims-runner-host";
+        fs::remove_all(h);
+        fs::create_directories(h / "cache/cargo/bin");
+        fs::copy_file(fake, h / "cache/cargo/bin/reims-ctl");
+        const fs::path vm_dir = h / "runtime/reims-ctl/vms/quince-default";
+        fs::create_directories(vm_dir);
+        fs::create_directories(h / "config/quince");
+        setenv("XDG_CONFIG_HOME", (h / "config").c_str(), 1);
+        const auto conf = [&](const char* g) { std::ofstream(h / "config/quince/quince.conf") << "[runtime]\ngraphics = " << g << "\n"; };
+        const auto toml = [&](const char* extra) { std::ofstream(vm_dir / "vm.toml") << "name = \"quince-default\"\ncpus = 4\nmemory_mib = 5120\n" << extra; };
+        const auto start_log = [&](wsm::runtime::RuntimeHost& host) {
+            fs::remove(h / "logs/runtime.log");
+            std::string err;
+            if (!host.ensure_running(err)) return "ensure_running failed: " + err;
+            std::ifstream in(h / "logs/runtime.log");
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        wsm::runtime::RuntimeHost host(h.string());
+        toml("");
+        conf("vmware-svga");
+        auto l = start_log(host);
+        CHECK(l.find("set quince-default --graphics vmware-svga") != npos);
+        CHECK(l.find("--extra-args \"-display none\"") != npos);
+        CHECK(l.find("start quince-default") != npos);
+        toml("graphics = \"vmware-svga\"\nextra_args = [\"-display\", \"none\"]\n");
+        conf("reims-vgpu");
+        l = start_log(host);
+        CHECK(l.find("set quince-default --graphics reims-vgpu") != npos && l.find("--extra-args \"\"") != npos);
+        toml("graphics = \"reims-vgpu\"\n");   // already as configured: no graphics or extra-args set
+        l = start_log(host);
+        CHECK(l.find("--graphics") == npos && l.find("--extra-args") == npos && l.find("start quince-default") != npos);
+        conf("metal");   // a bad value: reims-vgpu, and one warning per process
+        l = start_log(host) + start_log(host);
+        CHECK(l.find("runtime.graphics") != npos && l.find("runtime.graphics") == l.rfind("runtime.graphics"));
+        CHECK(l.find("--graphics") == npos && l.find("--extra-args") == npos);
+        unsetenv("XDG_CONFIG_HOME");
+        fs::remove_all(h);
+    }
+
+    // ssh_port's probe (fix round 1): a held UDP port reads busy even when its holder allows
+    // address reuse, and a TCP listener's port reads busy.
+    {
+        const int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        const int one = 1;
+        setsockopt(u, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof a;
+        CHECK(bind(u, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && getsockname(u, reinterpret_cast<sockaddr*>(&a), &len) == 0);
+        CHECK(!wsm::runtime::port_free(ntohs(a.sin_port), true));
+        close(u);
+        const int t = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        a.sin_port = 0;
+        len = sizeof a;
+        CHECK(bind(t, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(t, 1) == 0 &&
+              getsockname(t, reinterpret_cast<sockaddr*>(&a), &len) == 0);
+        CHECK(!wsm::runtime::tcp_port_free(ntohs(a.sin_port)));
+        close(t);
+    }
     std::cout << "wsmac_reims_runner_tests passed\n";
     return 0;
 }

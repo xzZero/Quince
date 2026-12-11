@@ -45,7 +45,8 @@ inline bool port_free(int port, bool udp = false, bool any = false) {
         const int s = socket(a->sa_family, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC, 0);
         if (s < 0) return errno;
         const int one = 1;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);   // a TIME_WAIT port counts as free
+        // TCP: a TIME_WAIT port counts as free. Never UDP: there it would let the bind share a held port.
+        if (!udp) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         if (a->sa_family == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
         const int e = bind(s, a, len) == 0 ? 0 : errno;
         close(s);
