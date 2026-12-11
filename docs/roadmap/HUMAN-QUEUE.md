@@ -25,5 +25,8 @@ WSMac history: see upstream.
 - P1-3 (L-004): `/dev/udmabuf` is not openable by the user. Options: join the `kvm` group, or another fix (udev rule). Recommendation: join `kvm` and re-login. V1 marks its step `blocked (L-004)` while open. Date: 2026-12-11.
 - P1-4 (P0 G3): the Setup Assistant click-through in the guest. Options: owner clicks through it (same as G3). Recommendation: do it once V1's setup reaches it. V1 marks its step `blocked (L-00x)` while open. Date: 2026-12-11.
 - P1-5 (A6 T2): a small free `.dmg` for the install test. Owner picks it (filename, source URL, size), downloads it into `~/Working_2/.quince-dev/t2/inbox/` and adds a `download` line to `~/Working_2/.quince-dev/LEDGER.tsv`. Recommendation: any small signed free app. V1 marks its step `blocked (L-00x)` while open. Date: 2026-12-11.
+- V1-1 (G4, T2): reboot into kernel 7.0.0-44 with the NVIDIA driver loaded. Why: P1's T2 steps (V1 Steps 3-5) and the reims GPU path (G3 login hang on the HD 630) wait for it. Options: reboot now, or accept the PR with T2 pending. Recommendation: reboot, then V1 part B runs. Date: 2026-12-11.
+- V1-2 (V1 Step 4): the owner accepts Apple's license once, by running the `curl` `POST /api/setup/begin` from V1 Step 4 (token read from the file, never in argv). Needs the reboot (V1-1) and a running T2 `quinced`. Recommendation: do it when part B starts. Date: 2026-12-11.
+- V1-3 (Q1 Step 4): a real reims QEMU build through `scripts/build-qemu-reims.sh` (SDL3 XTEST dev package, L-002) if the owner wants Quince's own build instead of the P0 local QEMU. Recommendation: skip for now; the P0 QEMU passes `test-qemu-reims.sh`. Date: 2026-12-11.
 
 ## Resolved

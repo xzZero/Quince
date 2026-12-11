@@ -64,7 +64,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/provision/wsm-offline-setup.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script |
-| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0 |
+| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6 |
 | `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks |
 | `src/wsm-manager/setup.html` | builds | P0 | |
 | `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0 |
@@ -127,7 +127,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/setup_payload.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_resume.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now; P1 done E1 |
-| `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2) |
+| `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2); app library API from P1 A6 |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
