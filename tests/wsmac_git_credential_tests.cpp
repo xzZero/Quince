@@ -47,6 +47,8 @@ int main() {
     CHECK(refused("get", "protocol=https\nhost=github.com\npassword=x\n"));
     CHECK(refused("get", "protocol=https\nhost=git\x01hub.com\n"));
     CHECK(refused("get", "protocol=https\nhost=github.com\r\n"));
+    CHECK(refused("get", std::string("protocol=https\nhost=git") + '\0' + "hub.com\n"));   // S1 (X3-m1): a NUL byte
+    CHECK(refused("get", "protocol=https\nhost=github.com\npath=a\nb\n"));             // S1 (X3-m1): a path with a newline
     CHECK(refused("get", "protocol=https\nhost=github.com\npath=" + std::string(8192, 'a') + "\n"));
     CHECK(cleaned("get", "protocol=https\nhost=github.com\nwwwauth[]=Basic\nusername=me\n\n") ==
           "protocol=https\nhost=github.com\nusername=me\n");   // unknown key dropped, blank end line ok
@@ -176,6 +178,8 @@ int main() {
     const fs::path old_cwd = fs::current_path();
     fs::current_path(repo);
     const int in_repo = wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, work);
+    // S1 (X3-m3): below_repo holds only because the ceiling is work_dir's parent, here repo itself
+    // (run_git_credential's rule from D1): git then never looks at repo/.git.
     const int below_repo = wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, repo / "work");
     fs::current_path(old_cwd);
     CHECK(in_repo != 0 && below_repo != 0 && !fs::exists(dir / "evil.txt"));

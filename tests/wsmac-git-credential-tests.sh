@@ -60,8 +60,9 @@ grep -q 'fake-pass\|ZmFrZS1wYXNz' "$base/args" && { echo "FAIL password in curl 
 grep -q "$token" "$base/args" && { echo "FAIL token in curl argv"; fail=1; }
 [ -z "$(ls -A "$base/tmp")" ] || { echo "FAIL files left in TMPDIR: $(ls -A "$base/tmp")"; fail=1; }
 
-# P2 X3: control characters (CR, \001, an injected protocol line) reach the host byte for byte,
-# where git_credential_input refuses them; the helper never strips or splits them.
+# P2 X3: the helper sends control characters (CR, \001, an injected protocol line) on byte for
+# byte; it never strips or splits them. The stub only replies as the host would: the host's
+# refusal itself is proven by the C++ vectors (git_credential_input, wsmac_git_credential_tests).
 export STUB_REPLY='{"ok":false,"error":"The credential request has a control character."}'
 inject=$(printf 'protocol=https\nhost=github.com\r\x01\nprotocol=http\n')
 out=$(printf '%s' "$inject" | sh "$base/bin/git-credential-wsmac" get 2>/dev/null); rc=$?
@@ -74,7 +75,7 @@ sh "$base/bin/git-credential-wsmac" capability < /dev/null; rc=$?
 [ $rc -eq 0 ] && [ ! -e "$base/args" ] || { echo "FAIL unknown op: exit $rc"; fail=1; }
 
 # A refusal (sharing off on the host): the message, exit 1, nothing on stdout.
-export STUB_REPLY='{"ok":false,"error":"Git credential sharing is off. Set [interop] gitCredentials=true in .wsmacconfig."}'
+export STUB_REPLY='{"ok":false,"error":"Git credential sharing is off. Set [interop] gitCredentials=true in quince.conf."}'
 out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>"$base/err"); rc=$?
 [ $rc -eq 1 ] && [ -z "$out" ] || { echo "FAIL refused: exit $rc [$out]"; fail=1; }
 grep -q 'gitCredentials=true' "$base/err" || { echo "FAIL refused message: $(cat "$base/err")"; fail=1; }
