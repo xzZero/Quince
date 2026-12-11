@@ -47,11 +47,23 @@ check(dark["--on-accent"] === "#0b1726", "dark on-accent");
 // Each of the nine GNOME accents in index.html gets a text colour (app.js onAccent: white, else
 // #0b1726, else black) that reaches 4.5:1.
 const html = fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "index.html"), "utf8");
-const onAccent = load(require("path").join(require("path").dirname(process.argv[2]), "app.js"), { fetch: async () => reply([]), expose: ["onAccent"] }).exposed.onAccent;
+const page = load(require("path").join(require("path").dirname(process.argv[2]), "app.js"), { fetch: async () => reply([]), expose: ["onAccent", "uiAccent", "SURFACES"] }).exposed;
+const onAccent = page.onAccent;
 const accents = [...html.matchAll(/<option value="(#[0-9a-f]{6})"/g)].map((m) => m[1]);
 check(accents.length === 9, "nine GNOME accent presets: " + accents.length);
-for (const a of accents) {
-  const best = ratio(onAccent(a), a);   // the colour the page itself picks
-  check(best >= 4.5, `accent ${a}: best text contrast ${best.toFixed(2)}:1`);
+// The page lightens (dark) or darkens (light) each accent until it reaches 3:1 on every surface, and picks the text colour
+// from the adjusted accent. The surface colours it uses are the tokens above.
+for (const [name, t] of [["light", light], ["dark", dark]])
+  check(JSON.stringify(page.SURFACES[name]) === JSON.stringify(surfaces.map((s) => t[s])), `${name}: the page's SURFACES equal the CSS tokens`);
+for (const a of [...accents, light["--accent"]]) {
+  for (const [name, t] of [["light", light], ["dark", dark]]) {
+    const ui = page.uiAccent(a, name === "dark");
+    for (const s of surfaces) {
+      const r = ratio(ui, t[s]);
+      check(r >= 3, `${name}: accent ${a} as ${ui} on ${s} ${t[s]} is ${r.toFixed(2)}:1, needs 3`);
+    }
+    const tr = ratio(onAccent(ui), ui);
+    check(tr >= 4.5, `${name}: text on accent ${ui} is ${tr.toFixed(2)}:1, needs 4.5`);
+  }
 }
 done("contrast_test");

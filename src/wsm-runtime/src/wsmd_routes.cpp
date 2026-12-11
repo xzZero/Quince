@@ -278,7 +278,7 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
 // Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
 int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
     if (ctx.gsettings) return ctx.gsettings(args, out);
-    std::vector<std::string> argv = {"/usr/bin/gsettings"};
+    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
     argv.insert(argv.end(), args.begin(), args.end());
     int fd = -1;
     SpawnOptions o;
@@ -297,6 +297,13 @@ int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::s
     }
     ::close(fd);
     return rc.value_or(-1);
+}
+
+// Why the dash could not be read or changed. quinced started outside a desktop session (a plain systemd --user start) has no
+// session bus, so gsettings cannot work (L-327).
+std::string dash_error() {
+    return std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "Couldn't change the dash. GNOME Shell's settings aren't available."
+        : "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session.";
 }
 
 // GNOME's accent-color name as a palette colour (the nine presets of the Appearance page); the default blue otherwise.
@@ -1046,7 +1053,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     };
     r.add({"GET", "/api/settings/theme", [&ctx, read_theme](const HttpRequest& req, const json& j) {
         json t = read_theme();
-        t["accent_system"] = gnome_accent(ctx);
+        t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#005fb8");   // GNOME is asked only when it is used
         return wsm::http::json_response(200, t);
     }, kDefault, true, false});
     r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file](const HttpRequest& req, const json& j) {
@@ -1129,9 +1136,11 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!wsm::runtime::valid_desktop_bundle_id(id->get<std::string>()) || !find_app(ctx, id->get<std::string>(), app))
             return wsm::http::json_response(404, {{"ok", false}, {"error", "That app isn't in the library."}});
         const std::string entry = std::string(wsm::product::kAppIdPrefix) + app.id + ".desktop";
+        static std::mutex dash_mu;   // get then set is one change: two quick pins must not lose one
+        std::lock_guard<std::mutex> dash_lock(dash_mu);
         std::string cur;
         if (run_gsettings(ctx, {"get", "org.gnome.shell", "favorite-apps"}, &cur) != 0)
-            return wsm::http::json_response(500, {{"ok", false}, {"error", "Couldn't read the dash. GNOME Shell's settings aren't available."}});
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
         std::vector<std::string> favs;   // the quoted names of the GVariant list "['a.desktop', 'b.desktop']"
         for (size_t at = 0; (at = cur.find('\'', at)) != std::string::npos;) {
             const size_t end = cur.find('\'', at + 1);
@@ -1146,7 +1155,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         for (size_t i = 0; i < favs.size(); ++i) value += (i ? ", '" : "'") + favs[i] + "'";
         value += "]";
         if (run_gsettings(ctx, {"set", "org.gnome.shell", "favorite-apps", value}, nullptr) != 0)
-            return wsm::http::json_response(500, {{"ok", false}, {"error", "Couldn't change the dash."}});
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
         return wsm::http::json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 

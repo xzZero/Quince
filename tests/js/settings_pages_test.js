@@ -72,23 +72,25 @@ function world(over = {}) {
 }
 
 (async () => {
-  // ---- theme (UI-2): system follows Windows (the fake prefers dark), accent from Windows ----
+  // ---- theme (UI-2): system follows GNOME (the fake prefers dark), accent from GNOME, adjusted to 3:1 on the surfaces ----
   let s = world();
   const messages = [];
   const asked = []; let answer = true;
-  let w = load(file, { fetch: s.fetch, extra: { confirm: (m) => { asked.push(m); return answer; }, quinceHost: { postMessage: (m) => messages.push(m), addEventListener() {} } } });
+  let w = load(file, { fetch: s.fetch, expose: ["onAccent"], extra: { confirm: (m) => { asked.push(m); return answer; }, quinceHost: { postMessage: (m) => messages.push(m), addEventListener() {} } } });
   await settle();
   let $ = (id) => w.document.getElementById(id);
   const root = w.document.documentElement;
   await w.ctx.refreshTheme(); await settle();
-  check(root.dataset.theme === "dark", "system theme follows Windows (dark): " + root.dataset.theme);
-  check(root.style._props["--accent"] === "#0078d4" && root.style._props["--on-accent"] === "#ffffff", "Windows accent with readable text: " + JSON.stringify(root.style._props));
+  check(root.dataset.theme === "dark", "system theme follows GNOME (dark): " + root.dataset.theme);
+  const dk = w.ctx.uiAccent("#0078d4", true);
+  check(dk !== "#0078d4" && root.style._props["--accent"] === dk && root.style._props["--on-accent"] === w.exposed.onAccent(dk), "GNOME accent lightened on dark, with readable text: " + JSON.stringify(root.style._props));
   check(messages.includes("theme:dark"), "host told to darken the caption");
   $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
   check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.theme === "light") && root.dataset.theme === "light", "light theme applied");
   check(messages.at(-1) === "theme:light", "caption follows");
   $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
-  check(root.style._props["--accent"] === "#ffb900" && root.style._props["--on-accent"] === "#0b1726", "preset accent, dark text where white is too weak");
+  const lt = w.ctx.uiAccent("#ffb900", false);
+  check(lt !== "#ffb900" && root.style._props["--accent"] === lt && root.style._props["--on-accent"] === w.exposed.onAccent(lt), "preset accent darkened on light, with readable text: " + JSON.stringify(root.style._props));
   // One style (Quince, from Orchard): no data-style and no Style row; an old theme file with a style field still loads.
   s.theme.style = "orchard";
   await w.ctx.refreshTheme(); await settle();

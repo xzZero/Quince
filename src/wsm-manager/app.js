@@ -654,6 +654,17 @@ function luminance(hex) {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 const onAccent = (hex) => ["#ffffff", "#0b1726", "#000000"].find((c) => (Math.max(luminance(hex), luminance(c)) + 0.05) / (Math.min(luminance(hex), luminance(c)) + 0.05) >= 4.5) || "#000000";
+// The accent draws the focus ring and switches, so it needs 3:1 on every surface (WCAG 1.4.11): lightened toward white
+// on dark surfaces, darkened toward black on light ones, until it does. SURFACES are the --bg, --layer, --card and
+// --card-hover tokens of styles.css (contrast_test checks they match).
+const SURFACES = { light: ["#ebebed", "#f6f5f4", "#ffffff", "#f6f5f4"], dark: ["#2a2a2d", "#1e1e20", "#2c2c2f", "#313134"] };
+function uiAccent(hex, dark) {
+  const ratio = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+  const ok = (c) => SURFACES[dark ? "dark" : "light"].every((s) => ratio(c, s) >= 3);
+  const mix = (t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + (dark ? 255 : 0) * t).toString(16).padStart(2, "0")).join("");
+  for (let t = 0; t < 1; t += 0.05) if (ok(mix(t))) return mix(t);
+  return mix(1);
+}
 function applyTheme(t = {}) {
   themeState = { ...themeState, ...t };
   const root = document.documentElement;
@@ -661,8 +672,9 @@ function applyTheme(t = {}) {
   root.dataset.theme = dark ? "dark" : "light";
   const accent = themeState.accent === "system" ? themeState.accent_system : themeState.accent;
   if (/^#[0-9a-f]{6}$/i.test(accent || "")) {
-    root.style.setProperty("--accent", accent);
-    root.style.setProperty("--on-accent", onAccent(accent));
+    const ui = uiAccent(accent.toLowerCase(), dark);
+    root.style.setProperty("--accent", ui);
+    root.style.setProperty("--on-accent", onAccent(ui));
   }
   host?.postMessage("theme:" + root.dataset.theme);
 }

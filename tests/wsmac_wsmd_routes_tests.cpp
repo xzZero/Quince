@@ -872,6 +872,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
             CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
         CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a bad value leaves the file alone
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
         for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
                  {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
                  {"red", "#e62d42"}, {"pink", "#d56199"}, {"slate", "#6f8396"}}) {
@@ -883,9 +884,23 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         accent_color = "'red'\n"; gs_rc = 1;
         CHECK(theme().at("accent_system") == "#005fb8");   // no gsettings or no key: the default
         ctx.gsettings = nullptr;
-        // Without an injected runner the route runs /usr/bin/gsettings; whatever it answers is a palette colour.
-        const std::string real = theme().at("accent_system").get<std::string>();
-        CHECK(real.size() == 7 && real[0] == '#');
+        // The default runner, against a fake gsettings script of this test (never the real dconf): argv, output, exit code, hang.
+        const fs::path gs_log = base / "gsettings.log", gs_bin = base / "fake-gsettings";
+        std::ofstream(gs_bin) << "#!/bin/sh\necho \"$@\" >> \"" << gs_log.string() << "\"\n"
+            "[ \"$1\" = get ] && echo \"'teal'\"\n[ -n \"$FAKE_GS_HANG\" ] && sleep 30\nexit ${FAKE_GS_RC:-0}\n";
+        fs::permissions(gs_bin, fs::perms::owner_all);
+        ctx.gsettings_bin = gs_bin.string();   // from here on, no route can reach the real gsettings
+        CHECK(theme().at("accent_system") == "#2190a4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"#3FB6FF"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#005fb8" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
+        setenv("FAKE_GS_RC", "1", 1);
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#005fb8");   // a failing gsettings: the default
+        unsetenv("FAKE_GS_RC");
+        setenv("FAKE_GS_HANG", "1", 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(theme().at("accent_system") == "#005fb8" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
+        unsetenv("FAKE_GS_HANG");
     }
     {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.
         wsm::runtime::AppBundleInfo a;
@@ -914,6 +929,16 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari"})"));
         CHECK(pin.status == 400 && sets.size() == 2);
         ctx.gsettings = nullptr;
+        {   // gsettings failing with no session bus (quinced started outside a desktop session): a clear error, not a bare 500
+            const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+            const std::string keep = saved ? saved : "";
+            unsetenv("DBUS_SESSION_BUS_ADDRESS");
+            setenv("FAKE_GS_RC", "1", 1);
+            pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+            CHECK(pin.status == 500 && nlohmann::json::parse(pin.body).at("error").get<std::string>().find("desktop session") != std::string::npos);
+            unsetenv("FAKE_GS_RC");
+            if (saved) setenv("DBUS_SESSION_BUS_ADDRESS", keep.c_str(), 1);
+        }
     }
     return 0;
 }
