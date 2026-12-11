@@ -1,39 +1,37 @@
 #!/usr/bin/env bash
-# Throwaway checks of a QEMU that scripts/build-qemu-reims.sh built (P3 M3.6): no disk, no
-# network, no VM files, the guest paused (-S), 8 s each. Run in Git Bash or MSYS2.
-#   1. WHPX alone (P0 Step 4b): no "Failed to create a virtual processor".
-#   2. reims-graphics-pci on each GPU, chosen as reims-ctl chooses one (MESA_VK_DEVICE_SELECT and
-#      VK_LOADER_DEVICE_SELECT): no "rvg_graphics_device_create".
-# Usage: test-qemu-reims.sh QEMU_EXE ROM VENDOR:DEVICE...   (e.g. 10de:1c82 8086:3e92)
+# Throwaway check of a QEMU that scripts/build-qemu-reims.sh built (or the P0 A3 local build): no disk,
+# no network, no VM files, the guest paused (-S) for 8 s under KVM. Passes when
+#   1. -device help lists reims-graphics-pci;
+#   2. q35 with -accel kvm runs the 8 s without exiting early;
+#   3. QMP query-kvm answers "enabled": true.
+# Usage: test-qemu-reims.sh QEMU     (scratch under $TMPDIR)
 set -uo pipefail
 
-qemu=$1 rom=$2
-shift 2
-base=(-accel whpx -nodefaults -display none -m 512 -smp 1 -S)
-fail=0
+qemu=${1:?usage: test-qemu-reims.sh QEMU}
+fail() { echo "FAIL $*"; exit 1; }
 
-# run NAME [ENV...] -- ARGS...: QEMU for 8 s, its output in $log.
-run() {
-  local name=$1 envs=()
-  shift
-  while [[ $1 != -- ]]; do envs+=("$1"); shift; done
-  shift
-  log="$(mktemp)"
-  env "${envs[@]}" REIMS_VGPU_LOG=info timeout 8 "$qemu" "$@" >"$log" 2>&1
-  local code=$?
-  echo "--- $name: exit $code (124 = still running at 8 s)"
-  cat "$log"
-}
+"$qemu" -device help 2>&1 | grep -q 'reims-graphics-pci' || fail "no reims-graphics-pci in -device help"
 
-run whpx -- "${base[@]}"
-if grep -q "Failed to create a virtual processor" "$log"; then fail=1; echo "FAIL whpx"; fi
-
-for id in "$@"; do
-  vendor=${id%%:*} device=${id##*:}
-  run "reims-graphics-pci on $id" MESA_VK_DEVICE_SELECT="$id" \
-    VK_LOADER_DEVICE_SELECT="0x$vendor:0x$device" -- \
-    "${base[@]}" -device "reims-graphics-pci,romfile=$rom"
-  if grep -qE "rvg_graphics_device_create|refused it" "$log"; then fail=1; echo "FAIL $id"; fi
-done
-[[ $fail == 0 ]] && echo "PASS" || echo "FAILED"
-exit $fail
+dir=$(mktemp -d "${TMPDIR:-.}/qemu-reims.XXXXXX") || fail "mktemp"
+trap 'kill "$pid" 2>/dev/null; rm -rf "$dir"' EXIT
+sock=$dir/q.sock
+timeout 8 "$qemu" -machine q35 -accel kvm -nodefaults -display none -m 512 -smp 1 -S \
+  -qmp "unix:$sock,server=on,wait=off" >"$dir/log" 2>&1 &
+pid=$!
+for _ in $(seq 40); do [[ -S $sock ]] && break; sleep 0.1; done
+[[ -S $sock ]] || fail "no QMP socket: $(cat "$dir/log")"
+reply=$(python3 - "$sock" <<'PY'
+import socket, sys, json
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.readline()
+for c in ("qmp_capabilities", "query-kvm"):
+    f.write(json.dumps({"execute": c}) + "\n"); f.flush()
+    r = f.readline()
+print(r)
+PY
+)
+echo "$reply" | grep -q '"enabled": *true' || fail "query-kvm: $reply"
+wait "$pid"
+code=$?
+[[ $code == 124 ]] || fail "QEMU exited $code before 8 s: $(cat "$dir/log")"
+echo PASS

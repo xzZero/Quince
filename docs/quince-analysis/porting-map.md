@@ -335,7 +335,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh` |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
-| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script |
+| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
 | `scripts/msys2-clang64.lock` | delete | P0 | MSYS2 |
@@ -343,7 +343,7 @@ P7 iOS, P8 release and packaging.
 | `scripts/porting-map-check.sh` | builds | P0 | checks this map |
 | `scripts/quince-cleanup.sh` | builds | P0 | added by Task B1 |
 | `scripts/reims-pins.env` | builds | P0 | |
-| `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script |
+| `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script; P1 done Q1 |
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
@@ -351,8 +351,9 @@ P7 iOS, P8 release and packaging.
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
 | `tests/quinced-unit-check.sh` | builds | P1 | added by Task C4; P1 done C4; P1 done A5b |
 | `tests/quinced-smoke-tests.sh` | builds | P1 | added by Task A5b; P1 done A5b |
+| `tests/qemu-scripts-tests.sh` | builds | P1 | added by Task Q1; P1 done Q1 |
 | `tests/quinced-no-display-libs.sh` | builds | P1 | added by Task A5b; P1 done A5b |
-| `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list |
+| `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list; P1 done Q1 |
 | `packaging/patches/metal2vulkan-pascal.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/qemu-display-latency.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
