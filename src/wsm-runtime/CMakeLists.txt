@@ -29,6 +29,7 @@ add_library(quince-core STATIC
     src/share_policy.cpp
     src/icon_png.cpp
     src/shell_integration.cpp
+    src/uri_list.cpp
     src/vm_paths.cpp
     src/vm_toml.cpp
     src/webdav_server.cpp
@@ -86,3 +87,8 @@ add_executable(quince-debug src/wsm_cli.cpp)
 set_target_properties(quince-debug PROPERTIES OUTPUT_NAME "quince-debug")   # = wsm::product::kCliExe
 target_link_libraries(quince-debug PRIVATE quince-core)
 install(TARGETS quince-debug)
+
+# P3 L4: quince-launch, the target of every .desktop Exec (no display library).
+add_executable(quince-launch src/wsm_app_launcher.cpp)
+target_link_libraries(quince-launch PRIVATE quince-core)
+install(TARGETS quince-launch)

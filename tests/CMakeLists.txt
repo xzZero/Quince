@@ -233,6 +233,14 @@ add_executable(quince_doc_types_tests quince_doc_types_tests.cpp)
 target_link_libraries(quince_doc_types_tests PRIVATE quince-core)
 add_test(NAME quince_doc_types_tests COMMAND quince_doc_types_tests)
 
+# P3 L4: quince-launch (args, GVariant quoting, notify argv, run_launcher against a fake quinced and fake notifier).
+add_executable(quince_app_launcher_tests quince_app_launcher_tests.cpp ${PROJECT_SOURCE_DIR}/src/wsm-runtime/src/wsm_app_launcher.cpp)
+target_compile_definitions(quince_app_launcher_tests PRIVATE QUINCE_LAUNCH_NO_MAIN)
+target_link_libraries(quince_app_launcher_tests PRIVATE quince-core)
+add_test(NAME quince_app_launcher_tests COMMAND quince_app_launcher_tests)
+add_test(NAME quince_launch_links COMMAND "${QUINCE_TEST_BASH}" -c
+    [[l=$(ldd "$1") && ! grep -Eqi 'wayland|libX11|libgtk|libxcb' <<<"$l"]] _ $<TARGET_FILE:quince-launch>)
+
 # P3 L2: guest app icons, validated and rebuilt (PNGs built with zlib in the test).
 add_executable(quince_icon_png_tests quince_icon_png_tests.cpp)
 target_link_libraries(quince_icon_png_tests PRIVATE quince-core ZLIB::ZLIB)

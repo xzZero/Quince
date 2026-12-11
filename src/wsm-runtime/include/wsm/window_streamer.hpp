@@ -18,6 +18,7 @@
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/uri_list.hpp"
 #include "wsm/wayland_host.hpp"
 #include "wsm/window_sink.hpp"
 
@@ -84,10 +85,6 @@ inline std::optional<DropPlan> plan_drop(const std::string& share_guest, const s
     return DropPlan{"$HOME/Downloads/WSM/" + safe, safe};
 }
 
-// text/uri-list from the compositor (untrusted): only file:// URIs with an empty host or "localhost",
-// percent-decoded (a decoded NUL, a bad escape, "?" or "#" drops the item), comments and blank lines
-// skipped, at most 64 items, text over 64 KiB gives {}. ".." is kept: open_dropped_files refuses it.
-std::vector<std::string> parse_uri_list(std::string_view text);
 
 // The guest command that opens the dropped items (args: " " + dq_home(path) each). Finder
 // reveals them, any other app opens them; a bundle id with other characters is not used.
