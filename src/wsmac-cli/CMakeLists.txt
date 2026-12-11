@@ -3,7 +3,7 @@ add_library(wsmac-cli-lib STATIC
     src/cli_args.cpp
     src/cli_control.cpp
     src/session.cpp
-    # shortcut: added in C3: src/cwd.cpp
+    src/cwd.cpp
     # shortcut: added in D3: src/wsmacenv.cpp
     # shortcut: added in F2: src/integrate.cpp
 )

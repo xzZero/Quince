@@ -53,8 +53,6 @@ struct ParseResult { Options opt; std::string error; };   // error non-empty = u
 
 ParseResult parse_args(const std::vector<std::string>& argv);   // argv[0] excluded
 
-// The guest working folder (C3): --cd ~ or a guest path as is; --cd <Windows path> mapped; without
-// --cd the Windows folder when it lies inside a share. Otherwise "~", and one line on notice.
 // --integrate (F2): WSMac's block in ~/.ssh/config and WSMac's Windows Terminal fragment. The block
 // has "Host wsmac" for the default instance and, L-317, "Host wsmac-<name>" for every instance.
 struct IntegrateHost {
@@ -84,7 +82,10 @@ bool integrate_remove(const IntegratePaths& p, std::ostream& err);
 // nothing answers on port.
 int relay_ssh(void* in, void* out, uint16_t port);
 
-std::string resolve_guest_cwd(const Options& o, const std::wstring& windows_cwd, const std::vector<wsm::runtime::Share>& shares,
+// The guest working folder (C3): --cd ~ or ~/dir as is; an absolute --cd whose realpath lies in a
+// share root's realpath is mapped, any other absolute --cd is a guest path as is; without --cd the
+// realpath of host_cwd when it lies in a share. Otherwise "~", and one line on notice.
+std::string resolve_guest_cwd(const Options& o, const std::string& host_cwd, const std::vector<wsm::runtime::Share>& shares,
                               std::ostream& notice);
 
 // Runs a verb that needs no guest session and returns the exit code. Text written to out and

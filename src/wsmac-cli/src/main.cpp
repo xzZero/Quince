@@ -74,7 +74,9 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
     wsmac::RemoteSpec spec;
     spec.run_id = wsmac::new_run_id();
     if (spec.run_id.empty()) { std::cerr << "quince: can't make a run id (getrandom failed).\n"; return 1; }
-    spec.guest_cwd = "~";   // shortcut: home until C3 maps --cd and the host folder (resolve_guest_cwd)
+    std::error_code cwd_ec;
+    const auto here = std::filesystem::current_path(cwd_ec);   // a deleted folder: ~ and the notice
+    spec.guest_cwd = wsmac::resolve_guest_cwd(o, here.string(), current_shares(root), std::cerr);
     const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
     spec.user = o.user;
     if (!spec.user) {

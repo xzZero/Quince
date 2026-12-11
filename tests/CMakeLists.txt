@@ -164,6 +164,10 @@ target_link_libraries(wsmac_session_tests PRIVATE wsmac-cli-lib quince-core)
 target_compile_definitions(wsmac_session_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(wsmac_session_tests wsmac_fake_ssh)
 add_test(NAME wsmac_session_tests COMMAND wsmac_session_tests)
+# C3: the guest working folder (realpath against the share roots).
+add_executable(wsmac_cwd_tests wsmac_cwd_tests.cpp)
+target_link_libraries(wsmac_cwd_tests PRIVATE wsmac-cli-lib quince-core)
+add_test(NAME wsmac_cwd_tests COMMAND wsmac_cwd_tests)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
