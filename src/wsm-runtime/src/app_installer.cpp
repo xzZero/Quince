@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <thread>
 
 namespace wsm::runtime {
@@ -315,6 +316,40 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
     st_.running = false;
     st_.done = true;
     st_.ok = true;
+}
+
+const char* const kAppScanCommand =
+    "(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app; do [ -L \"$a\" ] && continue; "
+    "i=$(defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && echo \"APP|$i|$a\"; "
+    "done) 2>/dev/null; true";
+
+AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden) {
+    AppSyncPlan p;
+    std::vector<std::pair<std::string, std::string>> scanned;
+    std::set<std::string> present;
+    std::istringstream lines(scan_out);
+    for (std::string l; std::getline(lines, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l.rfind("APP|", 0) != 0) continue;
+        const size_t bar = l.find('|', 4);
+        if (bar == std::string::npos) continue;
+        std::string id = l.substr(4, bar - 4);
+        present.insert(id);
+        scanned.emplace_back(std::move(id), l.substr(bar + 1));
+    }
+    for (const auto& h : hidden)
+        if (h.rfind("com.apple.", 0) == 0 || present.count(h)) p.hidden.insert(h);
+    p.hidden_changed = p.hidden.size() != hidden.size();
+    std::vector<std::pair<std::string, std::string>> all = {{"com.apple.Safari", "/Applications/Safari.app"},
+                                                            {"com.apple.AppStore", "/System/Applications/App Store.app"}};
+    all.insert(all.end(), scanned.begin(), scanned.end());
+    all.insert(all.end(), {{"com.apple.finder", "/System/Library/CoreServices/Finder.app"},
+                           {"com.apple.systempreferences", "/System/Applications/System Settings.app"},
+                           {"com.apple.Console", "/System/Applications/Utilities/Console.app"},
+                           {"com.apple.DiskUtility", "/System/Applications/Utilities/Disk Utility.app"}});
+    for (auto& a : all)
+        if (valid_bundle_id(a.first) && is_guest_app_path(a.second) && !p.hidden.count(a.first)) p.add.push_back(std::move(a));
+    return p;
 }
 
 } // namespace wsm::runtime

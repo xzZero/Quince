@@ -6,6 +6,7 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/guest_app_path.hpp"
 #include "wsm/guest_clock.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
@@ -34,9 +35,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -60,7 +63,6 @@ int fail(const std::string& msg) {
 int main() {
     signal(SIGPIPE, SIG_IGN);
     wsm::core::block_stop_signals();   // every thread inherits the mask; only the loop below takes them
-    pthread_setname_np(pthread_self(), "wsmac-main");   // P5 H1
 
     const std::string wsm_root = wsm::core::resolve_wsm_root();
     if (wsm_root.empty()) return fail("No data folder: set QUINCE_ROOT, XDG_DATA_HOME or HOME.");
@@ -156,6 +158,7 @@ int main() {
     guest_link.start();
 
     std::atomic<int64_t> cli_keepalive_ms{0};
+    std::atomic<bool> app_sync_busy{false};
     wsm::runtime::JobRunner jobs;
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
@@ -166,11 +169,20 @@ int main() {
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
 
-    // Keeps the runtime warm: pause it (vCPUs stopped, no CPU use) after a few idle minutes.
-    // Detached and never joined: main ends with _exit, so the references it holds stay valid.
+    // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
+    // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
+    // after a few idle minutes. Detached and never joined: main ends with _exit, so the
+    // references the threads hold stay valid.
     std::thread([&] {
         pthread_setname_np(pthread_self(), "wsmac-supervise");
+        std::this_thread::sleep_for(std::chrono::seconds(3));
         std::string e;
+        // Only a runtime that finished setup, and only when the user unit is enabled (Settings >
+        // start with the session). The cheap checks come first: a data root with no runtime never
+        // spawns systemctl.
+        if (runtime.status().state != wsm::runtime::RtState::NotInstalled && fs::exists(runtime.current().ready_marker()) &&
+            wsm::runtime::auto_start_enabled(ctx))
+            runtime.ensure_running(e);
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
         int64_t trial_since = 0;
@@ -226,7 +238,7 @@ int main() {
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
             // P3: windows come from the window streamer; headless there are none.
             const int64_t keepalive = cli_keepalive_ms.load();
-            const bool busy = provisioner.busy() || installer.busy() || (ctx.extra_busy && ctx.extra_busy());
+            const bool busy = provisioner.busy() || installer.busy() || app_sync_busy.load() || (ctx.extra_busy && ctx.extra_busy());
             const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
@@ -241,17 +253,56 @@ int main() {
         }
     }).detach();
 
+    // The guest app sync: apps that appear in macOS without Quince installing them (App Store
+    // downloads, an installer run inside macOS) join the library; hidden-apps.txt stays off.
+    // One start_builtin per round (it validates the path and quotes it; no guest name is ever
+    // put in a shell string here).
+    std::thread([&] {
+        pthread_setname_np(pthread_self(), "wsmac-appsync");
+        const fs::path hidden_file = config_dir / "hidden-apps.txt";
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(20));
+            if (!guest_link.connected() || provisioner.busy() || installer.busy() ||
+                fs::exists(config_dir / "setup-running") || !fs::exists(runtime.current().ready_marker()))
+                continue;
+            app_sync_busy = true;
+            std::string out;
+            const int rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
+            app_sync_busy = false;
+            if (rc != 0) continue;
+            std::set<std::string> hidden;
+            {
+                std::ifstream in(hidden_file);
+                for (std::string l; std::getline(in, l);) if (!l.empty()) hidden.insert(l);
+            }
+            const auto plan = wsm::runtime::plan_app_sync(out, hidden);
+            if (plan.hidden_changed) {
+                std::string text;
+                for (const auto& h : plan.hidden) text += h + "\n";
+                wsm::core::write_secret_file(hidden_file, text);
+            }
+            for (const auto& [id, path] : plan.add) {
+                wsm::runtime::AppBundleInfo known;
+                bool have;
+                { std::lock_guard<std::mutex> lk(apps_mu); have = apps.find(id, known); }
+                if (!have && installer.start_builtin(path, false)) break;   // one at a time; the rest next round
+            }
+        }
+    }).detach();
+
     while (!wsm::core::wait_for_stop_signal(std::chrono::seconds(1))) {}
 
     // Graceful exit. Finish a setup's cancel path first, then take no new request, then shut macOS
-    // down properly (a kill marks its disk dirty and the next boot repairs it).
+    // down properly (a kill marks its disk dirty and the next boot repairs it). Budget against the
+    // unit's TimeoutStopSec=240: setup cancel <= 60 s (its cancel path powers the VM off, so the
+    // stop below is then quick), guest link stop <= 6 s, the mounter never waits, reims-ctl stop <= 180 s.
     if (std::string err; provisioner.cancel(err)) {
         // shortcut: waits at most 60 s for the setup worker's cancel path; raise if T2 sees it cut short.
         for (int i = 0; i < 600 && provisioner.busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     server.stop();
     guest_link.stop();
-    mounter.stop();
+    mounter.abandon();   // an in-flight mount (ssh, up to ~150 s) is killed by stop_child_processes
     if (runtime.pid()) {
         std::string err;
         if (!runtime.shutdown(err)) wsm::runtime::append_log(runtime_log, "quit: " + err + "\n");

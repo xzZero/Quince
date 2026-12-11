@@ -61,9 +61,14 @@ wait_401 "$port" && ok "health 401 without token" || bad "no 401 on port $port w
 [ "$(stat -c %a "$root/runtime/config/api-token")" = 600 ] && ok "token 0600" || bad "token mode"
 [ "$(stat -c %a "$root")" = 700 ] && ok "data_root_private" || bad "root mode $(stat -c %a "$root")"
 
+# The process keeps its name (ps, pgrep, killall); only the threads it spawns are named.
+[ "$(cat /proc/"$first"/comm)" = quinced ] && ok "process name quinced" || bad "process name $(cat /proc/"$first"/comm)"
 names=$(cat /proc/"$first"/task/*/comm)
-grep -qx wsmac-main <<<"$names" && ok "thread wsmac-main" || bad "no wsmac-main thread"
-grep -qx wsmac-supervise <<<"$names" && ok "thread wsmac-supervise" || bad "no wsmac-supervise thread"
+for t in wsmac-supervise wsmac-appsync; do
+    grep -qx "$t" <<<"$names" && ok "thread $t" || bad "no $t thread"
+done
+# No runtime in this root: the warm boot's state and ready-marker checks fail before its
+# systemctl --user is-enabled, so nothing here touches the session's user manager.
 
 lane "$root" "$port" >/dev/null 2>&1 &
 second=$!

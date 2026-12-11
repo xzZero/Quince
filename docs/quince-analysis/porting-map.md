@@ -184,7 +184,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI; drop its `wsm/compositor.hpp` use |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 adds a WebKitGTK `quince-manager` |
-| `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; P1 done A5b |
+| `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a |
 | `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |

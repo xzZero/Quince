@@ -223,6 +223,12 @@ void ShareMounter::stop() {
     if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
 }
 
+void ShareMounter::abandon() {
+    { std::lock_guard<std::mutex> lk(mu_); stopping_ = true; }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.detach();
+}
+
 void ShareMounter::run() {
     std::unique_lock<std::mutex> lk(mu_);
     for (;;) {

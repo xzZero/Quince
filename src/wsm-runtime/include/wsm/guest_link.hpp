@@ -117,6 +117,9 @@ public:
     ShareMounter& operator=(const ShareMounter&) = delete;
     void request(bool connected);   // coalesces; while skip() is true the request waits
     void stop();
+    // quinced's shutdown: stop without waiting for a mount in flight (its ssh is killed by
+    // stop_child_processes). The worker keeps using this object, so only when the process ends next.
+    void abandon();
 
 private:
     void run();

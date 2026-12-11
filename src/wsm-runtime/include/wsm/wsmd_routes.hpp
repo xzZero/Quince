@@ -53,5 +53,7 @@ struct WsmdContext {
 };
 
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
+// GET /api/settings/auto-start's answer: ctx.auto_start_enabled, else systemctl --user is-enabled quinced.service.
+bool auto_start_enabled(WsmdContext& ctx);
 
 } // namespace wsm::runtime

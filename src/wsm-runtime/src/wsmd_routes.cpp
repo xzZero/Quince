@@ -266,10 +266,6 @@ int systemctl_user(const std::vector<std::string>& args) {
     return rc.value_or(-1);
 }
 
-bool auto_start_enabled(WsmdContext& ctx) {
-    return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
-}
-
 bool configure_startup(WsmdContext& ctx, bool on) {
     return ctx.configure_startup ? ctx.configure_startup(on) : systemctl_user({on ? "enable" : "disable", "--quiet"}) == 0;
 }
@@ -291,6 +287,10 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
 }
 
 } // namespace
+
+bool auto_start_enabled(WsmdContext& ctx) {
+    return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
+}
 
 void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const Handler index_page = [&ctx](const HttpRequest& req, const json& j) {

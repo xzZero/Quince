@@ -154,6 +154,16 @@ static int run(const fs::path& base) {
         m.stop();
         CHECK(count.load() == 1 && last.load());
     }
+    {   // abandon() (quinced's shutdown) never waits for a mount in flight.
+        std::atomic<bool> in_mount{false};
+        ShareMounter m([&](bool) { in_mount = true; std::this_thread::sleep_for(400ms); }, [] { return false; });
+        m.request(true);
+        CHECK(eventually([&] { return in_mount.load(); }));
+        const auto t0 = std::chrono::steady_clock::now();
+        m.abandon();
+        CHECK(elapsed_ms(t0) < 100);
+        std::this_thread::sleep_for(500ms);   // the detached worker still uses m until its mount returns
+    }
 
     {   // mount_guest_share through the fake: one "sh -s" whose stdin holds the mount lines.
         // The share URL (with its token) is never in argv.

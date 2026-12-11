@@ -245,6 +245,26 @@ static int run(const fs::path& tmp) {
     link.stop();
     unsetenv("WSMAC_FAKE_SSH_LOG");
     unsetenv("WSMAC_FAKE_SSH_STDOUT");
+
+    {   // plan_app_sync (the guest app sync): built-ins seeded around the scan, hidden and invalid
+        // entries skipped; hidden ids of apps gone from macOS dropped, Apple's kept.
+        const std::string scan = "APP|com.example.Foo|/Applications/Foo.app\n"
+                                 "APP|bad id;rm|/Applications/X.app\n"
+                                 "APP|com.example.Hid|/Applications/Hid.app\r\n"
+                                 "APP|com.example.Evil|/etc/passwd.app\n"
+                                 "APP|../x|/Applications/Up.app\n"
+                                 "junk\n";
+        const auto p = plan_app_sync(scan, {"com.example.Hid", "com.example.Gone", "com.apple.Gone"});
+        std::vector<std::string> ids;
+        for (const auto& a : p.add) ids.push_back(a.first);
+        CHECK((ids == std::vector<std::string>{"com.apple.Safari", "com.apple.AppStore", "com.example.Foo", "com.apple.finder",
+                                               "com.apple.systempreferences", "com.apple.Console", "com.apple.DiskUtility"}));
+        CHECK(p.add[2].second == "/Applications/Foo.app" && p.add[1].second == "/System/Applications/App Store.app");
+        CHECK(p.hidden_changed && (p.hidden == std::set<std::string>{"com.apple.Gone", "com.example.Hid"}));
+        const auto same = plan_app_sync(scan, {"com.example.Hid"});
+        CHECK(!same.hidden_changed && same.hidden.size() == 1);
+        CHECK(std::string(kAppScanCommand).find("/Applications/*.app") != std::string::npos);
+    }
     return 0;
 }
 

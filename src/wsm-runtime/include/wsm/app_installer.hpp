@@ -21,6 +21,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <variant>
@@ -61,6 +62,21 @@ struct InstallStatus {
     std::string file;                // what is being installed
     std::vector<std::string> app_ids, app_names;
 };
+
+// The guest app sync (beta.1's app-scan thread, headless): apps that appear in macOS without
+// Quince installing them (App Store downloads, an installer run inside macOS) join the library.
+// A fixed guest command: lists "APP|<bundle id>|<path>" for /Applications/*.app and /Applications/*/*.app.
+extern const char* const kAppScanCommand;
+struct AppSyncPlan {
+    std::vector<std::pair<std::string, std::string>> add;   // {id, guest path}, in order: start_builtin each until one starts
+    std::set<std::string> hidden;                            // hidden-apps.txt to keep
+    bool hidden_changed = false;                             // rewrite hidden-apps.txt
+};
+// From the scan output and hidden-apps.txt: the built-in apps (Safari, App Store first; Finder,
+// System Settings, Console, Disk Utility last) around the scanned ones, without hidden ids, ids
+// that are not valid_bundle_id and paths that are not is_guest_app_path. Hidden ids of apps no
+// longer in macOS are dropped (a later download shows up again); Apple's stay hidden.
+AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden);
 
 class AppInstaller {
 public:
