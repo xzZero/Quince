@@ -111,7 +111,7 @@ static int integrate_tests(const fs::path& base) {
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == original && !fs::exists(backup));
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == original);   // twice: harmless
 
-    // No final newline (block goes at the end): --remove gives back the exact bytes.
+    // No final newline: --remove gives back the exact bytes.
     const std::string bare = "User me";
     spit(p.ssh_config, bare);
     CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "# >>> quince >>>") == 1);
@@ -128,17 +128,25 @@ static int integrate_tests(const fs::path& base) {
     cfg = slurp(p.ssh_config);
     CHECK(cfg.find("Host mine\n") != std::string::npos && cfg.find("quince") == std::string::npos && cfg.rfind("Host a", 0) == 0);
 
-    // M3: global options stay first; the block comes before the first Host/Match/Include line.
+    // Ruling: the block goes at the very top, before global options too, so a global
+    // StrictHostKeyChecking no or User cannot weaken quince-guest (ssh takes the first value).
     const std::string star = "ServerAliveInterval 5\nInclude conf.d/*\nHost *\n    StrictHostKeyChecking no\n";
     spit(p.ssh_config, star);
     CHECK(wsmac::integrate(p, err));
-    CHECK(slurp(p.ssh_config).rfind("ServerAliveInterval 5\n# >>> quince >>>\n", 0) == 0);
+    CHECK(slurp(p.ssh_config) == "# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\n" + star);
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == star);
+    const std::string globals = "StrictHostKeyChecking no\nUser x\nHost other\n    HostName example.org\n";
+    spit(p.ssh_config, globals);
+    CHECK(wsmac::integrate(p, err) && wsmac::integrate(p, err));   // twice: still one block, still first
+    cfg = slurp(p.ssh_config);
+    CHECK(cfg.rfind("# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\nStrictHostKeyChecking no\n", 0) == 0);
+    CHECK(count(cfg, "# >>> quince >>>") == 1 && cfg.ends_with(globals));
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == globals);
 
     // L10: a marker that is not at the start of a line is not Quince's block.
     const std::string quoted = "# see '# >>> quince >>>' in the docs\nHost a\n";
     spit(p.ssh_config, quoted);
-    CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "\n# >>> quince >>>") == 1);
+    CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "# >>> quince >>>\n") == 1 && slurp(p.ssh_config).rfind("# >>> quince >>>\n", 0) == 0);
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == quoted);
 
     // L5: % in a path is written as %% (ssh expands %-tokens there).

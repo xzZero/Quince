@@ -16,7 +16,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -42,25 +41,6 @@ size_t find_line(const std::string& text, const std::string& marker, size_t from
     for (size_t at = from; at < text.size();) {
         const size_t end = text.find('\n', at);
         if (text.compare(at, marker.size(), marker) == 0) return at;
-        if (end == std::string::npos) break;
-        at = end + 1;
-    }
-    return std::string::npos;
-}
-
-// Where the block goes: before the first Host, Match or Include line, so no "Host *" or included
-// file can set our options first (ssh takes the first value it sees). End of file otherwise.
-size_t block_position(const std::string& text) {
-    for (size_t at = 0; at < text.size();) {
-        size_t word = text.find_first_not_of(" \t", at);
-        if (word != std::string::npos && word < text.size()) {
-            size_t stop = text.find_first_of(" \t=\r\n", word);
-            if (stop == std::string::npos) stop = text.size();
-            std::string kw = text.substr(word, stop - word);
-            for (auto& c : kw) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (kw == "host" || kw == "match" || kw == "include") return at;
-        }
-        const size_t end = text.find('\n', at);
         if (end == std::string::npos) break;
         at = end + 1;
     }
@@ -253,7 +233,7 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
         return false;
     }
 
-    // ~/.ssh/config: back up the original once, then exactly one block before the first host.
+    // ~/.ssh/config: back up the original once, then exactly one block at the very top.
     const fs::path ssh_dir = p.ssh_config.parent_path();
     std::error_code ec;
     if (!current->exists && !fs::exists(fs::symlink_status(ssh_dir, ec)) && !wsm::core::ensure_private_dir(ssh_dir)) {
@@ -268,14 +248,9 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
     const size_t first_nl = text.find('\n');
     const std::string eol = first_nl != std::string::npos && first_nl > 0 && text[first_nl - 1] == '\r' ? "\r\n" : "\n";
     const std::string block = std::string(kStart) + eol + "Include \"" + p.include_file.string() + "\"" + eol + kEnd + eol;
-    std::string kept = strip_block(text);
-    std::string next;
-    if (const size_t at = block_position(kept); at != std::string::npos) {
-        next = kept.substr(0, at) + block + kept.substr(at);
-    } else {
-        if (!kept.empty() && kept.back() != '\n') kept += eol;
-        next = kept + block;
-    }
+    // At the very top: ssh takes the first value it sees, so no global option or Host block can
+    // weaken quince-guest. The Include's Host context ends with the included file.
+    const std::string next = block + strip_block(text);
     if (next != text && !replace_file(current->path, next, current->mode, current->uid, current->gid, err)) return false;
 
     // The shell launcher (WSMac's Windows Terminal profile on Linux).
@@ -289,19 +264,12 @@ bool integrate_remove(const IntegratePaths& p, std::ostream& err) {
     std::error_code ec;
     const auto file = read_file(p.ssh_config, err);
     if (!file) return false;
-    const auto backup_file = read_file(backup_of(p.ssh_config), err);
-    if (!backup_file) return false;
     const std::string stripped = strip_block(file->bytes);
     const bool was_absent = fs::exists(absent_of(p.ssh_config), ec);
     const auto put = [&](const std::string& s) { return replace_file(file->path, s, file->mode, file->uid, file->gid, err); };
     bool ok = true;
-    if (backup_file->exists) {
-        // Unchanged since integrate (but for the line end added before the block): the original bytes.
-        const std::string& backup = backup_file->bytes;
-        const bool untouched = stripped == backup || stripped == backup + "\n" || stripped == backup + "\r\n";
-        const std::string& want = untouched ? backup : stripped;
-        if (file->exists && want != file->bytes) ok = put(want);
-    } else if (was_absent) {
+    // The block sits at the top, so the file without it is the original unless the user edited it since.
+    if (was_absent) {
         if (stripped.empty()) fs::remove(file->path, ec);
         else ok = put(stripped);
     } else if (file->exists && stripped != file->bytes) {

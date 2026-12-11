@@ -85,7 +85,7 @@ std::optional<std::string> ssh_config_quote(const std::string& path);
 // "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
 std::string desktop_exec_quote(const std::string& path);
 // Backs the config up once (or notes that there was none), then writes exactly one block, in the
-// file's own line ends, before its first Host/Match/Include line. remove takes the block out and
+// file's own line ends, at the very top. remove takes the block out and
 // gives back the original bytes when the file was not edited since; otherwise it keeps the edits.
 // Both are safe to repeat.
 bool integrate(const IntegratePaths& p, std::ostream& err);
