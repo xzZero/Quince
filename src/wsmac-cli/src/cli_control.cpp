@@ -11,7 +11,13 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
+#include <iostream>
+
+#include <termios.h>
+#include <unistd.h>
 
 namespace wsmac {
 namespace {
@@ -302,6 +308,17 @@ std::string reply_error(const wsm::api::Reply& r) {
                                                                           : "HTTP " + std::to_string(r.status);
 }
 
+
+// read_secret_line: the saved terminal, for the SIGINT handler (one prompt at a time).
+struct termios g_saved_tty {};
+int g_tty_fd = -1;
+
+void restore_tty_and_reraise(int sig) {
+    ::tcsetattr(g_tty_fd, TCSAFLUSH, &g_saved_tty);   // async-signal-safe
+    ::signal(sig, SIG_DFL);
+    ::raise(sig);
+}
+
 } // namespace
 
 int run_file_access(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
@@ -446,7 +463,37 @@ int run_xcode_install(const Options& o, const std::string& token, uint16_t port,
     }
 }
 
-// P4 K1: wsmacd checks the file and runs the guest step as a job; the password is in the body only.
+std::string read_secret_line(int fd, const std::string& prompt) {
+    struct sigaction old {};
+    const bool tty = ::isatty(fd) == 1 && ::tcgetattr(fd, &g_saved_tty) == 0;
+    if (tty) {
+        std::cerr << prompt << std::flush;
+        g_tty_fd = fd;
+        struct sigaction sa {};
+        sa.sa_handler = restore_tty_and_reraise;
+        ::sigaction(SIGINT, &sa, &old);
+        struct termios quiet = g_saved_tty;
+        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        ::tcsetattr(fd, TCSAFLUSH, &quiet);
+    }
+    // One byte at a time: nothing after the line is consumed.
+    std::string line;
+    for (char c; ;) {
+        const ssize_t n = ::read(fd, &c, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || c == '\n') break;
+        line += c;
+    }
+    if (tty) {
+        ::tcsetattr(fd, TCSAFLUSH, &g_saved_tty);
+        ::sigaction(SIGINT, &old, nullptr);
+        std::cerr << "\n";
+    }
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
+// P4 K1: quinced checks the file and runs the guest step as a job; the password is in the body only.
 int keychain_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const bool import = o.verb == Verb::KeychainImport;
     const json body = import ? json{{"file", absolute_utf8(o.args.at(0))}, {"password", o.password}} : json::object();

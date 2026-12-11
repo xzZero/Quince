@@ -15,9 +15,12 @@
 #include "wsm/runtime_password.hpp"
 #include "wsm/wsmac_config.hpp"
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <deque>
 #include <filesystem>
@@ -213,19 +216,30 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto kind = keychain_item_kind(p);
         if (!kind || !p.is_absolute())
             return wsm::http::json_response(400, json{{"ok", false}, {"error", "Give the full path of a .p12, .pfx, .mobileprovision or .provisionprofile file."}});
-        std::error_code ec;
-        const auto size = std::filesystem::file_size(p, ec);
-        if (ec || !std::filesystem::is_regular_file(p, ec))
+        // P2 X1: checked and read through one fd (no check-then-open race); a symlink is refused.
+        const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        struct stat st {};
+        if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            if (fd >= 0) ::close(fd);
             return wsm::http::json_response(400, json{{"ok", false}, {"error", "That file couldn't be found."}});
-        if (size > kKeychainFileMax) return wsm::http::json_response(400, json{{"ok", false}, {"error", "The file is larger than 1 MiB."}});
+        }
+        std::string bytes;
+        bool too_big = static_cast<uint64_t>(st.st_size) > kKeychainFileMax, read_failed = false;
+        while (!too_big) {
+            char buf[65536];
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { read_failed = true; break; }
+            if (n == 0) break;
+            bytes.append(buf, static_cast<size_t>(n));
+            too_big = bytes.size() > kKeychainFileMax;   // it grew after fstat
+        }
+        ::close(fd);
+        if (too_big) return wsm::http::json_response(400, json{{"ok", false}, {"error", "The file is larger than 1 MiB."}});
+        if (read_failed) return wsm::http::json_response(400, json{{"ok", false}, {"error", "That file couldn't be read."}});
         const auto pw = j.find("password");
         const std::string password = pw != j.end() && pw->is_string() ? pw->get<std::string>() : std::string();
         if (ctx.provisioner.busy()) return busy_response();
-        std::string bytes;
-        {
-            std::ifstream in(p, std::ios::binary);
-            bytes.assign(std::istreambuf_iterator<char>(in), {});
-        }
         const uint64_t id = ctx.jobs.start("keychain", keychain_job([kind, bytes, password](const std::string& script, const std::string& kc) {
             return keychain_stdin(script, *kind, bytes, password, kc);
         }), true);

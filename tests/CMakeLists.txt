@@ -198,15 +198,22 @@ add_executable(wsmac_port_forwarder_tests wsmac_port_forwarder_tests.cpp)
 target_link_libraries(wsmac_port_forwarder_tests PRIVATE quince-core)
 add_test(NAME wsmac_port_forwarder_tests COMMAND wsmac_port_forwarder_tests)
 
+# X1: keychain stdin, the fake ssh, and wsmac-keychain.sh under /bin/sh (wsmac-keychain-tests.sh).
+add_executable(wsmac_keychain_tests wsmac_keychain_tests.cpp)
+target_link_libraries(wsmac_keychain_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_keychain_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>" WSMAC_TEST_SH="/bin/sh"
+    WSMAC_KEYCHAIN_SCRIPT="${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmac-keychain.sh" WSMAC_KEYCHAIN_TESTS="${CMAKE_CURRENT_SOURCE_DIR}/wsmac-keychain-tests.sh")
+add_dependencies(wsmac_keychain_tests wsmac_fake_ssh)
+add_test(NAME wsmac_keychain_tests COMMAND wsmac_keychain_tests)
+list(APPEND _sh_registered wsmac-keychain-tests.sh)
+
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac-keychain-tests.sh
     wsmac_bundle_id_tests.cpp
     wsmac_devtools_tests.cpp
     wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
-    wsmac_keychain_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp

@@ -4,6 +4,7 @@
 #include "wsm/api_client.hpp"
 #include "wsm/api_token.hpp"
 #include "wsm/host_proxy.hpp"
+#include "wsm/keychain.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/process_identity.hpp"
@@ -44,8 +45,6 @@ std::vector<wsm::runtime::Share> current_shares(const std::string& root) {
 // Ruling R2: these verbs' main() branches come back with the P2 task that ports their code.
 const char* unsupported_until(Verb v) {
     switch (v) {
-    case Verb::KeychainImport:
-    case Verb::KeychainUnlock: return "X1";
     case Verb::Devtools: return "X2";
     default: return nullptr;
     }
@@ -196,6 +195,24 @@ int main(int argc, char** argv) {
         }
         const wsmac::Heartbeat keep_awake(token, port);
         return wsmac::run_file_access(parsed.opt, token, port, std::cout, std::cerr);
+    }
+    if (verb == Verb::KeychainImport || verb == Verb::KeychainUnlock) {
+        // P4 K1: an identity's password from the terminal without echo, or the first line of a
+        // redirected stdin; never from the command line (D-9). It goes to quinced in the body only.
+        wsmac::Options o = parsed.opt;
+        if (verb == Verb::KeychainImport) {
+            const auto kind = wsm::runtime::keychain_item_kind(std::filesystem::path(o.args.at(0)));
+            if (!kind) { std::cerr << "quince: give a .p12, .pfx, .mobileprovision or .provisionprofile file.\n"; return 2; }
+            if (*kind == wsm::runtime::KeychainItem::Identity)
+                o.password = wsmac::read_secret_line(STDIN_FILENO, "Password for " + o.args[0] + ": ");
+        }
+        const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000, port);
+        if (!start || !start->is_object() || !start->value("ok", false) || !wsmac::wait_for_guest(token, port, kGuestBootMs)) {
+            std::cerr << "quince: the macOS runtime didn't start.\n";
+            return 255;
+        }
+        const wsmac::Heartbeat keep_awake(token, port);
+        return wsmac::run_control(o, token, port, std::cout, std::cerr);
     }
     return wsmac::run_control(parsed.opt, token, port, std::cout, std::cerr, current_shares(root));
 }

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #define CHECK(cond) do { \
     if (!(cond)) { \
         std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
@@ -202,6 +204,17 @@ int main() {
         CHECK(is_error({"--keychain-import"}) && is_error({"--keychain-import", "a.p12", "secret"}) &&
               is_error({"--keychain-import", "--password"}));
         CHECK(P({"--keychain-unlock"}).opt.verb == Verb::KeychainUnlock && is_error({"--keychain-unlock", "x"}));
+        const auto x = P({"--keychain-import", "/x/id.p12"});
+        CHECK(x.error.empty() && x.opt.verb == Verb::KeychainImport && x.opt.args == Args{"/x/id.p12"});
+        CHECK(is_error({"--keychain-import", "a.p12", "--cd", "x"}));
+        // P2 X1: not a tty: the first line of stdin, one trailing \r dropped.
+        int fds[2];
+        CHECK(::pipe(fds) == 0);
+        const std::string piped = "pw\r\nrest";
+        CHECK(::write(fds[1], piped.data(), piped.size()) == static_cast<ssize_t>(piped.size()));
+        ::close(fds[1]);
+        CHECK(wsmac::read_secret_line(fds[0], "Password for x.p12: ") == "pw");
+        ::close(fds[0]);
     }
     {   // P4 V1: --snapshot <name> lists, --snapshot <name> <snap> takes one; restore and delete need both.
         const auto l = P({"--snapshot", "wsmac-default"});

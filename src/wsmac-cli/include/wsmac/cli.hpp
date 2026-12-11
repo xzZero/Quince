@@ -106,6 +106,10 @@ std::string resolve_guest_cwd(const Options& o, const std::string& host_cwd, con
 int run_control(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                 const std::vector<wsm::runtime::Share>& shares = {});
 
+// P2 X1 (--keychain-import): one line from fd without its "\n" and one trailing "\r". On a tty it
+// prints prompt to stderr and reads with echo off; the terminal is restored after, also on SIGINT.
+std::string read_secret_line(int fd, const std::string& prompt);
+
 // --install (P3 H2): POST /api/setup/begin, then one line per change of /api/setup/progress every
 // `poll` until setup ends. Exit codes: 0 ready, 1 setup failed, 2 usage, 3 --accept-license missing,
 // 4 unknown or unsupported macOS version, 5 busy (another macOS runs or setup runs), 255 wsmacd

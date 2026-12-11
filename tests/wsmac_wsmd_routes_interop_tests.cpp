@@ -326,12 +326,17 @@ static int run(const std::filesystem::path& base) {
         const auto import = [&](const std::string& body) { return router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), body)); };
         CHECK(import("{}").status == 400);
         CHECK(import(R"({"file":"C:\\x\\cert.cer"})").status == 400);
+        CHECK(import(nlohmann::json{{"file", (root_path / "a.cer").string()}}.dump()).status == 400);
         CHECK(import(R"({"file":"relative.p12"})").status == 400);
         const fs::path p12 = root_path / "test.p12";
         CHECK(import(nlohmann::json{{"file", p12.string()}}.dump()).status == 400);   // missing
         std::ofstream(p12, std::ios::binary) << std::string(1024 * 1024 + 1, 'x');
         CHECK(import(nlohmann::json{{"file", p12.string()}}.dump()).status == 400);   // over 1 MiB
         std::ofstream(p12, std::ios::binary | std::ios::trunc) << "P12";
+        // P2 X1: a symlink to a .p12 is refused (O_NOFOLLOW), even to a valid file.
+        const fs::path link_p12 = root_path / "link.p12";
+        fs::create_symlink(p12, link_p12);
+        CHECK(import(nlohmann::json{{"file", link_p12.string()}}.dump()).status == 400);
         // No runtime password on this test root: the job says so and runs nothing.
         bool ran = false;
         ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>&) { ran = true; return 0; };
@@ -350,6 +355,11 @@ static int run(const std::filesystem::path& base) {
         CHECK(ok.at("result") == nlohmann::json({{"ok", true}, {"result", "identity WSMac Test Signing"}}));
         CHECK(seen.find("WSMAC_KC_PASSWORD='kc-secret'") != std::string::npos && seen.find("WSMAC_P12_PASSWORD='p12-secret'") != std::string::npos);
         CHECK(ends_with_agent(seen, "wsmac-keychain.sh") && seen.find("UDEy\n") != std::string::npos);   // "P12" in base64
+        CHECK(seen.rfind("WSMAC_KC_MODE=identity\n", 0) == 0);
+        // No guest: the job ends with the beta.1 message.
+        ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>&) { return -1; };
+        auto noguest = wait_for(import(nlohmann::json{{"file", p12.string()}, {"password", "p12-secret"}}.dump()));
+        CHECK(noguest.at("result") == nlohmann::json({{"ok", false}, {"error", "Start macOS first."}}));
         ctx.guest_script = [&](const std::string& in, uint32_t, const std::function<void(const std::string&)>& on_line) {
             seen = in;
             on_line("KEYCHAIN unlocked");

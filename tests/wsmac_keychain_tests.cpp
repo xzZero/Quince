@@ -1,11 +1,12 @@
 // P4 K1: keychain import and unlock. The stdin the host builds (passwords never in an argv, the
-// file as base64), run_guest_script against the fake ssh.exe, and the real wsmac-keychain.sh under
-// Git Bash with a stub "security" (tests/wsmac-keychain-tests.sh).
+// file as base64), run_guest_script against the fake ssh, and the real wsmac-keychain.sh under
+// /bin/sh with a stub "security" (tests/wsmac-keychain-tests.sh). P2 X1: Linux port.
 #include "wsm/guest_setup.hpp"
 #include "wsm/keychain.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -41,7 +42,7 @@ bool throws(const std::function<void()>& f) {
 } // namespace
 
 int main() {
-    CHECK(keychain_item_kind("a.p12") == KeychainItem::Identity && keychain_item_kind("C:\\x\\B.PFX") == KeychainItem::Identity);
+    CHECK(keychain_item_kind("a.p12") == KeychainItem::Identity && keychain_item_kind("/x/B.PFX") == KeychainItem::Identity);
     CHECK(keychain_item_kind("dev.mobileprovision") == KeychainItem::Profile && keychain_item_kind("m.ProvisionProfile") == KeychainItem::Profile);
     CHECK(!keychain_item_kind("a.cer") && !keychain_item_kind("p12"));
     CHECK(base64_encode("") == "" && base64_encode("f") == "Zg==" && base64_encode("fo") == "Zm8=" && base64_encode("foobar") == "Zm9vYmFy");
@@ -63,33 +64,32 @@ int main() {
     CHECK(!throws([&] { keychain_stdin(script, KeychainItem::Profile, std::string(kKeychainFileMax, 'x'), "", "kc"); }));
 
     // keychain_stdin_only: through ssh, both passwords are on stdin and in no argument.
-    const fs::path log = fs::temp_directory_path() / ("wsmac-keychain-" + std::to_string(GetCurrentProcessId()) + ".log");
+    const fs::path base = fs::temp_directory_path() / ("wsmac-keychain-" + std::to_string(::getpid()));
     std::error_code ec;
-    fs::remove(log, ec);
-    _putenv_s("WSMAC_FAKE_SSH_LOG", log.string().c_str());
-    _putenv_s("WSMAC_FAKE_SSH_RC", "0");
-    const GuestSsh g{WSMAC_FAKE_SSH, L"C:\\keys\\id", L"C:\\kh", 2322};
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "keys");
+    const fs::path log = base / "fake-ssh.log";
+    const fs::path kh = base / "kh";
+    { std::ofstream(kh) << "quince-guest ssh-ed25519 AAAA\n"; }   // pinned: no squat check (P1 E3)
+    setenv("WSMAC_FAKE_SSH_LOG", log.c_str(), 1);
+    setenv("WSMAC_FAKE_SSH_RC", "0", 1);
+    const GuestSsh g{WSMAC_FAKE_SSH, base / "keys" / "id", kh, 2422, {}};
     CHECK(run_guest_script(g, in, 10000, [](const std::string&) {}) == 0);
     const std::string seen = slurp(log);
     const auto stdin_at = seen.find("--stdin--");
     CHECK(stdin_at != std::string::npos && seen.find("kc-secret") > stdin_at && seen.find("p12-secret") > stdin_at);
-    fs::remove(log, ec);
+    CHECK(seen.substr(0, stdin_at).find("secret") == std::string::npos);   // no arg: line holds either
 
-#ifdef WSMAC_TEST_BASH
-    // The script under Git Bash with a stub security: argv, stdin of security -i, temp files.
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-keychain-" + std::to_string(GetCurrentProcessId()));
+    // The script under /bin/sh with a stub security: argv, stdin of security -i, temp files.
+    const fs::path dir = base / "in";
     fs::create_directories(dir);
     std::ofstream(dir / "identity", std::ios::binary) << keychain_stdin(script, KeychainItem::Identity, "P12-BYTES", "p12-secret", "kc-secret");
     std::ofstream(dir / "profile", std::ios::binary) << keychain_stdin(script, KeychainItem::Profile, "PROFILE-BYTES", "", "kc-secret");
     std::ofstream(dir / "unlock", std::ios::binary) << keychain_unlock_stdin(script, "kc-secret");
-    const std::wstring cmd = L"\"\"" + std::wstring(WSMAC_TEST_BASH) + L"\" \"" + std::wstring(WSMAC_KEYCHAIN_TESTS) + L"\" \"" +
-                             dir.generic_wstring() + L"\"\"";
-    const int rc = _wsystem(cmd.c_str());
-    fs::remove_all(dir, ec);
+    const std::string cmd = std::string("'") + WSMAC_TEST_SH + "' '" + WSMAC_KEYCHAIN_TESTS + "' '" + dir.string() + "'";
+    const int rc = std::system(cmd.c_str());
+    fs::remove_all(base, ec);
     CHECK(rc == 0);
-#else
-    std::cout << "bash not configured: the script run is skipped\n";
-#endif
     std::cout << "wsmac_keychain_tests passed\n";
     return 0;
 }
