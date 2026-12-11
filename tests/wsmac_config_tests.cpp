@@ -231,6 +231,7 @@ int main() {
     fs::create_directories(dir, ec);
     const auto missing = wsm::runtime::load_wsmac_config(dir / "none");
     CHECK(missing.network_localhost_forwarding && missing.warnings.empty());
+    CHECK(missing.user_default == "wsm" && missing.interop_append_host_path && missing.interop_allow == d.interop_allow);   // F1 keys too
     std::ofstream(dir / ".wsmacconfig", std::ios::binary) << "[user]\r\ndefault=root\r\n";
     const auto loaded = wsm::runtime::load_wsmac_config(dir / ".wsmacconfig");
     fs::remove_all(dir, ec);

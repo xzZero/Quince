@@ -114,6 +114,11 @@ int main(int argc, char** argv) {
     u.env = {{"FOO", "a b"}, {"LANG", "de_DE.UTF-8"}};
     CHECK(build_remote_command(u) == kHead + "export FOO='a b'; export LANG='de_DE.UTF-8'; sudo -n -H -u 'root' "
           "/usr/bin/env 'LANG=en_US.UTF-8' 'FOO=a b' 'LANG=de_DE.UTF-8' /bin/zsh -l -c 'id'" + kTail);
+    // The same name twice (proxy env, then QUINCEENV): kept in order, so the later one wins in both
+    // the exports and sudo's env.
+    u.env = {{"http_proxy", "http://p:1"}, {"http_proxy", "http://q:2"}};
+    CHECK(build_remote_command(u) == kHead + "export http_proxy='http://p:1'; export http_proxy='http://q:2'; sudo -n -H -u 'root' "
+          "/usr/bin/env 'LANG=en_US.UTF-8' 'http_proxy=http://p:1' 'http_proxy=http://q:2' /bin/zsh -l -c 'id'" + kTail);
 
     // No words: interactive login shell (also with -e).
     CHECK(build_remote_command(spec({})) == kHead + "/bin/zsh -l" + kTail);
