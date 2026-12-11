@@ -2,6 +2,7 @@
 // How host tools reach the guest's sshd: the system ssh, the guest key, the pinned host key file
 // and the port, the hardened ssh options, and guest_exec, the one guest-command helper.
 #include "wsm/child_processes.hpp"
+#include "wsm/guest_app_path.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/ssh_port.hpp"
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -102,23 +104,32 @@ private:
 };
 
 namespace detail {
-// guest_exec's body: output (stdout, plus stderr when merge_stderr) goes to sink as it arrives;
-// an empty sink sends stdout to /dev/null.
-inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
-                     const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr) {
+// ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>; nullopt when the first connection
+// is refused: before the host key is pinned, the port must be served by Quince's QEMU.
+inline std::optional<std::vector<std::string>> guest_argv(const GuestSsh& g, const std::string& remote, bool no_stdin) {
     // shortcut: QEMU could lose the port between this check and ssh's connect (TOCTOU); closing that needs ssh to use a pre-connected fd.
     if (!guest_host_key_pinned(g.known_hosts)) {
         const auto owner = wsm::core::tcp_listener_owner(static_cast<uint16_t>(g.port));
         if (!owner || !process_runs_executable(*owner, g.qemu_exe)) {
             std::cerr << "[ssh] SSH port " << g.port << " is not served by Quince's QEMU; refusing the first connection\n";
-            return -1;
+            return std::nullopt;
         }
     }
     std::vector<std::string> argv = {g.ssh_exe.string(), "-T"};
-    if (!stdin_text) argv.push_back("-n");
+    if (no_stdin) argv.push_back("-n");
     const auto opts = guest_ssh_options(g);
     argv.insert(argv.end(), opts.begin(), opts.end());
     argv.insert(argv.end(), {"--", "wsm@127.0.0.1", remote});
+    return argv;
+}
+
+// guest_exec's body: output (stdout, plus stderr when merge_stderr) goes to sink as it arrives;
+// an empty sink sends stdout to /dev/null.
+inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
+                     const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr) {
+    const auto planned = guest_argv(g, remote, !stdin_text);
+    if (!planned) return -1;
+    const auto& argv = *planned;
 
     int out_fd = -1, in_fd = -1;
     // spawn_owned_ssh / spawn_owned_ssh_stdin with both pipes at once (stdin text and output together).
@@ -193,6 +204,73 @@ inline int guest_exec_lines(const GuestSsh& g, const std::string& remote, uint32
     const int rc = detail::guest_run(g, remote, timeout_ms, [&](std::string_view d) { lines.feed(d); }, stdin_text, true);
     lines.finish();
     return rc;
+}
+
+// A guest path relative to the guest's home for guest_copy_to: ^[A-Za-z0-9._/-]{1,200}$ with no ".."
+// segment, so it needs no quoting and stays under ~.
+inline bool guest_rel_path_ok(std::string_view rel) {
+    if (rel.empty() || rel.size() > 200) return false;
+    for (char c : rel)
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '/' || c == '-'))
+            return false;
+    for (size_t b = 0; b <= rel.size();) {
+        const size_t e = std::min(rel.find('/', b), rel.size());
+        if (rel.substr(b, e - b) == "..") return false;
+        b = e + 1;
+    }
+    return true;
+}
+
+// Copies everything readable from src_fd to ~/<remote_rel> in the guest: ssh's stdin is src_fd
+// itself (no host shell, no scp). False for a refused remote_rel, a failed ssh or a timeout.
+inline bool guest_copy_to(const GuestSsh& g, int src_fd, const std::string& remote_rel, uint32_t timeout_ms) {
+    if (src_fd < 0 || !guest_rel_path_ok(remote_rel)) return false;
+    const size_t slash = remote_rel.rfind('/');
+    const std::string remote = (slash == std::string::npos ? std::string() : "mkdir -p ~/" + remote_rel.substr(0, slash) + " && ") +
+                               "cat > ~/" + remote_rel;
+    const auto argv = detail::guest_argv(g, remote, false);
+    if (!argv) return false;
+    const int null_fd = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (null_fd < 0) return false;
+    SpawnOptions o;
+    o.stdio = {src_fd, null_fd, null_fd};
+    o.unset_env = kHeadlessUnsetEnv;
+    const pid_t pid = spawn_owned(*argv, o);
+    ::close(null_fd);
+    if (pid < 0) return false;
+    const auto rc = wait_owned(pid, std::chrono::milliseconds(timeout_ms));
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return false; }
+    return *rc == 0;
+}
+
+// Copies the guest file remote_abs to local: `cat -- '<remote_abs>'` into an O_EXCL 0600 temp file
+// next to local, renamed into place. False, and no file, on failure or past max_bytes.
+inline bool guest_copy_from(const GuestSsh& g, const std::string& remote_abs, const std::filesystem::path& local,
+                            uint64_t max_bytes, uint32_t timeout_ms) {
+    static std::atomic<unsigned> counter{0};
+    std::filesystem::path tmp = local;
+    tmp += ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++counter);
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    uint64_t total = 0;
+    bool ok = true;
+    // shortcut: past max_bytes the rest is read and dropped until ssh ends or timeout_ms; add an abort to guest_run if a guest ever streams that long.
+    const int rc = detail::guest_run(g, "cat -- " + guest_shell_quote(remote_abs), timeout_ms, [&](std::string_view d) {
+        total += d.size();
+        if (!ok || total > max_bytes) { ok = false; return; }
+        for (size_t done = 0; done < d.size();) {
+            const ssize_t n = ::write(fd, d.data() + done, d.size() - done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { ok = false; return; }
+            done += static_cast<size_t>(n);
+        }
+    }, nullptr, false);
+    ok = ::close(fd) == 0 && ok && rc == 0;
+    if (!ok || ::rename(tmp.c_str(), local.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 } // namespace wsm::runtime

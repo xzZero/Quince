@@ -1,10 +1,12 @@
 // apps.json through nlohmann/json (TD-19): any text survives a save and load, and a broken
 // file never throws.
 #include "wsm/app_registry.hpp"
+#include "wsm/product.hpp"
 
 #include <nlohmann/json.hpp>
 
-#include <windows.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -27,12 +29,22 @@ static int run(const fs::path& base) {
     a.id = "com.example.tab";
     a.name = "Tab\there \"q\" \\ back";
     a.bundle_path = "/Applications/\xC3\x9Cn\xC3\xAF.app";
-    a.icon_path = "C:\\icons\\a.icns";
+    a.icon_path = "/home/u/.local/share/quince/runtime/apps/icons/a.png";
     a.arch = wsm::runtime::BinaryArch::Arm64;
     a.requires_arm64_translation = true;
     reg.upsert(a);
     CHECK(reg.save());
     CHECK(!nlohmann::json::parse(reg.to_json(), nullptr, false).is_discarded());
+    {   // A6: apps.json is 0600, written through the secret writer
+        struct stat st{};
+        CHECK(::stat(file.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+    }
+    // A6: icon files only for valid bundle ids, under <root>/runtime/apps/icons
+    CHECK(wsm::runtime::app_icon_file("/r", "../x", ".png").empty());
+    CHECK(wsm::runtime::app_icon_file("/r", "", ".png").empty());
+    CHECK(wsm::runtime::app_icon_file("/r", "com.example.a", ".png") == "/r/runtime/apps/icons/com.example.a.png");
+    CHECK(wsm::runtime::valid_bundle_id("com.example-1.A") && !wsm::runtime::valid_bundle_id("a/b") && !wsm::runtime::valid_bundle_id("a b"));
+    CHECK(wsm::runtime::arch_to_string(wsm::runtime::BinaryArch::Arm64) == "arm64");
 
     wsm::runtime::AppRegistry again(file);
     CHECK(again.load());
@@ -79,8 +91,8 @@ static int run(const fs::path& base) {
 }
 
 // L-319: one app list per instance, in the instance's config folder. The default instance
-// (wsmac-default) keeps P0's runtime\config\apps.json. That global file moves to the default
-// instance only when wsmac-default is gone; otherwise it stays wsmac-default's list.
+// (quince-default) keeps P0's runtime/config/apps.json. That global file moves to the default
+// instance only when quince-default is gone; otherwise it stays quince-default's list.
 static int per_instance(const fs::path& base) {
     using wsm::runtime::VmPaths;
     using wsm::runtime::instance_apps_file;
@@ -100,19 +112,19 @@ static int per_instance(const fs::path& base) {
         g.upsert(a);
         CHECK(g.save());
     }
-    const VmPaths def{root, "wsmac-default"}, son{root, "sonoma-t"};
+    const VmPaths def{root, wsm::product::kVmName}, son{root, "sonoma-t"};
     CHECK(instance_apps_file(def) == global.string());
     CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
     CHECK(!fs::exists(son.config_dir() / "apps.json") && list_of(global) == "com.example.alpha;");   // not the default: nothing moves
 
-    // sonoma-t is the default, but wsmac-default still exists: the global list stays its own.
+    // sonoma-t is the default, but quince-default still exists: the global list stays its own.
     fs::create_directories(def.vm_dir());
-    { std::ofstream(def.vm_toml()) << "name = \"wsmac-default\"\n"; }
+    { std::ofstream(def.vm_toml()) << "name = \"quince-default\"\n"; }
     { std::ofstream(root / "runtime" / "config" / "default-instance") << "sonoma-t\n"; }
     CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
     CHECK(!fs::exists(son.config_dir() / "apps.json") && list_of(global) == "com.example.alpha;");
 
-    // wsmac-default is gone: its list is the alpha's single list, and moves to the default.
+    // quince-default is gone: its list is the alpha's single list, and moves to the default.
     fs::remove_all(def.vm_dir());
     CHECK(instance_apps_file(son) == (son.config_dir() / "apps.json").string());
     CHECK(!fs::exists(global) && list_of(son.config_dir() / "apps.json") == "com.example.alpha;");
@@ -131,7 +143,7 @@ static int per_instance(const fs::path& base) {
 }
 
 int main() {
-    const auto base = fs::temp_directory_path() / ("wsmac-registry-json-" + std::to_string(GetCurrentProcessId()));
+    const auto base = fs::temp_directory_path() / ("wsmac-registry-json-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base);

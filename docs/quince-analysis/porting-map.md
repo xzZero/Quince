@@ -74,8 +74,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-proto/include/wsm/protocol.hpp` | builds | P0 | |
 | `src/wsm-runtime/CMakeLists.txt` | port | P0 | Linux CMake build; drop `wsm.rc`, manifest, updater, manager launcher; K1 adds `vm_paths.cpp`, `reims_args.cpp`, links `wsm-core`, `Threads::Threads` |
 | `src/wsm-runtime/include/wsm/api_router.hpp` | port | P1 | `is_qemu_image(std::string_view)`; P1 done A2 |
-| `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
-| `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
+| `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
+| `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P1 | icons, launchers stay P3; moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait (eventfd); P1 done C1 |
 | `src/wsm-core/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0; moved from wsm-runtime in A4 hardening (wsm-core api_client uses it); P1 done G1 |
 | `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
@@ -89,7 +89,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_link.hpp` | port | P1 | new in P1 G1: headless `GuestLink`, `ShareMounter`, `mount_guest_share` (moved from `window_streamer`); P1 done G1 |
 | `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`) |
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1 |
-| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1 |
+| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6 |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
@@ -149,8 +149,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/wsmac_config.hpp` | port | P1 | `%USERPROFILE%\.wsmacconfig` → `$XDG_CONFIG_HOME/quince`; P1 done K1 |
 | `src/wsm-runtime/include/wsm/wsmd_routes.hpp` | port | P1 | |
 | `src/wsm-runtime/src/api_router.cpp` | port | P1 | P1 done A2 |
-| `src/wsm-runtime/src/app_installer.cpp` | port | P3 | |
-| `src/wsm-runtime/src/app_registry.cpp` | port | P3 | |
+| `src/wsm-runtime/src/app_installer.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
+| `src/wsm-runtime/src/app_registry.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp` |
 | `src/wsm-runtime/src/gpu_choice.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/guest_link.cpp` | port | P1 | new in P1 G1; P1 done G1 |
@@ -269,7 +269,8 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2 |
 | `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include; P1 done G1 |
-| `tests/wsmac_app_registry_json_tests.cpp` | port | P3 | |
+| `tests/wsmac_app_registry_json_tests.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
+| `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | |

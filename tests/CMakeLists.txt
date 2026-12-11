@@ -23,7 +23,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
-        wsm_app_sync_tests wsmac_webdav_tests)
+        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -52,7 +52,8 @@ target_compile_definitions(wsmac_ssh_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE
 add_dependencies(wsmac_ssh_tests wsmac_fake_ssh)
 add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
 # G1: the guest link, the share mount and the guest setup through the fake ssh.
-foreach(_t wsmac_guest_link_tests wsmac_guest_setup_tests)
+# A6: the app library and installer (the installer through the fake ssh).
+foreach(_t wsmac_guest_link_tests wsmac_guest_setup_tests wsmac_app_installer_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     target_compile_definitions(${_t} PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
@@ -127,7 +128,6 @@ endif()
 set(QUINCE_TESTS_NOT_PORTED
     wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh
-    wsmac_app_registry_json_tests.cpp
     wsmac_bundle_id_tests.cpp
     wsmac_cli_args_tests.cpp
     wsmac_cli_control_tests.cpp
