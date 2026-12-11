@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -268,9 +269,12 @@ static int run() {
         CHECK(wait_child(q, 5000) == 137);   // the fake would have exited 0 or 130, not 137, without the SIGKILL
         CHECK(gone(fake));
     }
-    {   // SIGTERM (as `timeout` sends it): one kill -15 helper, then 143 within 6 s.
+    {   // SIGTERM (as `timeout` sends it): one kill -15 helper, then 143 within 6 s. The stop call
+        // takes 3 s and ssh would run 20 s: the 5 s grace counts from the signal, not from after the call.
         const std::string id = "00000000000000cc";
         clear_log();
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "20000", 1);
+        setenv("WSMAC_FAKE_SSH_PROBE_SLEEP_MS", "3000", 1);
         const pid_t q = fork_session(g, "sleep 100", id);
         CHECK(q > 0);
         CHECK(wait_for("arg:sleep 100\n", 5000));
@@ -278,6 +282,8 @@ static int run() {
         kill(q, SIGTERM);
         CHECK(wait_child(q, 6000) == 143);
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6));
+        unsetenv("WSMAC_FAKE_SSH_PROBE_SLEEP_MS");
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "5000", 1);
         CHECK(helpers_with("kill -15 ") == 1 && helpers_with("kill -2 ") == 0);
     }
     {   // A hard-killed quince takes its session ssh with it (PR_SET_PDEATHSIG).
@@ -300,17 +306,19 @@ static int run() {
         setenv("WSMAC_FAKE_SSH_SLEEP_MS", "1000", 1);
         setenv("WSMAC_FAKE_SSH_SKIP_STDIN", "1", 1);
         clear_log();
-        std::thread raw([s] {
+        std::atomic<bool> made_raw{false};   // the session really ran with the tty raw
+        std::thread raw([s, &made_raw] {
             if (!wait_for("arg:pty-me\n", 5000)) return;
             termios r{};
             tcgetattr(s, &r);
             r.c_lflag &= ~(ECHO | ICANON);
-            tcsetattr(s, TCSANOW, &r);
+            made_raw = tcsetattr(s, TCSANOW, &r) == 0 && tcgetattr(s, &r) == 0 && !(r.c_lflag & ECHO);
         });
         const int code = wsmac::run_session(g, Mode::Pty, "pty-me", kId, {s, 1, 2});
         raw.join();
         unsetenv("WSMAC_FAKE_SSH_SKIP_STDIN");
-        CHECK(code == 0);
+        unsetenv("WSMAC_FAKE_SSH_SLEEP_MS");
+        CHECK(code == 0 && made_raw);
         CHECK(tcgetattr(s, &t) == 0 && (t.c_lflag & ECHO) && (t.c_lflag & ICANON));
         close(s);
         close(m);
