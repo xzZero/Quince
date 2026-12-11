@@ -19,7 +19,8 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_port_forward_tests wsmac_app_quit_tests wsmac_bench_tests wsmac_sleep_ledger_tests
         wsmac_stream_dirty_tests wsmac_window_pixels_tests
         wsmac_keyboard_map_tests wsmac_product_tests wsmac_config_tests wsmac_gpu_choice_tests wsmac_macos_profile_tests
-        wsmac_reims_args_tests wsmac_vm_paths_tests wsmac_vm_toml_tests)
+        wsmac_reims_args_tests wsmac_vm_paths_tests wsmac_vm_toml_tests
+        wsm_qmp_inheritance_tests wsm_qmp_input_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -80,8 +81,6 @@ endif()
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsm_app_sync_tests.cpp
-    wsm_qmp_inheritance_tests.cpp
-    wsm_qmp_input_tests.cpp
     wsm_recovery_script_tests.cpp
     wsmac-guest-setup-tests.sh
     wsmac-interop-shim-tests.sh

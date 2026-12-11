@@ -1,4 +1,3 @@
-# qmp_unix.cpp joins in K3.
-add_library(wsm-core STATIC src/host_probe.cpp src/vm_manager.cpp)
+add_library(wsm-core STATIC src/host_probe.cpp src/qmp_unix.cpp src/vm_manager.cpp)
 target_include_directories(wsm-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsm-core PUBLIC nlohmann_json wsm-proto)
