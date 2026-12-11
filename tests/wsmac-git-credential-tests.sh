@@ -25,6 +25,7 @@ for a in "$@"; do
     prev=$a
 done
 cat > "$STUB_DIR/stdin"
+[ -z "${STUB_SLEEP-}" ] || sleep "$STUB_SLEEP"
 printf '%s' "$STUB_REPLY"
 EOF
 chmod +x "$base/bin/curl"
@@ -80,10 +81,26 @@ out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-
 [ $rc -eq 1 ] && [ -z "$out" ] || { echo "FAIL refused: exit $rc [$out]"; fail=1; }
 grep -q 'gitCredentials=true' "$base/err" || { echo "FAIL refused message: $(cat "$base/err")"; fail=1; }
 
+# S2 (S1 follow-up): TERM or HUP while curl runs: the helper still removes the header file.
+for sig in TERM HUP; do
+    rm -f "$base/header-path"
+    (STUB_SLEEP=1 exec sh "$base/bin/git-credential-wsmac" get </dev/null) & pid=$!
+    i=0
+    while [ ! -s "$base/header-path" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    kill -$sig $pid
+    wait $pid
+    [ -s "$base/header-path" ] && [ ! -e "$(cat "$base/header-path")" ] || { echo "FAIL $sig: header file left behind"; fail=1; }
+done
+
+# S2 (S1 follow-up): an error with JSON-escaped quotes and backslashes is printed whole.
+export STUB_REPLY='{"ok":false,"error":"a \"b c\" d\\e: refused"}'
+out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>&1); rc=$?
+[ $rc -eq 1 ] && [ "$out" = 'git-credential-wsmac: a "b c" d\e: refused' ] || { echo "FAIL escaped error: exit $rc [$out]"; fail=1; }
+
 # No reply (curl fails): exit 1.
 export STUB_REPLY=''
-printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>/dev/null
-[ $? -eq 1 ] || { echo "FAIL no reply"; fail=1; }
+out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>&1)
+[ $? -eq 1 ] && [ "$out" = "git-credential-wsmac: no reply from Quince on the host" ] || { echo "FAIL no reply: [$out]"; fail=1; }
 
 # No token: exit 1 with a message, curl not run.
 rm -f "$base/home/.wsmac/interop-token" "$base/args"

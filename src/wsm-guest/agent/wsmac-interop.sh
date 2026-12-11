@@ -1,6 +1,6 @@
 #!/bin/sh
 # Guest interop shim, installed as /usr/local/wsmac/bin/wsmac-interop with links named after the
-# allowlisted Linux host programs (xdg-open, code). It asks wsmacd on the host to start
+# allowlisted Linux host programs (xdg-open, code). It asks quinced on the host to start
 # the program named by $0 with these arguments; the host decides what is allowed (P2 D1).
 # Only $PWD and the arguments are sent, never file contents. The token travels in a header file,
 # never in argv. WSMAC_TEST_ROOT and WSMAC_CURL exist for host tests only.
@@ -30,7 +30,7 @@ fi
 
 token=$(cat "$HOME/.wsmac/interop-token" 2>/dev/null)
 if [ -z "$token" ]; then
-    echo "$name: no interop token in ~/.wsmac/interop-token; run WSMac guest setup" >&2
+    echo "$name: no interop token in ~/.wsmac/interop-token; run Quince guest setup" >&2
     exit 1
 fi
 
@@ -70,5 +70,5 @@ case $reply in
 esac
 # The JSON string up to its first unescaped quote, then \" and \\ unescaped (BSD and GNU sed -E).
 error=$(printf '%s' "$reply" | sed -nE 's/.*"error":"(([^"\\]|\\.)*)".*/\1/p' | sed 's/\\\(.\)/\1/g')
-printf '%s: %s\n' "$name" "${error:-no reply from WSMac on the host}" >&2   # not echo: some sh echo builtins read backslash escapes
+printf '%s: %s\n' "$name" "${error:-no reply from Quince on the host}" >&2   # not echo: some sh echo builtins read backslash escapes
 exit 1

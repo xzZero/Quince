@@ -23,8 +23,10 @@ fi
 
 input=$(base64 | tr -d '\n')   # the request, from stdin
 
+header=
+trap '[ -z "$header" ] || rm -f "$header"' EXIT
+trap 'exit 1' INT TERM HUP   # through the EXIT trap: sh skips it when a signal ends the shell
 header=$( (umask 077; mktemp "${TMPDIR:-/tmp}/wsmac-git-credential.XXXXXXXX") ) || exit 1
-trap 'rm -f "$header"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" > "$header"
 # -m 150: the host waits up to 120 s for its credential helper. --noproxy: 10.0.2.2 is never behind
 # the session's proxy.
@@ -34,8 +36,9 @@ reply=$(printf '{"op":"%s","input":"%s"}' "$op" "$input" | "$curl" -sS -m 150 --
 case $reply in
     *'"ok":true'*) ;;
     *)
-        error=$(printf '%s' "$reply" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
-        echo "git-credential-wsmac: ${error:-no reply from Quince on the host}" >&2
+        # The JSON string up to its first unescaped quote, then \" and \\ unescaped (BSD and GNU sed -E).
+        error=$(printf '%s' "$reply" | sed -nE 's/.*"error":"(([^"\\]|\\.)*)".*/\1/p' | sed 's/\\\(.\)/\1/g')
+        printf 'git-credential-wsmac: %s\n' "${error:-no reply from Quince on the host}" >&2   # not echo: some sh echo builtins read backslash escapes
         exit 1 ;;
 esac
 printf '%s' "$reply" | sed -n 's/.*"output":"\([A-Za-z0-9+/=]*\)".*/\1/p' | base64 --decode

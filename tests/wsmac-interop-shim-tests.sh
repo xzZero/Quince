@@ -97,7 +97,8 @@ out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
 
 # No reply (curl fails): exit 1.
 export STUB_REPLY=''
-(cd "$base/x" && sh "$base/bin/xdg-open" . 2>/dev/null); [ $? -eq 1 ] || { echo "FAIL no reply"; fail=1; }
+out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
+[ $rc -eq 1 ] && [ "$out" = "xdg-open: no reply from Quince on the host" ] || { echo "FAIL no reply: exit $rc [$out]"; fail=1; }
 
 # [interop] enabled=false in /etc/wsmac.conf: refused before curl runs.
 export STUB_REPLY='{"ok":true,"pid":1}'
@@ -112,7 +113,7 @@ case $out in *"interop is turned off"*) ;; *) echo "FAIL disabled: message [$out
 rm -f "$base/etc/wsmac.conf" "$base/home/.wsmac/interop-token"
 out=$(cd "$base/x" && sh "$base/bin/xdg-open" . 2>&1); rc=$?
 [ $rc -eq 1 ] && [ ! -e "$base/args" ] || { echo "FAIL no token: exit $rc"; fail=1; }
-case $out in "xdg-open: no interop token in ~/.wsmac/interop-token"*) ;; *) echo "FAIL no token: message [$out]"; fail=1 ;; esac
+[ "$out" = "xdg-open: no interop token in ~/.wsmac/interop-token; run Quince guest setup" ] || { echo "FAIL no token: message [$out]"; fail=1; }
 
 [ $fail -eq 0 ] && echo "wsmac-interop-shim-tests: ok"
 exit $fail
