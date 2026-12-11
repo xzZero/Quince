@@ -344,7 +344,7 @@ ProvPlan Provisioner::plan() const {
     if (!p.reuse_installer || p.installer_online) p.macos_name = profile.name;
     // An online installer is Apple's recovery image: macOS itself still downloads during the install.
     p.download_bytes = p.reuse_installer && !p.installer_online ? 0 : profile.download_bytes;
-    p.disk_needed_bytes = p.download_bytes + profile.disk_needed_bytes;
+    p.disk_needed_bytes = setup_disk_needed(profile, p.reuse_installer && !p.installer_online);
     const auto storage = runtime_storage_path(root_);
     // L-118: a new data root has no storage folder yet; ask its nearest existing parent.
     const auto existing = existing_ancestor(storage);
