@@ -94,7 +94,7 @@ add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
 target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh quince-no-tool-joins-tests.sh
     wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-no-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
@@ -117,6 +117,7 @@ foreach(_s IN ITEMS
 endforeach()
 add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/porting-map-check-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/porting-map-check.sh")
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
+add_test(NAME quince_no_tool_joins COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-no-tool-joins-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
     "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
 

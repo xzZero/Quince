@@ -127,6 +127,23 @@ inline std::filesystem::path asset_dir() {
     return std::filesystem::is_directory(assets / "guest" / "agent", ec) ? assets : std::filesystem::path();
 }
 
+// Where a file written for later (an ssh ProxyCommand, a .desktop Exec=, a unit) names <tool>.
+// Without APPIMAGE: <exe_dir>/<tool>. In an AppImage the mount path changes every run, so only
+// $HOME/.local/bin/<tool> counts, and only when it is the same file as $APPIMAGE (what `install`
+// links). Empty otherwise: the caller says "run `<AppImage> install` first".
+inline std::filesystem::path stable_tool_path(std::string_view tool) {
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image) {
+        const auto dir = exe_dir();
+        return dir.empty() ? std::filesystem::path() : dir / tool;
+    }
+    const char* home = std::getenv("HOME");
+    if (!home || !std::filesystem::path(home).is_absolute()) return {};
+    const auto link = std::filesystem::path(home) / ".local/bin" / tool;
+    std::error_code ec;
+    return std::filesystem::equivalent(link, image, ec) && !ec ? link : std::filesystem::path();
+}
+
 // reims-ctl, reims-util or qemu-img: the AppImage's bundled copy (<exe_dir>/../lib/quince/runtime/bin)
 // when it is an executable file, else the root's dev path. Empty for any other name.
 inline std::filesystem::path tool_path(std::string_view name, const std::filesystem::path& root) {

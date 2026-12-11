@@ -112,12 +112,47 @@ int main(int argc, char** argv) {
     fs::create_directories(app / "lib/quince/runtime/bin");
     fs::create_directories(app / "share/quince/guest/agent");
     fs::copy_file(self, app / "bin/wsmac_product_tests");
-    std::ofstream(app / "lib/quince/runtime/bin/qemu-img") << "#!/bin/sh\n";
+    // tool_path_bundled: all three stubs, then a stub that is not executable falls back to the dev path.
+    const std::string me = (app / "bin/wsmac_product_tests").string();
+    for (const char* n : {"reims-ctl", "reims-util", "qemu-img"}) {
+        std::ofstream(app / "lib/quince/runtime/bin" / n) << "#!/bin/sh\n";
+        chmod((app / "lib/quince/runtime/bin" / n).c_str(), 0755);
+        const std::string tool = run("'" + me + "' --tool-path " + n);
+        CHECK(!tool.empty() && fs::equivalent(tool, app / "lib/quince/runtime/bin" / n));
+    }
+    chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0644);
+    CHECK(run("'" + me + "' --tool-path qemu-img") == "/nonexistent-root/runtime/reims-ctl/qemu/current/bin/qemu-img");
     chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0755);
-    const std::string tool = run("'" + (app / "bin/wsmac_product_tests").string() + "' --tool-path qemu-img");
-    CHECK(!tool.empty() && fs::equivalent(tool, app / "lib/quince/runtime/bin/qemu-img"));
     const std::string assets = run("'" + (app / "bin/wsmac_product_tests").string() + "' --asset-dir");
     CHECK(!assets.empty() && fs::path(assets).lexically_normal() == fs::path(assets) && fs::equivalent(assets, app / "share/quince"));
+
+    // stable_tool_path_appimage: $HOME/.local/bin/<tool> when it is the same file as $APPIMAGE.
+    {
+        const fs::path home = temp / "stable-home";
+        fs::create_directories(home / ".local/bin");
+        const fs::path image = temp / "Quince.AppImage";
+        std::ofstream(image) << "image";
+        setenv("HOME", home.c_str(), 1);
+        unsetenv("APPIMAGE");
+        CHECK(wsm::core::stable_tool_path("quince") == wsm::core::exe_dir() / "quince");
+        setenv("APPIMAGE", "", 1);
+        CHECK(wsm::core::stable_tool_path("quince") == wsm::core::exe_dir() / "quince");
+        setenv("APPIMAGE", image.c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // no link yet
+        fs::create_symlink(image, home / ".local/bin/quince");
+        CHECK(wsm::core::stable_tool_path("quince") == home / ".local/bin/quince");
+        std::ofstream(temp / "other") << "x";
+        fs::create_symlink(temp / "other", home / ".local/bin/quinced");
+        CHECK(wsm::core::stable_tool_path("quinced").empty());                      // a link to another file
+        fs::create_symlink(temp / "gone", home / ".local/bin/dangling");
+        CHECK(wsm::core::stable_tool_path("dangling").empty());
+        setenv("APPIMAGE", (temp / "missing.AppImage").c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // APPIMAGE itself gone
+        setenv("APPIMAGE", image.c_str(), 1);
+        setenv("HOME", "rel", 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // a relative HOME is no home
+        unsetenv("APPIMAGE");
+    }
 
     fs::remove_all(temp, ec);
     std::cout << "wsmac_product_tests passed\n";

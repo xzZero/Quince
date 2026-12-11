@@ -125,12 +125,13 @@ int main(int argc, char** argv) {
     const std::string root = wsm::core::resolve_wsm_root();
     if (verb == Verb::Integrate) {   // host files only: no service needed
         const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
-        std::error_code ec;
-        // The resolved path is pinned in the ssh config and launcher: a versioned install or a
-        // replaced binary needs --integrate again (P3).
-        const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-        if (ec) {
-            std::cerr << "quince: cannot find this program's own path (/proc/self/exe: " << ec.message() << "); nothing was changed\n";
+        // The path pinned in the ssh config and launcher is the stable one (in an AppImage the mount
+        // changes every run): a versioned install or a replaced binary needs --integrate again (P3).
+        const auto exe = wsm::core::stable_tool_path(wsm::product::kUserCliExe);
+        if (exe.empty() && !parsed.opt.remove) {   // --remove writes no path
+            const char* image = std::getenv("APPIMAGE");
+            if (image && *image) std::cerr << "quince: run `" << image << " install` first\n";
+            else std::cerr << "quince: cannot find this program's own path (/proc/self/exe); nothing was changed\n";
             return 1;
         }
         const auto paths = wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), root, exe, std::cerr);

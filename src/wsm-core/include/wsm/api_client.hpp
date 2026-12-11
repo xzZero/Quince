@@ -147,7 +147,8 @@ inline bool start_quinced_unit() {
 
 // Makes sure this install's quinced serves port, so the API token may be sent there (M3). Only
 // <exe_dir>/quinced is trusted (verify). When nothing answers, starts quinced.service (skipped
-// under QUINCE_ROOT: the unit runs with the manager's environment, not this root), else spawns
+// under QUINCE_ROOT: the unit runs with the manager's environment, not this root; and always, with
+// no spawn, when APPIMAGE is set), else spawns
 // <exe_dir>/quinced detached with the CLI's environment, then waits polls x (100 ms + a 300 ms
 // probe). Returns "" when quinced serves port, else the reason (at once when <exe_dir>/quinced is
 // not an executable file). A second concurrent spawn exits on quinced's single-instance lock.
@@ -166,7 +167,11 @@ inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t
     // A relative or empty dir would let env search PATH for quinced (F-07).
     if (!exe_dir.is_absolute()) return failed;
     if (up()) return verified();
-    if (wsm::core::dev_root_set() || !start_unit()) {
+    // In an AppImage the mount path changes every run: only the unit (its ExecStart is the stable link) starts quinced.
+    const char* image = std::getenv("APPIMAGE");
+    const bool appimage = image && *image;
+    if (appimage ? !start_unit() : (wsm::core::dev_root_set() || !start_unit())) {
+        if (appimage) return failed;
         struct stat st {};
         if (::stat(daemon.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || ::access(daemon.c_str(), X_OK) != 0)
             return failed + " " + daemon.string() + " is not an executable file.";

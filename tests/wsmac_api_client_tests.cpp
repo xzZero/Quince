@@ -141,6 +141,30 @@ static int run() {
     std::error_code ec;
     std::filesystem::remove_all(empty_dir, ec);
 
+    // ensure_service_uses_unit_in_appimage: with APPIMAGE set only the unit starts; <dir>/quinced is never spawned.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / ("quince-appimage-svc-" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        const auto marker = dir / "spawned";
+        std::ofstream(dir / "quinced") << "#!/bin/sh\ntouch '" << marker.string() << "'\n";
+        chmod((dir / "quinced").c_str(), 0755);
+        setenv("APPIMAGE", (dir / "Quince.AppImage").c_str(), 1);
+        const int before = starts;
+        auto r = wsm::api::ensure_service(dir, port, 3, start_false, yes);
+        CHECK(r.find("quinced.service") != std::string::npos && r.find("not an executable") == std::string::npos);
+        CHECK(starts == before + 1);
+        std::this_thread::sleep_for(300ms);
+        CHECK(!std::filesystem::exists(marker));
+        setenv("QUINCE_ROOT", dir.c_str(), 1);   // even a dev root does not make it spawn
+        r = wsm::api::ensure_service(dir, port, 3, start_false, yes);
+        CHECK(starts == before + 2);
+        unsetenv("QUINCE_ROOT");
+        unsetenv("APPIMAGE");
+        std::this_thread::sleep_for(300ms);
+        CHECK(!std::filesystem::exists(marker));
+        std::filesystem::remove_all(dir);
+    }
+
     // The unit starts the service: ensure_service waits for it, then verifies it.
     std::optional<wsm::http::HttpServer> restarted;
     auto start_server = [&] {
