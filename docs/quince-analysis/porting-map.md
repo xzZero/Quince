@@ -40,7 +40,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-core/include/wsm/qmp_unix.hpp` | builds | P0 | AF_UNIX QMP API; `qmp_unix.cpp` is the port |
 | `src/wsm-core/include/wsm/secret_file.hpp` | replace | P1 | DPAPI → files with mode 0600 in `$XDG_DATA_HOME/quince`, same module name (spec 5.2); P1 done A3 |
 | `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file; stop signals, runtime_dir; P1 done C4 |
-| `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp`; P1 done A2; P2 done P2-PROC |
+| `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp`; P1 done A2; P2 done P2-PROC; P2 done FW (fail closed on fd-dir errors) |
 | `src/wsm-core/include/wsm/vm_manager.hpp` | port | P1 | P1 done K3 |
 | `src/wsm-core/src/host_probe.cpp` | replace | P1 | see `host_probe.hpp`; P1 done K2; P2 done F4 |
 | `src/wsm-core/src/qmp_unix.cpp` | port | P1 | Winsock AF_UNIX → POSIX sockets; P1 done K3 |
@@ -275,7 +275,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-sim-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4; P2 done A1 |
-| `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2; P2 done P2-PROC |
+| `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2; P2 done P2-PROC; P2 done FW |
 | `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include; P1 done G1 |
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |

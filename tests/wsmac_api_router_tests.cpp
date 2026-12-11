@@ -273,6 +273,12 @@ int main() {
         std::sort(all.begin(), all.end());
         CHECK((all == std::vector<pid_t>{1234, 1235, 1237}));
     }
+    // FW M-1: an fd dir that fails with another error than EACCES/ENOENT/ESRCH (here ENOTDIR) fails
+    // the whole scan closed: an owner hidden there could be QEMU.
+    fs::create_directories(fake / "1238");
+    std::ofstream(fake / "1238" / "fd") << "not a dir";
+    CHECK(wsm::core::loopback_tcp_owners(0xD431, 0x44D5, fake).empty());
+    fs::remove_all(fake / "1238");
     fs::remove_all(fake / "1236");
     fs::remove_all(fake / "1237");
     fs::remove_all(fake / "12a");

@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <bit>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -66,6 +67,9 @@ inline std::vector<pid_t> socket_owners(const std::filesystem::path& proc, const
         const std::string_view name = e->d_name;
         if (name.empty() || name.size() > 9 || name.find_first_not_of("0123456789") != std::string_view::npos) continue;
         const int fd_fd = ::openat(proc_fd, (std::string(name) + "/fd").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // Another process's, or one that just exited: skip it. Any other error (EMFILE, ENOTDIR...)
+        // may hide an owner, so the scan fails closed: callers treat no owner as not trusted.
+        if (fd_fd < 0 && errno != EACCES && errno != ENOENT && errno != ESRCH) return {};
         Dir fd_dir(fd_fd < 0 ? nullptr : ::fdopendir(fd_fd), &::closedir);
         if (!fd_dir) {
             if (fd_fd >= 0) ::close(fd_fd);
