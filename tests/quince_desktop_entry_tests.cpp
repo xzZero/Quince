@@ -9,6 +9,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <thread>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -85,6 +86,9 @@ int main() {
         CHECK(!desktop_entry_text({id, "x", {}}, launcher).empty() && desktop_file_id(id).size() <= 255);
     }
 
+    // An id that starts with - or . would be an option of quince-launch in Exec, or a hidden file.
+    CHECK(!valid_desktop_bundle_id("--install") && !valid_desktop_bundle_id("-h") && !valid_desktop_bundle_id(".hidden") && valid_desktop_bundle_id("a-b.c"));
+    CHECK(desktop_entry_text({"--install", "x", {}}, launcher).empty());
     // sync_app_launchers
     LauncherPaths lp{base / "data/applications", base / "data/icons/hicolor", launcher, "/opt/q b/quince-manager"};
     std::vector<std::string> runs, icons, gone;
@@ -142,6 +146,19 @@ int main() {
         ls.on_app_removed(reg[0]);   // the registry still lists it when the hook runs
         CHECK(!fs::exists(lp.apps_dir / "quince.com.x.desktop") && fs::exists(lp.apps_dir / "quince.com.y.desktop"));
         CHECK(gone == std::vector<std::string>{"com.x"});
+    }
+
+    // Concurrent syncs (start-up, install job, HTTP remove) never lose a launcher or leave a temp file.
+    {
+        std::vector<AppBundleInfo> reg;
+        for (int i = 0; i < 12; ++i) reg.push_back(app("com.c" + std::to_string(i), "C"));
+        put(lp.apps_dir / ".quince.old.desktop.abcdef", "stale temp");
+        LauncherSync ls{lp, [&] { return reg; }, {}, {}, [](const std::vector<std::string>&) { return 0; }};
+        std::vector<std::thread> ts;
+        for (int t = 0; t < 4; ++t) ts.emplace_back([&] { for (int k = 0; k < 25; ++k) ls.sync(); });
+        for (auto& t : ts) t.join();
+        for (const auto& a : reg) CHECK(fs::is_regular_file(lp.apps_dir / desktop_file_id(a.id)));
+        for (auto& e : fs::directory_iterator(lp.apps_dir)) CHECK(e.path().filename().string().rfind(".quince", 0) != 0);
     }
 
     // set_install_associations

@@ -38,7 +38,10 @@ inline bool valid_bundle_id(std::string_view id) {
 
 // A bundle id that may become an app id, a .desktop name or an Exec argument (P3): within
 // NAME_MAX with "quince." and ".desktop" around it.
-inline bool valid_desktop_bundle_id(std::string_view id) { return valid_bundle_id(id) && id.size() <= 200; }
+// A leading - would be an option of quince-launch in Exec; a leading . would hide the file.
+inline bool valid_desktop_bundle_id(std::string_view id) {
+    return valid_bundle_id(id) && id.size() <= 200 && id[0] != '-' && id[0] != '.';
+}
 
 // <root>/runtime/apps/icons/<id><ext>; empty when id is not a valid_bundle_id.
 inline std::string app_icon_file(const std::string& root, const std::string& id, const char* ext) {

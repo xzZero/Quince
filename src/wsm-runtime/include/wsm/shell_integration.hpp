@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,6 +45,7 @@ struct LauncherSync {
     std::function<void(const std::string&)> install_icons, remove_icons;   // L2
     RunFn run;
     std::function<void(const std::string& bundle_id)> launch;   // POST /api/apps/launch
+    mutable std::mutex mu;   // serializes sync: it runs from start-up, install jobs and HTTP threads
     void sync(const std::string& except = {}) const;
     void on_installed(const std::vector<std::string>& ids, bool open_after) const;   // sync, then open the first app
     void on_app_removed(const AppBundleInfo& gone) const { sync(gone.id); }   // the registry still lists it

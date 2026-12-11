@@ -10,6 +10,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -87,10 +88,12 @@ void write_atomic(const fs::path& dir, const std::string& name, const std::strin
     if (foreign_file(dest)) return;
     struct stat st{};
     if (::lstat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) && read_all(dest) == text) return;
-    const fs::path tmp = dir / ("." + name + ".tmp");
-    ::unlink(tmp.c_str());
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    // A temp name of its own per write, so two writers never share one.
+    std::string tmpl = (dir / ("." + name + ".XXXXXX")).string();
+    const int fd = ::mkstemp(tmpl.data());
     if (fd < 0) return;
+    ::fchmod(fd, 0644);
+    const fs::path tmp = tmpl;
     bool ok = true;
     for (size_t done = 0; ok && done < text.size();) {
         const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
@@ -205,14 +208,21 @@ void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo
         ::unlink(it->path().c_str());
         if (remove_icons && valid_desktop_bundle_id(id)) remove_icons(id);
     }
+    // A crash mid-write leaves ".quince.….desktop.XXXXXX"; no writer is live here (sync holds the lock).
+    for (fs::directory_iterator it(lp.apps_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        const size_t d = n.rfind(".desktop.");
+        if (n.rfind(".quince", 0) == 0 && d != std::string::npos && n.size() - d == 15) ::unlink(it->path().c_str());
+    }
     for (const auto& [name, text] : wanted) write_atomic(lp.apps_dir, name, text);
     if (install_icons) for (const auto& id : ids) install_icons(id);
 
-    if (fs::exists("/usr/bin/update-desktop-database", ec))
+    if (run || fs::exists("/usr/bin/update-desktop-database", ec))   // an injected run is always called
         (run ? run : RunFn(run_default))({"/usr/bin/update-desktop-database", "-q", lp.apps_dir.string()});
 }
 
 void LauncherSync::sync(const std::string& except) const {
+    std::lock_guard<std::mutex> lk(mu);   // list and writes together: no sync recreates what another removed
     auto apps = list ? list() : std::vector<AppBundleInfo>{};
     std::erase_if(apps, [&](const AppBundleInfo& a) { return a.id == except; });
     sync_app_launchers(paths, apps, install_icons, remove_icons, run);
