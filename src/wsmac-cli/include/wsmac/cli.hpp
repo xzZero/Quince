@@ -86,8 +86,6 @@ std::optional<IntegratePaths> integrate_paths(const std::string& home, const std
                                               const std::filesystem::path& exe, std::ostream& err);
 // Single-quoted for sh (' -> '\''), % -> %%; nullopt if it holds a newline, '"', '\' or '${'.
 std::optional<std::string> ssh_config_quote(const std::string& path);
-// "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
-std::string desktop_exec_quote(const std::string& path);
 // Backs the config up once (or notes that there was none), then writes exactly one block, in the
 // file's own line ends, at the very top. The block (managed by quince: rewritten or removed
 // whole) is the lines from "# >>> quince >>>" through "# <<< quince <<<", each at the start of a

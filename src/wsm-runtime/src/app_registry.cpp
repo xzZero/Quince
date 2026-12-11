@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "wsm/doc_types.hpp"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -101,6 +102,9 @@ bool AppRegistry::load() {
         else if (arch.find("universal") != std::string::npos) cur.arch = BinaryArch::Universal;
         const auto translate = o.find("requires_arm64_translation");
         cur.requires_arm64_translation = translate != o.end() && translate->is_boolean() ? translate->get<bool>() : cur.arch == BinaryArch::Arm64;
+        if (const auto mt = o.find("mime_types"); mt != o.end() && mt->is_array())   // untrusted file: keep only valid types
+            for (const auto& s : *mt)
+                if (s.is_string() && cur.mime_types.size() < kDocTypesMaxCount && valid_mime_type(s.get<std::string>())) cur.mime_types.push_back(s.get<std::string>());
         apps_.push_back(cur);
     }
     return true;
@@ -136,7 +140,8 @@ std::string AppRegistry::to_json() const {
     for (const auto& a : apps_)
         list.push_back({{"id", a.id}, {"name", a.name}, {"version", a.version}, {"min_macos", a.min_macos},
                         {"bundle_path", a.bundle_path}, {"executable_path", a.executable_path}, {"icon_path", a.icon_path},
-                        {"arch", arch_to_string(a.arch)}, {"requires_arm64_translation", a.requires_arm64_translation}});
+                        {"arch", arch_to_string(a.arch)}, {"requires_arm64_translation", a.requires_arm64_translation},
+                        {"mime_types", a.mime_types}});
     // Invalid UTF-8 from an odd Info.plist is replaced, never thrown.
     return list.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }

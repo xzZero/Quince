@@ -78,7 +78,6 @@ struct WsmdContext {
     std::function<void()> apply_ui_scale;          // after POST /api/settings/ui-scale saved it; default empty
     // After POST /api/settings/file-associations, with the new state; false: not applied, and the
     // marker stays as it was. Empty (default): only the marker changes.
-    // shortcut: L1's set_install_associations plugs in here (wsmd.cpp) when feature/p3-launchers merges.
     std::function<bool(bool)> file_associations;
     std::function<std::string()> pick_app;         // POST /api/dialog/pick-app; default: "" (cancelled); quinced: portal_pick
 };

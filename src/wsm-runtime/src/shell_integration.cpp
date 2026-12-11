@@ -1,289 +1,273 @@
 #include "wsm/shell_integration.hpp"
+#include "wsm/child_processes.hpp"
+#include "wsm/doc_types.hpp"
+#include "wsm/icon_png.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 
-#include <windows.h>
-#include <shlobj.h>
-#include <objbase.h>
-#include <wrl/client.h>
-#include <propkey.h>
-#include <propvarutil.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include <cstdint>
-#include <cstring>
-#include <filesystem>
+#include <algorithm>
+#include <chrono>
 #include <fstream>
-#include <thread>
-#include <vector>
-
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "propsys.lib")
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
 
 namespace wsm::runtime {
 
+namespace fs = std::filesystem;
+
 namespace {
 
-uint32_t read_be32(const uint8_t* p) noexcept {
-    return (static_cast<uint32_t>(p[0]) << 24) |
-           (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8)  |
-           static_cast<uint32_t>(p[3]);
-}
+constexpr const char* kMarker = "X-Quince-Bundle=";
+constexpr const char* kInstallFile = "quince-install.desktop";
+constexpr const char* kInstallTypes =
+    "application/x-apple-diskimage;application/x-xar;application/zip;application/x-tar;application/x-compressed-tar;"
+    "application/x-bzip2-compressed-tar;application/x-xz-compressed-tar;";
 
-std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return {};
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (len <= 0) return {};
-    std::wstring out(static_cast<size_t>(len), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
-    return out;
-}
-
-std::string wide_to_utf8(const std::wstring& s) {
-    if (s.empty()) return {};
-    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return {};
-    std::string out(static_cast<size_t>(len), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len, nullptr, nullptr);
-    return out;
-}
-
-bool set_hkcu_string(const std::string& subkey, const std::string& val_name, const std::string& data) {
-    HKEY hKey = nullptr;
-    if (RegCreateKeyExA(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        return false;
+// Length of the well-formed UTF-8 sequence at s[i] (no overlongs, surrogates or > U+10FFFF), else 0.
+size_t utf8_len(std::string_view s, size_t i) {
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[i + k]); };
+    const unsigned char c = b(0);
+    const size_t left = s.size() - i;
+    const auto cont = [&](size_t k) { return (b(k) & 0xC0) == 0x80; };
+    if (c < 0x80) return 1;
+    if (c >= 0xC2 && c <= 0xDF) return left >= 2 && cont(1) ? 2 : 0;
+    if (c >= 0xE0 && c <= 0xEF) {
+        if (left < 3 || !cont(1) || !cont(2)) return 0;
+        if (c == 0xE0 && b(1) < 0xA0) return 0;
+        if (c == 0xED && b(1) > 0x9F) return 0;
+        return 3;
     }
-    LONG rc = RegSetValueExA(hKey, val_name.empty() ? nullptr : val_name.c_str(), 0, REG_SZ,
-                             reinterpret_cast<const BYTE*>(data.c_str()),
-                             static_cast<DWORD>(data.size() + 1));
-    RegCloseKey(hKey);
-    return rc == ERROR_SUCCESS;
+    if (c >= 0xF0 && c <= 0xF4) {
+        if (left < 4 || !cont(1) || !cont(2) || !cont(3)) return 0;
+        if (c == 0xF0 && b(1) < 0x90) return 0;
+        if (c == 0xF4 && b(1) > 0x8F) return 0;
+        return 4;
+    }
+    return 0;
+}
+
+bool has_control(const std::string& s) {
+    for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return true;
+    return false;
+}
+
+bool mime_ok(const std::string& t) { return valid_mime_type(t); }
+
+std::string read_all(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// The X-Quince-Bundle value of a desktop file's text, "" when absent.
+std::string marker_of(const std::string& text) {
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);)
+        if (line.rfind(kMarker, 0) == 0) return line.substr(std::string_view(kMarker).size());
+    return {};
+}
+
+// A regular file we did not write (no marker) is left alone; anything else at path is replaced by rename.
+bool foreign_file(const fs::path& path) {
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    return marker_of(read_all(path)).empty();
+}
+
+void write_atomic(const fs::path& dir, const std::string& name, const std::string& text) {
+    const fs::path dest = dir / name;
+    if (foreign_file(dest)) return;
+    struct stat st{};
+    if (::lstat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) && read_all(dest) == text) return;
+    // A temp name of its own per write, so two writers never share one.
+    std::string tmpl = (dir / ("." + name + ".XXXXXX")).string();
+    const int fd = ::mkstemp(tmpl.data());
+    if (fd < 0) return;
+    ::fchmod(fd, 0644);
+    const fs::path tmp = tmpl;
+    bool ok = true;
+    for (size_t done = 0; ok && done < text.size();) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n <= 0) ok = false; else done += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (!ok || ::rename(tmp.c_str(), dest.c_str()) != 0) ::unlink(tmp.c_str());
+}
+
+int run_default(const std::vector<std::string>& argv) {
+    const pid_t pid = spawn_owned(argv);
+    if (pid < 0) return -1;
+    const auto rc = wait_owned(pid, std::chrono::seconds(10));
+    if (!rc) { kill_owned(pid, std::chrono::seconds(1)); return -1; }
+    return *rc;
 }
 
 } // namespace
 
-bool convert_icns_to_ico(const std::string& icns_path, const std::string& ico_out_path) {
-    std::ifstream f(icns_path, std::ios::binary);
-    if (!f) return false;
-    std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    if (data.size() < 8 || std::memcmp(data.data(), "icns", 4) != 0) return false;
+std::string desktop_file_id(std::string_view bundle) { return std::string(product::kAppIdPrefix).append(bundle) + ".desktop"; }
 
-    // Look for PNG-bearing icon chunks in descending resolution preference
-    // ic08 (256x256), ic09 (512x512), ic10 (1024x1024), ic07 (128x128)
-    const uint8_t png_sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    std::vector<uint8_t> best_png;
-    int best_rank = -1;
-
-    size_t pos = 8;
-    while (pos + 8 <= data.size()) {
-        const char* tag = reinterpret_cast<const char*>(data.data() + pos);
-        uint32_t len = read_be32(data.data() + pos + 4);
-        if (len < 8 || pos + len > data.size()) break;
-
-        size_t payload_len = len - 8;
-        const uint8_t* payload = data.data() + pos + 8;
-        if (payload_len > 8 && std::memcmp(payload, png_sig, 8) == 0) {
-            int rank = 0;
-            if (std::memcmp(tag, "ic08", 4) == 0) rank = 4;      // 256x256 ideal for Windows ICO
-            else if (std::memcmp(tag, "ic09", 4) == 0) rank = 3; // 512x512
-            else if (std::memcmp(tag, "ic07", 4) == 0) rank = 2; // 128x128
-            else if (std::memcmp(tag, "ic10", 4) == 0) rank = 1; // 1024x1024
-            if (rank > best_rank) {
-                best_rank = rank;
-                best_png.assign(payload, payload + payload_len);
-            }
-        }
-        pos += len;
+std::string desktop_string(std::string_view s, std::string_view fallback) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const size_t n = utf8_len(s, i);
+        if (n == 0) { out += "\xEF\xBF\xBD"; ++i; continue; }
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x20 || c == 0x7F || (n == 2 && c == 0xC2 && static_cast<unsigned char>(s[i + 1]) < 0xA0)) out += ' ';
+        else out.append(s.substr(i, n));
+        i += n;
     }
-
-    if (best_png.empty()) return false;
-
-    std::filesystem::create_directories(std::filesystem::path(ico_out_path).parent_path());
-    std::ofstream out(ico_out_path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-
-    // ICONDIR (6 bytes) + ICONDIRENTRY (16 bytes) + PNG payload
-    uint8_t hdr[22] = {};
-    hdr[2] = 1; // type = 1 (ICO)
-    hdr[4] = 1; // count = 1 image
-    hdr[6] = 0; // width = 256 (0 encodes 256 in ICO)
-    hdr[7] = 0; // height = 256
-    hdr[10] = 1; // planes
-    hdr[12] = 32; // bpp
-    uint32_t png_sz = static_cast<uint32_t>(best_png.size());
-    uint32_t offset = 22;
-    std::memcpy(hdr + 14, &png_sz, 4);
-    std::memcpy(hdr + 18, &offset, 4);
-
-    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
-    out.write(reinterpret_cast<const char*>(best_png.data()), best_png.size());
-    return out.good();
-}
-
-namespace {
-
-std::wstring launcher_exe_path() {
-    wchar_t buf[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return (std::filesystem::path(buf).parent_path() / wsm::product::kLauncherExe).wstring();
-}
-
-// Windows forbids these in file names; a Mac app name can contain them (e.g. "Foo: Bar").
-std::wstring safe_file_name(const std::string& name) {
-    std::wstring w = utf8_to_wide(name);
-    for (auto& c : w) if (wcschr(L"<>:\"/\\|?*", c) || c < 32) c = L' ';
-    while (!w.empty() && (w.back() == L' ' || w.back() == L'.')) w.pop_back();
-    return w.empty() ? L"Mac app" : w;
-}
-
-std::filesystem::path known_folder(REFKNOWNFOLDERID id) {
-    PWSTR p = nullptr;
-    std::filesystem::path out;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) out = p;
-    CoTaskMemFree(p);
-    return out;
-}
-
-bool write_link(const std::filesystem::path& lnk, const std::string& app_name, const std::string& bundle_id,
-                const std::string& ico_path) {
-    Microsoft::WRL::ComPtr<IShellLinkW> link;
-    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) return false;
-    std::wstring exe = launcher_exe_path();
-    link->SetPath(exe.c_str());
-    link->SetWorkingDirectory(std::filesystem::path(exe).parent_path().wstring().c_str());
-    link->SetArguments(utf8_to_wide("\"" + bundle_id + "\"").c_str());
-    link->SetDescription(utf8_to_wide(app_name).c_str());
-    if (!ico_path.empty() && std::filesystem::exists(ico_path)) link->SetIconLocation(utf8_to_wide(ico_path).c_str(), 0);
-    // Each Mac app gets its own taskbar identity, so it groups and pins as itself, not as WSM.
-    Microsoft::WRL::ComPtr<IPropertyStore> props;
-    if (SUCCEEDED(link.As(&props))) {
-        PROPVARIANT pv;
-        std::wstring aumid = std::wstring(wsm::product::kAumidPrefix) + utf8_to_wide(bundle_id);
-        if (SUCCEEDED(InitPropVariantFromString(aumid.c_str(), &pv))) {
-            props->SetValue(PKEY_AppUserModel_ID, pv);
-            PropVariantClear(&pv);
-            props->Commit();
-        }
+    const auto b = out.find_first_not_of(' ');
+    if (b == std::string::npos) return std::string(fallback);
+    out = out.substr(b, out.find_last_not_of(' ') - b + 1);
+    std::string esc;
+    for (size_t i = 0; i < out.size();) {
+        const size_t n = utf8_len(out, i);   // out is valid UTF-8 now
+        if (esc.size() + (out[i] == '\\' ? 2 : n) > 128) break;
+        if (out[i] == '\\') esc += "\\\\"; else esc.append(out, i, n);
+        i += n;
     }
-    Microsoft::WRL::ComPtr<IPersistFile> persist;
-    return SUCCEEDED(link.As(&persist)) && SUCCEEDED(persist->Save(lnk.wstring().c_str(), TRUE));
+    const auto e = esc.find_last_not_of(' ');
+    return e == std::string::npos ? std::string(fallback) : esc.substr(0, e + 1);
 }
 
-// Never overwrite or remove a Windows shortcut belonging to another application.
-bool is_our_link(const std::filesystem::path& lnk, const std::string& bundle_id) {
-    Microsoft::WRL::ComPtr<IShellLinkW> link;
-    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) return false;
-    Microsoft::WRL::ComPtr<IPersistFile> persist;
-    if (FAILED(link.As(&persist)) || FAILED(persist->Load(lnk.c_str(), STGM_READ))) return false;
-    wchar_t target[32768]{}, args[4096]{};
-    if (FAILED(link->GetPath(target, static_cast<int>(std::size(target)), nullptr, SLGP_RAWPATH)) ||
-        FAILED(link->GetArguments(args, static_cast<int>(std::size(args))))) return false;
-    const std::wstring expected_args = L"\"" + utf8_to_wide(bundle_id) + L"\"";
-    return _wcsicmp(target, launcher_exe_path().c_str()) == 0 && args == expected_args;
+std::string desktop_exec_quote(const std::string& path) {
+    std::string out = "\"";
+    for (char c : path) {
+        if (c == '\\') out += "\\\\\\\\";   // the string escape (\\) first, then the quoting rule (\\): four
+        else if (c == '"' || c == '`' || c == '$') out += std::string("\\") + c;
+        else if (c == '%') out += "%%";
+        else out += c;
+    }
+    return out + "\"";
 }
 
-bool link_available(const std::filesystem::path& lnk, const std::string& bundle_id) {
+std::string desktop_entry_text(const DesktopEntry& e, const fs::path& launcher_exe) {
+    if (!valid_desktop_bundle_id(e.bundle_id) || has_control(launcher_exe.string())) return {};
+    std::string types;
+    for (const auto& t : e.mime_types) if (mime_ok(t)) types += t + ";";
+    const std::string id = product::kAppIdPrefix + e.bundle_id;
+    const bool own_icon = !e.icon_path.empty() && e.icon_path[0] == '/' && !has_control(e.icon_path);
+    return "[Desktop Entry]\nType=Application\nVersion=1.5\nName=" + desktop_string(e.name, e.bundle_id) +
+           "\nComment=macOS app in Quince\nExec=" + desktop_exec_quote(launcher_exe.string()) + " " + e.bundle_id +
+           " %U\nTryExec=" + launcher_exe.string() + "\nIcon=" + (own_icon ? e.icon_path : id) + "\nStartupWMClass=" + id + "\nStartupNotify=true\n" +
+           (types.empty() ? "" : "MimeType=" + types + "\n") + kMarker + e.bundle_id + "\n";
+}
+
+LauncherPaths launcher_paths() {
+    LauncherPaths p;
+    const auto data = core::xdg_dir("XDG_DATA_HOME", ".local/share");
+    if (data.empty()) return p;
+    p.apps_dir = data / "applications";
+    p.icons_dir = data / "icons/hicolor";
+    p.launcher_exe = core::exe_dir() / product::kLauncherExe;
+    p.manager_exe = core::exe_dir() / product::kManagerExe;
+    return p;
+}
+
+void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo>& apps,
+                        const std::function<void(const std::string&)>& install_icons,
+                        const std::function<void(const std::string&)>& remove_icons, const RunFn& run) {
+    if (lp.apps_dir.empty()) return;
     std::error_code ec;
-    const bool exists = std::filesystem::exists(lnk, ec);
-    return !ec && (!exists || is_our_link(lnk, bundle_id));
-}
-
-std::wstring shortcut_name(const std::string& app_name, unsigned int variant) {
-    std::wstring name = safe_file_name(app_name);
-    if (variant == 1) name += L" (macOS)";
-    else if (variant > 1) name += L" (macOS " + std::to_wstring(variant) + L")";
-    return name + L".lnk";
-}
-
-template <typename F> void on_sta(F&& f) {
-    // COM shell objects need an STA; wsmd's request thread may be MTA.
-    std::thread t([&] {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        f();
-        if (SUCCEEDED(hr)) CoUninitialize();
-    });
-    t.join();
-}
-
-} // namespace
-
-// Explicit directories also let automated tests check collision handling without touching a
-// person's actual Desktop or Start menu.
-bool create_app_shortcuts_in(const std::string& app_name, const std::string& bundle_id,
-                             const std::string& ico_path, const std::filesystem::path& programs,
-                             const std::filesystem::path& desktop, std::string& out_lnk_path) {
-    bool ok = false;
-    on_sta([&] {
-        if (programs.empty() || desktop.empty()) return;
-        for (unsigned int variant = 0; variant < 100; ++variant) {
-            const auto file = shortcut_name(app_name, variant);
-            const auto start = programs / file, desk = desktop / file;
-            if (!link_available(start, bundle_id) || !link_available(desk, bundle_id)) continue;
-            const bool start_ok = write_link(start, app_name, bundle_id, ico_path);
-            const bool desk_ok = write_link(desk, app_name, bundle_id, ico_path);
-            ok = start_ok && desk_ok;
-            if (start_ok) out_lnk_path = wide_to_utf8(start.wstring());
-            break;
-        }
-    });
-    return ok;
-}
-
-bool create_app_start_menu_shortcut(const std::string& app_name,
-                                    const std::string& bundle_id,
-                                    const std::string& ico_path,
-                                    std::string& out_lnk_path) {
-    // Installed Mac apps appear exactly like Windows apps: their own entry at the top level of the
-    // Start menu and an icon on the Desktop, both with the app's real icon.
-    const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
-    bool ok = create_app_shortcuts_in(app_name, bundle_id, ico_path, programs, desktop, out_lnk_path);
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-    return ok;
-}
-
-void remove_app_shortcuts(const std::string& app_name, const std::string& bundle_id) {
-    on_sta([&] {
-        const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
-        if (programs.empty() || desktop.empty()) return;
-        for (unsigned int variant = 0; variant < 100; ++variant) {
-            const auto file = shortcut_name(app_name, variant);
-            for (const auto& p : {programs / file, desktop / file, programs / wsm::product::kStartMenuFolder / file}) {
-                std::error_code ec;
-                if (std::filesystem::exists(p, ec) && !ec && is_our_link(p, bundle_id)) std::filesystem::remove(p, ec);
-            }
-        }
-    });
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-}
-
-bool register_windows_shell_associations(const std::string& wsm_exe_path, std::string& err) {
-    // Opt-in: .dmg/.pkg/.app belong to the user (and to WSM) unless this marker exists.
-    std::error_code gate_ec;
-    if (!std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\config\\file-associations", gate_ec)) {
-        err = "File associations are off (create runtime\\config\\file-associations to enable them).";
-        return false;
+    fs::create_directories(lp.apps_dir, ec);
+    std::map<std::string, std::string> wanted;   // file name -> text
+    for (const auto& a : apps) {
+        auto types = a.mime_types;   // sorted and unique whatever the registry held
+        std::sort(types.begin(), types.end());
+        types.erase(std::unique(types.begin(), types.end()), types.end());
+        if (install_icons && valid_desktop_bundle_id(a.id)) install_icons(a.id);   // before the entry: Icon= may point at the fallback file
+        const fs::path own = custom_icon_file(lp.icons_dir, a.id);
+        std::error_code iec;
+        const std::string text = desktop_entry_text({a.id, a.name, types, !own.empty() && fs::is_regular_file(own, iec) ? own.string() : std::string()}, lp.launcher_exe);
+        if (text.empty()) continue;
+        wanted[desktop_file_id(a.id)] = text;
     }
-    struct Assoc { const char* ext; std::string prog_id; const char* desc; };
-    const std::string prefix = std::filesystem::path(wsm::product::kProgIdPrefix).string();
-    const Assoc list[] = {
-        {".dmg", prefix + "MacDiskImage", "macOS Disk Image (WSMac)"},
-        {".pkg", prefix + "MacPackage",   "macOS Installer Package (WSMac)"},
-        {".app", prefix + "MacAppBundle", "macOS Application Bundle (WSMac)"},
-    };
+    const std::string q = desktop_exec_quote(lp.launcher_exe.string());
+    wanted[kInstallFile] = "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Install with Quince\nNoDisplay=true\nExec=" + q +
+                           " --install %f\nTryExec=" + lp.launcher_exe.string() + "\nIcon=quince\nMimeType=" + kInstallTypes +
+                           "\n" + kMarker + "quince-install\n";
+    if (!lp.manager_exe.empty() && !has_control(lp.manager_exe.string()))
+        wanted[std::string(product::kManagerAppId) + ".desktop"] =
+            "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Quince\nComment=macOS apps on Linux\nExec=" +
+            desktop_exec_quote(lp.manager_exe.string()) + "\nTryExec=" + lp.manager_exe.string() +
+            "\nIcon=quince\nStartupWMClass=" + product::kManagerAppId + "\nCategories=System;Emulator;\n" + kMarker +
+            product::kManagerAppId + "\n";
+    if (has_control(lp.launcher_exe.string())) wanted.erase(kInstallFile);
 
-    for (const auto& a : list) {
-        if (!set_hkcu_string(std::string("Software\\Classes\\") + a.ext, "", a.prog_id) ||
-            !set_hkcu_string(std::string("Software\\Classes\\") + a.prog_id, "", a.desc) ||
-            !set_hkcu_string(std::string("Software\\Classes\\") + a.prog_id + "\\shell\\open\\command",
-                             "", "\"" + wsm_exe_path + "\" --install \"%1\"") ||
-            !set_hkcu_string(std::string("Software\\Classes\\") + a.prog_id + "\\DefaultIcon", "", "\"" + wsm_exe_path + "\",0")) {
-            err = std::string("Failed to write HKCU shell association for ") + a.ext;
-            return false;
-        }
+    for (fs::directory_iterator it(lp.apps_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind(product::kAppIdPrefix, 0) != 0 || !name.ends_with(".desktop") || wanted.count(name)) continue;
+        struct stat st{};
+        if (::lstat(it->path().c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        const std::string id = marker_of(read_all(it->path()));
+        if (id.empty()) continue;   // not ours
+        ::unlink(it->path().c_str());
+        if (remove_icons && valid_desktop_bundle_id(id)) remove_icons(id);
     }
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    // A crash mid-write leaves ".quince.….desktop.XXXXXX"; no writer is live here (sync holds the lock).
+    for (fs::directory_iterator it(lp.apps_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        const size_t d = n.rfind(".desktop.");
+        if (n.rfind(".quince", 0) == 0 && d != std::string::npos && n.size() - d == 15) ::unlink(it->path().c_str());
+    }
+    for (const auto& [name, text] : wanted) write_atomic(lp.apps_dir, name, text);
+
+    if (run || fs::exists("/usr/bin/update-desktop-database", ec))   // an injected run is always called
+        (run ? run : RunFn(run_default))({"/usr/bin/update-desktop-database", "-q", lp.apps_dir.string()});
+}
+
+void LauncherSync::sync(const std::string& except) const {
+    if (prefetch && except.empty()) prefetch();   // never while holding mu: a slow guest must not block removals
+    std::lock_guard<std::mutex> lk(mu);   // list and writes together: no sync recreates what another removed
+    auto apps = list ? list() : std::vector<AppBundleInfo>{};
+    std::erase_if(apps, [&](const AppBundleInfo& a) { return a.id == except; });
+    sync_app_launchers(paths, apps, install_icons, remove_icons, run);
+}
+
+void LauncherSync::on_installed(const std::vector<std::string>& ids, bool open_after) const {
+    sync();
+    if (open_after && launch && !ids.empty()) launch(ids.front());
+}
+
+bool set_install_associations(bool on, const RunFn& run, const fs::path& mimeapps) {
+    if (on)
+        return (run ? run : RunFn(run_default))({"/usr/bin/xdg-mime", "default", kInstallFile, "application/x-apple-diskimage",
+                                                  "application/x-xar"}) == 0;
+    fs::path file = mimeapps;
+    if (file.empty()) {
+        const auto cfg = core::xdg_dir("XDG_CONFIG_HOME", ".config");
+        if (cfg.empty()) return false;
+        file = cfg / "mimeapps.list";
+    }
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return true;
+    const std::string text = read_all(file);
+    std::string out;
+    bool in_defaults = false, changed = false;
+    for (size_t pos = 0; pos < text.size();) {
+        const size_t nl = text.find('\n', pos);
+        const size_t end = nl == std::string::npos ? text.size() : nl + 1;
+        const std::string line = text.substr(pos, end - pos);
+        pos = end;
+        if (!line.empty() && line[0] == '[') in_defaults = line.rfind("[Default Applications]", 0) == 0;
+        const auto eq = line.find('=');
+        if (in_defaults && eq != std::string::npos) {
+            std::string v = line.substr(eq + 1);
+            while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ';' || v.back() == ' ')) v.pop_back();
+            if (v == kInstallFile) { changed = true; continue; }
+        }
+        out += line;
+    }
+    if (!changed) return true;
+    const fs::path tmp = file.string() + ".quince-tmp";
+    { std::ofstream o(tmp, std::ios::binary | std::ios::trunc); o << out; if (!o) return false; }
+    fs::permissions(tmp, fs::status(file, ec).permissions(), ec);
+    if (::rename(tmp.c_str(), file.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
     return true;
 }
 

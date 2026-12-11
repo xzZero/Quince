@@ -1,6 +1,7 @@
 // quinced: the headless Quince daemon (systemd user unit). One per data root; the API on
 // 127.0.0.1, the WebDAV share for the guest, the guest link and the idle supervisor. SIGTERM,
 // SIGINT or SIGHUP (or POST /api/quit) is the one exit path, and it shuts macOS down first.
+#include "wsm/api_client.hpp"
 #include "wsm/api_router.hpp"
 #include "wsm/api_token.hpp"
 #include "wsm/app_installer.hpp"
@@ -11,6 +12,8 @@
 #include "wsm/guest_clock.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
+#include "wsm/icon_png.hpp"
+#include "wsm/doc_types.hpp"
 #include "wsm/http_server.hpp"
 #include "wsm/interop_token.hpp"
 #include "wsm/job_runner.hpp"
@@ -22,6 +25,7 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/shell_integration.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/single_instance.hpp"
@@ -241,6 +245,61 @@ int main() {
         streamer.set_share(share.guest_url(), !fs::exists(share_off_file));
         mounter.request(guest_link.connected());
     };
+    // P3 L1: the .desktop launchers follow the registry: at start, after an install, and when an app is removed.
+    std::mutex icons_mu;   // guest icons fetched by LauncherSync::prefetch, written by the install hook
+    std::map<std::string, std::map<int, std::string>> fetched_icons;
+    wsm::runtime::LauncherSync launchers{wsm::runtime::launcher_paths(),
+        [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); },
+        [&](const std::string& id) {   // under LauncherSync::mu: writes only; the guest was asked in prefetch
+            std::map<int, std::string> pngs;
+            { std::lock_guard<std::mutex> lk(icons_mu); pngs = std::move(fetched_icons[id]); fetched_icons.erase(id); }
+            const auto icons_dir = launchers.paths.icons_dir;
+            if (!pngs.empty()) { wsm::runtime::install_app_icons(icons_dir, id, pngs); return; }
+            if (wsm::runtime::app_icons_installed(icons_dir, id)) return;
+            wsm::runtime::install_fallback_icon(icons_dir, id, wsm::runtime::fallback_app_icon(wsm_root, id));
+        },
+        [&](const std::string& id) { wsm::runtime::remove_app_icons(launchers.paths.icons_dir, id); }, {},
+        [&](const std::string& id) { wsm::api::request("POST", "/api/apps/launch", *api_token, nlohmann::json{{"id", id}}.dump(), 10000, port); }};
+    launchers.prefetch = [&] {   // the guest is asked here, outside LauncherSync::mu
+        if (!guest_link.connected()) return;
+        for (const auto& a : [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); }()) {
+            const auto icons_dir = launchers.paths.icons_dir;
+            if (!wsm::runtime::valid_desktop_bundle_id(a.id) || !a.bundle_path.ends_with(".app")) continue;
+            if (wsm::runtime::app_icons_installed(icons_dir, a.id) && !wsm::runtime::app_icon_is_fallback(icons_dir, a.id)) continue;
+            const auto g = guest_ssh();
+            std::string out;
+            if (!g || wsm::runtime::guest_exec(*g, wsm::runtime::guest_icon_command(a.bundle_path), 20000, &out) != 0) continue;
+            auto pngs = wsm::runtime::parse_icon_lines(out);
+            if (!pngs.empty()) { std::lock_guard<std::mutex> lk(icons_mu); fetched_icons[a.id] = std::move(pngs); }
+        }
+    };
+    // P3 L3: document types from the guest's Info.plist, once per app, before its launcher is written.
+    const auto fetch_doc_types = [&](const std::string& id) {
+        wsm::runtime::AppBundleInfo a;
+        { std::lock_guard<std::mutex> lk(apps_mu); if (!apps.find(id, a)) return; }
+        if (!a.mime_types.empty() || !a.bundle_path.ends_with(".app") || !guest_link.connected()) return;
+        const auto g = guest_ssh();
+        std::string out;
+        if (!g || wsm::runtime::guest_exec(*g, wsm::runtime::guest_doc_types_command(a.bundle_path), 20000, &out) != 0) return;
+        std::ifstream gf("/usr/share/mime/globs2", std::ios::binary);
+        std::string globs((std::istreambuf_iterator<char>(gf)), {});
+        if (globs.size() > (8u << 20)) globs.clear();
+        a.mime_types = wsm::runtime::mime_types_from_plist_text(out, globs);
+        if (a.mime_types.empty()) return;
+        std::lock_guard<std::mutex> lk(apps_mu);
+        wsm::runtime::AppBundleInfo cur;
+        if (!apps.find(id, cur)) return;
+        cur.mime_types = a.mime_types;
+        apps.upsert(cur);
+        apps.save();
+    };
+    launchers.sync();
+    installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) {
+        for (const auto& id : ids) fetch_doc_types(id);
+        launchers.on_installed(ids, open_after);
+    };
+    ctx.on_app_removed = [&](const wsm::runtime::AppBundleInfo& gone) { launchers.on_app_removed(gone); };
+    ctx.file_associations = [](bool on) { return wsm::runtime::set_install_associations(on); };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };
     // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.

@@ -2,6 +2,7 @@
 // Quince-owned ssh config, the .desktop launcher, with --remove giving back the original bytes;
 // and the --ssh-proxy relay against local servers on ephemeral ports. The real ~/.ssh and
 // ~/.local/share/applications are never touched.
+#include "wsm/shell_integration.hpp"
 #include "wsmac/cli.hpp"
 
 #include <arpa/inet.h>
@@ -55,9 +56,9 @@ static int quote_tests() {
     CHECK(wsmac::ssh_config_quote("/a b/$x`y'z%") == std::optional<std::string>("'/a b/$x`y'\\''z%%'"));
     CHECK(!wsmac::ssh_config_quote("/a\nb"));
     CHECK(!wsmac::ssh_config_quote("/a\"b"));
-    CHECK(wsmac::desktop_exec_quote("/a b/$x\"%") == "\"/a b/\\$x\\\"%%\"");
-    CHECK(wsmac::desktop_exec_quote("/a`b") == "\"/a\\`b\"");
-    CHECK(wsmac::desktop_exec_quote("/a\\b") == "\"/a\\\\\\\\b\"");   // string-level escape, then the quoting rule
+    CHECK(wsm::runtime::desktop_exec_quote("/a b/$x\"%") == "\"/a b/\\$x\\\"%%\"");
+    CHECK(wsm::runtime::desktop_exec_quote("/a`b") == "\"/a\\`b\"");
+    CHECK(wsm::runtime::desktop_exec_quote("/a\\b") == "\"/a\\\\\\\\b\"");   // string-level escape, then the quoting rule
     return 0;
 }
 
