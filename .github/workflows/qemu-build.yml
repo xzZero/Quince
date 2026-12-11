@@ -1,0 +1,85 @@
+name: Quince QEMU build
+
+# Owner-dispatched only. Builds the patched reims QEMU with scripts/build-qemu-reims.sh at the fixed
+# CI_WORK path and uploads build/qemu-reims as one tar (modes and symlinks survive the artifact zip).
+# Two runs of the same commit must give the same SHA256SUMS; the owner then pins that in
+# packaging/qemu-manifest.json (steps in .superpowers/sdd/2026-12-10-P8-release/task-B3-report.md).
+# No release, no tag, no publishing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qemu:
+    name: Build patched QEMU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      RUSTUP_HOME: /home/runner/rustup
+      CARGO_HOME: /home/runner/cargo
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # scripts/reims-pins.env must stay a trusted, owner-reviewed file: only two keys with plain
+      # values reach the environment.
+      - name: Read the pins
+        run: |
+          for k in RUST_TOOLCHAIN UBUNTU_SNAPSHOT; do
+            line=$(grep -E "^$k=" scripts/reims-pins.env)
+            [[ $line =~ ^$k=[A-Za-z0-9._-]+$ ]] || { echo "bad $k in scripts/reims-pins.env"; exit 1; }
+            echo "$line" >>"$GITHUB_ENV"
+          done
+          [[ $(grep -E '^UBUNTU_SNAPSHOT=' scripts/reims-pins.env) =~ ^UBUNTU_SNAPSHOT=[0-9]{8}T[0-9]{6}Z$ ]] || { echo "UBUNTU_SNAPSHOT is not YYYYMMDDTHHMMSSZ"; exit 1; }
+
+      # The runner's default source is an Azure mirror that has no snapshots: replace it with
+      # archive.ubuntu.com and Snapshot: enable, so that --snapshot reads snapshot.ubuntu.com/ubuntu/<id>.
+      - name: Install build dependencies from the Ubuntu snapshot
+        run: |
+          # Only the snapshot source stays: the runner's Microsoft, Azure CLI, Chrome and PPA sources go.
+          sudo rm -f /etc/apt/sources.list.d/*
+          sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<'SRC'
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates noble-backports noble-security
+          Components: main universe restricted multiverse
+          Snapshot: enable
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SRC
+          sudo truncate -s 0 /etc/apt/sources.list
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo apt-get update --snapshot "$UBUNTU_SNAPSHOT"
+          # Allowlist: only lock, partial, auxfiles and snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_* may be in the lists.
+          bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
+          sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
+          # Preinstalled dependencies older than the snapshot come up to it; newer ones stay and fail the check (no downgrades).
+          closure=$(bash scripts/check-apt-snapshot.sh closure scripts/build-deps-apt.txt)
+          sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends $closure
+          # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
+          bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
+
+      - name: Install Rust
+        run: |
+          set -o pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" --profile minimal
+
+      - name: Build
+        run: scripts/build-qemu-reims.sh --jobs 4
+
+      - name: Show hashes and pack
+        run: |
+          cat build/qemu-reims/SHA256SUMS
+          tar -C build -cf qemu-reims.tar qemu-reims
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-reims-${{ github.sha }}
+          path: qemu-reims.tar
+          if-no-files-found: error
+          retention-days: 90
