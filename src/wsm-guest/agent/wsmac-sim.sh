@@ -99,8 +99,11 @@ case $cmd in
     shutdown|delete)
         [ $# -eq 1 ] || usage
         word "$1" "device"
-        # "simctl delete all" removes every device and its data: only one device at a time here.
-        [ "$cmd" = shutdown ] || [ "$1" != all ] || die 2 "delete takes one device, not \"all\"."
+        # "simctl delete all" and "delete unavailable" remove several devices and their data:
+        # only one device at a time here.
+        if [ "$cmd" = delete ]; then
+            case $1 in all|unavailable) die 2 "delete takes one device, not \"$1\"." ;; esac
+        fi
         need_xcode
         exec xcrun simctl "$cmd" "$1" ;;
     *) usage ;;

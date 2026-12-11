@@ -93,7 +93,7 @@ XCRUN_RC=7 run launch launch booted com.example.App --flag "two words"
 check test "$rc" = 7
 check logged 'xcrun simctl|launch|booted|com.example.App|--flag|two words'
 
-# screenshot, shutdown all, delete one; never "delete all".
+# screenshot, shutdown all, delete one; never "delete all" or "delete unavailable" (FI4).
 run shot screenshot booted "$base/s.png"
 check logged "xcrun simctl|io|booted|screenshot|$base/s.png"
 run shut shutdown all
@@ -101,6 +101,9 @@ check logged 'xcrun simctl|shutdown|all'
 run del delete spike
 check logged 'xcrun simctl|delete|spike'
 run del_all delete all
+check test "$rc" = 2
+check test ! -s "$LOG"
+run del_unavailable delete unavailable
 check test "$rc" = 2
 check test ! -s "$LOG"
 
