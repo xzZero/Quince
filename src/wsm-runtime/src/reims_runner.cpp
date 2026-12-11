@@ -99,7 +99,7 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
         if (!wait_owned(pid, seconds(5))) { kill(pid, SIGKILL); wait_owned(pid, milliseconds::max()); }
     } else {
         kill_owned(pid);   // reims-ctl's whole group: a download or qemu-img it started ends too
-        // L-120: a killed reims-util ends only once its write to a slow disk is done. Return when the
+        // WSMac L-120: a killed reims-util ends only once its write to a slow disk is done. Return when the
         // group is empty (a zombie counts until reaped), so nothing writes after a cancel. The pgid
         // stays reserved while any member is left, so it is not recycled while we poll.
         const auto give_up = steady_clock::now() + minutes(10);

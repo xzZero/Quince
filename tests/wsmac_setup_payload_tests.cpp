@@ -90,7 +90,7 @@ struct ProvisionerTestAccess {
             return "cancelled";
         }
     }
-    // L-120: the detail a cancel shows while reims-ctl's group ends (a cancel needs a running setup).
+    // WSMac L-120: the detail a cancel shows while reims-ctl's group ends (a cancel needs a running setup).
     static std::string cancel_detail(Provisioner& p) {
         p.running_ = true;
         std::string err;

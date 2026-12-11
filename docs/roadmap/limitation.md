@@ -43,8 +43,7 @@ WSMac history: see upstream.
 
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.
 - **L-004** resolved 2026-12-11: the user is in `kvm`; `/dev/udmabuf` opens (`reims-ctl doctor`: usable).
+- **L-005 (P1 part)** resolved by `phase/P1-core`: the headless core builds as `quince-core` and `quinced` on Linux (see `docs/roadmap/reports/P1.md`).
 - **L-115** resolved by P2-L120: a guest-link down edge logs the probe's ssh stderr (last 2 KiB, redacted) to `runtime.log`, so `REMOTE HOST IDENTIFICATION HAS CHANGED` is visible.
 - **L-116** resolved by P2-L120: `provision.log` names the GPU reims-vgpu uses (the VM's `--gpu`, else reims-ctl's automatic choice, discrete first), from `reims-ctl gpus`.
 - **L-120 (WSMac)** resolved on Linux by P2-L120: a cancelled or timed-out reims-ctl call returns only once every process of reims-ctl's group has ended (at most 10 min, then logged); setup shows "Stopping. This can take a few minutes." meanwhile.
-
-- **L-005 (P1 part)** resolved by `phase/P1-core`: the headless core builds as `quince-core` and `quinced` on Linux (see `docs/roadmap/reports/P1.md`).

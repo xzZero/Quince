@@ -100,6 +100,20 @@ static int run(const fs::path& base) {
         CHECK(log.find("0123456789abcdef0123456789abcdef") == std::string::npos && log.find("/<redacted>/x") != std::string::npos);
         CHECK(log.size() - at < 2200);   // bounded
     }
+    {   // The 2 KiB cut falls inside a token: redacted before the cut, so no part of it is logged.
+        std::atomic<int> calls{0};
+        const std::string hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const std::string said = std::string(500, '-') + "\n/" + hex + "/y\n" + std::string(2000, '.') + "\n";
+        GuestLink link([&] { return std::optional<GuestSsh>(some); },
+                       [&](const GuestSsh&, std::string* err) { if (calls++ == 0) return 0; *err = said; return 255; }, 10ms);
+        fs::remove(base / "root" / "logs" / "runtime.log");
+        link.start();
+        CHECK(eventually([&] { return calls.load() >= 3; }));
+        link.stop();
+        const std::string log = slurp(base / "root" / "logs" / "runtime.log");
+        CHECK(log.find("ssh said:\n") != std::string::npos && log.find("....") != std::string::npos);
+        CHECK(log.find("89abcdef0123") == std::string::npos);
+    }
 
     {   // After unsubscribe that callback is never called again; the others still are.
         std::atomic<int> rc{255}, first{0}, second{0};

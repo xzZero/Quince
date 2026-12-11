@@ -49,6 +49,15 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     }
 }
 
+// Keeps the last 2 KiB from a line start: a cut line could hold part of a token too short to redact.
+// shortcut: a single stderr line over 2 KiB is dropped whole only per call; ssh's lines are short.
+void keep_tail(std::string& s) {
+    if (s.size() <= 2048) return;
+    s.erase(0, s.size() - 2048);
+    const auto nl = s.find('\n');
+    s.erase(0, nl == std::string::npos ? s.size() : nl + 1);
+}
+
 } // namespace
 
 GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
@@ -134,10 +143,11 @@ void GuestLink::edge(bool up, int rc, const std::string& err) {
     connected_ = up;
     note_activity();
     std::string line = std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")";
-    // L-115: why ssh failed (a changed host key), bounded; ssh stderr holds no secret, but redact anyway.
-    std::string said = err.substr(0, err.find_last_not_of(" \r\n") + 1);   // npos + 1 == 0: all blank
-    if (said.size() > 2048) said.erase(0, said.size() - 2048);
-    if (!up && !said.empty()) line += "; ssh said:\n" + redact_log_line(said);
+    // L-115: why ssh failed (a changed host key), bounded; ssh stderr holds no secret, but redact anyway,
+    // before the cut.
+    std::string said = redact_log_line(err.substr(0, err.find_last_not_of(" \r\n") + 1));   // npos + 1 == 0: all blank
+    keep_tail(said);
+    if (!up && !said.empty()) line += "; ssh said:\n" + said;
     runtime_log_line(wsm::core::resolve_wsm_root(), line);
     std::vector<uint64_t> tokens;
     {
@@ -159,11 +169,11 @@ void GuestLink::edge(bool up, int rc, const std::string& err) {
 
 int guest_probe(const GuestSsh& g, std::string* err) {
     if (!err) return guest_exec(g, "true", 10000);
-    // stderr merged into the (empty) stdout of "true"; only the last 2 KiB are kept.
+    // stderr merged into the (empty) stdout of "true"; only the last 2 KiB (whole lines) are kept.
     err->clear();
     return detail::guest_run(g, "true", 10000, [err](std::string_view d) {
         err->append(d);
-        if (err->size() > 2048) err->erase(0, err->size() - 2048);
+        keep_tail(*err);
     }, nullptr, true);
 }
 
@@ -191,7 +201,7 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
         // folder and in Finder's sidebar, and Save dialogs start in Linux Documents once, so
         // a document saved from a Mac app is simply in Documents on Linux.
         // The /Volumes/<share> links belong to wsmac-guest-setup.sh (deploy_guest_setup, after
-        // these). Home links come from the host's paths; the volume is never listed (L-116).
+        // these). Home links come from the host's paths; the volume is never listed (WSMac L-116).
         out.push_back("if mount | grep -q \" on $HOME/Windows \"; then " +
                       home_links_script({{"Linux Desktop", desk}, {"Linux Documents", docs}, {"Linux Downloads", down}}) +
                       "; fi; true");

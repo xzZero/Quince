@@ -11,6 +11,7 @@ add_library(quince-core STATIC
     src/gpu_choice.cpp
     src/guest_link.cpp
     src/guest_setup.cpp
+    src/log_file.cpp
     src/host_proxy.cpp
     src/http_message.cpp
     src/job_runner.cpp

@@ -92,7 +92,7 @@ private:
 // ssh's stderr (L-115: a changed host key shows there).
 int guest_probe(const GuestSsh& g, std::string* err = nullptr);
 
-// zsh commands for the home links once ~/Windows is mounted (L-116): made from the paths the host
+// zsh commands for the home links once ~/Windows is mounted (WSMac L-116): made from the paths the host
 // knows, without listing the network volume (macOS' privacy rules refuse that to SSH, and an
 // unmatched zsh glob aborted the whole line). Each step stands alone. links: {name, target under
 // $HOME/Windows}, an empty target when no share covers that host folder; such a link is removed

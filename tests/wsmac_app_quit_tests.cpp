@@ -53,7 +53,7 @@ int main() {
     CHECK(dq_home("$HOME") == "\"$HOME\"" && dq_home("$HOMEDIR/x") == "\"\\$HOMEDIR/x\"");
     CHECK(dq_home("/a/$HOME/`b`\"c\\") == "\"/a/\\$HOME/\\`b\\`\\\"c\\\\\"");
 
-    // L-116: home links come from the paths the host knows; the network volume is never listed
+    // WSMac L-116: home links come from the paths the host knows; the network volume is never listed
     // (macOS refuses that over SSH and zsh then aborted the whole line). /Volumes is C2's.
     using wsm::runtime::home_links_script;
     const std::string links = home_links_script(

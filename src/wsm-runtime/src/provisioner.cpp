@@ -141,7 +141,7 @@ bool Provisioner::cancel(std::string& err) {
         std::lock_guard<std::mutex> l(mu_);
         if (!busy()) { err = "Setup isn't running."; return false; }
         cancel_.cancel();
-        snap_.detail = "Stopping. This can take a few minutes.";   // L-120: run_reims waits for reims-ctl's whole group
+        snap_.detail = "Stopping. This can take a few minutes.";   // WSMac L-120: run_reims waits for reims-ctl's whole group
     }
     log("cancel requested");
     return true;
@@ -1865,7 +1865,7 @@ void Provisioner::run() {
         const std::string outer_vm = host_vm_product();
         if (!outer_vm.empty()) log("this PC runs in a virtual machine: " + outer_vm);
         // shortcut: no Vulkan probe on Linux yet, so a missing driver shows at the first start (start_failure_text), not before the download; add one with the Vulkan loader check.
-        // L-116: the GPU reims-vgpu runs on (K4: discrete first, or the VM's --gpu), not the boot VGA.
+        // Quince L-116: the GPU reims-vgpu runs on (K4: discrete first, or the VM's --gpu), not the boot VGA.
         std::string gpus;
         reims("gpus", &gpus);
         log(reims_gpu_line(gpus, read_vm_toml((fs::path(vm_dir_) / "vm.toml").string()).value_or(VmToml{}).gpu));
