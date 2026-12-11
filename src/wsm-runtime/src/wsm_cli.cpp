@@ -64,7 +64,7 @@ static int doctor() {
     line(r.storage_free_bytes >= need, std::to_string(r.storage_free_bytes / kGiB) + " GiB free for " + r.wsm_root + (r.storage_free_bytes >= need ? "" : " (setup needs " + std::to_string((need + kGiB - 1) / kGiB) + ")"));
     const auto nv = wsm::core::check_nvidia({}, [] { utsname u{}; ::uname(&u); return std::string(u.release); }(), ::getenv);
     const auto nvl = wsm::core::nvidia_doctor_lines(nv);
-    for (size_t i = 0; i < nvl.size(); ++i) line(i > 0 || (nv.state != "no-module" && nv.state != "mismatch"), nvl[i]);
+    for (size_t i = 0; i < nvl.size(); ++i) line(!wsm::core::nvidia_line_fails(nv, i), nvl[i]);
     return bad ? 1 : 0;
 }
 

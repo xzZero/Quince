@@ -2,20 +2,20 @@
 
 #include <fcntl.h>
 #include <linux/kvm.h>
+#include <strings.h>
 #include <sys/ioctl.h>
-#include <sys/sysinfo.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <sstream>
-#include <strings.h>
 #include <thread>
 
 namespace wsm::core {
@@ -42,6 +42,7 @@ std::string read_first_line(const std::filesystem::path& p) {
     std::ifstream f(p);
     std::string line;
     std::getline(f, line);
+    line.erase(line.find_last_not_of(" \t\r") + 1);   // sysfs and version files can end in spaces or \r
     return line;
 }
 
@@ -207,27 +208,30 @@ std::string host_report_to_json(const HostSystemReport& r) {
     return oss.str();
 }
 
-} // namespace wsm::core
-
-namespace wsm::core {
-
 namespace {
 
 namespace fs = std::filesystem;
 
+// The entries of dir, sorted; none on any error. increment(ec): a range-for's ++ can throw.
+std::vector<fs::path> entries(const fs::path& dir) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 bool has_module(const fs::path& rel_dir) {
     std::error_code ec;
-    auto is_ko = [](const fs::path& p) { return p.filename().string().rfind("nvidia.ko", 0) == 0; };
+    auto is_ko = [&](const fs::path& p) { return p.filename().string().rfind("nvidia.ko", 0) == 0 && fs::is_regular_file(p, ec); };
     // one level below kernel/nvidia-*: nvidia-595/bits/nvidia.ko.sig does not count
-    for (const auto& d : fs::directory_iterator(rel_dir / "kernel", ec)) {
-        if (d.path().filename().string().rfind("nvidia-", 0) != 0) continue;
-        std::error_code e2;
-        for (const auto& f : fs::directory_iterator(d.path(), e2))
-            if (f.is_regular_file(e2) && is_ko(f.path())) return true;
+    for (const auto& d : entries(rel_dir / "kernel")) {
+        if (d.filename().string().rfind("nvidia-", 0) != 0) continue;
+        for (const auto& f : entries(d))
+            if (is_ko(f)) return true;
     }
-    std::error_code e3;
-    for (const auto& f : fs::directory_iterator(rel_dir / "updates/dkms", e3))
-        if (f.is_regular_file(e3) && is_ko(f.path())) return true;
+    for (const auto& f : entries(rel_dir / "updates/dkms"))
+        if (is_ko(f)) return true;
     return false;
 }
 
@@ -238,36 +242,39 @@ NvidiaCheck check_nvidia(const NvidiaRoots& roots, const std::string& kernel_rel
     NvidiaCheck c;
     c.kernel = kernel_release;
     std::error_code ec;
-    std::vector<fs::path> devs;
-    for (const auto& e : fs::directory_iterator(roots.sys / "bus/pci/devices", ec)) devs.push_back(e.path());
-    std::sort(devs.begin(), devs.end());
-    for (const auto& d : devs) {
+    for (const auto& d : entries(roots.sys / "bus/pci/devices")) {
         if (read_first_line(d / "vendor") == "0x10de" && read_first_line(d / "class").rfind("0x03", 0) == 0) {
             c.pci = d.filename().string();
-            c.power = read_first_line(d / "power/control") + "/" + read_first_line(d / "power/runtime_status");
+            const auto control = read_first_line(d / "power/control"), status = read_first_line(d / "power/runtime_status");
+            if (!control.empty() || !status.empty()) c.power = control + "/" + status;
             break;
         }
     }
     if (c.pci.empty()) { c.state = "none"; return c; }
 
-    for (const auto& r : fs::directory_iterator(roots.lib_modules, ec))
-        if (r.is_directory(ec) && has_module(r.path())) c.module_kernels.push_back(r.path().filename().string());
-    std::sort(c.module_kernels.begin(), c.module_kernels.end());
+    for (const auto& r : entries(roots.lib_modules))
+        if (fs::is_directory(r, ec) && has_module(r)) c.module_kernels.push_back(r.filename().string());
     c.module = read_first_line(roots.sys / "module/nvidia/version");
-    for (const auto& f : fs::directory_iterator(roots.libdir, ec)) {
-        static const std::string pre = "libnvidia-glcore.so.";
-        const auto n = f.path().filename().string();
-        if (n.rfind(pre, 0) == 0) { c.userspace = n.substr(pre.size()); break; }
+    // Several glcore versions (an upgrade not yet cleaned up): the module's own wins, else the first.
+    static const std::string pre = "libnvidia-glcore.so.";
+    for (const auto& f : entries(roots.libdir)) {
+        const auto n = f.filename().string();
+        if (n.rfind(pre, 0) != 0) continue;
+        if (c.userspace.empty() || n.substr(pre.size()) == c.module) c.userspace = n.substr(pre.size());
     }
     for (const char* n : {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DEVICE_SELECT",
                           "MESA_VK_DEVICE_SELECT", "DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__VK_LAYER_NV_optimus"})
         if (get_env(n)) c.env_overrides.push_back(n);
 
-    if (!std::binary_search(c.module_kernels.begin(), c.module_kernels.end(), kernel_release)) c.state = "no-module";
-    else if (c.module.empty()) c.state = "not-loaded";
-    else if (!c.userspace.empty() && c.userspace != c.module) c.state = "mismatch";
-    else c.state = "ok";
+    // A loaded module wins over the .ko search: it may live outside kernel/nvidia-* and updates/dkms.
+    if (!c.module.empty()) c.state = !c.userspace.empty() && c.userspace != c.module ? "mismatch" : "ok";
+    else if (!std::binary_search(c.module_kernels.begin(), c.module_kernels.end(), kernel_release)) c.state = "no-module";
+    else c.state = "not-loaded";
     return c;
+}
+
+bool nvidia_line_fails(const NvidiaCheck& c, size_t i) {
+    return i == 0 && (c.state == "no-module" || c.state == "mismatch");
 }
 
 std::vector<std::string> nvidia_doctor_lines(const NvidiaCheck& c) {
@@ -284,7 +291,7 @@ std::vector<std::string> nvidia_doctor_lines(const NvidiaCheck& c) {
     } else if (c.state == "mismatch") {
         out.push_back(head + "kernel module " + c.module + ", userspace " + c.userspace + ". Reboot to load the matching module.");
     } else {
-        out.push_back(head + "driver " + c.module + " on " + c.kernel + ", power " + c.power);
+        out.push_back(head + "driver " + c.module + " on " + c.kernel + (c.power.empty() ? "" : ", power " + c.power));
     }
     for (const auto& n : c.env_overrides)
         out.push_back(n + " is set; it can hide or reorder Vulkan GPUs for reims. Unset it for quinced.");

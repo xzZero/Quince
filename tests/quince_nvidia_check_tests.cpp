@@ -56,11 +56,40 @@ int main() {
     CHECK(nvidia_doctor_lines(ok)[0] == "NVIDIA 0000:01:00.0: driver 580.196.07 on 7.0.0-34-generic, power on/active");
     CHECK(nvidia_doctor_lines(ok).size() == 1);
 
+    // Sweep F4: several glcore versions: the one matching the module is taken, whatever the order.
+    put(roots.libdir / "libnvidia-glcore.so.580.173.02");
+    put(roots.libdir / "libnvidia-glcore.so.590.1.1");
+    CHECK(check_nvidia(roots, k, no_env).state == "ok" && check_nvidia(roots, k, no_env).userspace == "580.196.07");
+    fs::remove(roots.libdir / "libnvidia-glcore.so.580.173.02");
+    fs::remove(roots.libdir / "libnvidia-glcore.so.590.1.1");
+    // A loaded module is not "no-module", even when its .ko is outside the searched folders.
+    CHECK(check_nvidia(roots, "7.0.0-99-custom", no_env).state == "ok");
+    // sysfs lines are trimmed.
+    put(roots.sys / "module/nvidia/version", "580.196.07 \r\n");
+    CHECK(check_nvidia(roots, k, no_env).module == "580.196.07");
+    // No power files: no power part, not "power /".
+    fs::remove(nv / "power/control");
+    fs::remove(nv / "power/runtime_status");
+    auto np = check_nvidia(roots, k, no_env);
+    CHECK(np.power.empty() && nvidia_doctor_lines(np)[0] == "NVIDIA 0000:01:00.0: driver 580.196.07 on 7.0.0-34-generic");
+    put(nv / "power/control", "on\n");
+    put(nv / "power/runtime_status", "active\n");
+    // An override set to "" still counts as set (the loader reads it).
+    auto empty_env = [](const char* n) -> const char* { return std::string(n) == "DRI_PRIME" ? "" : nullptr; };
+    CHECK(check_nvidia(roots, k, empty_env).env_overrides == std::vector<std::string>{"DRI_PRIME"});
+
     auto icd_env = [](const char* n) -> const char* { return std::string(n) == "VK_ICD_FILENAMES" ? "intel_icd.json" : nullptr; };
     auto o = check_nvidia(roots, k, icd_env);
     CHECK(o.env_overrides == std::vector<std::string>{"VK_ICD_FILENAMES"});
     CHECK(nvidia_doctor_lines(o).size() == 2);
     CHECK(nvidia_doctor_lines(o)[1] == "VK_ICD_FILENAMES is set; it can hide or reorder Vulkan GPUs for reims. Unset it for quinced.");
+    // Doctor: only the state line can fail; an override line is advice (ok), also beside a fail.
+    CHECK(!nvidia_line_fails(o, 0) && !nvidia_line_fails(o, 1));
+    fs::remove(roots.sys / "module/nvidia/version");
+    const auto nm = check_nvidia(roots, "7.0.0-50-generic", icd_env);
+    CHECK(nm.state == "no-module" && nvidia_doctor_lines(nm).size() == 2);
+    CHECK(nvidia_line_fails(nm, 0) && !nvidia_line_fails(nm, 1));
+    put(roots.sys / "module/nvidia/version", "580.196.07\n");
 
     fs::remove_all(nv);
     CHECK(check_nvidia(roots, k, no_env).state == "none");

@@ -1,8 +1,8 @@
 #pragma once
 #include "wsm/paths.hpp"
 #include <cstdint>
-#include <functional>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -58,12 +58,15 @@ struct NvidiaCheck {
     std::string module;       // <sys>/module/nvidia/version, "" if not loaded
     std::string userspace;    // <v> of <libdir>/libnvidia-glcore.so.<v>, "" if none
     std::vector<std::string> module_kernels;  // sorted releases with an nvidia.ko
-    std::string power;        // "<power/control>/<power/runtime_status>", e.g. "on/active"
-    std::vector<std::string> env_overrides;   // names of the Vulkan/PRIME override variables that are set
+    std::string power;        // "<power/control>/<power/runtime_status>", e.g. "on/active"; "" if both absent
+    std::vector<std::string> env_overrides;   // names of the Vulkan/PRIME override variables that are set (also to "")
 };
 NvidiaCheck check_nvidia(const NvidiaRoots& roots, const std::string& kernel_release,
                          const std::function<const char*(const char*)>& get_env);
 std::vector<std::string> nvidia_doctor_lines(const NvidiaCheck&);   // empty for "none"
+// Whether doctor prints nvidia_doctor_lines()[i] as "fail: ". Only line 0, the state line, can fail
+// (no-module, mismatch); the lines after it name set override variables, advice that is never a fail.
+bool nvidia_line_fails(const NvidiaCheck&, size_t i);
 HostSystemReport probe_host_system(const std::string& wsm_root = wsm::core::resolve_wsm_root());
 std::string host_report_to_json(const HostSystemReport& r);
 
