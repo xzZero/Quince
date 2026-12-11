@@ -1,6 +1,7 @@
 #include "wsm/wayland_host.hpp"
 
 #include "wsm/clipboard_bridge.hpp"
+#include "wsm/window_streamer.hpp"
 
 #include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -230,8 +231,11 @@ struct WaylandHost::Impl {
     // W5 clipboard (Wayland thread only, except the workers). Declared after seat: destroyed before it.
     Own<wl_data_device_manager, wl_data_device_manager_destroy> ddm;
     Own<wl_data_device, wl_data_device_release> ddev;
-    struct Offer { Own<wl_data_offer, wl_data_offer_destroy> o; std::vector<std::string> mimes; };
+    struct Offer { Own<wl_data_offer, wl_data_offer_destroy> o; std::vector<std::string> mimes; uint32_t action = 0; };
     std::map<wl_data_offer*, Offer> offers;   // every wl_data_offer the compositor introduced, until the next selection
+    // W6 drag and drop (Wayland thread): the offer is taken out of `offers` on enter, so a selection change cannot destroy it.
+    struct Drag { Offer offer; uint64_t win = 0; double x = 0, y = 0; bool uri = false; } drag;
+    std::map<wl_data_offer*, Offer> dropping;   // a drop being read, until its worker has posted the finish
     Own<wl_data_source, wl_data_source_destroy> src;   // our selection: the guest's text
     std::string src_text;
     wsm::runtime::SelectionSeq sel_seq;   // W5 review I1: the newest host selection wins
@@ -279,6 +283,10 @@ struct WaylandHost::Impl {
     bool spawn_worker(std::function<void()> fn);
     void offer_text(std::string text);
     void selection_changed(wl_data_offer* offer);
+    Offer* find_offer(wl_data_offer* o);
+    void drag_enter(uint32_t serial, wl_surface* surf, wl_fixed_t x, wl_fixed_t y, wl_data_offer* o);
+    void drag_drop();
+    void drop_done(wl_data_offer* raw);
 };
 
 // ---- listeners ----
@@ -438,7 +446,7 @@ const wl_data_offer_listener kOffer = {
         if (it != h->offers.end() && it->second.mimes.size() < 32 && std::strlen(mime) <= 128) it->second.mimes.emplace_back(mime);
     },
     [](void*, wl_data_offer*, uint32_t) {},
-    [](void*, wl_data_offer*, uint32_t) {},
+    [](void* data, wl_data_offer* o, uint32_t action) { if (auto* f = static_cast<Impl*>(data)->find_offer(o)) f->action = action; },
 };
 
 const wl_data_device_listener kDataDevice = {
@@ -447,10 +455,13 @@ const wl_data_device_listener kDataDevice = {
         h->offers[o].o.reset(o);
         wl_data_offer_add_listener(o, &kOffer, h);
     },
-    [](void*, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer*) {},   // W6: drops
-    [](void*, wl_data_device*) {},
-    [](void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t) {},
-    [](void*, wl_data_device*) {},
+    [](void* data, wl_data_device*, uint32_t serial, wl_surface* s, wl_fixed_t x, wl_fixed_t y, wl_data_offer* o) { static_cast<Impl*>(data)->drag_enter(serial, s, x, y, o); },
+    [](void* data, wl_data_device*) { static_cast<Impl*>(data)->drag = {}; },
+    [](void* data, wl_data_device*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+        auto& d = static_cast<Impl*>(data)->drag;
+        d.x = wl_fixed_to_double(x); d.y = wl_fixed_to_double(y);
+    },
+    [](void* data, wl_data_device*) { static_cast<Impl*>(data)->drag_drop(); },
     [](void* data, wl_data_device*, wl_data_offer* o) { static_cast<Impl*>(data)->selection_changed(o); },
 };
 
@@ -594,6 +605,66 @@ void Impl::selection_changed(wl_data_offer* offer) {
         }
     }
     offers.clear();   // destroys this offer and any other the compositor introduced
+}
+
+Impl::Offer* Impl::find_offer(wl_data_offer* o) {
+    if (auto it = offers.find(o); it != offers.end()) return &it->second;
+    if (drag.offer.o.get() == o) return &drag.offer;
+    if (auto it = dropping.find(o); it != dropping.end()) return &it->second;
+    return nullptr;
+}
+
+// A drag enters one of our windows (Wayland thread). Only text/uri-list is accepted, as a copy.
+void Impl::drag_enter(uint32_t serial, wl_surface* surf, wl_fixed_t x, wl_fixed_t y, wl_data_offer* o) {
+    drag = {};
+    if (!o) return;
+    auto node = offers.extract(o);
+    if (node.empty()) return;
+    drag.offer = std::move(node.mapped());
+    const Surface* s = of(surf);
+    drag.win = s ? s->d.id : 0;
+    drag.x = wl_fixed_to_double(x); drag.y = wl_fixed_to_double(y);
+    const auto& m = drag.offer.mimes;
+    drag.uri = drag.win && std::find(m.begin(), m.end(), "text/uri-list") != m.end();
+    if (drag.uri) {
+        wl_data_offer_set_actions(o, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        wl_data_offer_accept(o, serial, "text/uri-list");
+    } else {
+        wl_data_offer_accept(o, serial, nullptr);
+    }
+}
+
+// The drop: read the list on a worker (never here), hand the parsed paths to ev.drop, then finish the offer.
+void Impl::drop_done(wl_data_offer* raw) {
+    wl_data_offer_finish(raw);
+    dropping.erase(raw);
+}
+
+void Impl::drag_drop() {
+    Drag d = std::move(drag);
+    drag = {};
+    wl_data_offer* raw = d.offer.o.get();
+    if (!raw || !d.uri || d.offer.action != WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY || !ev.drop) return;   // the offer dies with d
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC) != 0) return;
+    UniqueFd rd(fds[0]), wr(fds[1]);
+    wl_data_offer_receive(raw, "text/uri-list", wr.v);
+    wr = UniqueFd();
+    wl_display_flush(dpy.get());
+    dropping.emplace(raw, std::move(d.offer));
+    auto in = std::make_shared<UniqueFd>(std::move(rd));
+    const uint64_t win = d.win;
+    const double x = d.x, y = d.y;
+    if (!spawn_worker([this, in, raw, win, x, y] {
+            wsm::runtime::deliver_selection(std::exchange(in->v, -1), [&](std::string text) {
+                auto paths = wsm::runtime::parse_uri_list(text);
+                if (!paths.empty()) ev.drop(win, std::move(paths), x, y);
+            }, [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); }, 2000, 64 * 1024);
+            post([this, raw] { drop_done(raw); });
+        })) {
+        std::fprintf(stderr, "drop: busy, a drop was ignored\n");
+        drop_done(raw);
+    }
 }
 
 void Impl::post(std::function<void()> f) {

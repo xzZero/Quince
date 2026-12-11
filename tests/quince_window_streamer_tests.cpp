@@ -21,6 +21,8 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <sstream>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -883,6 +885,95 @@ void test_title_bar_close_and_scale() {
     screen.reset();
     fs::remove_all(root);
 }
+
+// ---- P3 W6: files dropped on a Mac window ----
+
+void test_parse_uri_list() {
+    const auto a = parse_uri_list("file:///home/u/a%20b.txt\r\n# c\r\nhttp://x/y\r\nfile://otherhost/z\r\n");
+    CHECK(a == std::vector<std::string>{"/home/u/a b.txt"});
+    CHECK(parse_uri_list("file://localhost/x\nfile:///y%00z\nfile:///bad%zz\nfile:///t%\n\nfile:///ok") ==
+          (std::vector<std::string>{"/x", "/ok"}));
+    CHECK(parse_uri_list("file:///home/u/Quince-share/%2e%2e/.ssh/id_ed25519") ==
+          std::vector<std::string>{"/home/u/Quince-share/../.ssh/id_ed25519"});   // uri_percent_dotdot: decoded here, refused by open_dropped_files
+    std::string many;
+    for (int i = 0; i < 65; ++i) many += "file:///f" + std::to_string(i) + "\r\n";
+    CHECK(parse_uri_list(many).size() == 64);
+    CHECK(parse_uri_list(std::string(65537, '#')).empty());
+    CHECK(parse_uri_list("").empty());
+}
+
+struct DropRig {
+    fs::path root, home;
+    FakeSink sink;
+    GuestLink link = idle_link();
+    std::unique_ptr<WindowStreamer> ws;
+    fs::path log;   // every argv, and the script on the stdin of each ssh (the guest command goes there)
+    struct Guest { DropRig* r; bool ran(const std::string& part) const { std::ifstream f(r->log); std::stringstream s; s << f.rdbuf(); return s.str().find(part) != std::string::npos; } } guest{this};
+    DropRig(const std::string& tag) {
+        root = temp_root(tag);
+        home = fs::canonical(root) / "home";
+        fs::create_directories(home / "Quince-share");
+        fs::create_directories(home / ".ssh");
+        fs::create_directories(home / "other" / "dir");
+        ::setenv("HOME", home.c_str(), 1);
+        const GuestSsh g = pinned_ssh(root);
+        ws = std::make_unique<WindowStreamer>(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+        log = root / "guest.log";
+        ws->set_spawn_for_tests([this](const std::vector<std::string>& a, int* out, int* in, bool merge) -> pid_t {
+            std::string all;
+            for (const auto& s : a) all += s + " ";
+            { std::ofstream(log, std::ios::app) << "ARGV " << all << "\n"; }
+            const std::string l = log.string();   // the persistent zsh session answers each line; other ssh calls get their script once
+            const std::string sh = all.find("zsh -s") != std::string::npos
+                ? "while IFS= read -r x; do printf '%s\\n' \"$x\" >> '" + l + "'; echo \"__WSM_RC__ 0\"; done"
+                : in ? "cat >> '" + l + "'; echo __WSM_RC__ 0" : "true";
+            return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", sh}, out, in, merge);
+        });
+        ws->set_share("http://127.0.0.1:1/share", true);
+        ws->set_share_list([h = home] { return std::vector<Share>{{"Quince-share", h / "Quince-share", DriveAccess::ReadWrite}}; });
+        ws->handle_watch_line("S 64 48");
+        ws->handle_watch_line("W 7|42|0|8|8|32|24|TextEdit|com.apple.TextEdit");
+    }
+    uint64_t win() const { return WindowStreamer::kIdBase | 7; }
+    bool settled() { return wait_until([&] { return ws->helper_count() == 0; }, 5000); }
+    ~DropRig() { ws->stop(); fs::remove_all(root); }
+};
+void touch(const fs::path& p, const char* s = "x") { std::ofstream(p) << s; }
+
+void test_drop_files() {
+    const std::string home_env = std::getenv("HOME") ? std::getenv("HOME") : "";
+    {   // inside a share: opened in place, nothing copied
+        DropRig r("w6share");
+        touch(r.home / "Quince-share" / "a.txt");
+        r.ws->open_dropped_files(r.win(), {(r.home / "Quince-share" / "a.txt").string()});
+        CHECK(r.settled());
+        CHECK(r.guest.ran("open -b com.apple.TextEdit \"$HOME/Windows/Quince-share/a.txt\""));
+        CHECK(!r.guest.ran("scp"));
+    }
+    {   // a regular file outside every share: copied, then opened
+        DropRig r("w6copy");
+        touch(r.home / "other" / "a b.txt");
+        r.ws->open_dropped_files(r.win(), {(r.home / "other" / "a b.txt").string()});
+        CHECK(r.settled());
+        CHECK(r.guest.ran("scp"));
+        CHECK(r.guest.ran("wsm@127.0.0.1:Downloads/WSM/a_b.txt"));
+        CHECK(r.guest.ran("open -b com.apple.TextEdit \"$HOME/Downloads/WSM/a_b.txt\""));
+    }
+    {   // protected (~/.ssh), also through ".." and a symlink; a folder outside the shares
+        DropRig r("w6refuse");
+        touch(r.home / ".ssh" / "id_ed25519", "secret");
+        fs::create_symlink(r.home / ".ssh" / "id_ed25519", r.home / "other" / "link");
+        r.ws->open_dropped_files(r.win(), {(r.home / ".ssh" / "id_ed25519").string(),
+                                           (r.home / "Quince-share" / ".." / ".ssh" / "id_ed25519").string(),
+                                           (r.home / "other" / "link").string(), (r.home / "other" / "dir").string(),
+                                           "relative.txt", (r.home / "nope").string()});
+        CHECK(r.settled());
+        CHECK(!r.guest.ran("scp"));
+        CHECK(!r.guest.ran("open -b"));
+    }
+    if (!home_env.empty()) ::setenv("HOME", home_env.c_str(), 1);
+}
+
 int main() {
     test_parse_watch_line();
     test_apply_window_list();
@@ -898,6 +989,8 @@ int main() {
     test_popups_focus_configure();
     test_launch_token();
     test_title_bar_close_and_scale();
+    test_parse_uri_list();
+    test_drop_files();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "ok\n";
     return 0;

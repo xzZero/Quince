@@ -195,6 +195,38 @@ bool valid_utf8(std::string_view s) {
     return true;
 }
 
+std::vector<std::string> parse_uri_list(std::string_view text) {
+    std::vector<std::string> out;
+    if (text.size() > 64 * 1024) return out;
+    const auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (size_t pos = 0; pos < text.size() && out.size() < 64;) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string_view::npos) nl = text.size();
+        std::string_view line = text.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.empty() || line[0] == '#' || line.substr(0, 7) != "file://") continue;
+        line.remove_prefix(7);
+        const size_t slash = line.find('/');
+        if (slash == std::string_view::npos || !(slash == 0 || line.substr(0, slash) == "localhost")) continue;
+        line.remove_prefix(slash);
+        std::string path;
+        bool ok = true;
+        for (size_t i = 0; ok && i < line.size(); ++i) {
+            const char c = line[i];
+            if (c == '?' || c == '#') ok = false;
+            else if (c != '%') path += c;
+            else if (i + 2 < line.size() && hex(line[i + 1]) >= 0 && hex(line[i + 2]) >= 0) {
+                path += static_cast<char>(hex(line[i + 1]) * 16 + hex(line[i + 2]));
+                i += 2;
+            } else ok = false;
+        }
+        if (ok && path.find('\0') == std::string::npos) out.push_back(std::move(path));
+    }
+    return out;
+}
+
+
 std::string sanitize_owner(std::string_view s) {
     std::string out;
     for (size_t i = 0; i < s.size();) {
@@ -702,15 +734,25 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
     helper([this, bundle = g.bundle, list = paths, share_on] {
         if (share_on) mount_share();
+        const auto guarded = share_protected_paths(wsm::core::resolve_wsm_root(), wsm::core::exe_dir(), wsm::core::asset_dir());
+        const auto refuse = [&](const char* why) { stream_log(root_) << "drop: refused " << why << "\n"; };   // never the path
         std::string args;
         for (const auto& p : list) {
+            const fs::path raw(p);
+            if (!raw.is_absolute() || p.size() > 4096 || std::any_of(p.begin(), p.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) { refuse("bad path"); continue; }
+            if (std::any_of(raw.begin(), raw.end(), [](const fs::path& s) { return s == ".."; })) { refuse("parent segment"); continue; }
             std::error_code ec;
-            const auto plan = plan_drop(share_on ? guest_path_of_host(p) : std::string(), fs::path(p).filename().string(),
-                                        fs::is_directory(p, ec));
-            if (!plan) continue;
+            const fs::path real = fs::canonical(raw, ec);   // realpath: links and "..", resolved
+            if (ec) { refuse("not found"); continue; }
+            if (path_is_protected(real, guarded)) { refuse("protected"); continue; }
+            const bool is_dir = fs::is_directory(real, ec);
+            const std::string in_share = share_on ? guest_path_of_host(real.string()) : std::string();
+            if (in_share.empty() && !is_dir && !fs::is_regular_file(real, ec)) { refuse("not a regular file"); continue; }
+            const auto plan = plan_drop(in_share, real.filename().string(), is_dir);
+            if (!plan) { refuse("outside the shares"); continue; }
             if (!plan->copy_name.empty()) {   // not in a share: copy it into the runtime first
                 quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
-                if (!copy_to_guest(p, "Downloads/WSM/" + plan->copy_name)) continue;
+                if (!copy_to_guest(real.string(), "Downloads/WSM/" + plan->copy_name)) { refuse("copy failed"); continue; }
             }
             args += " " + dq_home(plan->open_path);
         }
@@ -2248,6 +2290,8 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
         e.window_id = id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Focus);
         on_window_action(e);
     };
+    // Files from GNOME (paths already parsed by the host). The drop point is not used: macOS opens them in the app.
+    h.drop = [this](uint64_t id, std::vector<std::string> paths, double, double) { open_dropped_files(id, paths); };
     h.configure = [this](uint64_t id, int w, int h_px, desktop::WinState st) { on_configure(id, w, h_px, st); };
     // GNOME's close button, Alt+F4, the dock's Quit for the window: its red button (P6 C1).
     h.close = [this](uint64_t id) {

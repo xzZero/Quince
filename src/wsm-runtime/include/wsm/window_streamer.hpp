@@ -84,6 +84,11 @@ inline std::optional<DropPlan> plan_drop(const std::string& share_guest, const s
     return DropPlan{"$HOME/Downloads/WSM/" + safe, safe};
 }
 
+// text/uri-list from the compositor (untrusted): only file:// URIs with an empty host or "localhost",
+// percent-decoded (a decoded NUL, a bad escape, "?" or "#" drops the item), comments and blank lines
+// skipped, at most 64 items, text over 64 KiB gives {}. ".." is kept: open_dropped_files refuses it.
+std::vector<std::string> parse_uri_list(std::string_view text);
+
 // The guest command that opens the dropped items (args: " " + dq_home(path) each). Finder
 // reveals them, any other app opens them; a bundle id with other characters is not used.
 inline std::string drop_open_command(const std::string& bundle, const std::string& args) {
@@ -368,8 +373,8 @@ private:
 public:
     // Files dropped onto a Mac app's window open in that app. Files in a share are opened in
     // place, so saving writes the host file; anything else is copied to ~/Downloads/WSM first.
-    // paths: host paths (UTF-8). shortcut: W6 adds realpath and the protected-path refusal before
-    // anything calls this.
+    // paths: host paths (UTF-8). Each is realpath'ed; a protected path (J14), a ".." component, a
+    // folder or special file outside the shares is refused (log "drop: refused <reason>", no path).
     void open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths);
     // Finder at the host shares (Settings > Files).
     void reveal_windows_drives();
