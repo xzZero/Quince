@@ -100,7 +100,7 @@ done
 setup unpinned clt
 SW_VERS=27.0 run yes "$pkg_sha" TEAM123456
 check test "$rc" = 4
-check grep -q '^ERROR .*macOS 27\.0' <<< "$out"
+check grep -qx 'ERROR Quince pins no MacPorts installer for macOS 27\.0\.' <<< "$out"
 called curl && { echo "FAIL ($case): curl ran"; fail=1; }
 
 # already_present (re-run): nothing downloaded, installed or written, still exit 0.
