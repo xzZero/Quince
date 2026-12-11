@@ -146,6 +146,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/wayland_display.hpp` | builds | P3 | new in P3 W0: `resolve_wayland_display` |
 | `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
+| `src/wsm-runtime/include/wsm/clipboard_bridge.hpp` | builds | P3 | new in P3 W5: `pick_text_mime`, `ClipboardEcho`, `deliver_selection` (capped pipe read), `kClipboardMax`, the clipboard-off flag |
 | `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
 | `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
@@ -255,6 +256,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/quince_wayland_host_tests.cpp` | builds | P3 | new in P3 W1 |
 | `tests/quince_window_streamer_tests.cpp` | builds | P3 | new in P3 W2: parse caps, FakeSink window list, no host spawn, fake VNC/QMP peers, icon tar |
+| `tests/quince_clipboard_tests.cpp` | builds | P3 | new in P3 W5: mime pick, UTF-8, echo, caps both ways, guest paste through `wsmac_fake_ssh`, the setting |
 | `tests/support/fake_sink.hpp` | builds | P3 | new in P3 W1: `FakeSink` for the streamer tests (W2 to W7) |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
@@ -294,7 +296,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
-| `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
+| `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); replaced by `tests/quince_clipboard_tests.cpp` (P3 W5) |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1; P2 done D1 (xdg-open allow) |
 | `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |

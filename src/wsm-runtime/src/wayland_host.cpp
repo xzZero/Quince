@@ -1,5 +1,7 @@
 #include "wsm/wayland_host.hpp"
 
+#include "wsm/clipboard_bridge.hpp"
+
 #include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
@@ -8,8 +10,10 @@
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
+#include <signal.h>
 #include <pthread.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -19,11 +23,14 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <list>
 #include <map>
+#include <chrono>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -220,6 +227,17 @@ struct WaylandHost::Impl {
     uint32_t seat_ver = 0;
     Own<wl_pointer, wl_pointer_destroy> ptr;
     Own<wl_keyboard, wl_keyboard_destroy> kbd;
+    // W5 clipboard (Wayland thread only, except the workers). Declared after seat: destroyed before it.
+    Own<wl_data_device_manager, wl_data_device_manager_destroy> ddm;
+    Own<wl_data_device, wl_data_device_release> ddev;
+    struct Offer { Own<wl_data_offer, wl_data_offer_destroy> o; std::vector<std::string> mimes; };
+    std::map<wl_data_offer*, Offer> offers;   // every wl_data_offer the compositor introduced, until the next selection
+    Own<wl_data_source, wl_data_source_destroy> src;   // our selection: the guest's text
+    std::string src_text;
+    std::optional<std::string> pending_text;   // guest text waiting for keyboard focus (the latest wins)
+    struct Worker { std::thread t; std::shared_ptr<std::atomic<bool>> done; };
+    std::mutex wk_mu;
+    std::vector<Worker> workers;   // clipboard pipe readers and writers: at most kMaxWorkers, reaped here, joined in ~Impl
     Own<wl_cursor_theme, wl_cursor_theme_destroy> ctheme;
     Own<wl_surface, wl_surface_destroy> csurf;
     int chx = 0, chy = 0;
@@ -257,6 +275,9 @@ struct WaylandHost::Impl {
     void try_flush(Surface& s);
     void set_inhibitor(Surface& s);
     void flush_scroll();
+    bool spawn_worker(std::function<void()> fn);
+    void offer_text(std::string text);
+    void selection_changed(wl_data_offer* offer);
 };
 
 // ---- listeners ----
@@ -388,6 +409,8 @@ wl_keyboard_listener make_keyboard_listener() {
         if (!s) return;
         h->kbd_focus = s->d.id;
         h->last_serial = serial;
+        if (h->pending_text) h->offer_text(std::exchange(*h->pending_text, std::string()));
+        h->pending_text.reset();
         if (h->ev.focus) h->ev.focus(s->d.id, true);
     };
     k.leave = [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
@@ -406,6 +429,59 @@ wl_keyboard_listener make_keyboard_listener() {
     return k;
 }
 const wl_keyboard_listener kKeyboard = make_keyboard_listener();
+
+const wl_data_offer_listener kOffer = {
+    [](void* data, wl_data_offer* o, const char* mime) {
+        auto* h = static_cast<Impl*>(data);
+        auto it = h->offers.find(o);
+        if (it != h->offers.end() && it->second.mimes.size() < 32 && std::strlen(mime) <= 128) it->second.mimes.emplace_back(mime);
+    },
+    [](void*, wl_data_offer*, uint32_t) {},
+    [](void*, wl_data_offer*, uint32_t) {},
+};
+
+const wl_data_device_listener kDataDevice = {
+    [](void* data, wl_data_device*, wl_data_offer* o) {
+        auto* h = static_cast<Impl*>(data);
+        h->offers[o].o.reset(o);
+        wl_data_offer_add_listener(o, &kOffer, h);
+    },
+    [](void*, wl_data_device*, uint32_t, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer*) {},   // W6: drops
+    [](void*, wl_data_device*) {},
+    [](void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t) {},
+    [](void*, wl_data_device*) {},
+    [](void* data, wl_data_device*, wl_data_offer* o) { static_cast<Impl*>(data)->selection_changed(o); },
+};
+
+const wl_data_source_listener kSource = {
+    [](void*, wl_data_source*, const char*) {},
+    [](void* data, wl_data_source*, const char* mime, int32_t fd) {
+        auto* h = static_cast<Impl*>(data);
+        const std::string m = mime;
+        const bool ok = m == "text/plain;charset=utf-8" || m == "UTF8_STRING" || m == "text/plain";
+        // A reader that never reads must not hold the Wayland thread: write on a worker, 2 s at most.
+        if (!ok || !h->spawn_worker([fd, text = h->src_text] {
+                ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+                size_t done = 0;
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (done < text.size()) {
+                    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count();
+                    pollfd p{fd, POLLOUT, 0};
+                    if (left <= 0 || (::poll(&p, 1, int(left)) < 0 && errno != EINTR)) break;
+                    if (!(p.revents & POLLOUT)) { if (p.revents) break; continue; }
+                    const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+                    if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                    if (n <= 0) break;
+                    done += size_t(n);
+                }
+                ::close(fd);
+            })) ::close(fd);
+    },
+    [](void* data, wl_data_source* s) { auto* h = static_cast<Impl*>(data); if (h->src.get() == s) h->src.reset(); },
+    [](void*, wl_data_source*) {},
+    [](void*, wl_data_source*) {},
+    [](void*, wl_data_source*, uint32_t) {},
+};
 
 const wl_seat_listener kSeat = {
     [](void* data, wl_seat* seat, uint32_t caps) {
@@ -443,6 +519,8 @@ const wl_registry_listener kRegistry = {
             wl_seat_add_listener(h->seat.get(), &kSeat, h);
         } else if (i == xdg_activation_v1_interface.name && !h->act)
             h->act.reset(bind<xdg_activation_v1>(reg, name, &xdg_activation_v1_interface, 1));
+        else if (i == wl_data_device_manager_interface.name && ver >= 3 && !h->ddm)
+            h->ddm.reset(bind<wl_data_device_manager>(reg, name, &wl_data_device_manager_interface, 3));
         else if (i == zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name && !h->inhm)
             h->inhm.reset(bind<zwp_keyboard_shortcuts_inhibit_manager_v1>(
                 reg, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
@@ -460,6 +538,56 @@ void Impl::flush_scroll() {
     ax[0] = ax[1] = a120[0] = a120[1] = 0;
     has120[0] = has120[1] = false;
     if ((d[0] != 0 || d[1] != 0) && ptr_focus && ev.scroll) ev.scroll(ptr_focus, d[0], d[1]);
+}
+
+constexpr size_t kMaxWorkers = 8;
+
+bool Impl::spawn_worker(std::function<void()> fn) {
+    std::lock_guard<std::mutex> l(wk_mu);
+    std::erase_if(workers, [](Worker& w) { if (!w.done->load()) return false; w.t.join(); return true; });
+    if (workers.size() >= kMaxWorkers) return false;
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    workers.push_back({std::thread([fn = std::move(fn), done] {
+        sigset_t s;
+        sigemptyset(&s);
+        sigaddset(&s, SIGPIPE);
+        ::pthread_sigmask(SIG_BLOCK, &s, nullptr);
+        fn();
+        done->store(true);
+    }), done});
+    return true;
+}
+
+// Takes the selection with the guest's text (Wayland thread, with keyboard focus).
+void Impl::offer_text(std::string text) {
+    if (!ddm || !ddev || !last_serial) return;
+    Own<wl_data_source, wl_data_source_destroy> s(wl_data_device_manager_create_data_source(ddm.get()));
+    for (const char* m : {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain"}) wl_data_source_offer(s.get(), m);
+    src_text = std::move(text);
+    wl_data_source_add_listener(s.get(), &kSource, this);
+    wl_data_device_set_selection(ddev.get(), s.get(), last_serial);
+    src = std::move(s);   // the old source ends here
+}
+
+// The host selection changed (Wayland thread): read it on a worker, never here.
+void Impl::selection_changed(wl_data_offer* offer) {
+    std::vector<std::string> mimes;
+    if (auto it = offers.find(offer); offer && it != offers.end()) mimes = it->second.mimes;
+    const auto mime = wsm::runtime::pick_text_mime(mimes);
+    if (offer && mime && kbd_focus && ev.host_selection) {
+        int fds[2];
+        if (::pipe2(fds, O_CLOEXEC) == 0) {
+            wl_data_offer_receive(offer, mime->c_str(), fds[1]);
+            ::close(fds[1]);
+            wl_display_flush(dpy.get());
+            const int rfd = fds[0];
+            if (!spawn_worker([this, rfd] {
+                    wsm::runtime::deliver_selection(rfd, ev.host_selection,
+                        [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); });
+                })) ::close(rfd);
+        }
+    }
+    offers.clear();   // destroys this offer and any other the compositor introduced
 }
 
 void Impl::post(std::function<void()> f) {
@@ -700,6 +828,7 @@ Impl::~Impl() {
         wake();
         th.join();
     }
+    for (auto& w : workers) w.t.join();   // each ends within 2 s
     drop_windows();   // the rest goes in member order, the display last
 }
 
@@ -762,6 +891,10 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
     im->reg.reset(wl_display_get_registry(im->dpy.get()));
     wl_registry_add_listener(im->reg.get(), &kRegistry, im.get());
     if (wl_display_roundtrip(im->dpy.get()) < 0 || !im->comp || !im->shm || !im->wm || !im->vpr) return nullptr;
+    if (im->ddm && im->seat) {   // no data device: the clipboard stays off, the windows still work
+        im->ddev.reset(wl_data_device_manager_get_data_device(im->ddm.get(), im->seat.get()));
+        wl_data_device_add_listener(im->ddev.get(), &kDataDevice, im.get());
+    }
     im->efd = UniqueFd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     if (im->efd.v < 0) return nullptr;
     // The theme's "default" pointer (L-307: not macOS's cursor shape).
@@ -870,8 +1003,14 @@ void WaylandHost::activate(uint64_t id, const std::string& token) {
     });
 }
 
-// W5 brings the wl_data_device clipboard; until then guest text is not offered to the host.
-void WaylandHost::set_clipboard_text(const std::string&) {}
+void WaylandHost::set_clipboard_text(const std::string& utf8) {
+    if (utf8.empty() || utf8.size() > wsm::runtime::kClipboardMax) return;
+    impl_->post([h = impl_.get(), utf8] {
+        if (!h->ddev) return;
+        if (h->kbd_focus) h->offer_text(utf8);   // GNOME only takes a selection from the focused client
+        else h->pending_text = utf8;
+    });
+}
 
 void WaylandHost::inhibit_shortcuts(bool on) {
     impl_->post([h = impl_.get(), on] {

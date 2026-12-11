@@ -61,6 +61,7 @@ struct WsmdContext {
     std::atomic<int> guest_busy{0};  // route-driven guest commands running (P2-JOBS); read by quinced's idle supervisor
     std::function<int(const char* verb, const std::string& input, std::string& output)> git_credential;
         // beta.1; default: run_git_credential(host_git_exe(shares), ...), -2 when there is no trusted git
+    std::function<void(bool)> clipboard_changed;   // P3 W5: POST /api/settings/clipboard applied; default empty
 };
 
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);

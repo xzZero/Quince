@@ -22,7 +22,7 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, bool focused)> focus;
     std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
-    std::function<void(std::string text)> host_selection;                    // W5
+    std::function<void(std::string text)> host_selection;   // W5: the host selection (valid UTF-8, <= kClipboardMax) from a short-lived reader thread; never blocks
     // W6; surface-local logical px like pointer: the streamer divides by ui_scale.
     std::function<void(uint64_t id, std::vector<std::string> uris, double x_px, double y_px)> drop;
     std::function<void()> display_lost;

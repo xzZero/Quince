@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/clipboard_bridge.hpp"
 #include "wsm/product.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/resource_change.hpp"
@@ -116,15 +117,6 @@ std::optional<std::pair<uint32_t, size_t>> utf8_at(std::string_view s, size_t i)
     return std::pair<uint32_t, size_t>{cp, n};
 }
 
-bool valid_utf8(std::string_view s) {
-    for (size_t i = 0; i < s.size();) {
-        const auto u = utf8_at(s, i);
-        if (!u) return false;
-        i += u->second;
-    }
-    return true;
-}
-
 // A decimal int in [lo, hi]; nullopt for anything else (empty, sign only, junk, overflow).
 std::optional<long long> num(std::string_view s, long long lo, long long hi) {
     if (s.empty() || s.size() > 12) return std::nullopt;
@@ -193,6 +185,15 @@ bool read_ppm(const std::string& path, int min_w, int min_h, std::vector<uint8_t
 }
 
 } // namespace
+
+bool valid_utf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        const auto u = utf8_at(s, i);
+        if (!u) return false;
+        i += u->second;
+    }
+    return true;
+}
 
 std::string sanitize_owner(std::string_view s) {
     std::string out;
@@ -586,14 +587,18 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
 }
 
 void WindowStreamer::set_guest_clipboard(const std::string& text) {
-    if (text.empty() || text.size() > kClipboardMax || !watching_.load()) return;
-    {
-        std::lock_guard<std::mutex> lk(clip_mu_);
-        if (text == last_clip_) return;                            // came from the guest
-        last_clip_ = text;
-    }
+    if (!clip_on_.load() || text.empty() || text.size() > kClipboardMax || !valid_utf8(text) || !watching_.load()) return;
+    if (!clip_echo_.to_guest(text)) return;   // came from the guest
     helper([this, text] {
-        quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
+        // The text goes on stdin, never into argv or a shell line.
+        const auto g = ssh_();
+        if (!g) return;
+        pid_t mine = -1;
+        const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+            return mine = spawn_tracked(argv, o, i, merge);
+        };
+        detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &text, true, -1, &spawn);
+        if (mine > 0) untrack(mine);
     });
 }
 
@@ -1037,12 +1042,8 @@ WatchEvent::Kind WindowStreamer::handle_watch_line(std::string_view line) {
         }
         break;
     case WatchEvent::Clipboard:
-        {
-            std::lock_guard<std::mutex> lk(clip_mu_);
-            if (e.text == last_clip_) break;          // our own paste coming back
-            last_clip_ = e.text;
-        }
-        if (on_guest_clipboard_) on_guest_clipboard_(e.text);
+        if (!clip_on_.load() || !clip_echo_.to_host(e.text)) break;   // off, or our own paste coming back
+        sink_.set_clipboard_text(e.text);
         break;
     case WatchEvent::Setup:
         setup_detection_known_.store(true);

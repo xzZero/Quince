@@ -137,19 +137,13 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
     const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";
     r.add({"GET", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
-        return wsm::http::json_response(200, {{"enabled", !std::filesystem::exists(clipboard_off)}});
+        return wsm::http::json_response(200, {{"enabled", wsm::runtime::clipboard_flag_on(clipboard_off)}});
     }, kDefault, false, false});
 
     r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
         const bool enabled = j.at("enabled").get<bool>();
-        std::error_code ec;
-        if (enabled) std::filesystem::remove(clipboard_off, ec);
-        else {
-            std::filesystem::create_directories(clipboard_off.parent_path(), ec);
-            std::ofstream(clipboard_off) << "off\n";
-        }
-        const bool ok = std::filesystem::exists(clipboard_off) != enabled;
-        if (ok) ctx.clipboard.set_enabled(enabled);
+        const bool ok = wsm::runtime::set_clipboard_flag(clipboard_off, enabled);
+        if (ok && ctx.clipboard_changed) ctx.clipboard_changed(enabled);   // quinced: streamer.set_clipboard_enabled
         return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
     }, kDefault, true, false});
 

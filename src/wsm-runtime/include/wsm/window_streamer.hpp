@@ -37,15 +37,13 @@
 #include <set>
 #include <mutex>
 #include <optional>
+#include "wsm/clipboard_bridge.hpp"
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
 namespace wsm::runtime {
-
-// WSMac's clipboard cap, both ways. shortcut: W5 moves it to clipboard_bridge.hpp with the rest of the clipboard.
-inline constexpr size_t kClipboardMax = 1000000;
 
 // One window of a W line (JXA: wid|pid|layer|x|y|w|h|owner|bundle), guest points.
 struct GuestWinInfo { uint32_t wid, pid; int layer, x, y, w, h; std::string owner, bundle; };
@@ -283,9 +281,9 @@ public:
     // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
     bool copy_from_guest(const std::string& remote, const std::string& local) const;
-    // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
-    // set_guest_clipboard puts the host clipboard text on the Mac pasteboard.
-    void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+    // Shared clipboard (text, W5). A guest C line goes to sink.set_clipboard_text; set_guest_clipboard
+    // (the host selection, from HostEvents::host_selection) pastes into the Mac. Off: both stop at once.
+    void set_clipboard_enabled(bool on) { clip_on_.store(on); }
     void set_guest_clipboard(const std::string& text);
     // The host shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
     // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
@@ -482,14 +480,13 @@ private:
     std::mutex recent_mu_;
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
-    std::function<void(const std::string&)> on_guest_clipboard_;
     mutable std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;
     std::function<std::vector<Share>()> share_list_;
     std::string guest_path_of_host(const std::string& path) const;   // "" outside every share
-    std::mutex clip_mu_;
-    std::string last_clip_;
+    std::atomic<bool> clip_on_{true};
+    ClipboardEcho clip_echo_;
     std::mutex sh_mu_;
     std::atomic<pid_t> sh_pid_{-1};   // persistent ssh + zsh -s (sh_mu_; stop() signals it without the lock)
     int sh_in_ = -1, sh_out_ = -1;    // (sh_mu_)

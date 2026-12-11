@@ -147,6 +147,13 @@ add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
 add_test(NAME quince_window_streamer_tests COMMAND quince_window_streamer_tests)
 
+# W5: clipboard pure parts, caps, echo, the guest paste through wsmac_fake_ssh.
+add_executable(quince_clipboard_tests quince_clipboard_tests.cpp)
+target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
+target_compile_definitions(quince_clipboard_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(quince_clipboard_tests wsmac_fake_ssh)
+add_test(NAME quince_clipboard_tests COMMAND quince_clipboard_tests)
+
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)
 target_link_libraries(wsmac_paths_tests PRIVATE quince-core)
