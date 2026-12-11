@@ -168,11 +168,11 @@ else
     tar c -C "$(dirname "$(readlink -f "$0")")/fixtures" HelloMac | "$Q" tar x -C '~' >/dev/null 2>&1
     "$Q" --cd '~/HelloMac' xcodebuild -project HelloMac.xcodeproj -target HelloMac -configuration Debug \
         CODE_SIGNING_ALLOWED=NO 'SYMROOT=$HOME/hello-build' build </dev/null >"$T/out14" 2>&1; rc=$?
-    out=$("$Q" '~/hello-build/Debug/HelloMac.app/Contents/MacOS/HelloMac' --print </dev/null 2>/dev/null); rc2=$?
+    out=$("$Q" '~/hello-build/Debug/HelloMac.app/Contents/MacOS/HelloMac' --print </dev/null 2>"$T/err14"); rc2=$?
     if [ $rc -eq 0 ] && grep -q '\*\* BUILD SUCCEEDED \*\*' "$T/out14" && [ $rc2 -eq 0 ] && [ "$out" = 'hello from macOS' ]; then
         result PASS 14-xcodebuild "$(( $(now_ms) - t0 )) ms"
     else
-        result FAIL 14-xcodebuild "build rc $rc ($(tail -c 300 "$T/out14" | tr '\n' ' ')), run rc $rc2: $out"
+        result FAIL 14-xcodebuild "build rc $rc ($(tail -c 300 "$T/out14" | tr '\n' ' ')), run rc $rc2: $out $(tail -c 300 "$T/err14" | tr '\n' ' ')"
     fi
 fi
 
