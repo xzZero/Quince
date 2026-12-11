@@ -47,6 +47,9 @@ static int run(const fs::path& root) {
     ::umask(0);                                                                            // secret_mode_umask0
     CHECK(write_secret_file(root / "u0", "x") && mode_of(root / "u0") == 0600);
     CHECK(write_secret_file(root / "u0dir/a/s", "x") && mode_of(root / "u0dir") == 0700 && mode_of(root / "u0dir/a") == 0700);
+    ::umask(0277);   // mkdir gives 0500: every new level is still fchmodded to 0700
+    CHECK(ensure_private_dir(root / "u7/a/b") && mode_of(root / "u7") == 0700 && mode_of(root / "u7/a") == 0700 &&
+          mode_of(root / "u7/a/b") == 0700);
     ::umask(022);
 
     { std::ofstream(root / "target") << "orig"; }                                          // secret_symlink_not_followed

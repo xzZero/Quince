@@ -42,7 +42,7 @@ inline std::optional<std::string> load_or_create_api_token(const std::string& ro
         if (create_secret_file_exclusive(path, token)) return token;
         if (errno != EEXIST) return std::nullopt;
         if (auto winner = read_api_token(root)) return winner;
-    } else if ((st.st_mode & 077) != 0) {
+    } else if (S_ISREG(st.st_mode) && (st.st_mode & 077) != 0) {   // only a file can have leaked
         std::cerr << "[api-token] secret was readable by others; replaced\n";
     }
     if (!write_secret_file(path, token)) return std::nullopt;

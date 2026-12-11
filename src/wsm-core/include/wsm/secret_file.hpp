@@ -78,7 +78,7 @@ inline std::filesystem::path write_temp(const std::filesystem::path& file, std::
 
 } // namespace secret_detail
 
-// Creates only the missing levels of `dir`, each mkdir(0700)+chmod 0700 (existing ancestors are
+// Creates only the missing levels of `dir`, each mkdir(0700)+fchmod 0700 (existing ancestors are
 // never touched). Then `dir` itself must be a real directory (not a symlink) owned by the current
 // user; group/other bits on it are removed. False (errno set) otherwise.
 inline bool ensure_private_dir(const std::filesystem::path& dir) {
@@ -91,7 +91,10 @@ inline bool ensure_private_dir(const std::filesystem::path& dir) {
     }
     for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
         if (::mkdir(it->c_str(), 0700) == 0) {
-            if (::chmod(it->c_str(), 0700) != 0) return false;
+            // By fd, not by path: a symlink swapped in after mkdir is refused, never chmodded. (A
+            // umask that takes the owner's read bit fails here: closed, not loose.)
+            secret_detail::Fd made(secret_detail::open_retry(it->c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (made.fd < 0 || ::fchmod(made.fd, 0700) != 0) return false;
         } else if (errno != EEXIST) {   // EEXIST: a concurrent creator won; checked below if it is `dir`
             return false;
         }
