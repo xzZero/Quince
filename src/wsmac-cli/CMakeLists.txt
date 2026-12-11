@@ -4,7 +4,7 @@ add_library(wsmac-cli-lib STATIC
     src/cli_control.cpp
     src/session.cpp
     src/cwd.cpp
-    # shortcut: added in D3: src/wsmacenv.cpp
+    src/wsmacenv.cpp
     # shortcut: added in F2: src/integrate.cpp
 )
 target_include_directories(wsmac-cli-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

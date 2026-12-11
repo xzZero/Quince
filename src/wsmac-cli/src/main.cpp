@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -84,6 +85,15 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
         if (cfg.user_default != "wsm") spec.user = cfg.user_default;   // wsm is the ssh login user
     }
     spec.exec = o.exec;
+    // Only what QUINCEENV names leaves the host; the host environment is never sent wholesale.
+    const char* qenv = std::getenv("QUINCEENV");
+    spec.env = wsmac::quinceenv_vars(
+        qenv ? qenv : "",
+        [](const std::string& n) -> std::optional<std::string> {
+            const char* v = std::getenv(n.c_str());
+            return v ? std::optional<std::string>(v) : std::nullopt;
+        },
+        current_shares(root), std::cerr);
     spec.words = o.args;
     std::string remote;
     try {

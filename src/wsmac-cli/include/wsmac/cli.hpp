@@ -147,11 +147,16 @@ std::string build_remote_command(const RemoteSpec&);   // one string, passed as 
 std::string pidfile_path(const std::string& run_id);   // "/tmp/wsmac-run-<id>.pid"
 std::string stop_command(const std::string& run_id, int sig /*2 or 15*/);
 
-// WSMACENV, like WSLENV: "NAME[/flags]:..." lists Windows variables for the guest. /p maps one
-// path, /l a ';' list into a ':' list, /u is the default direction, /w (guest to Windows) sends
-// nothing. Unset variables are skipped; bad names, flags or paths are skipped with a warning.
-std::vector<std::pair<std::string, std::string>> wsmacenv_vars(
-    const std::wstring& wsmacenv, const std::function<std::optional<std::wstring>(const std::wstring&)>& lookup,
+// An absolute host path -> its guest path: realpath of the path and of the share roots first, so a link
+// out of a share never maps. nullopt: not inside a share.
+std::optional<std::string> map_host_path(const std::string& host, const std::vector<wsm::runtime::Share>& shares);
+
+// QUINCEENV: "NAME[/flags]:..." lists the only host variables sent to the guest (none by default).
+// /p maps one path, /l a ":" list element by element (both through the shares), /u is the default
+// direction, /w (guest to host) sends nothing. Unset variables are skipped; bad names, flags or
+// unmappable paths are skipped with a warning.
+std::vector<std::pair<std::string, std::string>> quinceenv_vars(
+    const std::string& spec, const std::function<std::optional<std::string>(const std::string&)>& lookup,
     const std::vector<wsm::runtime::Share>& shares, std::ostream& warn);
 
 // After /api/vm/start: polls /api/vm/status until the guest's SSH is connected ("guest_connected"),
