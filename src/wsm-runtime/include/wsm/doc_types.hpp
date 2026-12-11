@@ -95,9 +95,12 @@ inline std::string mime_for_extension(std::string_view ext, std::string_view glo
 inline std::vector<std::string> mime_types_for(const nlohmann::json& doc_types, std::string_view globs2_text) {
     using nlohmann::json;
     std::vector<std::string> out;
-    if (!doc_types.is_array() || doc_types.dump(-1, ' ', false, json::error_handler_t::replace).size() > kDocTypesMaxBytes) return out;
+    if (!doc_types.is_array()) return out;   // size is capped on the text (mime_types_from_plist_text); no recursive dump here
     const auto add = [&](const std::string& m) {
-        if (valid_mime_type(m) && m != "application/octet-stream" && m.rfind("inode/", 0) != 0) out.push_back(m);
+        // x-scheme-handler/ and x-content/ would make a guest app a candidate for links and media: never claimed
+        if (valid_mime_type(m) && m != "application/octet-stream" && m.rfind("inode/", 0) != 0 && m.rfind("x-scheme-handler/", 0) != 0 &&
+            m.rfind("x-content/", 0) != 0)
+            out.push_back(m);
     };
     const auto strings = [](const json& o, const char* key) {
         std::vector<std::string> v;
@@ -124,9 +127,23 @@ inline std::vector<std::string> mime_types_for(const nlohmann::json& doc_types, 
     return out;
 }
 
-// The guest's plutil output as text; anything over the cap or not JSON gives {}.
+// Bracket depth of JSON text, ignoring brackets inside strings; false when deeper than max_depth.
+inline bool json_depth_ok(std::string_view t, int max_depth) {
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (char c : t) {
+        if (in_str) { esc = !esc && c == '\\'; if (!esc && c == '"') in_str = false; continue; }
+        if (c == '"') in_str = true;
+        else if (c == '[' || c == '{') { if (++depth > max_depth) return false; }
+        else if (c == ']' || c == '}') --depth;
+    }
+    return true;
+}
+
+// The guest's plutil output as text; anything over the cap, deeper than 16 levels or not JSON gives {}.
+// The depth is checked before parsing: the parser's tree and its walkers must never see a hostile depth.
 inline std::vector<std::string> mime_types_from_plist_text(std::string_view text, std::string_view globs2_text) {
-    if (text.size() > kDocTypesMaxBytes) return {};
+    if (text.size() > kDocTypesMaxBytes || !json_depth_ok(text, 16)) return {};
     return mime_types_for(nlohmann::json::parse(text.begin(), text.end(), nullptr, false), globs2_text);
 }
 

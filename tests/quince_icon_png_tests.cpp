@@ -180,7 +180,8 @@ int main() {
         remove_app_icons(hi, "com.std");
         CHECK(!app_icons_installed(hi, "com.odd") && !fs::exists(own) && !app_icon_is_fallback(hi, "com.std"));
         // no temp files are left behind
-        for (const auto& e : fs::recursive_directory_iterator(data)) CHECK(e.path().filename().string().find(".XXXXXX") == std::string::npos && e.path().extension() != ".part");
+        for (const auto& e : fs::recursive_directory_iterator(data))   // mkstemp temps are ".<name>.XXXXXX": no hidden file may remain
+            CHECK(e.is_directory() || e.path().filename().string()[0] != '.');
     }
     fs::remove_all(base);
     return 0;

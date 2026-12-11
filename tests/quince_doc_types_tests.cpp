@@ -68,11 +68,16 @@ int main() {
     many.push_back("application/x-t05");
     const auto cut = mime_types_for(json::array({{{"CFBundleTypeMIMETypes", many}}}), "");
     CHECK(cut.size() == 64 && std::is_sorted(cut.begin(), cut.end()) && cut.front() == "application/x-t00");
-    // Over 256 KiB gives nothing.
-    CHECK(mime_types_for(json::array({{{"CFBundleTypeMIMETypes", json::array({"text/plain", std::string(300 * 1024, 'x')})}}}), "").empty());
+    // Over 256 KiB gives nothing (the cap is on the text).
     CHECK(mime_types_from_plist_text(std::string(300 * 1024, ' ') + "[]", "").empty());
     CHECK(mime_types_from_plist_text("not json", "").empty());
     CHECK(mime_types_from_plist_text(utis({"public.rtf"}).dump(), "") == (V{"text/rtf"}));
+    // Deep nesting from the guest: refused before it is parsed, no stack overflow (100k levels).
+    CHECK(mime_types_from_plist_text(std::string(100000, '[') + std::string(100000, ']'), "").empty());
+    CHECK(mime_types_from_plist_text(std::string(100000, '['), "").empty());
+    CHECK(mime_types_from_plist_text("[{\"LSItemContentTypes\":[\"public.rtf\"],\"x\":\"[[[[[[[[[[[[[[[[[[[[[[[[\"}]", "") == (V{"text/rtf"}));   // brackets in strings do not count
+    // Types that would make the app a candidate for links or content kinds are dropped.
+    CHECK(mime_types_for(json::array({{{"CFBundleTypeMIMETypes", json::array({"x-scheme-handler/http", "x-content/audio-cdda", "text/csv"})}}}), "") == (V{"text/csv"}));
 
     const char* tmp = std::getenv("TMPDIR");
     const fs::path base = fs::path(tmp && *tmp ? tmp : ".") / ("quince-doctypes-" + std::to_string(::getpid()));
