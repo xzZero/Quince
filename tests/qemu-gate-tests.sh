@@ -48,12 +48,23 @@ mk local_ok '.provenance="local"|del(.source_runs)|.local_pin={builds:[{name:"a"
 expect local_ok 0
 jq '.local_pin.builds[1].files_sha256=("e"*64)' "$t/local_ok.json" >"$t/local_diff.json"
 expect local_diff 1 "files_sha256"
+mk local_nonhex '.provenance="local"|del(.source_runs)|.local_pin={builds:[{name:"a",stripped_sha256:.stripped_sha256,files_sha256:"zz"},{name:"b",stripped_sha256:.stripped_sha256,files_sha256:"zz"}]}'; expect local_nonhex 1 "local_pin"
 mk bogus '.provenance="x"';                                       expect bogus 1 "provenance"
 
 # A changed byte in the binary, an unlisted file and a missing file in the tree.
 cp -r "$t/tree" "$t/t2"; echo x >>"$t/t2/bin/qemu-system-x86_64"; DIR=$t/t2 expect good 1 "stripped SHA-256"
 cp -r "$t/tree" "$t/t3"; echo x >"$t/t3/lib.so"; mkdir "$t/t3/lib"; echo x >"$t/t3/lib/libx.so"; DIR=$t/t3 expect good 1 "not listed"
 cp -r "$t/tree" "$t/t4"; rm "$t/t4/share/qemu/bios.bin"; DIR=$t/t4 expect good 1 "bios.bin"
+
+# check-apt-snapshot.sh: the lists allowlist and the policy parser.
+chk=$root/scripts/check-apt-snapshot.sh; L=$t/lists; mkdir -p $L/partial; touch $L/lock $L/snapshot.ubuntu.com_ubuntu_ID1_dists_noble_InRelease
+LISTS=$L bash $chk lists ID1 >/dev/null || fail "apt lists: good set rejected"
+touch $L/packages.microsoft.com_x; LISTS=$L bash $chk lists ID1 >/dev/null && fail "apt lists: foreign list accepted"; rm $L/packages.microsoft.com_x
+LISTS=$L bash $chk lists ID2 >/dev/null && fail "apt lists: other snapshot id accepted"
+src=$(printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://a/ noble/main amd64 Packages\n")
+bash $chk policy-ok <<<"$src" && fail "policy: dpkg-status-only version accepted"
+bash $chk policy-ok <<<"${src/Candidate: 2/Candidate: 3}" && fail "policy: installed != candidate accepted"
+printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n        500 http://s/ noble/main amd64 Packages\n" | bash $chk policy-ok || fail "policy: snapshot-sourced version rejected"
 
 # The checked-in files.
 m=$root/packaging/qemu-manifest.json
@@ -72,7 +83,8 @@ grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"
 grep -qE '^ +Snapshot: enable' "$w" || fail "workflow: no Snapshot: enable source"
 grep -q 'apt-get update --snapshot "$UBUNTU_SNAPSHOT"' "$w" || fail "workflow: apt-get update without --snapshot"
 grep -q 'apt-get install --snapshot "$UBUNTU_SNAPSHOT"' "$w" || fail "workflow: apt-get install without --snapshot"
-grep -qF 'snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}' "$w" || fail "workflow: no check that apt used the snapshot"
+grep -qF "check-apt-snapshot.sh lists" "$w" && grep -qF "check-apt-snapshot.sh packages" "$w" || fail "workflow: no check that apt used the snapshot"
+grep -q "rm -f /etc/apt/sources.list.d/\*" "$w" || fail "workflow: other apt sources stay"
 grep -q 'set -o pipefail' "$w" || fail "workflow: curl | sh without pipefail"
 grep -q 'tar .*qemu-reims' "$w" || fail "workflow: artifact is not tarred (modes and symlinks)"
 ! grep -E 'uses:' "$w" | grep -vqE '@[0-9a-f]{40}( |$)' || fail "workflow: action not pinned by SHA"

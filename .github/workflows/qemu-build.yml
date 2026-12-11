@@ -40,6 +40,8 @@ jobs:
       # archive.ubuntu.com and Snapshot: enable, so that --snapshot reads snapshot.ubuntu.com/ubuntu/<id>.
       - name: Install build dependencies from the Ubuntu snapshot
         run: |
+          # Only the snapshot source stays: the runner's Microsoft, Azure CLI, Chrome and PPA sources go.
+          sudo rm -f /etc/apt/sources.list.d/*
           sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<'SRC'
           Types: deb
           URIs: http://archive.ubuntu.com/ubuntu/
@@ -51,18 +53,11 @@ jobs:
           sudo truncate -s 0 /etc/apt/sources.list
           sudo rm -rf /var/lib/apt/lists/*
           sudo apt-get update --snapshot "$UBUNTU_SNAPSHOT"
-          # Fail unless the snapshot's indexes were fetched and no other Ubuntu archive's were.
-          ls /var/lib/apt/lists | grep -q "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_dists_noble_InRelease$" \
-            || { echo "no index for snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT"; ls /var/lib/apt/lists; exit 1; }
-          if ls /var/lib/apt/lists | grep -E '(archive|security|azure\.archive)\.ubuntu\.com_|^snapshot\.ubuntu\.com_' \
-              | grep -v "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_"; then
-            echo "apt lists from an archive that is not snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT"; exit 1
-          fi
+          # Allowlist: only lock, partial, auxfiles and snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_* may be in the lists.
+          bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
-          # Every package of the list is installed, and its version is one the snapshot offers.
-          for p in $(cat scripts/build-deps-apt.txt); do dpkg -s "$p" >/dev/null || { echo "$p not installed"; exit 1; }; done
-          apt-get --snapshot "$UBUNTU_SNAPSHOT" -s install $(cat scripts/build-deps-apt.txt) | grep -q ' 0 upgraded, 0 newly installed' \
-            || { echo "installed packages differ from snapshot $UBUNTU_SNAPSHOT"; exit 1; }
+          # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
+          bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
       - name: Install Rust
         run: |

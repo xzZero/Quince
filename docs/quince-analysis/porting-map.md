@@ -362,6 +362,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
 | `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
 | `packaging/qemu-gate.sh` | builds | P8 | ship gate: only the pinned QEMU build is packaged; added by P8 B3 |
+| `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
