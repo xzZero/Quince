@@ -130,14 +130,16 @@ int run_file_access(const Options&, const std::string& token, uint16_t port, std
 
 // One guest command run over SSH. Strings are UTF-8 and reach the guest shell only quoted.
 struct RemoteSpec {
-    std::string run_id;                        // 16 hex chars from BCryptGenRandom
+    std::string run_id;                        // 16 hex chars, see new_run_id()
     std::string guest_cwd;                     // already mapped, guest absolute or "~"; empty = home
     std::optional<std::string> user;
     std::vector<std::pair<std::string, std::string>> env;   // validated names [A-Za-z_][A-Za-z0-9_]*
     bool exec = false;
     std::vector<std::string> words;            // UTF-8; empty = interactive login shell
-    std::vector<bool> quoted;                  // one per word: quoted by the user; else ignored
 };
+
+// 16 lowercase hex chars from getrandom(2); "" on failure (the CLI then exits 1).
+std::string new_run_id();
 
 // Throws std::invalid_argument on a bad run id, env name or NUL byte.
 std::string build_remote_command(const RemoteSpec&);   // one string, passed as ssh's last argument

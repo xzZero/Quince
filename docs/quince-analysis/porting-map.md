@@ -201,7 +201,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | |
 | `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches) |
-| `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1) |
+| `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1 |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | |
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
@@ -310,7 +310,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1; P1 done K5 |
 | `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1; P1 done K5 |
-| `tests/wsmac_remote_command_tests.cpp` | port | P2 | |
+| `tests/wsmac_remote_command_tests.cpp` | port | P2 | P2 done B1 |
 | `tests/wsmac_resource_change_tests.cpp` | port | P4 | |
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets; P1 done A3 |

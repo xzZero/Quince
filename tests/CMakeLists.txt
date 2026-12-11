@@ -154,6 +154,10 @@ foreach(_t wsmac_cli_args_tests wsmac_cli_control_tests)
     target_link_libraries(${_t} PRIVATE wsmac-cli-lib quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
+# B1: the guest command wrapper (argv[1]: bash for the pipe-watchdog case).
+add_executable(wsmac_remote_command_tests wsmac_remote_command_tests.cpp)
+target_link_libraries(wsmac_remote_command_tests PRIVATE wsmac-cli-lib quince-core)
+add_test(NAME wsmac_remote_command_tests COMMAND wsmac_remote_command_tests "${QUINCE_TEST_BASH}")
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
@@ -171,7 +175,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_keychain_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
-    wsmac_remote_command_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_session_tests.cpp
     wsmac_storage_move_tests.cpp

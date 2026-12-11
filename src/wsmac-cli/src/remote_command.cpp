@@ -1,6 +1,7 @@
 #include "wsmac/cli.hpp"
 
 #include "wsm/guest_app_path.hpp"
+#include "wsm/secret_file.hpp"
 
 #include <stdexcept>
 #include <string_view>
@@ -30,6 +31,11 @@ void check_no_nul(const std::string& text) {
 }
 
 } // namespace
+
+std::string new_run_id() {
+    std::string id;
+    return wsm::core::random_hex(8, id) ? id : std::string();
+}
 
 std::string pidfile_path(const std::string& run_id) {
     check_run_id(run_id);
@@ -89,12 +95,10 @@ std::string build_remote_command(const RemoteSpec& spec) {
             cmd += " -c 'exec -- \"$0\" \"$@\"'";   // "--": a first word such as -x is not an exec option (L7)
             for (const auto& word : spec.words) cmd += " " + guest_shell_quote(word);
         } else {
-            // WSL semantics: argv joined with single spaces, interpreted by the guest shell. A word
-            // the user quoted stays one literal word (wsl.exe passes its raw command line on).
-            const bool flags = spec.quoted.size() == spec.words.size();
+            // ssh/wsl semantics: argv joined with single spaces, interpreted by the guest shell.
+            // POSIX argv does not show which words the user quoted, so the host shell already decided.
             std::string joined;
-            for (size_t i = 0; i < spec.words.size(); ++i)
-                joined += (i ? " " : "") + (flags && spec.quoted[i] ? guest_shell_quote(spec.words[i]) : spec.words[i]);
+            for (size_t i = 0; i < spec.words.size(); ++i) joined += (i ? " " : "") + spec.words[i];
             cmd += " -c " + guest_shell_quote(joined);
         }
     }
