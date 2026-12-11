@@ -39,8 +39,40 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P1 | A5b | `quinced` main and lifecycle | done | 760bdce..e004a7b | 2026-12-11 |
 | P1 | V1 | Phase verification, I21 evidence, report, PR | done (T2: online-installer route fails, L-114; offline route and all Step 5 checks pass) | part A: docs: P1 report; part B: docs: P1 T2 results | 2026-12-11 |
 | P1 | Q1 | reims QEMU build scripts for Linux | done | ae64876..553d4dc | 2026-12-11 |
+| P2 | S0 | Sync with P1, record its outputs | done (Step 6 T2 deferred: no VM started in S0) | S0 commit | 2026-12-11 |
+| P2 | A1 | `quince` builds on Linux; test doubles; service start | pending | | 2026-12-11 |
+| P2 | A2 | Control verbs | pending | | 2026-12-11 |
+| P2 | A3 | Headless guest link (not needed: I8 present, guest_link.hpp:39) | done (not needed) | | 2026-12-11 |
+| P2 | B1 | Guest command wrapper | pending | | 2026-12-11 |
+| P2 | B2 | Session runner over the system ssh | pending | | 2026-12-11 |
+| P2 | B3 | Keep-awake and idle | pending | | 2026-12-11 |
+| P2 | L120 | L-120 group wait + Stopping message (extra, controller ruling) | pending | | 2026-12-11 |
+| P2 | L114 | Online (recovery) installer route in the guest (extra) | pending | | 2026-12-11 |
+| P2 | B4 | [T2] M2.2 conformance | pending | | 2026-12-11 |
+| P2 | C0 | [T2, owner] File access for SSH sessions | blocked (owner) | | 2026-12-11 |
+| P2 | C1 | quincepath and host path mapping | pending | | 2026-12-11 |
+| P2 | C2 | Guest helpers and /Volumes links | pending | | 2026-12-11 |
+| P2 | C3 | Current folder mapped; --cd | pending | | 2026-12-11 |
+| P2 | D1 | Guest-to-Linux interop endpoint | pending | | 2026-12-11 |
+| P2 | D2 | Guest interop shim | pending | | 2026-12-11 |
+| P2 | D3 | QUINCEENV | pending | | 2026-12-11 |
+| P2 | E2 | Port forwarder in quinced | pending | | 2026-12-11 |
+| P2 | E3 | [T2] npm run dev reachable at localhost:3000 | pending | | 2026-12-11 |
+| P2 | F1 | Config keys for P2 | pending | | 2026-12-11 |
+| P2 | F2 | ssh config Include, .desktop launcher, --ssh-proxy | pending | | 2026-12-11 |
+| P2 | F3 | quince-debug | pending | | 2026-12-11 |
+| P2 | F4 | NVIDIA module and PRIME check in doctor | pending | | 2026-12-11 |
+| P2 | X1 | Keychain verbs and routes | pending | | 2026-12-11 |
+| P2 | X2 | --devtools: CLT and Homebrew | pending | | 2026-12-11 |
+| P2 | X3 | Guest Git credentials | pending | | 2026-12-11 |
+| P2 | G1 | Xcode in the guest (owner) | blocked (owner installs Xcode) | | 2026-12-11 |
+| P2 | G2 | [T2] xcodebuild sample app | pending | | 2026-12-11 |
+| P2 | G3 | [T2 spike] iOS Simulator | pending | | 2026-12-11 |
+| P2 | Z1 | [T2] P2 conformance, review, report, PR | pending | | 2026-12-11 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
+
+P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
 
 ## Phase assignments from the beta.1 import
 
