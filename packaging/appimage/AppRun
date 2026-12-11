@@ -67,30 +67,37 @@ do_check() {
 }
 
 # A path goes into a unit's ExecStart and a desktop Exec line: refuse what needs quoting.
-safe_path() { [[ $1 == /* && $1 != *[[:space:]\"\'\\%\$]* ]]; }
+safe_path() {   # absolute, and none of: space, quote, backslash, % $ & ; | < > ~ * ? # ( ) backtick
+  [[ $1 == /* ]] || return 1
+  case $1 in
+    *[[:space:]\"\'\\%\$\&\;\|\<\>\~\*\?\#\(\)\`]*) return 1 ;;
+  esac
+}
 
 do_install() {
-  local src=${APPIMAGE:-} rc=0 was_active=0 n tmp tpl line sz f
+  local was_active=0
+  bail() { (( was_active )) && sctl start "$unit"; return 1; }   # a failed install leaves the old one running
+  local src=${APPIMAGE:-} rc=0 n tmp tpl line sz f
   [[ -n $src && -f $src ]] || { echo "quince: install must run from the AppImage (APPIMAGE is not set)" >&2; return 1; }
   [[ -n ${HOME:-} ]] || { echo "quince: HOME is not set" >&2; return 1; }
   safe_path "$dest" || { echo "quince: the install path $dest has characters a unit file cannot hold" >&2; return 1; }
   tpl=$APPDIR/usr/share/quince/quinced.service.in
   [[ -r $tpl ]] || { echo "quince: missing $tpl" >&2; return 1; }
   if unit_active; then was_active=1; sctl stop "$unit"; fi
-  mkdir -p "$app_dir" "$bindir" "${unit_file%/*}" "${desktop_file%/*}" || return 1
+  mkdir -p "$app_dir" "$bindir" "${unit_file%/*}" "${desktop_file%/*}" || { bail; return 1; }
   if [[ ! $src -ef $dest ]]; then
-    tmp=$(mktemp "$app_dir/.Quince.AppImage.XXXXXX") || return 1
-    if cp -- "$src" "$tmp" && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dest"; then :; else rm -f "$tmp"; echo "quince: cannot copy the AppImage" >&2; return 1; fi
+    tmp=$(mktemp "$app_dir/.Quince.AppImage.XXXXXX") || { bail; return 1; }
+    if cp -- "$src" "$tmp" && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dest"; then :; else rm -f "$tmp"; echo "quince: cannot copy the AppImage" >&2; bail; return 1; fi
   fi
   for n in $links; do
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then continue; fi
     if [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "quince: $bindir/$n exists and is not ours; left alone" >&2; rc=1; continue; fi
     ln -s "$dest" "$bindir/$n" || rc=1
   done
-  while IFS= read -r line; do
-    printf '%s\n' "${line//@QUINCED_PATH@/$dest quinced}"
-  done <"$tpl" >"$unit_file" || return 1
-  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || return 1
+  { while IFS= read -r line || [[ -n $line ]]; do   # literal split on the token: no pattern replacement, so no &
+      if [[ $line == *@QUINCED_PATH@* ]]; then printf '%s\n' "${line%%@QUINCED_PATH@*}$dest quinced${line#*@QUINCED_PATH@}"; else printf '%s\n' "$line"; fi
+    done <"$tpl"; } >"$unit_file" || { bail; return 1; }
+  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || { bail; return 1; }
   for f in "$APPDIR"/usr/share/icons/hicolor/*/apps/quince.png; do
     [[ -f $f ]] || continue
     sz=${f#"$APPDIR"/usr/share/icons/hicolor/}; sz=${sz%%/*}
@@ -122,7 +129,7 @@ do_uninstall() {
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
   done
-  rm -f "$unit_file" "$desktop_file" "$dest" && echo "removed the unit, the desktop entry and the installed AppImage"
+  for n in "$unit_file" "$desktop_file" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
   rm -f "$data_home"/icons/hicolor/*/apps/quince.png
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload

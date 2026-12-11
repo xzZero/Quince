@@ -96,6 +96,28 @@ mapfile -t L <"$t/syslog"
 [[ ${L[2]:-} == *" start "*"image=echo new" ]] || fail "reinstall third: ${L[2]:-}"
 rm -f "$t/active"
 
+# Literal templating: an `&` (and other unit-hostile characters) in the install path is refused and writes nothing;
+# a non-ASCII path lands verbatim in ExecStart and Exec.
+for bad in 'a&b' 'a;b' 'a b' 'a$b' 'a%b'; do
+  rm -rf "$H/.config/systemd/user/quinced.service"
+  out=$(ar XDG_DATA_HOME="$t/$bad" -- install); code=$?
+  [[ $code == 1 && ! -e $U && ! -e "$t/$bad" ]] || fail "unsafe path '$bad': exit $code, unit present=$([[ -e $U ]] && echo y || echo n)"
+done
+rm -f "$H/.local/bin"/quince*
+UD="$t/dä-ü"; ar XDG_DATA_HOME="$UD" -- install >/dev/null; code=$?
+[[ $code == 0 ]] || fail "unicode install exit $code"
+grep -qxF "ExecStart=$UD/quince/app/Quince.AppImage quinced" "$U" || fail "unicode ExecStart: $(grep ExecStart "$U")"
+grep -qxF "Exec=$UD/quince/app/Quince.AppImage quince-manager" "$UD/applications/quince-manager.desktop" || fail "unicode Exec"
+printf '[Service]\nExecStart=@QUINCED_PATH@' >"$A/usr/share/quince/quinced.service.in"   # no trailing newline
+ar XDG_DATA_HOME="$UD" -- install >/dev/null; grep -qxF "ExecStart=$UD/quince/app/Quince.AppImage quinced" "$U" || fail "no-newline template"
+cp "$root/packaging/systemd/quinced.service.in" "$A/usr/share/quince/"
+rm -rf "$UD" "$H/.local/bin"/quince* "$U"
+# A failed install restarts a unit it stopped.
+: >"$t/active"; : >"$t/syslog"; chmod 000 "$t/src.AppImage"; rm -f "$H/.local/bin"/quince*
+ar -- install >/dev/null; code=$?; chmod 755 "$t/src.AppImage"; rm -f "$t/active"
+[[ $code == 1 ]] && grep -q " start " "$t/syslog" || fail "failed install did not restart the unit (exit $code)"
+rm -rf "$H/.local/share/quince" "$H/.local/bin"/quince*
+ar -- install >/dev/null
 # uninstall_leaves_foreign_links / uninstall_keeps_data / purge
 mkdir -p "$H/.local/share/quince/vms"; echo v >"$H/.local/share/quince/vms/x"
 rm "$H/.local/bin/quince"; ln -s /elsewhere "$H/.local/bin/quince"

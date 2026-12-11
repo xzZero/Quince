@@ -41,7 +41,8 @@ struct Reply {
 };
 
 // quinced.service's MainPID (systemctl --user show -p MainPID --value), 0 when unreadable, not
-// running or when `systemctl` does not answer within `timeout` (then it is ended). Absolute path, no shell.
+// running or when `systemctl` sends no answer within `timeout` (the read deadline; then it is ended; a
+// child that closes stdout but lingers is waited for at most 5 s more). Absolute path, no shell.
 inline pid_t unit_main_pid_from(const std::string& systemctl, std::chrono::milliseconds timeout) {
     int out = -1;
     wsm::runtime::SpawnOptions o;
