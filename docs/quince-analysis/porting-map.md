@@ -249,9 +249,11 @@ P7 iOS, P8 release and packaging.
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
 | `tests/t2/installer-t2.ps1` | delete | P0 | PowerShell, Inno installer |
+| `tests/t2/quince-conformance.sh` | builds | P2 | new in P2 B4: manual T2 conformance run (M2.2 cases), not in CTest or CI; P2 done B4 |
+| `tests/t2/quince-t2-env.sh` | builds | P2 | new in P2 B4: T2 lane environment and transient quinced start; P2 done B4 |
 | `tests/t2/send-ctrl-c.ps1` | delete | P0 | PowerShell |
 | `tests/t2/storage_move_t2.cpp` | port | P4 | |
-| `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run |
+| `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run (tests/t2/quince-conformance.sh); P2 done B4 |
 | `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test |
 | `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done E2 |
 | `tests/wsm_child_process_tests.cpp` | port | P1 | P1 done C0 |

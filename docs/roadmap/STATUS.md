@@ -48,7 +48,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | B3 | Keep-awake and idle | pending | | 2026-12-11 |
 | P2 | L120 | L-120 group wait + Stopping message (extra, controller ruling) | pending | | 2026-12-11 |
 | P2 | L114 | Online (recovery) installer route in the guest (extra) | pending | | 2026-12-11 |
-| P2 | B4 | [T2] M2.2 conformance | pending | | 2026-12-11 |
+| P2 | B4 | [T2] M2.2 conformance | done: lane a (Tahoe 26.7.3, main VM) 11 PASS 0 FAIL 1 SKIP (case 15, C0 + graphical session); lane b (extra Tahoe 26.7.3 overlay, vmware-svga) 11 PASS 0 FAIL 1 SKIP; lane c and Sequoia/Sonoma not verified (no golden images, I24) | B4 commit | 2026-12-11 |
 | P2 | C0 | [T2, owner] File access for SSH sessions | blocked (owner) | | 2026-12-11 |
 | P2 | C1 | quincepath and host path mapping | pending | | 2026-12-11 |
 | P2 | C2 | Guest helpers and /Volumes links | pending | | 2026-12-11 |
