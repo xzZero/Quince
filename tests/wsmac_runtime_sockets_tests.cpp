@@ -20,10 +20,8 @@ using namespace wsm::runtime;
 
 static int mode_of(const std::string& p) { struct stat st{}; return ::stat(p.c_str(), &st) ? -1 : int(st.st_mode & 07777); }
 
-int main() {
+static int run(const fs::path& tmp) {
     constexpr auto npos = std::string::npos;
-    const auto tmp = fs::temp_directory_path() / ("quince-sock-tests-" + std::to_string(::getpid()));
-    fs::create_directories(tmp);
     CHECK(unix_socket_path_fits(std::string(107, 'a')) && !unix_socket_path_fits(std::string(108, 'a')));
     std::string wide = "/";
     for (int i = 0; i < 53; ++i) wide += "\xC3\xAB";   // 54 characters, 107 UTF-8 bytes
@@ -67,8 +65,15 @@ int main() {
     // Relative or missing XDG_RUNTIME_DIR: no /tmp fallback.
     setenv("XDG_RUNTIME_DIR", "rel", 1); CHECK(runtime_socket_dir("/r").empty());
     unsetenv("XDG_RUNTIME_DIR"); CHECK(runtime_socket_dir("/r").empty());
+    return 0;
+}
+
+int main() {
+    const auto tmp = fs::temp_directory_path() / ("quince-sock-tests-" + std::to_string(::getpid()));
+    fs::create_directories(tmp);
+    const int rc = run(tmp);   // a failed CHECK returns early: the folder is still removed
     std::error_code ec;
     fs::remove_all(tmp, ec);
-    std::cout << "wsmac_runtime_sockets_tests passed\n";
-    return 0;
+    if (rc == 0) std::cout << "wsmac_runtime_sockets_tests passed\n";
+    return rc;
 }

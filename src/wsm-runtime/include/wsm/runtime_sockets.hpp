@@ -1,7 +1,8 @@
 #pragma once
 // The runtime's unix sockets for WSMac's own use (TD-13, TD-20): VNC frames and two QMP
-// connections. They live in a short per-user $XDG_RUNTIME_DIR directory, so the path fits AF_UNIX's 108 bytes
-// for any data root, and VNC is no longer a TCP port other local programs can reach.
+// connections. They live in a short per-user $XDG_RUNTIME_DIR directory, so the path fits
+// AF_UNIX's 108 bytes for any data root, and VNC is no longer a TCP port other local programs
+// can reach.
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -16,10 +17,10 @@
 
 namespace wsm::runtime {
 
-// $XDG_RUNTIME_DIR/quince/<first 8 hex of root_id(root)>, one private dir per data root (same hash as
-// daemon_lock_name), so parallel daemons never share sockets. "" (never a /tmp fallback) unless
-// XDG_RUNTIME_DIR is absolute, ours and not group/other-writable, and each level below it is a real
-// 0700 directory of ours (loose modes are tightened by ensure_private_dir).
+// $XDG_RUNTIME_DIR/quince/<first 8 hex of root_id(root)>, one private dir per data root (same
+// hash as daemon_lock_name), so parallel daemons never share sockets. "" (never a /tmp fallback)
+// unless XDG_RUNTIME_DIR is absolute, ours and not group/other-writable, and each level below it
+// is a real 0700 directory of ours (loose modes are tightened by ensure_private_dir).
 inline std::string runtime_socket_dir(const std::string& root) {
     const char* x = std::getenv("XDG_RUNTIME_DIR");
     if (!x || !std::filesystem::path(x).is_absolute()) return {};
