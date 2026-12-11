@@ -10,7 +10,8 @@
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
 //   list --json, gpus   reims-ctl's output shapes
-//   create, stop, set   stubs: print their arguments, exit 0
+//   create, stop, set   stubs: print their arguments, exit 0; each also appends them as one line
+//                       to calls.log beside this exe when that file exists (K5's setup tests)
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -110,6 +111,13 @@ int main(int argc, char** argv) {
     if (verb == "create" || verb == "stop" || verb == "set") {
         for (int i = 1; i < argc; ++i) std::printf(i > 1 ? " %s" : "%s", argv[i]);
         std::printf("\n");
+        const std::string log = self_dir() + "calls.log";
+        if (exists(log))
+            if (FILE* f = std::fopen(log.c_str(), "ab")) {
+                for (int i = 1; i < argc; ++i) std::fprintf(f, i > 1 ? " %s" : "%s", argv[i]);
+                std::fprintf(f, "\n");
+                std::fclose(f);
+            }
         return 0;
     }
     if (verb == "progress") {

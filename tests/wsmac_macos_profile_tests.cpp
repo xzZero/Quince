@@ -1,6 +1,7 @@
 // P3 V1 (TD-29, TD-23): what differs between macOS versions lives in one table.
 #include "wsm/setup_assistant.hpp"
 #include "wsm/macos_profile.hpp"
+#include "wsm/reims_contract.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -154,6 +155,15 @@ int main() {
         CHECK(instance_macos(def) == "tahoe" && instance_macos_name(def) == "macOS Tahoe");
         std::filesystem::remove_all(root, ec);
     }
+    // K5 (ruling 16): reims's guest GPU drivers load on macOS 26.4+ only; older versions get the fallback display.
+    CHECK(macos_profile("tahoe")->reims_metal);
+    CHECK(!macos_profile("sequoia")->reims_metal);
+    CHECK(!macos_profile("sonoma")->reims_metal);
+    CHECK(reims_catalog_has("tahoe") && !reims_catalog_has("sonoma"));
+    CHECK(graphics_for(macos_profile("sequoia"), "reims-vgpu") == "vmware-svga");
+    CHECK(graphics_for(macos_profile("tahoe"), "reims-vgpu") == "reims-vgpu");
+    CHECK(graphics_for(macos_profile("tahoe"), "vmware-svga") == "vmware-svga");
+    CHECK(graphics_for(nullptr, "reims-vgpu") == "vmware-svga");
     std::cout << "wsmac_macos_profile_tests passed\n";
     return 0;
 }

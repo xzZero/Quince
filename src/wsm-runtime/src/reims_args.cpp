@@ -55,13 +55,15 @@ std::vector<std::string> extra_args_list(const ExtraArgs& e) {
 }
 
 std::string create_args(const VmPaths& vm, std::string_view macos_slug, const std::optional<std::filesystem::path>& installer,
-                        uint64_t memory_mib, int cpus, int ssh_port) {
+                        uint64_t memory_mib, int cpus, int ssh_port, std::string_view graphics, bool network) {
     std::string a = "create " + checked_name(vm);
     // reims-ctl: --macos conflicts with --installer; --offline needs --macos.
     if (installer) a += " --installer \"" + no_quote(installer->string()) + "\"";
     else a += " --macos " + std::string(macos_slug) + " --offline";
     return a + " --memory " + std::to_string(memory_mib) + "M --cpus " + std::to_string(cpus) +
-           " --ssh-port " + std::to_string(ssh_port) + " --network false --audio false";
+           " --ssh-port " + std::to_string(ssh_port) + " --graphics " + std::string(graphics) +
+           // An online installer (Apple's recovery image) downloads macOS from Apple's servers.
+           " --network " + (network ? "true" : "false") + " --audio false";
 }
 
 std::string set_extra_args(const VmPaths& vm, const ExtraArgs& e) {

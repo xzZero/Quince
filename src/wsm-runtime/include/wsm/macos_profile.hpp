@@ -89,9 +89,18 @@ struct MacosProfile {
     // Recovery Terminal's window background(s); Tahoe's slate is measured (L-311).
     std::vector<Rgb> terminal_backgrounds = {{38, 44, 56}};
     RecoveryMenu menu;
+    // reims's guest GPU drivers load on macOS 26.4+ only (K5, ruling 16): true for Tahoe alone;
+    // older versions run on the fallback display. Every table row sets it.
+    bool reims_metal;
 };
 
 const std::vector<MacosProfile>& macos_profiles();
+// The graphics a VM of profile p runs (reims-ctl's own values): configured ([runtime] graphics,
+// reims-vgpu or vmware-svga) where reims Metal works, else vmware-svga. The one place the fallback
+// is decided: setup's create and every start (RuntimeHost) call it.
+inline std::string graphics_for(const MacosProfile* p, std::string_view configured) {
+    return p && p->reims_metal ? std::string(configured) : "vmware-svga";
+}
 const MacosProfile* macos_profile(std::string_view slug);   // nullptr when unknown
 // The slug setup recorded for the instance (config_dir()\macos, H1); nullopt when none or unknown.
 // Instances set up before P3 have none and run Tahoe.

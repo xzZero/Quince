@@ -38,20 +38,30 @@ int main() {
     CHECK(extra_args_list(ExtraArgs{false, {}, "/x/it's"})[1] == "unix:/x/it's/vnc.sock,display=gfx");
     CHECK(extra_args_list(ExtraArgs{}).empty());
 
-    const std::string c = create_args(sonoma, "sonoma", std::nullopt, 5120, 4, 53222);
+    const std::string c = create_args(sonoma, "sonoma", std::nullopt, 5120, 4, 53222, "vmware-svga", false);
     CHECK(c.rfind("create sonoma --macos sonoma --offline", 0) == 0);
     CHECK(c.find("--memory 5120M --cpus 4 --ssh-port 53222") != std::string::npos);
     CHECK(c.find("--network false") != std::string::npos && c.find("--audio false") != std::string::npos);
-    const std::string ci = create_args(sonoma, "sonoma", std::filesystem::path("/x/i/macOS-Sonoma-x-offline-installer.img"), 8192, 6, 2322);
+    const std::string ci = create_args(sonoma, "sonoma", std::filesystem::path("/x/i/macOS-Sonoma-x-offline-installer.img"), 8192, 6, 2322, "vmware-svga", false);
     CHECK(ci.rfind("create sonoma --installer \"/x/i/macOS-Sonoma-x-offline-installer.img\"", 0) == 0);
     CHECK(ci.find("--macos") == std::string::npos);   // reims-ctl: --macos conflicts with --installer
+    // K5: an online installer (a DMG) needs Apple's servers; the graphics is graphics_for's value.
+    const auto vm = *vm_paths("/x/root", "quince-default");
+    const std::string dmg = "/x/i/macOS-Sonoma-online-installer.dmg";
+    const std::string on = create_args(vm, "sonoma", std::filesystem::path(dmg), 8192, 4, 54222, "vmware-svga", true);
+    CHECK(on.find("--installer \"" + dmg + "\"") != std::string::npos && on.find("--graphics vmware-svga") != std::string::npos &&
+          on.find("--network true") != std::string::npos);
+    CHECK(on.find("--macos") == std::string::npos && on.find("--offline") == std::string::npos);
+    const std::string off = create_args(vm, "tahoe", std::nullopt, 8192, 4, 54222, "reims-vgpu", false);
+    CHECK(off.find("--macos tahoe --offline") != std::string::npos && off.find("--graphics reims-vgpu") != std::string::npos &&
+          off.find("--network false") != std::string::npos);
     CHECK(c.find(".exe") == std::string::npos && ci.find(".exe") == std::string::npos);
 
     bool threw = false;
     try { (void)extra_args_value({false, "/x/bad\"dir", ""}); } catch (const std::invalid_argument&) { threw = true; }
     CHECK(threw);
     threw = false;
-    try { (void)create_args(sonoma, "sonoma", std::filesystem::path("/x/a\"b.img"), 5120, 4, 0); } catch (const std::invalid_argument&) { threw = true; }
+    try { (void)create_args(sonoma, "sonoma", std::filesystem::path("/x/a\"b.img"), 5120, 4, 0, "vmware-svga", false); } catch (const std::invalid_argument&) { threw = true; }
     CHECK(threw);
     threw = false;
     try { (void)set_gpu_args(VmPaths{"/x/root", "Bad Name"}, "auto"); } catch (const std::invalid_argument&) { threw = true; }

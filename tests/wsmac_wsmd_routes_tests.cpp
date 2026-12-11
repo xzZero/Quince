@@ -110,6 +110,8 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(!fs::exists(wsm::runtime::runtime_storage_path(root_path)));
         const auto fresh = nlohmann::json::parse(router.dispatch(req("GET", "/api/setup/plan", H)).body);
         CHECK(fresh.at("free_bytes").get<uint64_t>() > 0);
+        // K5 (round 6 C3): one GPU key, graphics, with reims-ctl's values; no reims_metal.
+        CHECK(fresh.at("graphics") == "reims-vgpu" && !fresh.contains("reims_metal"));
     }
 
     auto home = router.dispatch(req("GET", "/", {{"host", host}}));
@@ -291,6 +293,7 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     auto vs = router.dispatch(req("GET", "/api/vm/status", H));
     CHECK(vs.status == 200 && nlohmann::json::parse(vs.body)["ssh_port"] == wsm::product::kSshDefaultPort);
     CHECK(nlohmann::json::parse(vs.body)["macos_name"] == "macOS Tahoe");   // L-313: no record runs Tahoe
+    CHECK(nlohmann::json::parse(vs.body).at("graphics") == "reims-vgpu" && !nlohmann::json::parse(vs.body).contains("reims_metal"));   // K5
     // L-117: quits macOS did not confirm are listed; force quit takes only a listed pid.
     auto pending_quits = router.dispatch(req("GET", "/api/apps/quit-unconfirmed", H));
     CHECK(pending_quits.status == 200 && pending_quits.body == "[]");
@@ -547,6 +550,12 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         const auto v = nlohmann::json::parse(router.dispatch(req("GET", "/api/versions", H)).body);
         CHECK(v.at("online") == false && v.at("versions").size() == 3);
         CHECK(v.at("versions")[0].at("slug") == "tahoe" && v.at("versions")[0].at("supported") == true);
+        // K5: Tahoe runs reims Metal, the others the fallback display; graphics is the only GPU key.
+        for (const auto& e : v.at("versions")) {
+            CHECK(e.at("graphics") == (e.at("slug") == "tahoe" ? "reims-vgpu" : "vmware-svga"));
+            CHECK(!e.contains("reims_metal") && !e.contains("gpu"));
+        }
+        CHECK(v.at("versions")[2].at("slug") == "sonoma" && v.at("versions")[2].at("graphics") == "vmware-svga");
     }
     {   // P3 L2: unregister and export refuse at once; nothing is deleted or written.
         auto post = [&](const char* path, const std::string& body) { return router.dispatch(req("POST", path, with(H, json_ct), body)); };

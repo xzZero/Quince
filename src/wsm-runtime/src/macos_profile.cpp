@@ -25,6 +25,8 @@ const std::vector<MacosProfile>& macos_profiles() {
     // so 33 GB needed, "fully written" at 29.7 GB). Its Recovery Terminal is 27,27,27, inside the
     // desktop's greys as on Sequoia, so no colour; Shift+Cmd+T opened it, so its menu positions
     // (Tahoe's) were never used.
+    // reims_metal (K5): reims's guest GPU drivers load on 26.4+ only, so Sequoia and Sonoma run on
+    // the fallback display (vmware-svga).
     // Toolbar windows draw them lower: Sequoia's System Settings 45.5/65.5,25.5 (G1 fixtures).
     // Sonoma has no toolbar-window fixture yet, so it keeps the one layout measured.
     static const WindowGeometry kSmallButtons{.close_w = 72, .close_h = 32, .btn1_x = 34, .btn2_x = 54, .btn_y = 14,
@@ -32,10 +34,10 @@ const std::vector<MacosProfile>& macos_profiles() {
     static const WindowGeometry kSequoia{.close_w = 72, .close_h = 32, .btn1_x = 34, .btn2_x = 54, .btn_y = 14,
                                          .alt_btn1_x = 46, .alt_btn2_x = 66, .alt_btn_y = 26};
     static const std::vector<MacosProfile> table = {
-        {"tahoe", "macOS Tahoe", 26, true, 19700000000ull, 40000000000ull, true, WindowGeometry{}, true, {{38, 44, 56}}, RecoveryMenu{}},
+        {"tahoe", "macOS Tahoe", 26, true, 19700000000ull, 40000000000ull, true, WindowGeometry{}, true, {{38, 44, 56}}, RecoveryMenu{}, true},
         {"sequoia", "macOS Sequoia", 15, true, 17000000000ull, 37000000000ull, false, kSequoia, true, {},
-         RecoveryMenu{243.0 / 2352, 11.0 / 1330, 243.0 / 2352 + (125.0 / 872 - 122.0 / 872), 48.0 / 492}},
-        {"sonoma", "macOS Sonoma", 14, true, 15000000000ull, 33000000000ull, false, kSmallButtons, true, {}, RecoveryMenu{}},
+         RecoveryMenu{243.0 / 2352, 11.0 / 1330, 243.0 / 2352 + (125.0 / 872 - 122.0 / 872), 48.0 / 492}, false},
+        {"sonoma", "macOS Sonoma", 14, true, 15000000000ull, 33000000000ull, false, kSmallButtons, true, {}, RecoveryMenu{}, false},
     };
     return table;
 }

@@ -48,6 +48,7 @@ struct SetupRequest {
 
 struct ProvPlan {
     bool reuse_installer = false;
+    bool installer_online = false;           // the installer is reims-util's online one (a DMG): macOS downloads during the install
     bool kvm_ready = false;                  // probe_kvm: /dev/kvm usable (or emulated)
     std::string kvm_problem;                 // what to tell the user when !kvm_ready
     bool emulated = false;                   // arm64 host (or REIMS_ACCEL=tcg): macOS runs emulated, slower
@@ -85,6 +86,10 @@ public:
     // runs or any instance runs.
     bool select(const VmPaths& vm, std::string& err);
     VmPaths current() const;
+    // Setup's first step: reims-ctl create for the instance's macOS, from a found installer, else
+    // reims-ctl's catalog (Tahoe only), else a failure that names the installer to add (K5).
+    // Public for wsmac_setup_payload_tests; setup runs it from begin().
+    bool step_create_runtime();
 
 private:
     struct SetupCancelled {};
@@ -96,7 +101,6 @@ private:
     void run();
     void set(ProvState s, double pct, const std::string& title, const std::string& detail = {});
     void fail(const std::string& why);
-    bool step_create_runtime();
     bool step_boot_recovery(bool* setup_detected = nullptr);
     bool step_install();
     bool step_wait_first_boot();

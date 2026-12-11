@@ -27,6 +27,8 @@
 #include "wsm/vm_toml.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/macos_profile.hpp"
+#include "wsm/reims_contract.hpp"
+#include "wsm/wsmac_config.hpp"
 #include "wsm/progress_watch.hpp"
 #include "wsm/gpu_choice.hpp"
 #include "wsm/guest_ssh.hpp"
@@ -227,6 +229,66 @@ std::string Provisioner::to_json() const {
 
 // ---------------------------------------------------------------- discovery
 
+namespace {
+
+enum class InstallerKind { Offline, Online };
+
+// The SHA-256 an online installer's sidecar <file>.sha256 records: one sha256sum line, 64
+// lower-case hex, two spaces, the file's name. "" when the sidecar is missing or malformed.
+std::string recorded_sha256(const fs::path& f) {
+    std::ifstream in(f.string() + ".sha256", std::ios::binary);
+    std::string text(std::istreambuf_iterator<char>(in), {});
+    if (!text.empty() && text.back() == '\n') text.pop_back();
+    const std::string name = f.filename().string();
+    if (text.size() != 66 + name.size() || text.compare(64, 2, "  ") != 0 || text.compare(66, std::string::npos, name) != 0) return {};
+    for (size_t i = 0; i < 64; ++i)
+        if (!std::isdigit(static_cast<unsigned char>(text[i])) && (text[i] < 'a' || text[i] > 'f')) return {};
+    return text.substr(0, 64);
+}
+
+// An installer setup can use, by type (K5, round 6 C2), else nullopt:
+//  - offline macOS-<Name>-...-offline-installer.img: complete (no .part), a regular file over 10 GB;
+//  - online macOS-<Name>-online-installer.dmg (Apple's recovery image): no .part, a regular file
+//    (a symlink is followed) of 300 MB to 3 GB whose last 512 bytes start "koly" (a UDIF trailer,
+//    reims-ctl's is_dmg), with its .sha256 sidecar. The hash itself is checked before create.
+std::optional<InstallerKind> usable_installer(const fs::path& f) {
+    std::error_code ec;
+    const auto n = f.filename().string();
+    if (n.find(".part") != std::string::npos || !fs::is_regular_file(f, ec)) return std::nullopt;
+    const uint64_t size = fs::file_size(f, ec);
+    if (ec) return std::nullopt;
+    if (n.find("-offline-installer.img") != std::string::npos)
+        return size > 10ull * 1000 * 1000 * 1000 ? std::optional(InstallerKind::Offline) : std::nullopt;
+    if (n.rfind("macOS-", 0) != 0 || !n.ends_with("-online-installer.dmg") || size < 300000000ull || size > 3000000000ull)
+        return std::nullopt;
+    std::ifstream in(f, std::ios::binary);
+    char koly[4] = {};
+    in.seekg(static_cast<std::streamoff>(size - 512));
+    if (!in.read(koly, 4) || std::string_view(koly, 4) != "koly" || recorded_sha256(f).empty()) return std::nullopt;
+    return InstallerKind::Online;
+}
+
+// sha256sum's hash of f (lower-case hex), "" when it can't run. About 10 s for 1 GB on a hard disk.
+std::string file_sha256(const fs::path& f) {
+    int out_fd = -1;
+    SpawnOptions o;
+    o.stdout_read = &out_fd;
+    const pid_t pid = spawn_owned({"/usr/bin/sha256sum", f.string()}, o);
+    if (pid < 0) return {};
+    std::string out;
+    char buf[256];
+    for (ssize_t n; (n = read(out_fd, buf, sizeof(buf))) != 0;) {
+        if (n < 0) { if (errno == EINTR) continue; break; }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    close(out_fd);
+    const auto rc = wait_owned(pid, std::chrono::minutes(10));
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(500)); return {}; }
+    return *rc == 0 && out.size() >= 64 ? out.substr(0, 64) : std::string();
+}
+
+} // namespace
+
 ProvPlan Provisioner::plan() const {
     ProvPlan p;
     p.socket_problem = socket_problem();
@@ -237,38 +299,38 @@ ProvPlan Provisioner::plan() const {
     p.kvm_ready = p.emulated || kvm.device_usable;
     p.kvm_problem = p.kvm_ready ? "" : wsm::core::kvm_unavailable_message(kvm);
     std::error_code ec;
-    // A complete offline installer image is 13-20 GB; a partial download ends in .part.
-    auto complete_image = [&ec](const fs::path& f) {
-        const auto n = f.filename().string();
-        return n.find("-offline-installer.img") != std::string::npos && n.find(".part") == std::string::npos &&
-               fs::is_regular_file(f, ec) && fs::file_size(f, ec) > 10ull * 1000 * 1000 * 1000;
+    std::vector<fs::path> offline, online;
+    const auto add = [&](const fs::path& f) {
+        if (const auto kind = usable_installer(f)) (*kind == InstallerKind::Offline ? offline : online).push_back(f);
     };
-    std::vector<fs::path> images;
-    for (auto& e : fs::directory_iterator(fs::path(root_) / "runtime" / "reims-ctl" / "installers", ec))
-        if (complete_image(e.path())) images.push_back(e.path());
+    for (auto& e : fs::directory_iterator(fs::path(root_) / "runtime" / "reims-ctl" / "installers", ec)) add(e.path());
     {
         std::ifstream cfg((fs::path(root_) / "runtime/config/installer-path.txt").string(), std::ios::binary);
         std::string line;
         std::getline(cfg, line);
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         // The user's own image is a fallback: one in the downloads folder comes first.
-        if (!line.empty() && !pick_installer(images, setup_macos()) && complete_image(fs::path(line))) images.push_back(fs::path(line));
+        if (!line.empty() && !pick_installer(offline, setup_macos()) && !pick_installer(online, setup_macos())) add(fs::path(line));
     }
-    // Chosen by macOS name, newest first (TD-39); never "whichever the folder listed last".
-    if (const auto chosen = pick_installer(images, setup_macos())) {
+    // Chosen by macOS name, newest first (TD-39); never "whichever the folder listed last". For one
+    // version an offline image wins: nothing more to download.
+    auto chosen = pick_installer(offline, setup_macos());
+    if (!chosen) { chosen = pick_installer(online, setup_macos()); p.installer_online = chosen.has_value(); }
+    if (chosen) {
         p.reuse_installer = true;
         p.installer_path = chosen->string();
         const auto name = chosen->filename().string();
-        if (name.rfind("macOS-", 0) == 0) {
+        if (!p.installer_online && name.rfind("macOS-", 0) == 0) {
             auto rest = name.substr(6);
             auto dash = rest.find('-');
             p.macos_name = "macOS " + rest.substr(0, dash) + " " + rest.substr(dash + 1, rest.find('-', dash + 1) - dash - 1);
         }
     }
     const MacosProfile& profile = *macos_profile(setup_macos());   // sizes per macOS version (TD-29)
-    if (!p.reuse_installer) p.macos_name = profile.name;
-    p.download_bytes = p.reuse_installer ? 0 : profile.download_bytes;
-    p.disk_needed_bytes = (p.reuse_installer ? 0 : profile.download_bytes) + profile.disk_needed_bytes;
+    if (!p.reuse_installer || p.installer_online) p.macos_name = profile.name;
+    // An online installer is Apple's recovery image: macOS itself still downloads during the install.
+    p.download_bytes = p.reuse_installer && !p.installer_online ? 0 : profile.download_bytes;
+    p.disk_needed_bytes = p.download_bytes + profile.disk_needed_bytes;
     const auto storage = runtime_storage_path(root_);
     // L-118: a new data root has no storage folder yet; ask its nearest existing parent.
     const auto existing = existing_ancestor(storage);
@@ -612,6 +674,22 @@ bool Provisioner::open_recovery_terminal() {
 bool Provisioner::step_create_runtime() {
     if (fs::exists((fs::path(vm_dir_) / "vm.toml").string())) { log("reusing existing runtime definition"); return true; }
     auto p = plan();
+    const MacosProfile& profile = *macos_profile(setup_macos());
+    // K5: both checks come before any download or create.
+    if (p.reuse_installer && p.installer_online) {
+        set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
+        const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path);
+        if (got.empty()) { fail("WSMac couldn't check the macOS installer " + p.installer_path + "."); return false; }
+        if (got != want) { fail("The macOS installer " + p.installer_path + " does not match its recorded SHA-256."); return false; }
+    }
+    if (!p.reuse_installer && !reims_catalog_has(setup_macos())) {
+        // shortcut: no reims-util call yet; P4's installer spike may make the image here.
+        const std::string name = profile.name.substr(profile.name.rfind(' ') + 1);
+        fail(profile.name + " needs an installer image: put macOS-" + name + "-online-installer.dmg (from reims-util) with its "
+             ".sha256 file in " + (fs::path(root_) / "runtime/reims-ctl/installers").string() +
+             ", or name one in runtime/config/installer-path.txt.");
+        return false;
+    }
     char about[32];
     snprintf(about, sizeof(about), "About %.1f GB", static_cast<double>(p.download_bytes) / 1e9);
     log("macOS: " + setup_macos() + " (" + p.macos_name + ")");
@@ -633,7 +711,8 @@ bool Provisioner::step_create_runtime() {
     std::string create_cmd;
     try {
         create_cmd = create_args(current(), setup_macos(), p.reuse_installer ? std::optional<fs::path>(p.installer_path) : std::nullopt,
-                                 install_mib, setup_cpus, ssh_port > 0 ? ssh_port : kDefaultSshPort);
+                                 install_mib, setup_cpus, ssh_port > 0 ? ssh_port : kDefaultSshPort,
+                                 graphics_for(&profile, load_wsmac_config(wsmac_config_path()).runtime_graphics), p.installer_online);
     } catch (const std::invalid_argument&) {
         fail("The macOS installer's path can't be used. Move it to a folder without quotes in its name."); return false;
     }
@@ -1784,7 +1863,7 @@ void Provisioner::run() {
         const auto storage = plan();
         const uint64_t have = disk_bytes();
         const uint64_t disk_peak = macos_profile(setup_macos())->disk_needed_bytes;
-        const uint64_t still = (storage.reuse_installer ? 0 : storage.download_bytes) + (have < disk_peak ? disk_peak - have : 0);
+        const uint64_t still = storage.download_bytes + (have < disk_peak ? disk_peak - have : 0);
         if (storage.free_bytes != 0 && storage.free_bytes < still) {
             char need[32], got[32];
             snprintf(need, sizeof(need), "%.1f", static_cast<double>(still) / 1e9);

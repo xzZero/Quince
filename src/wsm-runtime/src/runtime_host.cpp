@@ -12,6 +12,7 @@
 #include "wsm/vm_toml.hpp"
 #include "wsm/resource_change.hpp"
 #include "wsm/wsmac_config.hpp"
+#include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
 
 #include <sys/resource.h>
@@ -310,8 +311,8 @@ void RuntimeHost::apply_profile() {
     for (const auto& w : cfg.warnings)
         if (w.rfind("runtime.graphics", 0) == 0 && !graphics_warned.exchange(true))
             append_log(runtime_log(root_), "quince.conf: " + w + "\n");
-    // shortcut: the configured value only; K5 makes it graphics_for(macos_profile(instance_macos(...)), configured).
-    std::string graphics = cfg.runtime_graphics;
+    // K5: the instance's macOS decides whether reims Metal works (Tahoe), else the fallback display.
+    std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
         append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " + saved.graphics + "\n");

@@ -178,6 +178,14 @@ int main(int argc, char** argv) {
         l = start_log(host) + start_log(host);
         CHECK(l.find("runtime.graphics") != npos && l.find("runtime.graphics") == l.rfind("runtime.graphics"));
         CHECK(l.find("--graphics") == npos && l.find("--extra-args") == npos);
+        // K5: a Sequoia instance gets the fallback display whatever is configured (graphics_for).
+        conf("reims-vgpu");
+        const auto cfg_dir = wsm::runtime::active_vm(h.string()).config_dir();
+        fs::create_directories(cfg_dir);
+        std::ofstream(cfg_dir / "macos") << "sequoia\n";
+        l = start_log(host);
+        CHECK(l.find("set quince-default --graphics vmware-svga") != npos && l.find("--extra-args \"-display none\"") != npos);
+        fs::remove(cfg_dir / "macos");
         unsetenv("XDG_CONFIG_HOME");
         if (!saved_rt.empty()) setenv("XDG_RUNTIME_DIR", saved_rt.c_str(), 1);
         fs::remove_all(h);
