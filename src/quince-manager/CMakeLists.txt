@@ -9,3 +9,9 @@ pkg_check_modules(MGR REQUIRED IMPORTED_TARGET webkitgtk-6.0 libadwaita-1 gtk4)
 add_executable(quince-manager main.cpp)
 target_link_libraries(quince-manager PRIVATE quince-manager-logic PkgConfig::MGR)
 install(TARGETS quince-manager)
+
+# P3 M2: renders assets/icons/quince.svg to the committed hicolor PNGs. By hand only:
+#   cmake --build build --target quince-render-icons && build/bin/quince-render-icons assets/icons/quince.svg assets/icons
+pkg_check_modules(PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+add_executable(quince-render-icons EXCLUDE_FROM_ALL "${PROJECT_SOURCE_DIR}/tools/render-icons.cpp")
+target_link_libraries(quince-render-icons PRIVATE PkgConfig::PIXBUF)

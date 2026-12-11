@@ -50,16 +50,9 @@ static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cp
         for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
             CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);  // theme_rejects_bad
         CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");
-        // UI-B style: fluent by default, orchard round trip, anything else refused.
-        CHECK(theme().at("style") == "fluent");                                                           // style_default
-        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"style":"orchard"})")).status == 200);
-        t = theme();
-        CHECK(t.at("style") == "orchard" && t.at("theme") == "light" && t.at("accent") == "#3fb6ff");     // style_round_trip
-        for (const char* bad : {R"({"style":"aqua"})", R"({"style":true})", R"({"style":""})"})
-            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);  // style_rejects_bad
-        CHECK(theme().at("style") == "orchard");
+        // One style: the route has no style field; a style in the body is ignored.
+        CHECK(!theme().contains("style"));
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
-        CHECK(theme().at("style") == "orchard");                                                          // a missing style is kept
     }
     CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":"yes"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({})")).status == 400);

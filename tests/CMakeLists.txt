@@ -96,7 +96,7 @@ add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
 target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh quince-icon-tests.sh
     wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
@@ -121,6 +121,7 @@ add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CUR
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
 add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
     "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
+add_test(NAME quince_icon_set COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-icon-tests.sh" "${PROJECT_SOURCE_DIR}/assets/icons")
 
 # C4: the unit files; the dev unit's ExecStart must be the built quinced (A5b).
 add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-unit-check.sh"
@@ -170,7 +171,7 @@ find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
             settings_nav:app.js settings_sync:app.js settings_pages:app.js contrast:styles.css
-            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css)
+            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)

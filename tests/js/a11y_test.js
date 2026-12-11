@@ -1,12 +1,12 @@
 "use strict";
-// A2-6: keyboard and accessibility check of the Manager markup and styles, for both styles
-// (fluent = option A, orchard = option B). Static: index.html and styles.css as shipped.
+// A2-6: keyboard and accessibility check of the Manager markup and styles (Quince has one style, from
+// Orchard). Static: index.html and styles.css as shipped.
 // - keyboard order is the DOM order (no positive tabindex in the markup or app.js);
 // - every focusable control has an accessible name and a valid role (switches carry aria-checked,
 //   menu items sit in a menu, page sections are labelled, decorative glyphs are aria-hidden);
-// - both styles draw a visible focus ring and nothing removes it;
+// - the page draws a visible 2 px accent focus ring and nothing removes it;
 // - the Orchard leftovers (number steppers, sub-page chevrons, library window dots) exist, are
-//   drawn by CSS only in tested ink tokens, and every Orchard rule is scoped so Fluent is unchanged.
+//   drawn by CSS only in tested ink tokens.
 // The live tab walk and accessibility tree in headless Edge are in the A2-6 harness; Narrator is
 // the owner's script (docs/roadmap/reports/A2-6-narrator-script.md).
 // Usage: node a11y_test.js <src/wsm-manager/styles.css>
@@ -92,30 +92,26 @@ for (const t of iconAreas) check(/aria-hidden="true"/.test(t), "a tile icon area
 // ---------- styles ----------
 const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim(), body: m[2], at: m.index }));
 const ruleFor = (sel) => rules.find((r) => r.sel === sel);
-// Focus: both styles draw a ring of at least 2 px; no rule takes the outline away.
-const base = ruleFor(":focus-visible"), orchardFocus = ruleFor('[data-style="orchard"] :focus-visible');
-check(base && /outline:\s*[2-9]px solid var\(--focus-outer\)/.test(base.body), "fluent :focus-visible draws a 2 px ring");
-check(orchardFocus && /outline:\s*[3-9]px solid var\(--focus-outer\)/.test(orchardFocus.body), "orchard :focus-visible draws a 3 px ring");
+// Focus: one solid 2 px accent ring, 2 px off the control; no rule takes the outline away.
+const base = ruleFor(":focus-visible");
+check(base && /outline:\s*2px solid var\(--accent\)/.test(base.body) && /outline-offset:\s*2px/.test(base.body), "focus-visible draws a 2 px accent ring, 2 px off");
 for (const r of rules) check(!/outline(-width)?:\s*(none|0)\b/.test(r.body), `"${r.sel}" removes the focus outline`);
 
 // Orchard leftovers (option B "Controls"): drawn with CSS only, in the ink tokens that
-// contrast_test.js holds at 4.5:1 on every surface, and scoped to the orchard style.
-const marker = css.indexOf("/* ---------- style \"orchard\"");
-check(marker > 0, "the orchard rules section exists");
+// contrast_test.js holds at 4.5:1 on every surface.
+const marker = css.indexOf("/* ---------- Quince style");
+check(marker > 0, "the Quince rules section exists");
 const orchardRules = rules.filter((r) => r.at > marker && !r.sel.startsWith("@"));
-const topLevel = (sel) => { let d = 0, cur = "", out = []; for (const c of sel) { d += c === "(" ? 1 : c === ")" ? -1 : 0; if (c === "," && !d) { out.push(cur); cur = ""; } else cur += c; } return [...out, cur]; };
-const unscoped = orchardRules.filter((r) => !topLevel(r.sel).every((s) => /\[data-style="orchard"\]/.test(s) || /^\s*(\.nav-ico|#nav-[a-z]+)\s*$/.test(s)));
-check(unscoped.length === 0, "orchard section has rules that also change fluent: " + unscoped.map((r) => r.sel).join(" | "));
 const find = (re) => orchardRules.find((r) => re.test(r.sel));
-const stepper = find(/\[data-style="orchard"\][^,]*input\[type="number"\]::-webkit-inner-spin-button/);
+const stepper = find(/:root[^,]*input\[type="number"\]::-webkit-inner-spin-button/);
 check(stepper && /opacity:\s*1/.test(stepper.body) && /background(-color)?:\s*var\(--ink-2\)/.test(stepper.body) && /mask/.test(stepper.body),
-  "orchard number fields show a stepper drawn in --ink-2 (always visible)");
-const chevron = find(/\[data-style="orchard"\][^,]*\.row a\.btn\[href\]::after/);
+  "Quince number fields show a stepper drawn in --ink-2 (always visible)");
+const chevron = find(/:root[^,]*\.row a\.btn\[href\]::after/);
 check(chevron && /background(-color)?:\s*currentColor/.test(chevron.body) && /mask/.test(chevron.body) && /content:\s*""/.test(chevron.body),
-  "orchard draws a chevron on row links to another page, in the button's text colour");
-const dots = find(/\[data-style="orchard"\][^,]*\.lib-head \.brand::before/);
+  "Quince draws a chevron on row links to another page, in the button's text colour");
+const dots = find(/:root[^,]*\.lib-head \.brand::before/);
 check(dots && /content:\s*""/.test(dots.body) && /var\(--ink-2\)/.test(dots.body) && !/#[0-9a-f]{3,6}\b/i.test(dots.body),
-  "orchard draws three neutral window dots on the library, in --ink-2");
+  "Quince draws three neutral window dots on the library, in --ink-2");
 // The sub-page chevron needs a link to point at: Developer > Repair opens the setup page.
 check(nodes.some((n) => n.tag === "a" && n.attrs.class === "btn" && n.attrs.href === "/setup" && ancestors(n).some((a) => a.attrs.class === "row")),
   "a row link to another page exists (Developer > Repair)");

@@ -85,23 +85,11 @@ function world(over = {}) {
   check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.theme === "light") && root.dataset.theme === "light", "light theme applied");
   check(messages.at(-1) === "theme:light", "caption follows");
   $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
-  check(root.style._props["--accent"] === "#ffb900" && root.style._props["--on-accent"] === "#000000", "preset accent, black text where white is too weak");
-  // ---- style (UI-B): fluent by default, Orchard saved, applied, and read back by a new Manager ----
-  check(root.dataset.style === "fluent" && $("style-select").value === "fluent", "fluent by default: " + root.dataset.style);
-  $("style-select").value = "orchard"; await $("style-select").onchange(); await settle();
-  check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.style === "orchard") && root.dataset.style === "orchard", "orchard saved and applied");
-  check(root.dataset.theme === "light", "the style keeps the theme");
-  {
-    const w2 = load(file, { fetch: s.fetch });
-    await settle();
-    const root2 = w2.document.documentElement, sel2 = w2.document.getElementById("style-select");
-    await w2.ctx.refreshTheme(); await settle();
-    check(root2.dataset.style === "orchard" && sel2.value === "orchard", "orchard persists: " + root2.dataset.style);
-    delete s.theme.style;   // an older wsmacd without the style field
-    await w2.ctx.refreshTheme(); await settle();
-    check(root2.dataset.style === "fluent" && sel2.value === "fluent", "no style field means fluent: " + root2.dataset.style);
-  }
-
+  check(root.style._props["--accent"] === "#ffb900" && root.style._props["--on-accent"] === "#0b1726", "preset accent, dark text where white is too weak");
+  // One style (Quince, from Orchard): no data-style and no Style row; an old theme file with a style field still loads.
+  s.theme.style = "orchard";
+  await w.ctx.refreshTheme(); await settle();
+  check(root.dataset.style === undefined && root.dataset.theme === "light", "the old style field is ignored: " + root.dataset.style);
   // ---- updates disabled: the note replaces Check and Automatic ----
   await w.ctx.refreshUpdate(); await settle();
   check($("update-note").textContent === "Updates are turned off in this build. Install new versions by hand.", "updates note: " + $("update-note").textContent);

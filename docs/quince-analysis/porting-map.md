@@ -69,7 +69,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-manager/setup.html` | builds | P0 | |
 | `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0 |
 | `src/wsm-manager/styles.css` | port | P3 | Segoe UI Variable → Cantarell/Adwaita Sans (spec 5.4) |
-| `src/wsm-manager/wsm.png` | replace | P3 | Quince icon (spec 5.4) |
+| `src/wsm-manager/wsm.png` | replace | P3 | done in M2: `src/wsm-manager/quince.png` (128 px export of `assets/icons/quince.svg`) |
+| `src/wsm-manager/quince.png` | builds | P3 | new in M2: the Quince icon, 128 px |
 | `src/wsm-proto/CMakeLists.txt` | builds | P0 | |
 | `src/wsm-proto/include/wsm/protocol.hpp` | builds | P0 | |
 | `src/wsm-runtime/CMakeLists.txt` | port | P0 | Linux CMake build; drop `wsm.rc`, manifest, updater, manager launcher; K1 adds `vm_paths.cpp`, `reims_args.cpp`, links `wsm-core`, `Threads::Threads` |
@@ -251,6 +252,9 @@ P7 iOS, P8 release and packaging.
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_install_test.js` | builds | P0 | passes under node on Linux |
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
+| `tests/quince-icon-tests.sh` | builds | P3 | new in M2: every hicolor PNG is n x n |
+| `tests/js/theme_tokens_test.js` | builds | P3 | new in M2: resolved theme tokens equal the snapshot |
+| `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |

@@ -464,7 +464,7 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 // reads when it opens; nothing else is fetched.
 const PAGES = [
   { id: "general", title: "General", words: "runtime sleep shut down start with windows startup clipboard idle free memory updates tray", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshUpdate()] },
-  { id: "appearance", title: "Appearance", words: "theme dark light accent colour color style fluent orchard mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
+  { id: "appearance", title: "Appearance", words: "theme dark light accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
@@ -639,22 +639,21 @@ function bindSwitch(id, read, write, failText) {
   };
 }
 
-// ---------- theme (UI-1, UI-2, UI-B) ----------
-// data-theme picks the token set in styles.css; data-style on <html> (fluent or orchard) picks the look.
-// The accent fills switches and main buttons; its text is white unless white is too weak (< 4.5:1).
-let themeState = { theme: "system", accent: "system", accent_system: "", style: "fluent" };
+// ---------- theme (UI-1, UI-2) ----------
+// data-theme picks the token set in styles.css ("system" follows prefers-color-scheme, live).
+// The accent fills switches and main buttons; its text is white, else #0b1726, else black: the first that reaches 4.5:1.
+let themeState = { theme: "system", accent: "system", accent_system: "" };
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 function luminance(hex) {
   const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
-const onAccent = (hex) => (1.05 / (luminance(hex) + 0.05) >= 4.5 ? "#ffffff" : "#000000");
+const onAccent = (hex) => ["#ffffff", "#0b1726", "#000000"].find((c) => (Math.max(luminance(hex), luminance(c)) + 0.05) / (Math.min(luminance(hex), luminance(c)) + 0.05) >= 4.5) || "#000000";
 function applyTheme(t = {}) {
   themeState = { ...themeState, ...t };
   const root = document.documentElement;
   const dark = themeState.theme === "dark" || (themeState.theme === "system" && darkQuery.matches);
   root.dataset.theme = dark ? "dark" : "light";
-  root.dataset.style = themeState.style === "orchard" ? "orchard" : "fluent";
   const accent = themeState.accent === "system" ? themeState.accent_system : themeState.accent;
   if (/^#[0-9a-f]{6}$/i.test(accent || "")) {
     root.style.setProperty("--accent", accent);
@@ -666,8 +665,7 @@ darkQuery.addEventListener?.("change", () => applyTheme());
 async function refreshTheme() {
   let r; try { r = await api("/api/settings/theme"); } catch { return; }
   if (!r || !r.theme) return;
-  applyTheme({ ...r, style: r.style || "fluent" });   // an older wsmacd has no style: fluent
-  $("style-select").value = themeState.style === "orchard" ? "orchard" : "fluent";
+  applyTheme(r);
   $("theme-select").value = r.theme;
   $("accent-select").value = r.accent;
 }
@@ -678,7 +676,6 @@ async function saveTheme(change) {
 }
 $("theme-select").onchange = () => saveTheme({ theme: $("theme-select").value });
 $("accent-select").onchange = () => saveTheme({ accent: $("accent-select").value });
-$("style-select").onchange = () => saveTheme({ style: $("style-select").value });
 
 // ---------- runtime resources (memory, CPU cores; UI-6) ----------
 // "Save for next start" keeps macOS running; "Save and restart macOS" asks wsmacd to restart it

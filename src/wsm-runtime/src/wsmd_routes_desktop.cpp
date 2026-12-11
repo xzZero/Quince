@@ -265,17 +265,17 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, true, false});
 
     // UI-1: the Manager's theme ("system" follows Windows) and accent ("system" or #rrggbb), and
-    // (UI-B) its style ("fluent" or "orchard"), lines in runtime\config\theme. It is per-user UI
-    // state, so not a .wsmacconfig key. An older file without a style line reads as fluent.
+    // lines in runtime\config\theme. It is per-user UI
+    // state, so not a .wsmacconfig key.
     const auto theme_file = ctx.root + "\\runtime\\config\\theme";
     const auto read_theme = [theme_file] {
-        json t{{"theme", "system"}, {"accent", "system"}, {"style", "fluent"}};
+        json t{{"theme", "system"}, {"accent", "system"}};
         std::ifstream in(theme_file);
         for (std::string line; std::getline(in, line);) {
             const auto eq = line.find('=');
             if (eq == std::string::npos) continue;
             const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent" || k == "style") t[k] = v;
+            if (k == "theme" || k == "accent") t[k] = v;   // an old file's style line is ignored
         }
         return t;
     };
@@ -304,13 +304,12 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return true;
         };
         const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
-                        take("accent", valid_accent) &&
-                        take("style", [](const std::string& v) { return v == "fluent" || v == "orchard"; });
-        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb) and a style (fluent, orchard)."}});
+                        take("accent", valid_accent);
+        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb)."}});
         std::error_code ec;
         std::filesystem::create_directories(ctx.root + "\\runtime\\config", ec);
         std::ofstream(theme_file, std::ios::trunc) << "theme=" << t["theme"].get<std::string>() << "\naccent=" << t["accent"].get<std::string>()
-                                                 << "\nstyle=" << t["style"].get<std::string>() << "\n";
+                                                 << "\n";
         return wsm::http::json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
 
