@@ -6,6 +6,10 @@
 # Guest pgrep patterns go through `quince -e`: without -e the words are joined and the guest
 # shell would split '^sleep 100$' (ssh semantics, remote_command.cpp).
 
+# Case 15 opens host windows and writes a test file into the served share: it runs only with
+# QUINCE_T2_INTEROP=1 on lane a.
+set -u
+
 [ $# -ge 1 ] || { echo "usage: $0 <path-to-quince> [lane]" >&2; exit 2; }
 Q=$(readlink -f "$1") || exit 2
 [ -x "$Q" ] || { echo "not executable: $1" >&2; exit 2; }
@@ -14,7 +18,17 @@ export QUINCE_T2_BIN=${QUINCE_T2_BIN:-$(dirname "$Q")}   # quinced next to quinc
 . "$(dirname "$(readlink -f "$0")")/quince-t2-env.sh" "$LANE" || exit 2
 T=$QUINCE_T2_TMP/conformance-$$
 mkdir -p -m 0700 "$T" || exit 2
-trap 'rm -rf "$T"' EXIT
+
+bg_pids=()    # background quince jobs, killed on exit or interrupt
+cleanup() {
+    trap - INT TERM EXIT
+    [ ${#bg_pids[@]} -gt 0 ] && kill -9 "${bg_pids[@]}" 2>/dev/null
+    "$Q" -e pkill -f '^sleep (10[0-2]|300)$' </dev/null >/dev/null 2>&1
+    rm -rf "$T"
+}
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap cleanup EXIT
 
 fails=0
 result() {   # result <PASS|FAIL|SKIP> <case> [detail]
@@ -30,6 +44,14 @@ guest_gone() {
         "$Q" -e pgrep -f "$1" >/dev/null 2>&1; [ $? -eq 1 ] && return 0
         [ $SECONDS -ge $end ] && return 1
         sleep 2
+    done
+}
+# guest_started <pattern> <seconds>: true once a guest process matches within the time.
+guest_started() {
+    local end=$(( SECONDS + $2 ))
+    until "$Q" -e pgrep -f "$1" </dev/null >/dev/null 2>&1; do
+        [ $SECONDS -ge $end ] && return 1
+        sleep 1
     done
 }
 # wait_pid <pid> <seconds>: waits for a child of this shell; sets rc; false on timeout.
@@ -70,11 +92,14 @@ b=$("$Q" cat <"$T/in.bin" | sha256sum | cut -d' ' -f1)
 
 # 5 pipe-mode Ctrl+C: setsid makes the job its own process group, so this script is not signalled.
 setsid "$Q" sleep 100 </dev/null >"$T/out5" 2>&1 &
-pid=$!
-sleep 5
-pgid=$(ps -o pgid= "$pid" | tr -d ' ')
-t0=$(now_ms); kill -INT -- "-$pgid"
-if wait_pid "$pid" 10; then
+pid=$!; bg_pids+=("$pid")
+pgid=
+if ! guest_started '^sleep 100$' 15; then
+    result FAIL 5-pipe-ctrl-c "guest sleep 100 did not start within 15 s"; kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+elif pgid=$(ps -o pgid= "$pid" | tr -d ' '); [ -z "$pgid" ] || [ "$pgid" != "$pid" ]; then
+    # Only quince's own group: setsid made quince (pid) its leader; anything else could be ours.
+    result FAIL 5-pipe-ctrl-c "process group '${pgid}' is not quince's own (pid $pid)"; kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+elif t0=$(now_ms); kill -INT -- "-$pgid"; wait_pid "$pid" 10; then
     ms=$(( $(now_ms) - t0 ))
     if [ $rc -eq 130 ] && guest_gone '^sleep 100$' 10; then result PASS 5-pipe-ctrl-c "rc 130 in ${ms} ms"
     else result FAIL 5-pipe-ctrl-c "rc $rc in ${ms} ms, guest sleep 100 left: $("$Q" -e pgrep -f '^sleep 100$' | tr '\n' ' ')"; fi
@@ -85,23 +110,25 @@ fi
 # 6 PTY-mode Ctrl+C: script(1) gives quince a terminal; ^C goes through the pty line discipline.
 # util-linux 2.39 script with a piped stdin waits for its EOF and then exits 0, so quince's
 # own code and exit time are printed inside the session.
-t0=$(now_ms)
+# The feeder sends ^C only once the guest command runs (or after 15 s, so the session ends).
 script -qfec "$(printf '%q' "$Q") sleep 100; echo QRC=\$? QMS=\$((\$(date +%s%N) / 1000000))" "$T/out6.log" \
-    < <(sleep 5; printf '\003'; sleep 12) >/dev/null 2>&1
+    < <(guest_started '^sleep 100$' 15 && : >"$T/started6"; now_ms >"$T/ctrlc6"; printf '\003'; sleep 12) >/dev/null 2>&1
 line=$(tr -d '\r' <"$T/out6.log" | grep -ao 'QRC=[0-9]* QMS=[0-9]*' | tail -1)
 rc=${line#QRC=}; rc=${rc%% *}; qms=${line##*QMS=}
-ms=$(( ${qms:-0} - t0 - 5000 ))
-if [ "$rc" = 130 ] && [ $ms -le 10000 ] && guest_gone '^sleep 100$' 10; then result PASS 6-pty-ctrl-c "rc 130 in ${ms} ms after ^C"
+ms=$(( ${qms:-0} - $(cat "$T/ctrlc6" 2>/dev/null || echo 0) ))
+if [ ! -e "$T/started6" ]; then result FAIL 6-pty-ctrl-c "guest sleep 100 did not start within 15 s"
+elif [ "$rc" = 130 ] && [ $ms -le 10000 ] && guest_gone '^sleep 100$' 10; then result PASS 6-pty-ctrl-c "rc 130 in ${ms} ms after ^C"
 else result FAIL 6-pty-ctrl-c "rc $rc, ${ms} ms after ^C, guest: $("$Q" -e pgrep -f '^sleep 100$' | tr '\n' ' ')"; fi
 
 # 7 hard kill: the ssh child must die with quince, and the guest command within 60 s (L-222).
 setsid "$Q" sleep 101 </dev/null >/dev/null 2>&1 &
-pid=$!
+pid=$!; bg_pids+=("$pid")
 sshpid=
 for _ in $(seq 1 100); do sshpid=$(pgrep -x -P "$pid" ssh | head -1); [ -n "$sshpid" ] && break; sleep 0.2; done
-sleep 2   # let the guest command start
 if [ -z "$sshpid" ]; then
     result FAIL 7-hard-kill "no ssh child of quince"; kill -9 "$pid"; wait "$pid" 2>/dev/null
+elif ! guest_started '^sleep 101$' 15; then
+    result FAIL 7-hard-kill "guest sleep 101 did not start within 15 s"; kill -9 "$pid"; wait "$pid" 2>/dev/null
 else
     kill -9 "$pid"; wait "$pid" 2>/dev/null
     gone=no; for _ in $(seq 1 25); do kill -0 "$sshpid" 2>/dev/null || { gone=yes; break; }; sleep 0.2; done
@@ -125,25 +152,35 @@ out=$("$Q" -e printf '%s|' 'a b' '$HOME'); rc=$?
 # 11 idle: the VM stays running ("ready" is RtState::Running, runtime_host.cpp) during a quiet
 # 300 s command (polled every 60 s).
 "$Q" sleep 300 </dev/null >/dev/null 2>&1 &
-pid=$!
+pid=$!; bg_pids+=("$pid")
 states=
 for _ in 1 2 3 4 5; do sleep 60; states="$states $(vm_state)"; done
 wait "$pid"; rc=$?
 [ $rc -eq 0 ] && [ "$(echo $states | tr ' ' '\n' | sort -u)" = ready ] && result PASS 11-idle "$states" ||
     result FAIL 11-idle "rc $rc, states:$states"
 
-# 15 (D2) interop shim -> host route; needs a graphical host session.
-if [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    result SKIP 15-interop "WAYLAND_DISPLAY unset"
+# 15 (D2) interop shim -> host route. It opens a host file manager window and writes one test
+# file into the served share (from /api/shares; the share folder itself is never made or removed).
+if [ "${QUINCE_T2_INTEROP:-}" != 1 ] || [ "$LANE" != a ]; then
+    echo "SKIP 15 (set QUINCE_T2_INTEROP=1, lane a)"
 else
-    share=$HOME/Quince-share
-    : >"$share/quince-t2-case15.txt"
-    (cd "$share" && "$Q" xdg-open .) >/dev/null 2>&1; r1=$?
-    "$Q" code --install-extension x >"$T/out15" 2>&1; r2=$?
-    "$Q" xdg-open /Volumes/Quince-share/quince-t2-case15.txt >/dev/null 2>&1; r3=$?
-    rm -f "$share/quince-t2-case15.txt"
-    # `quince code .` opening VS Code is a T3 HUMAN-QUEUE check.
-    [ "$r1 $r2 $r3" = "0 1 1" ] && result PASS 15-interop || result FAIL 15-interop "xdg-open . $r1, code --install-extension $r2 ($(head -c 200 "$T/out15")), xdg-open file $r3"
+    share=$(printf 'Authorization: Bearer %s\n' "$(cat "$QUINCE_ROOT/runtime/config/api-token")" |
+        curl -s -m 10 -H @- "http://127.0.0.1:17621/api/shares" |
+        jq -r 'first(.shares[] | select(.name != "") | "\(.name)\t\(.path)") // empty')
+    name=${share%%$'\t'*}; hpath=${share#*$'\t'}
+    if [ -z "$share" ] || [ ! -d "$hpath" ]; then
+        result FAIL 15-interop "no served share in /api/shares"
+    elif ! file=$(mktemp -p "$hpath" --suffix=.txt quince-t2-case15-XXXXXX); then
+        result FAIL 15-interop "cannot write a test file in $hpath"
+    else
+        (cd "$hpath" && "$Q" xdg-open .) </dev/null >/dev/null 2>&1; r1=$?
+        "$Q" code --install-extension x </dev/null >"$T/out15" 2>&1; r2=$?
+        "$Q" xdg-open "/Volumes/$name/$(basename "$file")" </dev/null >/dev/null 2>&1; r3=$?
+        rm -f "$file"
+        # `quince code .` opening VS Code is a T3 HUMAN-QUEUE check.
+        [ "$r1 $r2 $r3" = "0 1 1" ] && result PASS 15-interop ||
+            result FAIL 15-interop "xdg-open . $r1, code --install-extension $r2 ($(head -c 200 "$T/out15")), xdg-open file $r3"
+    fi
 fi
 
 echo "lane $LANE: $fails failure(s)"
