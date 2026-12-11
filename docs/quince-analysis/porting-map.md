@@ -182,7 +182,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
-| `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI; drop its `wsm/compositor.hpp` use |
+| `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 adds a WebKitGTK `quince-manager` |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy) |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp) |

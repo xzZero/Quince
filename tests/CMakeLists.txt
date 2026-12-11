@@ -121,6 +121,8 @@ add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_
     "${CMAKE_BINARY_DIR}/quinced.service" "${CMAKE_BINARY_DIR}/quinced-dev.service" $<TARGET_FILE:quinced>)
 # A5b: the daemon itself, sandboxed (own root, runtime dir and dev port).
 add_test(NAME quinced_smoke_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-smoke-tests.sh" $<TARGET_FILE:quinced>)
+# F3: the debug CLI (usage, doctor line format).
+add_test(NAME quince_debug_usage COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-debug-tests.sh" $<TARGET_FILE:quince-debug>)
 add_test(NAME qemu_scripts_syntax COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-scripts-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
 
@@ -130,7 +132,7 @@ target_link_libraries(wsmac_paths_tests PRIVATE quince-core)
 target_compile_definitions(wsmac_paths_tests PRIVATE WSMAC_PATHS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
     WSMAC_SHARES_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
 add_test(NAME wsmac_paths_tests COMMAND wsmac_paths_tests)
-list(APPEND _sh_registered wsmacpath-tests.sh)
+list(APPEND _sh_registered wsmacpath-tests.sh quince-debug-tests.sh)
 add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmacpath-tests.sh"
     "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmacpath.sh" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
