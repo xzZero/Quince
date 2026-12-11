@@ -186,6 +186,13 @@ int main(int argc, char** argv) {
         l = start_log(host);
         CHECK(l.find("set quince-default --graphics vmware-svga") != npos && l.find("--extra-args \"-display none\"") != npos);
         fs::remove(cfg_dir / "macos");
+        // C1: a refused set is logged, naming the saved graphics or saying there is none.
+        toml("graphics = \"\"\n");
+        conf("vmware-svga");
+        std::ofstream(h / "cache/cargo/bin/set-fails");
+        l = start_log(host);
+        fs::remove(h / "cache/cargo/bin/set-fails");
+        CHECK(l.find("graphics vmware-svga couldn't be set; the VM starts with its saved graphics") != npos);
         unsetenv("XDG_CONFIG_HOME");
         if (!saved_rt.empty()) setenv("XDG_RUNTIME_DIR", saved_rt.c_str(), 1);
         fs::remove_all(h);

@@ -315,7 +315,8 @@ void RuntimeHost::apply_profile() {
     std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
-        append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " + saved.graphics + "\n");
+        append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " +
+                                           (saved.graphics.empty() ? std::string("its saved graphics") : saved.graphics) + "\n");
         graphics = saved.graphics;   // so -display below matches the graphics the VM really has
     }
     const std::string sockets = runtime_socket_dir(root_);
