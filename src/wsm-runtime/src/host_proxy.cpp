@@ -1,51 +1,24 @@
 #include "wsm/host_proxy.hpp"
 
-#include <windows.h>
-#include <winhttp.h>
+#include <cstdlib>
 
 namespace wsm::runtime {
-namespace {
 
-std::string utf8(const wchar_t* w) {
-    if (!w || !*w) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) return {};
-    std::string s(static_cast<size_t>(n - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-void free_wide(LPWSTR p) { if (p) GlobalFree(p); }
-
-} // namespace
-
+// quinced's environment: https_proxy/HTTPS_PROXY, http_proxy/HTTP_PROXY (lower case wins, as curl
+// does) and no_proxy/NO_PROXY. A URL value ("http://host:3128/") is accepted by parse_host_proxy.
+// shortcut: GNOME's gsettings proxy is not read; [proxy] in quince.conf overrides. Upgrade if a
+// user's proxy lives only in GNOME settings (L-101).
 HostProxy read_host_proxy() {
-    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
-    if (WinHttpGetIEProxyConfigForCurrentUser(&ie)) {
-        const HostProxySettings s{ie.fAutoDetect != FALSE, utf8(ie.lpszProxy), utf8(ie.lpszProxyBypass), utf8(ie.lpszAutoConfigUrl)};
-        free_wide(ie.lpszProxy);
-        free_wide(ie.lpszProxyBypass);
-        free_wide(ie.lpszAutoConfigUrl);
-        // WinHTTP caches the WPAD result; a network without WPAD answers in milliseconds then.
-        HostProxy hp = choose_host_proxy(s, [] {
-            LPWSTR url = nullptr;
-            if (!WinHttpDetectAutoProxyConfigUrl(WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A, &url)) return std::string();
-            std::string out = utf8(url);
-            free_wide(url);
-            return out;
-        });
-        if (!hp.empty()) return hp;
-    }
-    WINHTTP_PROXY_INFO info{};
-    if (WinHttpGetDefaultProxyConfiguration(&info)) {
-        HostProxy hp;
-        if (info.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY)
-            hp = parse_host_proxy(utf8(info.lpszProxy), utf8(info.lpszProxyBypass), "");
-        free_wide(info.lpszProxy);
-        free_wide(info.lpszProxyBypass);
-        return hp;
-    }
-    return {};
+    const auto env = [](const char* lower, const char* upper) {
+        for (const char* name : {lower, upper})
+            if (const char* v = std::getenv(name); v && *v) return std::string(v);
+        return std::string();
+    };
+    const std::string https = env("https_proxy", "HTTPS_PROXY"), http = env("http_proxy", "HTTP_PROXY");
+    std::string proxy;
+    if (!http.empty()) proxy += "http=" + http;
+    if (!https.empty()) proxy += (proxy.empty() ? "" : ";") + std::string("https=") + https;
+    return parse_host_proxy(proxy, env("no_proxy", "NO_PROXY"), "");
 }
 
 } // namespace wsm::runtime

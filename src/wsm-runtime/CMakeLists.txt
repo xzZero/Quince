@@ -6,6 +6,9 @@ add_library(quince-core STATIC
     src/api_router.cpp
     src/http_server.cpp
     src/gpu_choice.cpp
+    src/guest_link.cpp
+    src/guest_setup.cpp
+    src/host_proxy.cpp
     src/http_message.cpp
     src/job_runner.cpp
     src/macos_profile.cpp

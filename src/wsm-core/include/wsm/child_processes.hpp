@@ -354,9 +354,10 @@ inline void stop_child_processes() {
 }
 
 namespace detail {
-// WSMac's ssh stdio: stdout to a pipe (or /dev/null), stderr always /dev/null, so ssh's warnings never
-// reach a parser of stdout (PortForwarder) or the journal.
-inline pid_t spawn_ssh(const std::vector<std::string>& argv, int* stdout_read, int* stdin_write) {
+// WSMac's ssh stdio: stdout to a pipe (or /dev/null), stderr /dev/null, so ssh's warnings never
+// reach a parser of stdout (PortForwarder) or the journal. merge_stderr: stderr to the stdout pipe
+// too (guest_exec_lines, which hands every line to its caller).
+inline pid_t spawn_ssh(const std::vector<std::string>& argv, int* stdout_read, int* stdin_write, bool merge_stderr = false) {
     const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
     int out[2] = {-1, -1};
     if (null_fd < 0 || (stdout_read && pipe2(out, O_CLOEXEC) != 0)) {
@@ -367,7 +368,7 @@ inline pid_t spawn_ssh(const std::vector<std::string>& argv, int* stdout_read, i
     }
     SpawnOptions o;
     o.stdin_write = stdin_write;
-    o.stdio = {-1, stdout_read ? out[1] : null_fd, null_fd};
+    o.stdio = {-1, stdout_read ? out[1] : null_fd, stdout_read && merge_stderr ? out[1] : null_fd};
     o.unset_env = kHeadlessUnsetEnv;
     const pid_t pid = spawn_owned(argv, o);
     const int e = errno;

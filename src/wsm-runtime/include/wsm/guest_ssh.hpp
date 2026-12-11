@@ -21,9 +21,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wsm::runtime {
@@ -65,14 +67,45 @@ inline bool guest_host_key_pinned(const std::filesystem::path& known_hosts) {
     return false;
 }
 
-// ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>. stdin_text == nullptr: -n (stdin
-// /dev/null); otherwise the text is written to ssh's stdin. *out gets stdout (stderr is dropped).
-// Returns the exit code, or -1 on timeout (the ssh is killed), spawn failure, or a refused first
-// connection: before the host key is pinned, the port must be served by Quince's QEMU, so
-// accept-new never pins a key offered by another program squatting on the port (Important 10).
-inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
-                      std::string* out = nullptr, const std::string* stdin_text = nullptr) {
-    if (out) out->clear();
+// Security review I1: a guest output line is kept to this many bytes; the rest of it is dropped,
+// so a guest that never sends a newline cannot grow quinced's memory.
+inline constexpr size_t kMaxGuestLine = 64 * 1024;
+
+// Splits guest output into lines without CR, each cut at kMaxGuestLine bytes.
+class GuestLines {
+public:
+    explicit GuestLines(std::function<void(const std::string&)> on_line) : on_line_(std::move(on_line)) {}
+    void feed(std::string_view data) {
+        for (;;) {
+            const size_t nl = data.find('\n');
+            const std::string_view part = data.substr(0, nl);
+            if (pending_.size() < kMaxGuestLine) pending_.append(part.substr(0, kMaxGuestLine - pending_.size()));
+            if (nl == std::string_view::npos) return;
+            emit();
+            data.remove_prefix(nl + 1);
+        }
+    }
+    // The last line, if it had no newline.
+    void finish() {
+        std::erase(pending_, '\r');
+        if (!pending_.empty()) emit();
+    }
+
+private:
+    void emit() {
+        std::erase(pending_, '\r');
+        on_line_(pending_);
+        pending_.clear();
+    }
+    std::function<void(const std::string&)> on_line_;
+    std::string pending_;
+};
+
+namespace detail {
+// guest_exec's body: output (stdout, plus stderr when merge_stderr) goes to sink as it arrives;
+// an empty sink sends stdout to /dev/null.
+inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
+                     const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr) {
     // shortcut: QEMU could lose the port between this check and ssh's connect (TOCTOU); closing that needs ssh to use a pre-connected fd.
     if (!guest_host_key_pinned(g.known_hosts)) {
         const auto owner = wsm::core::tcp_listener_owner(static_cast<uint16_t>(g.port));
@@ -88,8 +121,8 @@ inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t tim
     argv.insert(argv.end(), {"--", "wsm@127.0.0.1", remote});
 
     int out_fd = -1, in_fd = -1;
-    // spawn_owned_ssh / spawn_owned_ssh_stdin with both pipes at once (stdin text and *out together).
-    const pid_t pid = detail::spawn_ssh(argv, out ? &out_fd : nullptr, stdin_text ? &in_fd : nullptr);
+    // spawn_owned_ssh / spawn_owned_ssh_stdin with both pipes at once (stdin text and output together).
+    const pid_t pid = detail::spawn_ssh(argv, sink ? &out_fd : nullptr, stdin_text ? &in_fd : nullptr, merge_stderr);
     if (pid < 0) return -1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     const auto left_ms = [&] {
@@ -122,7 +155,7 @@ inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t tim
         if (out_fd >= 0 && p[1].revents) {
             char buf[4096];
             const ssize_t r = read(out_fd, buf, sizeof buf);
-            if (r > 0) out->append(buf, static_cast<size_t>(r));
+            if (r > 0) sink(std::string_view(buf, static_cast<size_t>(r)));
             else if (r == 0 || (errno != EAGAIN && errno != EINTR)) { close(out_fd); out_fd = -1; }
         }
     }
@@ -135,6 +168,31 @@ inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t tim
     // A short grace keeps the overrun past timeout_ms to about 200 ms (ssh exits promptly on SIGTERM).
     if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return -1; }
     return *rc;
+}
+} // namespace detail
+
+// ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>. stdin_text == nullptr: -n (stdin
+// /dev/null); otherwise the text is written to ssh's stdin. *out gets stdout (stderr is dropped).
+// Returns the exit code, or -1 on timeout (the ssh is killed), spawn failure, or a refused first
+// connection: before the host key is pinned, the port must be served by Quince's QEMU, so
+// accept-new never pins a key offered by another program squatting on the port (Important 10).
+inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
+                      std::string* out = nullptr, const std::string* stdin_text = nullptr) {
+    if (out) out->clear();
+    std::function<void(std::string_view)> sink;
+    if (out) sink = [out](std::string_view d) { out->append(d); };
+    return detail::guest_run(g, remote, timeout_ms, sink, stdin_text, false);
+}
+
+// guest_exec, with each stdout or stderr line (CR removed, cut at kMaxGuestLine) handed to on_line
+// on the calling thread as it arrives. Same exit codes as guest_exec.
+inline int guest_exec_lines(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
+                            const std::function<void(const std::string& line)>& on_line,
+                            const std::string* stdin_text = nullptr) {
+    GuestLines lines(on_line);
+    const int rc = detail::guest_run(g, remote, timeout_ms, [&](std::string_view d) { lines.feed(d); }, stdin_text, true);
+    lines.finish();
+    return rc;
 }
 
 } // namespace wsm::runtime

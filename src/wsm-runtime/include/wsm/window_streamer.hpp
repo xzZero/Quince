@@ -13,6 +13,7 @@
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 namespace wsm::compositor { class RootlessCompositor; }  // compositor deleted on Linux (P3 Wayland replaces it)
 // P3: #include "wsm/input_map.hpp" (Win32 virtual keys) is cut on Linux; P3 ports keyboard mapping to Wayland and restores set_keyboard and keys_.
+#include "wsm/guest_link.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
@@ -33,20 +34,6 @@ namespace wsm::compositor { class RootlessCompositor; }  // compositor deleted o
 #include <vector>
 
 namespace wsm::runtime {
-
-// A double-quoted zsh word for a guest path: a leading $HOME stays live, everything else is
-// literal ("$HOMEx.txt" inside a file name keeps its name).
-inline std::string dq_home(const std::string& p) {
-    std::string o = "\"";
-    size_t i = 0;
-    if (p.compare(0, 5, "$HOME") == 0 && (p.size() == 5 || p[5] == '/')) { o += "$HOME"; i = 5; }
-    for (; i < p.size(); ++i) {
-        const char c = p[i];
-        if (c == '"' || c == '\\' || c == '$' || c == '`') o += '\\';
-        o += c;
-    }
-    return o + "\"";
-}
 
 // One item dropped on a macOS app window (L-110). share_guest: its path in a share ("" when no
 // share covers it or sharing is off); name: its file name in UTF-8. Inside a share it opens in
@@ -74,27 +61,6 @@ inline std::string drop_open_command(const std::string& bundle, const std::strin
     if (ok && bundle == "com.apple.finder") return "open -R" + args;
     if (ok) return "open -b " + bundle + args;
     return "open" + args;
-}
-
-// A link in the Mac home folder ("Windows Desktop", ...) and its target under $HOME/Windows,
-// or an empty target when no share covers that Windows folder.
-struct HomeLink { std::string name; std::string target; };
-
-// zsh commands for the home links once ~/Windows is mounted (L-116): made from the paths the host
-// knows, without listing the network volume (macOS' privacy rules refuse that to SSH, and an
-// unmatched zsh glob aborted the whole line). Each step stands alone. A home link whose Windows
-// folder no share covers is removed only when it points into ~/Windows (P0 left links into C/
-// and G/). The /Volumes/<share> links are wsmac-guest-setup.sh's alone (P2 C2).
-inline std::string home_links_script(const std::vector<HomeLink>& home_links) {
-    std::string s;
-    for (const auto& h : home_links) {
-        const std::string link = dq_home("$HOME/" + h.name);
-        if (h.target.empty())
-            s += "[ -L " + link + " ] && case \"$(readlink " + link + ")\" in \"$HOME/Windows/\"*) rm -f " + link + ";; esac; ";
-        else   // a real folder of that name stays
-            s += "[ -e " + link + " ] && [ ! -L " + link + " ] || ln -sfn " + dq_home(h.target) + " " + link + "; ";
-    }
-    return s + "true";
 }
 
 // Quits a Mac app whose last window the user closed (TD-25): sends it AppleScript's quit, so it
@@ -449,11 +415,5 @@ private:
     // Join the helpers if WindowStreamer ever gets a shorter lifetime.
     std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
 };
-
-// The guest commands mount_share() runs, in order: on mounts the share and adds the home links;
-// off unmounts. desk, docs and down are guest paths ("" = no link). The /Volumes/<share> links
-// are wsmac-guest-setup.sh's, run after these (deploy_guest_setup).
-std::vector<std::string> share_mount_commands(bool on, const std::string& url, const std::string& desk,
-                                              const std::string& docs, const std::string& down);
 
 } // namespace wsm::runtime

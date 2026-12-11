@@ -1,12 +1,12 @@
-// Guest helper deployment (P2 C2): the stdin the host sends to "sh -s", run_guest_setup against the
-// fake ssh.exe, and the real guest setup script under Git Bash sh with WSMAC_TEST_ROOT (stubs only:
-// no sudo, no guest).
-#include "wsm/devtools.hpp"
-#include "wsm/guest_paths.hpp"
+// Guest helper deployment (P2 C2): the stdin the host sends to "sh -s", run_guest_setup and
+// run_guest_script against the fake ssh, and the real guest setup script under bash with
+// WSMAC_TEST_ROOT (stubs only: no sudo, no guest).
 #include "wsm/guest_setup.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -30,8 +30,8 @@ namespace {
 const std::string kToken = "0123456789abcdef0123456789abcdef";
 using Shares = std::vector<wsm::runtime::Share>;
 const auto RW = wsm::runtime::DriveAccess::ReadWrite;
-const Shares kFirst = {{"C", L"C:\\", RW}, {"D", L"D:\\", RW}, {"proj b", L"H:\\Code\\proj b", RW}, {".dot", L"E:\\.dot", RW}};
-const Shares kSecond = {{"C", L"C:\\", RW}};
+const Shares kFirst = {{"C", "/srv/c", RW}, {"D", "/srv/d", RW}, {"proj b", "/home/u/Code/proj b", RW}, {".dot", "/srv/.dot", RW}};
+const Shares kSecond = {{"C", "/srv/c", RW}};
 
 bool rejected(const wsm::runtime::GuestSetupFiles& f, const Shares& shares, const std::string& token) {
     try { guest_setup_stdin(f, shares, true, token, 17521, "v"); } catch (const std::invalid_argument&) { return true; }
@@ -56,7 +56,7 @@ int main() {
     // P4 E3: Git credential sharing on (the first run) and off by default (the second).
     CHECK(in.find("WSMAC_GIT_CREDENTIALS='true'\n") != std::string::npos && in.find("wsmac_payload_git_credential() {") != std::string::npos);
     CHECK(guest_setup_stdin(*files, kSecond, true, kToken, 17521, "v").find("WSMAC_GIT_CREDENTIALS='false'\n") != std::string::npos);
-    CHECK(in.rfind("WSMAC_SHARES='" + wsm::runtime::share_table(kFirst) + "'\n", 0) == 0);
+    CHECK(in.rfind("WSMAC_SHARES='C\t/srv/c\nD\t/srv/d\nproj b\t/home/u/Code/proj b\n.dot\t/srv/.dot\n'\n", 0) == 0);
     // The host proxy (loopback as 10.0.2.2); with none, every proxy variable is empty.
     // The bypass list always starts with 10.0.2.2, so the share URL and its token skip the proxy (A2-7 M1).
     CHECK(in.find("WSMAC_PROXY_HTTP='10.0.2.2:3128'\nWSMAC_PROXY_HTTPS='10.0.2.2:3128'\nWSMAC_PROXY_BYPASS='10.0.2.2,*.corp,10.*'\n"
@@ -70,46 +70,21 @@ int main() {
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("WSMAC_SHARES=''\nWSMAC_APPEND_PATH='false'\n", 0) == 0);
 
     // Bad input never reaches the guest: share names are one plain path segment.
-    for (const char* bad : {"", ".", "..", "a/b", "a\tb", "a\nb"}) CHECK(rejected(*files, {{bad, L"C:\\", RW}}, kToken));
+    for (const char* bad : {"", ".", "..", "a/b", "a\tb", "a\nb"}) CHECK(rejected(*files, {{bad, "/srv/c", RW}}, kToken));
+    CHECK(rejected(*files, {{"C", "/srv/a\nb", RW}}, kToken));   // a root that would break the table's lines
+    CHECK(!wsm::runtime::load_guest_setup_files(""));   // no asset dir: no helpers
     CHECK(rejected(*files, kSecond, "x"));
     CHECK(rejected(*files, kSecond, kToken.substr(0, 31) + "'"));
     auto broken = *files;
     broken.wsmacpath += "\nWSMAC_PAYLOAD_END\n";   // would end the heredoc early
     CHECK(rejected(broken, kSecond, kToken));
 
-    {   // P4 D1: the developer tools stdin. No consent, no "yes"; a quote never reaches the guest.
-        const wsm::runtime::BrewPin pin{"1", "https://x/H.pkg", "abc", "T1"};
-        const std::string yes = wsm::runtime::devtools_stdin("SCRIPT\n", pin, {{"https_proxy", "http://10.0.2.2:3128"}}, true);
-        CHECK(yes.rfind("WSMAC_ACCEPT_LICENSE='yes'\nWSMAC_BREW_PKG_URL='https://x/H.pkg'\nWSMAC_BREW_PKG_SHA256='abc'\n"
-                        "WSMAC_BREW_TEAM_ID='T1'\nexport https_proxy='http://10.0.2.2:3128'\nSCRIPT\n", 0) == 0);
-        CHECK(wsm::runtime::devtools_stdin("S", pin, {}, false).find("WSMAC_ACCEPT_LICENSE") == std::string::npos);
-        bool threw = false;
-        try { wsm::runtime::devtools_stdin("S", pin, {{"http_proxy", "a'b"}}, true); } catch (const std::invalid_argument&) { threw = true; }
-        CHECK(threw);
-        threw = false;
-        try { wsm::runtime::devtools_stdin("S", pin, {{"bad name", "x"}}, true); } catch (const std::invalid_argument&) { threw = true; }
-        CHECK(threw);
-        const auto good = wsm::runtime::devtools_result(0, {"STAGE x", "DEVTOOLS clt=26.1.0 brew=7.0.20"});
-        CHECK(good.ok && good.clt == "26.1.0" && good.brew == "7.0.20" && good.error.empty());
-        const auto bad = wsm::runtime::devtools_result(4, {"STAGE x", "ERROR Homebrew's installer has the wrong SHA-256 (ab)."});
-        CHECK(!bad.ok && bad.error == "Homebrew's installer has the wrong SHA-256 (ab).");
-        CHECK(wsm::runtime::devtools_result(255, {}).error == "The developer tools install stopped (exit 255).");
-        CHECK(!wsm::runtime::devtools_result(0, {"STAGE only"}).ok);
-        // Security review I1: only the last ERROR and DEVTOOLS lines are kept, however much the guest prints.
-        std::vector<std::string> kept;
-        for (int i = 0; i < 10000; ++i) wsm::runtime::keep_devtools_line(kept, "noise " + std::to_string(i));
-        for (int i = 0; i < 1000; ++i) wsm::runtime::keep_devtools_line(kept, "ERROR e" + std::to_string(i));
-        wsm::runtime::keep_devtools_line(kept, "DEVTOOLS clt=26.1.0 brew=7.0.20");
-        wsm::runtime::keep_devtools_line(kept, "STAGE late");
-        CHECK(kept.size() == 2);
-        const auto capped = wsm::runtime::devtools_result(4, kept);
-        CHECK(!capped.ok && capped.error == "e999" && capped.clt == "26.1.0");
-        // ...and a guest line is cut at kMaxGuestLine bytes; the rest of it is dropped, CR removed.
+    {   // A guest line is cut at kMaxGuestLine bytes; the rest of it is dropped, CR removed.
+        const std::string chunk(4096, 'x');
         std::vector<std::string> got;
         wsm::runtime::GuestLines split([&](const std::string& l) { got.push_back(l); });
         split.feed("a\r\nb");
         split.feed("c\n");
-        const std::string chunk(4096, 'x');
         for (int i = 0; i < 64; ++i) split.feed(chunk);   // 256 KiB, no newline
         split.feed("\nlast\r");
         split.finish();
@@ -124,48 +99,59 @@ int main() {
         for (int i = 0; i < 1024; ++i) CHECK(wsm::runtime::append_guest_output(kept_out, chunk));   // 4 MiB fits
         CHECK(kept_out.size() == wsm::runtime::kMaxGuestOutput);
         CHECK(!wsm::runtime::append_guest_output(kept_out, "y") && kept_out.size() == wsm::runtime::kMaxGuestOutput);
-        CHECK(std::string(wsm::runtime::kBrewPin.team_id).size() == 10 && std::string(wsm::runtime::kBrewPin.sha256).size() == 64);
     }
 
     // run_guest_setup: ssh -T <options> -- wsm@127.0.0.1 "/bin/sh -s", the text on stdin only.
-    const fs::path log = fs::temp_directory_path() / ("wsmac-guest-setup-" + std::to_string(GetCurrentProcessId()) + ".log");
+    const fs::path base = fs::temp_directory_path() / ("wsmac-guest-setup-" + std::to_string(::getpid()));
     std::error_code ec;
-    fs::remove(log, ec);
-    _putenv_s("WSMAC_FAKE_SSH_LOG", log.string().c_str());
-    _putenv_s("WSMAC_FAKE_SSH_RC", "0");
-    const wsm::runtime::GuestSsh g{WSMAC_FAKE_SSH, L"C:\\keys\\id", L"C:\\kh", 2322};
+    fs::remove_all(base, ec);
+    fs::create_directories(base);
+    const fs::path log = base / "fake-ssh.log";
+    const fs::path kh = base / "known_hosts";
+    { std::ofstream(kh) << "quince-guest ssh-ed25519 AAAA\n"; }   // pinned: no squat check
+    setenv("WSMAC_FAKE_SSH_LOG", log.c_str(), 1);
+    setenv("WSMAC_FAKE_SSH_RC", "0", 1);
+    const wsm::runtime::GuestSsh g{WSMAC_FAKE_SSH, base / "id", kh, 2322, {}};
     CHECK(wsm::runtime::run_guest_setup(g, in) == 0);
     const std::string seen = slurp(log);
     CHECK(seen.find("arg:-T\n") != std::string::npos && seen.find("arg:BatchMode=yes\n") != std::string::npos);
-    CHECK(seen.find("arg:--\narg:wsm@127.0.0.1\narg:/bin/sh -s\n--stdin--\n" + in + "--end--\n") != std::string::npos);
+    CHECK(seen.find("arg:--\narg:wsm@127.0.0.1\narg:/bin/sh -s\n--stdin--\n" + in + "--end--\n") != std::string::npos);   // byte-exact
     CHECK(seen.find(kToken) > seen.find("--stdin--"));   // the fake logs argv first: the token is never in it
-    _putenv_s("WSMAC_FAKE_SSH_RC", "3");
+    setenv("WSMAC_FAKE_SSH_RC", "3", 1);
     CHECK(wsm::runtime::run_guest_setup(g, in) == 3);
-    {   // run_guest_script: the same call, with each stdout line handed over without its CR.
+    {   // run_guest_script: the same call, with each output line handed over without its CR.
         fs::remove(log, ec);
-        _putenv_s("WSMAC_FAKE_SSH_STDOUT", "STAGE a\nDEVTOOLS clt=1 brew=2");
+        setenv("WSMAC_FAKE_SSH_STDOUT", "STAGE a\r\nDEVTOOLS clt=1 brew=2", 1);
         std::vector<std::string> lines;
         CHECK(wsm::runtime::run_guest_script(g, "SCRIPT\n", 10000, [&](const std::string& l) { lines.push_back(l); }) == 3);
         CHECK((lines == std::vector<std::string>{"STAGE a", "DEVTOOLS clt=1 brew=2"}));
         CHECK(slurp(log).find("arg:/bin/sh -s\n--stdin--\nSCRIPT\n--end--\n") != std::string::npos);
-        _putenv_s("WSMAC_FAKE_SSH_STDOUT", "");
+        // stderr lines reach on_line too.
+        unsetenv("WSMAC_FAKE_SSH_STDOUT");
+        setenv("WSMAC_FAKE_SSH_STDERR", "warn\n", 1);
+        lines.clear();
+        CHECK(wsm::runtime::run_guest_script(g, "S\n", 10000, [&](const std::string& l) { lines.push_back(l); }) == 3);
+        CHECK((lines == std::vector<std::string>{"warn"}));
+        unsetenv("WSMAC_FAKE_SSH_STDERR");
     }
-    fs::remove(log, ec);
+    {   // A guest that never ends: -1 once timeout_ms has passed, well within 6 s.
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "60000", 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(wsm::runtime::run_guest_setup(g, in, 300) == -1);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6));
+        unsetenv("WSMAC_FAKE_SSH_SLEEP_MS");
+    }
+    unsetenv("WSMAC_FAKE_SSH_LOG");
 
-#ifdef WSMAC_TEST_BASH
-    // The script itself, twice (C D, then C without the shims on PATH), under Git Bash sh.
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-guest-setup-" + std::to_string(GetCurrentProcessId()));
-    fs::create_directories(dir);
-    std::ofstream(dir / "first", std::ios::binary) << in;
-    std::ofstream(dir / "second", std::ios::binary) << guest_setup_stdin(*files, kSecond, false, kToken, 17521, "v-test");
-    const std::wstring cmd = L"\"\"" + std::wstring(WSMAC_TEST_BASH) + L"\" \"" + std::wstring(WSMAC_SETUP_TESTS) + L"\" \"" +
-                             (dir / "first").generic_wstring() + L"\" \"" + (dir / "second").generic_wstring() + L"\"\"";
-    const int rc = _wsystem(cmd.c_str());
-    fs::remove_all(dir, ec);
+    // The script itself, twice (C D, then C without the shims on PATH), under bash.
+    std::ofstream(base / "first", std::ios::binary) << in;
+    std::ofstream(base / "second", std::ios::binary) << guest_setup_stdin(*files, kSecond, false, kToken, 17521, "v-test");
+    // Paths from the build and the test's own temp dir: no quote in them.
+    const std::string cmd = std::string("'") + WSMAC_TEST_BASH + "' '" + WSMAC_SETUP_TESTS + "' '" + (base / "first").string() +
+                            "' '" + (base / "second").string() + "'";
+    const int rc = std::system(cmd.c_str());
+    fs::remove_all(base, ec);
     CHECK(rc == 0);
-#else
-    std::cout << "bash not configured: the script run is skipped\n";
-#endif
     std::cout << "wsmac_guest_setup_tests passed\n";
     return 0;
 }

@@ -1,5 +1,6 @@
-// mount_share's guest commands (review H1): mounting never unmounts, and off unmounts once.
-#include "wsm/window_streamer.hpp"
+// mount_guest_share's guest commands (review H1): mounting never unmounts, and off unmounts once.
+#include "wsm/guest_link.hpp"
+#include "wsm/window_streamer.hpp"   // plan_drop and drop_open_command stay WindowStreamer's (P3)
 
 #include <iostream>
 #include <string>
@@ -16,6 +17,13 @@ int main() {
     const auto on = wsm::runtime::share_mount_commands(true, url, "$HOME/Windows/WSMac-share/Desktop", "", "");
     CHECK(on.size() == 3 && on[0].find("mount_webdav") != std::string::npos && on[0].find(url) != std::string::npos);
     for (const auto& c : on) CHECK(c.find("umount") == std::string::npos && c.find("/Volumes") == std::string::npos);   // /Volumes: C2 setup only
+    // The volume is "Quince", still mounted at ~/Windows (I11); the home links are "Linux *".
+    CHECK(on[0].find("/sbin/mount_webdav -S -v Quince '" + url + "' ~/Windows") != std::string::npos);
+    CHECK(on[0].find("mount | grep -q \" on $HOME/Windows \"") != std::string::npos);
+    CHECK(on[1].find("ln -sfn \"$HOME/Windows/WSMac-share/Desktop\" \"$HOME/Linux Desktop\"") != std::string::npos);
+    CHECK(on[1].find("\"$HOME/Linux Documents\"") != std::string::npos && on[1].find("\"$HOME/Linux Downloads\"") != std::string::npos);
+    CHECK(on[2].find("\"$HOME/Linux Documents\"") != std::string::npos);
+    for (const auto& c : on) CHECK(c.find("Windows Desktop") == std::string::npos && c.find("Windows Documents") == std::string::npos);
     const auto off = wsm::runtime::share_mount_commands(false, url, "", "", "");
     CHECK(off.size() == 1 && off[0].find("umount ~/Windows") != std::string::npos && off[0].find("mount_webdav") == std::string::npos &&
           off[0].find("/Volumes") == std::string::npos);

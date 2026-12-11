@@ -51,6 +51,17 @@ target_link_libraries(wsmac_ssh_tests PRIVATE quince-core)
 target_compile_definitions(wsmac_ssh_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(wsmac_ssh_tests wsmac_fake_ssh)
 add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
+# G1: the guest link, the share mount and the guest setup through the fake ssh.
+foreach(_t wsmac_guest_link_tests wsmac_guest_setup_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE quince-core)
+    target_compile_definitions(${_t} PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+    add_dependencies(${_t} wsmac_fake_ssh)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+add_executable(wsmac_share_mount_tests wsmac_share_mount_tests.cpp)
+target_link_libraries(wsmac_share_mount_tests PRIVATE quince-core)
+add_test(NAME wsmac_share_mount_tests COMMAND wsmac_share_mount_tests)
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 # C2: setup. fake_qemu_img stands in for qemu-img (info, convert, create, resize, check).
@@ -67,8 +78,14 @@ target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_
 add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
 target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
 add_test(NAME wsm_recovery_script_tests COMMAND wsm_recovery_script_tests "${QUINCE_TEST_BASH}")
+target_compile_definitions(wsmac_guest_setup_tests PRIVATE WSMAC_AGENT_DIR="${PROJECT_SOURCE_DIR}/src/wsm-guest/agent"
+    WSMAC_TEST_BASH="${QUINCE_TEST_BASH}" WSMAC_SETUP_TESTS="${CMAKE_CURRENT_SOURCE_DIR}/wsmac-guest-setup-tests.sh")
+add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
+target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
+add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh)
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
+    wsmac-guest-setup-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -108,17 +125,15 @@ endif()
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac-guest-setup-tests.sh
     wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh
     wsmac_app_registry_json_tests.cpp
     wsmac_bundle_id_tests.cpp
     wsmac_cli_args_tests.cpp
     wsmac_cli_control_tests.cpp
-    wsmac_desktop_probe_tests.cpp
+    wsmac_devtools_tests.cpp
     wsmac_env_tests.cpp
     wsmac_git_credential_tests.cpp
-    wsmac_guest_setup_tests.cpp
     wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
@@ -132,7 +147,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_remote_command_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_session_tests.cpp
-    wsmac_share_mount_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
     wsmac_wsmd_routes_tests.cpp

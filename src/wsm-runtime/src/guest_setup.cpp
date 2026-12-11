@@ -1,15 +1,11 @@
 #include "wsm/guest_setup.hpp"
 
 #include "wsm/guest_app_path.hpp"
-#include "wsm/guest_paths.hpp"
-#include "wsm/port_forwarder.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
-#include <thread>
 
 namespace wsm::runtime {
 namespace {
@@ -33,9 +29,21 @@ std::string payload_function(const char* name, const std::string& body) {
     return std::string(name) + "() {\ncat <<'" + kPayloadEnd + "'\n" + body + kPayloadEnd + "\n}\n";
 }
 
+// "name<TAB>root" lines, the table wsmacpath.sh reads (/usr/local/wsmac/shares). A share whose
+// name or root would break a line is skipped (guest_setup_stdin then refuses the whole table).
+// shortcut: guest_paths.hpp's share_table, kept here until P2 ports guest_paths.hpp; P2 deletes this copy.
+std::string share_table(const std::vector<Share>& shares) {
+    std::string out;
+    for (const auto& s : shares)
+        if (s.name.find_first_of("\t\n\r/") == std::string::npos && s.root.string().find_first_of("\n\r") == std::string::npos)
+            out += s.name + "\t" + s.root.string() + "\n";
+    return out;
+}
+
 } // namespace
 
 std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::path& agent_dir) {
+    if (agent_dir.empty()) return std::nullopt;
     GuestSetupFiles f;
     const std::pair<std::string*, const char*> parts[] = {{&f.setup, "wsmac-guest-setup.sh"}, {&f.wsmacpath, "wsmacpath.sh"},
                                                           {&f.interop, "wsmac-interop.sh"}, {&f.boot, "wsmac-boot.sh"},
@@ -60,7 +68,7 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
     }
     const std::string table = share_table(shares);
     if (std::count(table.begin(), table.end(), '\n') != static_cast<std::ptrdiff_t>(shares.size()))
-        throw std::invalid_argument("share root is not valid UTF-8");
+        throw std::invalid_argument("share root has a line break");
     if (token.size() != 32 || token.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::invalid_argument("interop token must be 32 lowercase hex");
     std::string out = "WSMAC_SHARES=" + guest_shell_quote(table) + "\nWSMAC_APPEND_PATH=" +
@@ -84,57 +92,13 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
     return out + files.setup;
 }
 
-int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, DWORD timeout_ms) {
-    std::vector<std::wstring> argv = {g.ssh_exe.wstring(), L"-T"};
-    for (auto& o : guest_ssh_options(g)) argv.push_back(std::move(o));
-    argv.insert(argv.end(), {L"--", L"wsm@127.0.0.1", L"/bin/sh -s"});
-    HANDLE in = nullptr;
-    HANDLE process = spawn_owned_ssh_stdin(argv, &in);
-    if (!process) return -1;
-    DWORD written = 0;
-    const bool sent = WriteFile(in, stdin_text.data(), static_cast<DWORD>(stdin_text.size()), &written, nullptr) &&
-                      written == stdin_text.size();
-    CloseHandle(in);   // EOF: sh -s ends after the script
-    DWORD code = 255;
-    if (WaitForSingleObject(process, timeout_ms) == WAIT_OBJECT_0) GetExitCodeProcess(process, &code);
-    else { TerminateProcess(process, 255); WaitForSingleObject(process, 2000); }
-    CloseHandle(process);
-    return sent ? static_cast<int>(code) : -1;
+int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeout_ms) {
+    return guest_exec(g, "/bin/sh -s", static_cast<uint32_t>(std::max(timeout_ms, 0)), nullptr, &stdin_text);
 }
 
-int run_guest_script(const GuestSsh& g, const std::string& stdin_text, DWORD timeout_ms,
+int run_guest_script(const GuestSsh& g, const std::string& stdin_text, uint32_t timeout_ms,
                      const std::function<void(const std::string&)>& on_line) {
-    std::vector<std::wstring> argv = {g.ssh_exe.wstring(), L"-T"};
-    for (auto& o : guest_ssh_options(g)) argv.push_back(std::move(o));
-    argv.insert(argv.end(), {L"--", L"wsm@127.0.0.1", L"/bin/sh -s"});
-    HANDLE in = nullptr, out = nullptr;
-    HANDLE process = spawn_owned_ssh_io(argv, &out, &in);
-    if (!process) return -1;
-    // sh -s runs the script while it still reads it: write on another thread so neither pipe can
-    // fill up while the other waits.
-    std::atomic<bool> sent{false};
-    std::thread writer([in, &stdin_text, &sent] {
-        DWORD written = 0;
-        sent = WriteFile(in, stdin_text.data(), static_cast<DWORD>(stdin_text.size()), &written, nullptr) &&
-               written == stdin_text.size();
-        CloseHandle(in);   // EOF: sh -s ends after the script
-    });
-    // The timeout kills ssh, which ends the read below.
-    std::thread watchdog([process, timeout_ms] {
-        if (WaitForSingleObject(process, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(process, 255);
-    });
-    GuestLines lines(on_line);
-    char buf[4096];
-    DWORD got = 0;
-    while (ReadFile(out, buf, sizeof(buf), &got, nullptr) && got > 0) lines.feed(std::string_view(buf, got));
-    lines.finish();
-    CloseHandle(out);
-    watchdog.join();
-    writer.join();
-    DWORD code = 255;
-    GetExitCodeProcess(process, &code);
-    CloseHandle(process);
-    return sent ? static_cast<int>(code) : -1;
+    return guest_exec_lines(g, "/bin/sh -s", timeout_ms, on_line, &stdin_text);
 }
 
 } // namespace wsm::runtime

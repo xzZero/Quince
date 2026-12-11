@@ -2,6 +2,7 @@
 // 10.0.2.2, the session environment, and the .wsmacconfig mode.
 #include "wsm/host_proxy.hpp"
 
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -85,6 +86,18 @@ int main() {
     CHECK(choose_host_proxy({true, "", "", ""}, [] { return std::string(); }).empty());   // no WPAD on this network
     CHECK(choose_host_proxy({true, "", "", ""}, [] { return std::string("http://127.0.0.1/w.dat"); }).pac_url ==
           "http://10.0.2.2/w.dat");
+
+    // P1 G1: read_host_proxy reads quinced's environment; lower case wins, a loopback proxy is 10.0.2.2.
+    for (const char* v : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}) unsetenv(v);
+    CHECK(wsm::runtime::read_host_proxy().empty());
+    setenv("HTTP_PROXY", "http://proxy.corp:8080/", 1);
+    setenv("https_proxy", "http://127.0.0.1:3128", 1);
+    setenv("HTTPS_PROXY", "http://ignored:1", 1);
+    setenv("no_proxy", "localhost,.corp.example", 1);
+    const auto env_proxy = wsm::runtime::read_host_proxy();
+    CHECK(env_proxy.http == "proxy.corp:8080" && env_proxy.https == "10.0.2.2:3128");
+    CHECK((env_proxy.bypass == std::vector<std::string>{"localhost", ".corp.example"}) && env_proxy.pac_url.empty());
+    for (const char* v : {"HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy"}) unsetenv(v);
 
     std::cout << "wsmac_host_proxy_tests passed\n";
     return 0;

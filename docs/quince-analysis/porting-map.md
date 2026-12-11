@@ -77,7 +77,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait (eventfd); P1 done C1 |
-| `src/wsm-core/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0; moved from wsm-runtime in A4 hardening (wsm-core api_client uses it) |
+| `src/wsm-core/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0; moved from wsm-runtime in A4 hardening (wsm-core api_client uses it); P1 done G1 |
 | `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/drive_kind.hpp` | port | P1 | volume kind from `/sys/block` |
@@ -86,10 +86,11 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/gpu_choice.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_app_path.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_clock.hpp` | port | P1 | `gmtime_s` → `gmtime_r` |
+| `src/wsm-runtime/include/wsm/guest_link.hpp` | port | P1 | new in P1 G1: headless `GuestLink`, `ShareMounter`, `mount_guest_share` (moved from `window_streamer`); P1 done G1 |
 | `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`) |
-| `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | |
-| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3 |
-| `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port |
+| `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1 |
+| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1 |
+| `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
@@ -97,6 +98,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
 | `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9) |
+| `src/wsm-runtime/include/wsm/interop_token.hpp` | port | P1 | new in P1 G1: interop token moved from `interop.hpp`, `secret_file` Regenerate; P1 done G1 |
 | `src/wsm-runtime/include/wsm/job_runner.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/keyboard_map.hpp` | port | P1 | created by P1 from the pure part of `input_map.hpp`; P1 done K1 |
 | `src/wsm-runtime/include/wsm/keychain.hpp` | port | P2 | signing identities into the guest keychain for Xcode builds |
@@ -151,8 +153,9 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/app_registry.cpp` | port | P3 | |
 | `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp` |
 | `src/wsm-runtime/src/gpu_choice.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | |
-| `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings |
+| `src/wsm-runtime/src/guest_link.cpp` | port | P1 | new in P1 G1; P1 done G1 |
+| `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | P1 done G1 |
+| `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings; P1 done G1 |
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
 | `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | |
@@ -256,7 +259,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-devtools-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-git-credential-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-grow-disk-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac-guest-setup-tests.sh` | port | P1 | driven by `wsmac_guest_setup_tests.cpp` (port) |
+| `tests/wsmac-guest-setup-tests.sh` | port | P1 | driven by `wsmac_guest_setup_tests.cpp` (port); P1 done G1 |
 | `tests/wsmac-install-xcode-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-interop-shim-tests.sh` | port | P2 | with `wsmac-interop.sh` |
 | `tests/wsmac-keychain-tests.sh` | port | P2 | driven by `wsmac_keychain_tests.cpp` (port) |
@@ -265,7 +268,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-sim-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2 |
-| `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include |
+| `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include; P1 done G1 |
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P3 | |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
@@ -273,13 +276,15 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1 |
-| `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | |
+| `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
+| `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1 |
 | `tests/wsmac_env_tests.cpp` | port | P2 | |
 | `tests/wsmac_git_credential_tests.cpp` | port | P2 | |
 | `tests/wsmac_gpu_choice_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_guest_clock_tests.cpp` | port | P1 | |
-| `tests/wsmac_guest_setup_tests.cpp` | port | P1 | |
-| `tests/wsmac_host_proxy_tests.cpp` | builds | P0 | |
+| `tests/wsmac_guest_link_tests.cpp` | port | P1 | new in P1 G1; P1 done G1 |
+| `tests/wsmac_guest_setup_tests.cpp` | port | P1 | P1 done G1 |
+| `tests/wsmac_host_proxy_tests.cpp` | builds | P0 | P1 done G1 |
 | `tests/wsmac_http_message_tests.cpp` | builds | P0 | |
 | `tests/wsmac_http_server_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_input_map_tests.cpp` | port | P3 | K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
@@ -307,7 +312,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets |
 | `tests/wsmac_session_tests.cpp` | port | P2 | |
 | `tests/wsmac_setup_payload_tests.cpp` | port | P1 | P1 done C2; P1 done K5 |
-| `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete) |
+| `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete); P1 done G1 |
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
 | `tests/wsmac_storage_move_tests.cpp` | port | P4 | |
