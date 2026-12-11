@@ -146,6 +146,14 @@ add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
 add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
 add_test(NAME quince_window_streamer_tests COMMAND quince_window_streamer_tests)
+# M1: the Manager's display-free logic (no GTK); the binary only for --version and its libraries.
+add_executable(quince_manager_tests quince_manager_tests.cpp)
+target_link_libraries(quince_manager_tests PRIVATE quince-manager-logic)
+add_test(NAME quince_manager_tests COMMAND quince_manager_tests)
+add_test(NAME quince_manager_version COMMAND "${QUINCE_TEST_BASH}" -c [=[out=$("$1" --version) && [ "$out" = "$2" ]]=]
+    _ $<TARGET_FILE:quince-manager> "${PROJECT_VERSION}")
+add_test(NAME quince_manager_links COMMAND "${QUINCE_TEST_BASH}" -c
+    [[l=$(ldd "$1") && grep -q 'libwebkitgtk-6\.0' <<<"$l" && grep -q 'libadwaita-1' <<<"$l"]] _ $<TARGET_FILE:quince-manager>)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)

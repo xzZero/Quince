@@ -149,6 +149,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
 | `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
+| `src/quince-manager/` | builds | P3 | new in P3 M1: `quince-manager` (WebKitGTK 6, libadwaita) and its display-free `quince-manager-logic`; replaces `wsm_manager_launcher.cpp` |
+| `tests/quince_manager_tests.cpp` | builds | P3 | new in P3 M1: proxy checks, navigation, bridge, L-326 quit marker and wait |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_sink.hpp` | builds | P3 | new in P3 W1: `WindowSink`, `WinDesc` (the streamer's view of the desktop; replaces `RootlessCompositor`) |
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it; P3 done W2 (WindowSink, POSIX, parse_watch_line; input W3, window behaviour W4, clipboard W5, drops W6) |
@@ -191,8 +193,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops) |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
-| `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 adds a WebKitGTK `quince-manager` |
-| `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy) |
+| `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 M1 done: `src/quince-manager` |
+| `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done M1 (L-326 quit marker) |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp); P2 done P2SYNC (L-603 capture_turned_on) |
 | `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |

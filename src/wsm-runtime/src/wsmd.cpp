@@ -21,12 +21,15 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/runtime_sockets.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/single_instance.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/webdav_server.hpp"
 #include "wsm/wsmd_routes.hpp"
+
+#include "manager_logic.hpp"
 
 #include <pthread.h>
 #include <signal.h>
@@ -165,8 +168,10 @@ int main() {
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
     ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
-    // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
-    ctx.request_quit = [] { kill(getpid(), SIGTERM); };
+    // P3 M1 (L-326): the quit marker before the signal, so the Manager that asked waits for this
+    // process (and a Manager started meanwhile waits too) instead of talking to a daemon about to exit.
+    const std::string quit_dir = wsm::runtime::runtime_socket_dir(wsm_root);
+    ctx.request_quit = [&quit_dir] { wsm::manager::write_quit_marker(quit_dir, getpid()); kill(getpid(), SIGTERM); };
     // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
     // P2 E2: localhost forwarding. Polls guest_link every 500 ms on its own thread (I15); an active
     // forward holds off the idle pause, and /api/forwards lists the ports.
@@ -306,6 +311,7 @@ int main() {
     }).detach();
 
     while (!wsm::core::wait_for_stop_signal(std::chrono::seconds(1))) {}
+    wsm::manager::write_quit_marker(quit_dir, getpid());   // also for a signal quit (systemctl stop)
 
     // Graceful exit. Finish a setup's cancel path first, then take no new request, then shut macOS
     // down properly (a kill marks its disk dirty and the next boot repairs it). Budget against the
@@ -326,6 +332,9 @@ int main() {
         if (!runtime.shutdown(err)) wsm::runtime::append_log(runtime_log, "quit: " + err + "\n");
     }
     wsm::runtime::stop_child_processes();
+    // The last step: the quit is over (L-326).
+    std::error_code quit_ec;
+    if (!quit_dir.empty()) fs::remove(wsm::manager::quit_marker_path(quit_dir), quit_ec);
     std::cout.flush();
     std::cerr.flush();
     // Detached handler and job threads hold references to main's locals: no destructor may run.
