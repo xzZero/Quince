@@ -7,18 +7,36 @@ whose result the owner checks. Agents never tag, publish or dispatch workflows.
 
 **Release commit:** `<fill in>` · **Version:** `0.1.0-alpha.<n>` · **Decision:** go / no-go · **Date:**
 
+## Owner steps, in order
+
+This is the only list of owner steps; the gates below refer to it. Agents never merge, dispatch, tag or publish.
+
+1. **Merge** the P3, P4 and P8 PRs. `workflow_dispatch` works only once `qemu-build.yml` is on the default branch, so
+   either the P8 PR is merged first, or a workflow-only PR goes first. That PR carries `.github/workflows/qemu-build.yml`,
+   `scripts/reims-pins.env`, `scripts/build-qemu-reims.sh`, `scripts/check-apt-snapshot.sh` and `packaging/build-deps-apt.txt`.
+2. **Dispatch `qemu-build.yml` twice and pin the result.**
+   1. Dispatch twice on the same commit: `gh workflow run qemu-build.yml --ref <branch>` (or Actions tab, Quince QEMU build,
+      Run workflow). Each run takes up to about 5 h. List the run ids with `gh run list --workflow qemu-build.yml -L 2`.
+   2. `UBUNTU_SNAPSHOT` in `scripts/reims-pins.env` is provisional. If a run fails at the apt step because the snapshot does
+      not exist, pick a real timestamp (`YYYYMMDDTHHMMSSZ`, from snapshot.ubuntu.com, on or before the run date), commit it,
+      and dispatch again. Dispatch the two pin runs only after the value works; both must use the final value.
+   3. Download both: `gh run download <id> -D ~/Working_2/.quince-dev/cache/p8/qemu-<id>`. Each holds `qemu-reims.tar`; extract it.
+      The two `SHA256SUMS` must be identical (if not, stop and record it).
+   4. Fill `packaging/qemu-manifest.json`: `provenance: runner`, `source_runs: ["<id1>","<id2>"]`, `stripped_sha256` = the hash of
+      `bin/qemu-system-x86_64` from `SHA256SUMS`, `files` = every other `SHA256SUMS` line as `path: sha256`.
+      `packaging/qemu-gate.sh --dir <extracted qemu-reims>` must print `qemu-gate: ok`.
+   5. Guest-test that QEMU (gate 4's setup stick and audio checks).
+3. **Merge the pin** (commit `build(qemu): pin the reproducible runner build`, with the run ids and hashes in the body).
+4. **Tag** `v0.1.0-alpha.1` on the merged commit and push the tag.
+5. **`release.yml` makes the draft** (three assets). Nothing to do but wait; a failed run is gate 2's finding.
+6. **Agent gates on the draft** (gates 2-8, Z2). The owner frees the GPU, the VM and the disk when asked.
+7. **Owner reviews and publishes** (gate 9): approves the notes, signs off `docs/LEGAL.md` if it changed, confirms notices
+   if a pin changed, and publishes the draft.
+
 ## Entry
 
-- [ ] **The alpha scope is on the default branch.** Owner (merges), Agent (conflicts).
-  - Evidence: the release commit contains P3, P4 and P8 (the P8 PR merged).
-  - `workflow_dispatch` runs only once `qemu-build.yml` is on the default branch. That happens when the P8
-    PR is merged, or earlier through a PR that carries only `.github/workflows/qemu-build.yml` (and
-    `scripts/reims-pins.env`, `scripts/build-qemu-reims.sh`, `scripts/check-apt-snapshot.sh`, `packaging/build-deps-apt.txt`).
-- [ ] **The QEMU pin is filled.** Owner (dispatches), Agent (fills).
-  - Evidence: `qemu-build.yml` dispatched twice on the same commit (`gh workflow run qemu-build.yml --ref <branch>`),
-    both `SHA256SUMS` equal, `packaging/qemu-manifest.json` has `provenance: runner`, both run ids, and
-    `packaging/qemu-gate.sh --dir <extracted qemu-reims>` prints `qemu-gate: ok`. Steps: `task-B3-report.md` (owner steps 1-6).
-- [ ] **Parked release-gate items are closed** (each is its own item below, in Standard gates 1, 3, 4, 5, 6 and 9).
+- [ ] **Owner steps 1-4 are done.** Owner. Evidence: the release commit contains P3, P4 and P8; `packaging/qemu-gate.sh` prints
+  `qemu-gate: ok` on the pinned tree; the `v<v>` tag exists.
 
 ## Standard gates
 
@@ -28,7 +46,7 @@ whose result the owner checks. Agents never tag, publish or dispatch workflows.
    - `tests/notices-tests.sh` is executable (`+x`) in git, and `common-licenses/GPL-2` is copied into the bundle (N1).
    - `-ffile-prefix-map` is still in the CI build flags of `release.yml` (V1).
 
-2. [ ] **Assets.** Owner (pushes the `v<v>` tag), Agent (lists).
+2. [ ] **Assets.** Agent (lists; the tag and the draft are owner steps 4-5), Owner (confirms).
    - Evidence: the draft release from `release.yml` on the owner's tag has exactly three assets with their SHA-256:
      `Quince-<v>-x86_64.AppImage`, `Quince-<v>-gpl-sources.tar.xz`, `SHA256SUMS-<v>.txt`.
 
@@ -37,7 +55,7 @@ whose result the owner checks. Agents never tag, publish or dispatch workflows.
      checkout of the release commit `packaging/verify-release.sh --dir <dir> --tag v<v>`: every check PASS. Record the output.
    - Parked items checked here, on the real AppImage (not the test hook `QUINCE_VERIFY_EXTRACTED`):
      - the real `--appimage-extract` path runs and the tree checks pass (V1);
-     - `.upd_info` is absent (no updater: `verify-release.sh` "no updater");
+     - `.upd_info` is absent or all zero (no updater: `verify-release.sh` "no updater");
      - `RUNTIME_SHA256` and `packaging/ubuntu-sources.lock` match the shipped runtime and libraries (V1).
    - Licence texts in the GPL bundle and notices (N1): the musl and squashfuse licence texts are present, and the
      runtime-linked libfuse and zstd versions are named and match what the runtime links (`readelf -d`), with their sources.
@@ -68,12 +86,10 @@ whose result the owner checks. Agents never tag, publish or dispatch workflows.
    - Evidence: [0.1.0-alpha.1-notes.md](0.1.0-alpha.1-notes.md) (copied for each version) has no `TODO`, the final version and
      file names, the T2 results above and the open known issues. It keeps: the SHA256SUMS check (unsigned, L-802); the
      prerequisites line (L-803); the kernel-7.0 note (L-801, L-804); the macOS versions line (L-312, L-403); the FUSE
-     fallback; and "no automatic updates". The draft's body is replaced with it.
+     fallback (`--appimage-extract-and-run`); and "no automatic updates". Re-diff its Known issues against `limitation.md` at release time. The draft body is replaced with it.
 
-9. [ ] **Owner steps.** Owner.
-   - Evidence: the P8 PR merged; tag `v<v>` pushed; notes approved; `docs/LEGAL.md` signed off if it changed since the last
-     sign-off (state the date); `docs/` notices confirmed if a pin changed (`packaging/copy-notices.sh` output reviewed);
-     draft published.
+9. [ ] **Review and publish (owner step 7).** Owner.
+   - Evidence: owner steps 1-6 done; notes approved; `docs/LEGAL.md` signed off if it changed since the last sign-off (state the date); notices confirmed if a pin changed (`packaging/copy-notices.sh` output reviewed); draft published (the last action).
 
 ## Release text
 
