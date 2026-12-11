@@ -131,6 +131,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/setup_resume.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now; P1 done E1 |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2); app library API from P1 A6 |
+| `src/wsm-runtime/include/wsm/integrate.hpp` | port | P3 | declarations moved out of `wsmac/cli.hpp` (N3) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
@@ -215,7 +216,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW |
 | `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | realpath of the folder and the share roots, then host_to_guest; P2 done C3; P2 done D3 (map_host_path shared) |
-| `src/wsmac-cli/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2 |
+| `src/wsm-runtime/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2; P3 N3 moved it into quince-core for the SSH page (header `wsm/integrate.hpp`) |
 | `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2; P2 done FW |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1; P2 done FW (quince: wrapper messages) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | system ssh via spawn_owned, self-pipe SIGINT/SIGTERM/SIGHUP, guest_exec stop and probe; P2 done B2 |
@@ -251,6 +252,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/settings_keyboard_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_nav_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_pages_test.js` | builds | P0 | passes under node on Linux |
+| `tests/js/ssh_page_test.js` | port | P3 | the SSH settings page (N3) |
 | `tests/js/settings_sync_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |

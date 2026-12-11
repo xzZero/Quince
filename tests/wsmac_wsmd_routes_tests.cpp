@@ -14,6 +14,7 @@
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -161,6 +162,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     auto home_page = router.dispatch(req("GET", "/", {{"host", host}}));
     CHECK(home_page.status == 200 && home_page.body == "ok");
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", host}})).status == 401);                          // AC: no token
+    CHECK(router.dispatch(req("GET", "/api/settings/ssh", {{"host", host}})).status == 401 && router.dispatch(req("POST", "/api/settings/ssh", {{"host", host}}, "{}")).status == 401);
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", host}, {"origin", "https://evil.example"}, {"authorization", "Bearer " + token}})).status == 403);  // AC: other origin
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)}, {"authorization", "Bearer " + token}})).status == 403);  // guest
     {   // alpha integration: no settings or resource route is guest-reachable (the desktop and
@@ -169,12 +171,12 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
                                {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
         for (const char* p : {"/api/settings/wsmacconfig", "/api/settings/file-access",
                               "/api/settings/auto-start",
-                              "/api/settings/idle-shutdown", "/api/settings/resources", "/api/settings/gpu"})
+                              "/api/settings/idle-shutdown", "/api/settings/resources", "/api/settings/gpu", "/api/settings/ssh"})
             CHECK(router.dispatch(req("GET", p, guest)).status == 403);
         for (const char* p : {"/api/settings/wsmacconfig", "/api/settings/wsmacconfig/open",
                               "/api/settings/file-access/open", "/api/settings/auto-start",
                               "/api/settings/idle-shutdown", "/api/settings/resources",
-                              "/api/settings/gpu"})
+                              "/api/settings/gpu", "/api/settings/ssh"})
             CHECK(router.dispatch(req("POST", p, guest, "{}")).status == 403);
     }
     auto h = router.dispatch(req("GET", "/api/health", H));
@@ -553,6 +555,62 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         auto running = post(R"({"gpu":2})");
         CHECK(running.status == 409);
         fs::remove(pid_file);
+    }
+    {   // P3 N3: Settings > SSH on a sandbox HOME (never the real ~/.ssh): the P2 Include block, the
+        // port (next start) and the fingerprints; no key material in any answer.
+        const fs::path ssh_config = home / ".ssh" / "config";
+        const auto get = [&] { return router.dispatch(req("GET", "/api/settings/ssh", H)); };
+        const auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ssh", with(H, json_ct), body)); };
+        const auto vm = runtime.current();
+        fs::create_directories(vm.guest_dir());
+        const fs::path key = vm.guest_dir() / "id_ed25519";
+        fs::remove(key);
+        fs::remove(key.string() + ".pub");
+        const bool have_keygen = std::system(("/usr/bin/ssh-keygen -q -t ed25519 -N '' -C n3 -f '" + key.string() + "' >/dev/null 2>&1").c_str()) == 0;
+        CHECK(have_keygen);
+        if (have_keygen) std::ofstream(vm.guest_dir() / "known_hosts") << "quince-guest " << slurp(key.string() + ".pub");
+        CHECK(slurp(key.string()).find("BEGIN OPENSSH PRIVATE KEY") != std::string::npos);
+        const std::string original = "Host keep\n    User me\n";
+        fs::create_directories(ssh_config.parent_path());
+        std::ofstream(ssh_config) << original;
+        auto g = get();
+        CHECK(g.status == 200);
+        auto gj = nlohmann::json::parse(g.body);
+        CHECK(gj.at("enabled") == false && gj.at("command") == "ssh quince-guest");
+        CHECK(gj.at("port") == wsm::runtime::runtime_ssh_port(root) && gj.at("key") == key.string());
+        CHECK(gj.at("key_fingerprint").get<std::string>().rfind("SHA256:", 0) == 0);
+        CHECK(gj.at("host_key_fingerprint").get<std::string>().rfind("SHA256:", 0) == 0);
+        CHECK(g.body.find("PRIVATE KEY") == std::string::npos);
+        CHECK(post(R"({"enabled":"yes"})").status == 400 && post("{}").status == 400);
+        auto on = post(R"({"enabled":true})");
+        CHECK(on.status == 200 && nlohmann::json::parse(on.body).at("applies") == "now");
+        CHECK(slurp(ssh_config.string()).find("# >>> quince >>>") == 0 && slurp(ssh_config.string()).find(original) != std::string::npos);
+        CHECK(nlohmann::json::parse(get().body).at("enabled") == true);
+        CHECK(get().body.find("PRIVATE KEY") == std::string::npos);
+        CHECK(post(R"({"enabled":false})").status == 200);
+        CHECK(slurp(ssh_config.string()) == original);
+        CHECK(nlohmann::json::parse(get().body).at("enabled") == false);
+        // The port: Settings map 1024..65535, not Quince's own, not a ports.rules host port, free now.
+        const fs::path calls = root_path / "cache" / "cargo" / "bin" / "calls.log";
+        std::ofstream(calls).close();
+        CHECK(post(R"({"port":80})").status == 400);
+        CHECK(post(R"({"port":17621})").status == 400);
+        CHECK(post(R"({"port":17622})").status == 400);
+        CHECK(post(R"({"port":65536})").status == 400 && post(R"({"port":"2522"})").status == 400 && post(R"({"port":2522.5})").status == 400);
+        const int busy = wsm::runtime::pick_free_ssh_port(0);
+        {
+            const int s = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET; a.sin_port = htons(static_cast<uint16_t>(busy)); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            CHECK(bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(s, 1) == 0);
+            CHECK(post("{\"port\":" + std::to_string(busy) + "}").status == 400);   // in use
+            close(s);
+        }
+        CHECK(slurp(calls.string()).empty());   // nothing was saved by a refusal
+        auto set = post(R"({"port":2522})");
+        CHECK(set.status == 200 && nlohmann::json::parse(set.body).at("applies") == "next-start");
+        CHECK(slurp(calls.string()) == "set " + vm.name + " --ssh-port 2522\n");
+        fs::remove(calls);
     }
     {   // G1 (Settings map): memory 4096 <= m <= host - 4096 MiB, cpus 2 <= c <= min(16, host); a bad
         // body is refused at once (400), before any job; a good one says when it applies.

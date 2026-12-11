@@ -17,6 +17,8 @@
 #include "wsm/guest_app_path.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/guest_ssh.hpp"
+#include "wsm/integrate.hpp"
+#include "wsm/ssh_tools.hpp"
 #include "wsm/http_message.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
@@ -233,12 +235,9 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
     return spawn_detached({"/usr/bin/xdg-open", p.string()}) > 0;
 }
 
-// ctx.gsettings, else /usr/bin/gsettings <args> (no shell, 3 s); its exit code, -1 when it did not run.
+// argv without a shell (3 s); its exit code, -1 when it did not run.
 // Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
-int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
-    if (ctx.gsettings) return ctx.gsettings(args, out);
-    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
-    argv.insert(argv.end(), args.begin(), args.end());
+int run_capture(const std::vector<std::string>& argv, std::string* out) {
     int fd = -1;
     SpawnOptions o;
     o.stdout_read = &fd;
@@ -256,6 +255,14 @@ int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::s
     }
     ::close(fd);
     return rc.value_or(-1);
+}
+
+// ctx.gsettings, else /usr/bin/gsettings <args>.
+int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
+    if (ctx.gsettings) return ctx.gsettings(args, out);
+    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
+    argv.insert(argv.end(), args.begin(), args.end());
+    return run_capture(argv, out);
 }
 
 // Why the dash could not be read or changed. quinced started outside a desktop session (a plain systemd --user start) has no
@@ -1068,6 +1075,65 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the GPU applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
         if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "WSMac couldn't save the GPU choice.");
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
+    }, kDefault, true, false});
+
+    // P3 N3: Settings > SSH. The switch is only access from this computer (P2's Include block);
+    // Remote Login in macOS stays on because Quince itself runs over SSH. Paths and fingerprints
+    // only: no key material is ever read into an answer.
+    const auto ssh_paths = [&ctx](std::ostream& err) {
+        const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
+        return wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), ctx.root,
+                                      wsm::core::exe_dir() / wsm::product::kUserCliExe, err);
+    };
+    // "SHA256:..." of the first key in a .pub or known_hosts file ("" when there is none).
+    const auto fingerprint = [](const std::filesystem::path& f) -> std::string {
+        std::string out;
+        std::error_code ec;
+        if (!std::filesystem::exists(f, ec) || run_capture({wsm::runtime::system_tool("ssh-keygen"), "-lf", f.string()}, &out) != 0) return {};
+        std::istringstream line(out.substr(0, out.find('\n')));
+        std::string bits, fp;
+        line >> bits >> fp;
+        return fp.rfind("SHA256:", 0) == 0 ? fp : std::string{};
+    };
+    r.add({"GET", "/api/settings/ssh", [&ctx, ssh_paths, fingerprint](const HttpRequest& req, const json& j) {
+        std::ostringstream err;
+        const auto p = ssh_paths(err);
+        const std::string key = wsm::runtime::ssh_private_key_path(ctx.root);
+        return wsm::http::json_response(200, json{{"enabled", p && wsmac::integrated(*p)}, {"port", runtime_ssh_port(ctx.root, ctx.runtime.current().name)},
+                                                  {"key", key}, {"key_fingerprint", key.empty() ? "" : fingerprint(key + ".pub")},
+                                                  {"host_key_fingerprint", fingerprint(wsm::runtime::guest_known_hosts(ctx.root))},
+                                                  {"command", std::string("ssh ") + wsm::product::kGuestHostKeyAlias}});
+    }, kDefault, true, false});
+
+    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths](const HttpRequest& req, const json& j) {
+        const auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+        if (!j.is_object() || j.size() != 1) return fail(400, "Send enabled (true or false) or port (a whole number).");
+        if (j.contains("enabled")) {
+            if (!j["enabled"].is_boolean()) return fail(400, "enabled must be true or false.");
+            std::ostringstream err;
+            const auto p = ssh_paths(err);
+            const bool ok = p && (j["enabled"].get<bool>() ? wsmac::integrate(*p, err) : wsmac::integrate_remove(*p, err));
+            if (!ok) {
+                std::string why = err.str();
+                while (!why.empty() && why.back() == '\n') why.pop_back();
+                return fail(500, why.empty() ? "Quince couldn't change ~/.ssh/config." : why);
+            }
+            return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
+        }
+        if (!j.contains("port") || !j["port"].is_number_integer()) return fail(400, "port must be a whole number.");
+        // Settings map: 1024..65535, not Quince's own ports or a ports.rules host port, free on 127.0.0.1 and ::1.
+        const long long port = j["port"].get<long long>();
+        const auto vm = ctx.runtime.current();
+        if (port < 1024 || port > 65535) return fail(400, "Choose a port between 1024 and 65535.");
+        if (port == wsm::core::api_port() || port == wsm::core::webdav_port()) return fail(400, "Port " + std::to_string(port) + " is one of Quince's own ports.");
+        for (const int rule : tcp_rule_ports())
+            if (rule == port) return fail(400, "Port " + std::to_string(port) + " is a host port in your port rules.");
+        if (port != runtime_ssh_port(ctx.root, vm.name) && !tcp_port_free(static_cast<int>(port)))
+            return fail(400, "Port " + std::to_string(port) + " is already in use on this computer.");
+        if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the port applies at the next start.");
+        if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
+        if (ctx.runtime.reims_command(wsm::runtime::set_ssh_port_args(vm, static_cast<int>(port))) != 0) return fail(500, "Quince couldn't save the SSH port.");
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
     }, kDefault, true, false});
 

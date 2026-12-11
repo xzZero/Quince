@@ -95,6 +95,8 @@ Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
 | SSH port | Settings > SSH | Chosen at setup | The macOS SSH port on `127.0.0.1` (reims-ctl `--ssh-port`): 1024-65535, not one of Quince's own ports or a `ports.rules` host port, and free on `127.0.0.1` and `::1`. Next start. |
 | Key and host key | Settings > SSH (read only) | | The key path, the fingerprints, and the command `ssh quince-guest`. |
 
+The switch only controls access from this computer. Remote Login in macOS always stays on, because Quince itself runs over SSH. Key rotation is not offered in P3.
+
 ## Storage and shared folders
 
 | Setting | Where | Default | Effect |

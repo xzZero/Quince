@@ -11,7 +11,7 @@
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
 //   list --json, gpus   reims-ctl's output shapes
-//   create, stop, set   stubs: print their arguments, exit 0; each also appends them as one line
+//   create, stop, set   stubs (set also takes --ssh-port N, P3 N3): print their arguments, exit 0; each also appends them as one line
 //                       to calls.log beside this exe when that file exists (K5's setup tests);
 //                       set exits 1 while set-fails exists beside this exe
 #include <fcntl.h>
