@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
     CHECK(std::string(wsm::product::kShareName) == "Quince-share");
     CHECK(std::string(wsm::product::kRootEnvVar) == "QUINCE_ROOT" && std::string(wsm::product::kDataDirName) == "quince");
     CHECK(std::string(wsm::product::kVmName) == "quince-default" && std::string(wsm::product::kGuestHostKeyAlias) == "quince-guest");
-    CHECK(std::string(wsm::product::kPathToolName) == "wsmacpath");
+    CHECK(std::string(wsm::product::kPathToolName) == "quincepath" && std::string(wsm::product::kCliExe) == "quince-debug");
 
     const fs::path temp = fs::temp_directory_path() / ("wsmac-product-test-" + std::to_string(getpid()));
     std::error_code ec;

@@ -29,14 +29,14 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-compositor/` | delete | P0 | DirectComposition/DXGI `RootlessCompositor`; P3 Wayland client takes its role. `window_streamer.hpp` and `wsm_cli.cpp` include `wsm/compositor.hpp`: B3 must cut that include |
 | `src/wsm-services/` | delete | P0 | Win32 services, `ClipboardBridge`; P3 uses `wl-copy`/`wl-paste` |
 | `src/wsm-core/CMakeLists.txt` | port | P1 | Linux CMake build; P1 done K1 |
-| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4 |
+| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4; P2 done A1 |
 | `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc`; P1 done A4 |
 | `src/wsm-core/include/wsm/api_token.hpp` | port | P1 | token stored through `secret_file` (0600 file) instead of DPAPI; P1 done A3 |
 | `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name; P1 done K2 |
 | `src/wsm-core/include/wsm/ini.hpp` | builds | P0 | |
 | `src/wsm-core/include/wsm/paths.hpp` | port | P1 | `%LOCALAPPDATA%` → XDG dirs (`$XDG_DATA_HOME/quince` etc.); P1 done K1 |
 | `src/wsm-core/include/wsm/process_identity.hpp` | port | P1 | file identity via `/proc/<pid>/exe`; P1 done A2 |
-| `src/wsm-core/include/wsm/product.hpp` | port | P1 | Quince names (`quince`, `quinced`, ...); drop Windows classes, mutexes, `.exe`, update feed. Compiles now; P1 done K1 |
+| `src/wsm-core/include/wsm/product.hpp` | port | P1 | Quince names (`quince`, `quinced`, ...); drop Windows classes, mutexes, `.exe`, update feed. Compiles now; P1 done K1; P2 done A1 |
 | `src/wsm-core/include/wsm/qmp_unix.hpp` | builds | P0 | AF_UNIX QMP API; `qmp_unix.cpp` is the port |
 | `src/wsm-core/include/wsm/secret_file.hpp` | replace | P1 | DPAPI → files with mode 0600 in `$XDG_DATA_HOME/quince`, same module name (spec 5.2); P1 done A3 |
 | `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file; stop signals, runtime_dir; P1 done C4 |
@@ -194,14 +194,14 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-bench/CMakeLists.txt` | port | P3 | development tool, never packaged; links DXGI/psapi |
 | `src/wsmac-bench/include/wsmac_bench/stats.hpp` | builds | P0 | pure statistics; `wsmac_bench_tests` |
 | `src/wsmac-bench/main.cpp` | port | P3 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland |
-| `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build |
+| `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1 |
 | `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | |
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | |
 | `src/wsmac-cli/src/cli_control.cpp` | port | P2 | |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | |
-| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince` |
-| `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes |
+| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port() |
+| `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | |
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
@@ -269,7 +269,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-offline-setup-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-sim-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4 |
+| `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4; P2 done A1 |
 | `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2 |
 | `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include; P1 done G1 |
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
@@ -306,7 +306,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_port_forward_tests.cpp` | builds | P0 | |
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | |
 | `tests/wsmac_port_rules_tests.cpp` | port | P3 | |
-| `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1 |
+| `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1; P2 done A1 |
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1; P1 done K5 |
 | `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1; P1 done K5 |

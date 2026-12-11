@@ -2,10 +2,12 @@
 // Minimal client for the quinced loopback API (header-only, POSIX sockets).
 #include "wsm/api_listener.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/tcp_owner.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -128,22 +130,45 @@ inline Reply request(const std::string& method, const std::string& path, const s
     return reply;
 }
 
-// Makes sure this install's quinced serves port, so the API token may be sent there (M3). When
-// nothing answers, starts <exe_dir>/quinced detached and waits for it, at most about
-// 100 x (100 ms + a 300 ms probe). Returns "" when quinced serves port, else the reason.
-inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t port = wsm::product::kApiPort) {
+// systemctl --user start quinced.service, bounded to 10 s, stderr to /dev/null. True on exit 0.
+inline bool start_quinced_unit() {
+    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (null_fd < 0) return false;
+    wsm::runtime::SpawnOptions o;
+    o.stdio = {-1, -1, null_fd};
+    const pid_t pid = wsm::runtime::spawn_owned({"/usr/bin/systemctl", "--user", "start", wsm::product::kDaemonUnit}, o);
+    close(null_fd);
+    if (pid < 0) return false;
+    const auto rc = wsm::runtime::wait_owned(pid, std::chrono::seconds(10));
+    if (!rc) wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200));
+    return rc == 0;
+}
+
+// Makes sure this install's quinced serves port, so the API token may be sent there (M3). Only
+// <exe_dir>/quinced is trusted (verify). When nothing answers, starts quinced.service (skipped
+// under QUINCE_ROOT: the unit runs with the manager's environment, not this root), else spawns
+// <exe_dir>/quinced detached with the CLI's environment, then waits polls x (100 ms + a 300 ms
+// probe). Returns "" when quinced serves port, else the reason. A second concurrent spawn exits
+// on quinced's single-instance lock.
+inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t port = wsm::product::kApiPort, int polls = 100,
+                                  const std::function<bool()>& start_unit = start_quinced_unit,
+                                  const std::function<bool(const std::filesystem::path&, uint16_t)>& verify = wsm::core::verify_api_listener) {
     const auto daemon = exe_dir / wsm::product::kDaemonExe;
     const std::string where = "127.0.0.1:" + std::to_string(port);
     auto up = [port] { return request("GET", "/api/health", {}, {}, 300, port).status != 0; };
     auto verified = [&]() -> std::string {
-        if (wsm::core::verify_api_listener(daemon, port)) return {};   // same file, same user
-        return "Another program, not this Quince install's quinced, is listening on " + where +
-               ". The API token is not sent to it.";
+        if (verify(daemon, port)) return {};   // same file, same user
+        return "Another program, not this Quince's quinced, is listening on " + where + ". The API token is not sent to it.";
     };
-    const std::string failed = "Quince's service (quinced) didn't start on " + where + ".";
+    const std::string failed = "Quince's service (" + std::string(wsm::product::kDaemonUnit) + ") didn't start on " + where + ".";
+    // A relative or empty dir would let env search PATH for quinced (F-07).
+    if (!exe_dir.is_absolute()) return failed;
     if (up()) return verified();
-    if (wsm::runtime::spawn_detached({daemon.string()}, "/") < 0) return failed;   // keeps no directory busy
-    for (int i = 0; i < 100; ++i) {
+    if ((wsm::core::dev_root_set() || !start_unit()) &&
+        wsm::runtime::spawn_detached({"/usr/bin/env", "-u", "INVOCATION_ID", "-u", "JOURNAL_STREAM", "-u", "QUINCEENV",
+                                      daemon.string()}, "/") < 0)   // cwd /: keeps no directory busy
+        return failed;
+    for (int i = 0; i < polls; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (up()) return verified();
     }
