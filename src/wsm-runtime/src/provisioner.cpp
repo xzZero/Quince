@@ -141,6 +141,7 @@ bool Provisioner::cancel(std::string& err) {
         std::lock_guard<std::mutex> l(mu_);
         if (!busy()) { err = "Setup isn't running."; return false; }
         cancel_.cancel();
+        snap_.detail = "Stopping. This can take a few minutes.";   // L-120: run_reims waits for reims-ctl's whole group
     }
     log("cancel requested");
     return true;
@@ -406,7 +407,7 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
                 std::lock_guard<std::mutex> l(mu_);
                 // reims-ctl reports percentages for individual download/verification steps,
                 // not the total installer. They can legitimately return to zero.
-                if (snap_.state == ProvState::Downloading && v >= 0 && v <= 100) {
+                if (snap_.state == ProvState::Downloading && !cancel_.cancelled() && v >= 0 && v <= 100) {
                     snap_.detail = "Current download step: " + acc.substr(b, pct - b) +
                         "% (the download has several steps)";
                 }
@@ -420,7 +421,8 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
     }
     const std::string& acc = run.output;
     const std::string result = run.timed_out ? "timed out" : run.cancelled ? "cancelled" : std::to_string(run.exit_code);
-    log("reims-ctl " + args + " -> " + result + "\n" + acc.substr(acc.size() > 4000 ? acc.size() - 4000 : 0));
+    const std::string left = run.group_left ? " (reims-ctl's processes still running after 10 min)" : "";
+    log("reims-ctl " + args + " -> " + result + left + "\n" + acc.substr(acc.size() > 4000 ? acc.size() - 4000 : 0));
     if (out) *out = acc;
     if (run.cancelled) throw SetupCancelled{};
     return run.timed_out ? -1 : run.exit_code;
@@ -1863,8 +1865,10 @@ void Provisioner::run() {
         const std::string outer_vm = host_vm_product();
         if (!outer_vm.empty()) log("this PC runs in a virtual machine: " + outer_vm);
         // shortcut: no Vulkan probe on Linux yet, so a missing driver shows at the first start (start_failure_text), not before the download; add one with the Vulkan loader check.
-        const auto gpu = wsm::core::probe_primary_gpu();
-        log("GPU: " + (gpu.name.empty() ? std::string("unknown") : gpu.name));
+        // L-116: the GPU reims-vgpu runs on (K4: discrete first, or the VM's --gpu), not the boot VGA.
+        std::string gpus;
+        reims("gpus", &gpus);
+        log(reims_gpu_line(gpus, read_vm_toml((fs::path(vm_dir_) / "vm.toml").string()).value_or(VmToml{}).gpu));
     }
     if (!vm_running() && host_mib()) {
         const auto required = setup_memory_mib(host_mib(), read_all((fs::path(vm_dir_) / "vm.toml").string()));

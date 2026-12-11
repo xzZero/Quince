@@ -53,6 +53,10 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
 
 GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
                      std::chrono::milliseconds period)
+    : GuestLink(std::move(ssh), [probe = std::move(probe)](const GuestSsh& g, std::string*) { return probe(g); }, period) {}
+
+GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&, std::string*)> probe,
+                     std::chrono::milliseconds period)
     : ssh_(std::move(ssh)), probe_(std::move(probe)), period_(period), last_activity_ms_(now_ms()) {}
 
 GuestLink::~GuestLink() { stop(); }
@@ -101,31 +105,40 @@ void GuestLink::run() {
         if (const auto g = ssh_()) {
             // The probe runs on its own thread so stop() never waits for a hung one.
             auto rc = std::make_shared<std::optional<int>>();
-            std::thread([wake, rc, probe = probe_, g = *g] {
-                const int r = probe(g);
+            auto err = std::make_shared<std::string>();
+            std::thread([wake, rc, err, probe = probe_, g = *g] {
+                std::string e;
+                const int r = probe(g, &e);
                 std::lock_guard<std::mutex> lk(wake->mu);
                 *rc = r;
+                *err = std::move(e);
                 wake->cv.notify_all();
             }).detach();
             int result;
+            std::string said;
             {
                 std::unique_lock<std::mutex> lk(wake->mu);
                 wake->cv.wait(lk, [&] { return wake->stopping || rc->has_value(); });
                 if (wake->stopping) return;
                 result = **rc;
+                said = std::move(*err);
             }
-            if ((result == 0) != connected_.load()) edge(result == 0, result);
+            if ((result == 0) != connected_.load()) edge(result == 0, result, said);
         }
         std::unique_lock<std::mutex> lk(wake->mu);
         if (wake->cv.wait_for(lk, period_, [&] { return wake->stopping; })) return;
     }
 }
 
-void GuestLink::edge(bool up, int rc) {
+void GuestLink::edge(bool up, int rc, const std::string& err) {
     connected_ = up;
     note_activity();
-    runtime_log_line(wsm::core::resolve_wsm_root(),
-                     std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")");
+    std::string line = std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")";
+    // L-115: why ssh failed (a changed host key), bounded; ssh stderr holds no secret, but redact anyway.
+    std::string said = err.substr(0, err.find_last_not_of(" \r\n") + 1);   // npos + 1 == 0: all blank
+    if (said.size() > 2048) said.erase(0, said.size() - 2048);
+    if (!up && !said.empty()) line += "; ssh said:\n" + redact_log_line(said);
+    runtime_log_line(wsm::core::resolve_wsm_root(), line);
     std::vector<uint64_t> tokens;
     {
         std::lock_guard<std::mutex> lk(subs_mu_);
@@ -144,7 +157,15 @@ void GuestLink::edge(bool up, int rc) {
     }
 }
 
-int guest_probe(const GuestSsh& g) { return guest_exec(g, "true", 10000); }
+int guest_probe(const GuestSsh& g, std::string* err) {
+    if (!err) return guest_exec(g, "true", 10000);
+    // stderr merged into the (empty) stdout of "true"; only the last 2 KiB are kept.
+    err->clear();
+    return detail::guest_run(g, "true", 10000, [err](std::string_view d) {
+        err->append(d);
+        if (err->size() > 2048) err->erase(0, err->size() - 2048);
+    }, nullptr, true);
+}
 
 std::string home_links_script(const std::vector<std::pair<std::string, std::string>>& links) {
     std::string s;

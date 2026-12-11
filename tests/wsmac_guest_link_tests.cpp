@@ -84,6 +84,23 @@ static int run(const fs::path& base) {
         CHECK(log.find("guest down (probe exit 255)\n") != std::string::npos);
     }
 
+    {   // L-115: a down edge logs the probe's ssh stderr (its last 2 KiB, token-shaped parts redacted).
+        std::atomic<int> calls{0};
+        const std::string said = std::string(3000, '.') + "\nWARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n"
+                                 "http://10.0.2.2:17602/0123456789abcdef0123456789abcdef/x\n";
+        GuestLink link([&] { return std::optional<GuestSsh>(some); },
+                       [&](const GuestSsh&, std::string* err) { if (calls++ == 0) return 0; *err = said; return 255; }, 10ms);
+        fs::remove(base / "root" / "logs" / "runtime.log");
+        link.start();
+        CHECK(eventually([&] { return calls.load() >= 3; }));
+        link.stop();
+        const std::string log = slurp(base / "root" / "logs" / "runtime.log");
+        const auto at = log.find("guest down (probe exit 255); ssh said:\n");
+        CHECK(at != std::string::npos && log.find("REMOTE HOST IDENTIFICATION HAS CHANGED!", at) != std::string::npos);
+        CHECK(log.find("0123456789abcdef0123456789abcdef") == std::string::npos && log.find("/<redacted>/x") != std::string::npos);
+        CHECK(log.size() - at < 2200);   // bounded
+    }
+
     {   // After unsubscribe that callback is never called again; the others still are.
         std::atomic<int> rc{255}, first{0}, second{0};
         GuestLink link([&] { return std::optional<GuestSsh>(some); }, [&](const GuestSsh&) { return rc.load(); }, 10ms);
@@ -209,6 +226,10 @@ static int run(const fs::path& base) {
         CHECK(wsm::runtime::guest_probe(g) == 255);
         const std::string seen = slurp(log);
         CHECK(seen.find("arg:-n\n") != std::string::npos && seen.find("arg:true\n--end--") != std::string::npos);
+        setenv("WSMAC_FAKE_SSH_STDERR", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n", 1);   // L-115
+        std::string err;
+        CHECK(wsm::runtime::guest_probe(g, &err) == 255 && err == "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n");
+        unsetenv("WSMAC_FAKE_SSH_STDERR");
         unsetenv("WSMAC_FAKE_SSH_PROBE_RC");
         unsetenv("WSMAC_FAKE_SSH_LOG");
     }

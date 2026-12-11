@@ -48,6 +48,17 @@ std::optional<int> selected_gpu(const std::vector<GpuInfo>& gpus, std::string_vi
     return std::nullopt;
 }
 
+std::string reims_gpu_line(std::string_view listing, std::string_view select) {
+    const auto gpus = parse_reims_gpus(listing);
+    const auto pinned = selected_gpu(gpus, select);
+    const auto index = pinned ? pinned : next_gpu(gpus, std::nullopt);
+    for (const auto& g : gpus)
+        if (index && g.index == *index)
+            return "GPU for reims-vgpu: " + g.name + " [" + g.ids + "] (reims-ctl GPU " + std::to_string(g.index) +
+                   (pinned ? ", set for this VM)" : ", automatic choice)");
+    return "GPU for reims-vgpu: none listed by reims-ctl gpus";
+}
+
 namespace {
 
 // What QEMU appended to qemu.log since `from` (reims-ctl appends one block per start).

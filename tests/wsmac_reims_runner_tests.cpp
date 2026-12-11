@@ -82,6 +82,25 @@ int main(int argc, char** argv) {
     // Review item 6: a timed-out or cancelled call kills reims-ctl's whole tree...
     auto tree = run_reims(fake, root, "spawn 60000", 500ms);
     CHECK(tree.timed_out && !alive(tree.output));
+    {   // L-120: a cancel returns only once every process of reims-ctl's group has ended, also one
+        // that ends slowly after the SIGKILL (the fake's grandchild with 1 GB to free).
+        const std::string file = root + "/tree.out";
+        std::filesystem::remove(file);
+        CancelToken k;
+        const auto kc = run_reims(fake, root, "tree \"" + file + "\" 1024", 60s, &k, [&](const std::string& out) {
+            if (out.find("tree") != npos) k.cancel(); });
+        const auto size_now = [&] { std::error_code ec; const auto s = std::filesystem::file_size(file, ec); return ec ? 0 : s; };
+        const auto at_return = size_now();
+        std::ifstream in(file);
+        const std::string written((std::istreambuf_iterator<char>(in)), {});
+        const auto last = written.rfind("pid ");
+        CHECK(kc.cancelled && !kc.group_left && last != npos);
+        const std::string stat = "/proc/" + std::to_string(std::stol(written.substr(last + 4))) + "/stat";
+        std::string line;
+        CHECK(!std::getline(std::ifstream(stat), line) || line[line.rfind(')') + 2] == 'Z');   // gone at return
+        std::this_thread::sleep_for(800ms);
+        CHECK(size_now() == at_return);   // nothing writes after the runner returned
+    }
     // ...but never the QEMU that `start` leaves running, even while it holds the output pipe
     // (the read stops 5 s after reims-ctl exits).
     t0 = steady_clock::now();

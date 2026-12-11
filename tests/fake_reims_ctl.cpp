@@ -5,6 +5,7 @@
 //   start <vm>     waits while start-gate exists beside it (see below), exits 0
 //   spawn <ms>     a sleeping grandchild (like QEMU): prints "pid <n>", then sleeps itself
 //   start <ms>     the same grandchild, then exits at once (reims-ctl start leaves QEMU running)
+//   tree <file> <mb>  a grandchild slow to end after a SIGKILL (L-120), see below
 //   fd <n>         exits 1 when fd n is open here (inherited), 0 when it is not
 //   env            prints XDG_DATA_HOME, XDG_CACHE_HOME, QUINCE_REIMS_KERNEL_70 and, when set, WAYLAND_DISPLAY
 //   progress       prints "10%" and "50%", exits 0
@@ -15,6 +16,7 @@
 //                       set exits 1 while set-fails exists beside this exe
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <cctype>
@@ -76,6 +78,32 @@ int main(int argc, char** argv) {
         std::printf("pid %d\n", static_cast<int>(pid));
         std::fflush(stdout);
         if (verb == "spawn") sleep_ms(std::strtoul(argv[2], nullptr, 10));
+        return 0;
+    }
+    // tree <file> <mb> (L-120): a grandchild (reims-util) in this group that holds <mb> MB of
+    // touched memory, so its exit after the group's SIGKILL takes a while (as a reims-util killed
+    // in a long write does). It appends "pid <n>\n" to <file>, then "x" every 10 ms; this prints
+    // "tree" once it has started, then sleeps.
+    if (verb == "tree" && argc > 3) {
+        const std::string file = argv[2];
+        const pid_t w = fork();
+        if (w < 0) return 3;
+        if (w == 0) {
+            const int null_fd = open("/dev/null", O_RDWR);   // not the runner's pipe: its EOF must not wait for this
+            dup2(null_fd, 1);
+            dup2(null_fd, 2);
+            const size_t bytes = std::strtoul(argv[3], nullptr, 10) << 20;
+            void* mem = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+            if (mem == MAP_FAILED) _exit(4);
+            const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+            const std::string line = "pid " + std::to_string(getpid()) + "\n";
+            if (fd < 0 || write(fd, line.data(), line.size()) < 0) _exit(1);
+            for (;;) { if (write(fd, "x", 1) < 0) _exit(1); sleep_ms(10); }
+        }
+        for (int i = 0; i < 1000 && !exists(file); ++i) sleep_ms(10);
+        std::printf("tree\n");
+        std::fflush(stdout);
+        sleep_ms(60000);
         return 0;
     }
     if (verb == "fd" && argc > 2) return fcntl(std::atoi(argv[2]), F_GETFD) != -1 ? 1 : 0;

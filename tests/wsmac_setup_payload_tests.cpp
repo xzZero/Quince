@@ -90,6 +90,15 @@ struct ProvisionerTestAccess {
             return "cancelled";
         }
     }
+    // L-120: the detail a cancel shows while reims-ctl's group ends (a cancel needs a running setup).
+    static std::string cancel_detail(Provisioner& p) {
+        p.running_ = true;
+        std::string err;
+        const bool ok = p.cancel(err);
+        p.running_ = false;
+        p.cancel_.reset();
+        return ok ? p.snapshot().detail : err;
+    }
 };
 } // namespace wsm::runtime
 
@@ -196,6 +205,7 @@ int main(int argc, char** argv) {
         sonoma_dmg(r);
         wsm::runtime::Provisioner p(r.string());
         CHECK(wsm::runtime::ProvisionerTestAccess::cancelled_create(p) == "cancelled");
+        CHECK(wsm::runtime::ProvisionerTestAccess::cancel_detail(p) == "Stopping. This can take a few minutes.");
     }
     {   // a wrong sidecar: refused before create
         const auto c = create("sonoma", [&](const fs::path& r) {
