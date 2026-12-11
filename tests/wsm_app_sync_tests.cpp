@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <vector>
 
 namespace wsm::runtime {
@@ -602,6 +603,31 @@ int main() {
     CHECK(change_runtime_password_with_runner(root.string(), "fourth password 000", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "fourth password 000");
+    // E2 (TD-10): the runtime password at rest. Moved here from wsmac_secret_tests by A3 (the
+    // secret file is now a 0600 file, no DPAPI); it still asserts DPAPI bytes and E2 rewrites it for Linux.
+    {
+        const auto slurp = [](const fs::path& f) {
+            std::ifstream in(f, std::ios::binary);
+            return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        };
+        const std::string r = root.string();
+        const auto guest = root / "runtime" / "config" / "guest";
+        std::string pw, err;
+        { std::ofstream(guest / "password", std::ios::binary | std::ios::trunc) << "original123"; }   // P0-era plaintext
+        CHECK(read_runtime_password(r, pw, err) && pw == "original123");
+        CHECK(slurp(guest / "password").rfind("WSMACDPAPI1\n", 0) == 0);           // migrated
+        CHECK(slurp(guest / "password").find("original123") == std::string::npos);
+        CHECK(read_runtime_password(r, pw, err) && pw == "original123");
+        const auto macos_ok = [](const std::string&, const std::string&) { return 0; };
+        CHECK(change_runtime_password_with_runner(r, "new password 123", err, macos_ok));
+        CHECK(slurp(guest / "password").find("new password 123") == std::string::npos);
+        CHECK(read_runtime_password(r, pw, err) && pw == "new password 123");
+        { std::ofstream(guest / "password.pending", std::ios::binary) << "pending pass 1"; }   // legacy pending
+        CHECK(reconcile_runtime_password_with_runner(r, err, macos_ok));
+        CHECK(!fs::exists(guest / "password.pending"));
+        CHECK(slurp(guest / "password").find("pending pass 1") == std::string::npos);
+        CHECK(read_runtime_password(r, pw, err) && pw == "pending pass 1");
+    }
     fs::remove(programs / "Sketch.lnk"); fs::remove(programs / "Sketch (macOS).lnk");
     fs::remove(desktop / "Sketch.lnk"); fs::remove(desktop / "Sketch (macOS).lnk");
     fs::remove(programs / L"Čarobnjak.lnk"); fs::remove(desktop / L"Čarobnjak.lnk");
