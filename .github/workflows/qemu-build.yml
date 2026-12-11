@@ -52,8 +52,10 @@ jobs:
           SRC
           sudo truncate -s 0 /etc/apt/sources.list
           sudo rm -rf /var/lib/apt/lists/*
-          sudo apt-get update --snapshot "$UBUNTU_SNAPSHOT"
-          # Allowlist: only lock, partial, auxfiles and snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_* may be in the lists.
+          set -o pipefail
+          sudo apt-get update --snapshot "$UBUNTU_SNAPSHOT" 2>&1 | tee apt-update.log
+          bash scripts/check-apt-snapshot.sh update-log apt-update.log "$UBUNTU_SNAPSHOT"
+          # Allowlist: only lock, partial, auxfiles and the archive.ubuntu.com_ubuntu_dists_noble* lists of our own source (apt keeps the original names under Snapshot: enable).
           bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
           # Preinstalled dependencies older than the snapshot come up to it; newer ones stay and fail the check (no downgrades).

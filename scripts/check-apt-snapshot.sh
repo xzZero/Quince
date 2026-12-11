@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails unless apt used only snapshot.ubuntu.com/ubuntu/<ID> (qemu-build.yml runs it around the install).
 #   check-apt-snapshot.sh lists <ID>             allowlist of /var/lib/apt/lists (LISTS=dir to override)
+#   check-apt-snapshot.sh update-log <LOG> <ID>   the `apt-get update --snapshot` output fetched only from that snapshot
 #   check-apt-snapshot.sh closure <PKGLIST>      prints the listed packages and their installed dependency closure
 #   check-apt-snapshot.sh packages <PKGLIST> <ID>  each closure package has Installed == Candidate, and that
 #                                                version has a source besides dpkg status (one apt-cache call)
@@ -24,12 +25,32 @@ closure() {
 }
 case ${1:-} in
   lists)
-    id=${2:?ID}; bad=0
-    for f in $(ls -A "${LISTS:-/var/lib/apt/lists}"); do
-      case $f in lock|partial|auxfiles|snapshot.ubuntu.com_ubuntu_"${id}"_*) ;; *) echo "unexpected apt list: $f"; bad=1 ;; esac
+    # With `Snapshot: enable` apt keeps the list files under the original source name (archive.ubuntu.com_...);
+    # update-log proves the snapshot was used. Only names our own ubuntu.sources can produce are accepted.
+    id=${2:?ID}; bad=0; d=${LISTS:-/var/lib/apt/lists}
+    for f in $(ls -A "$d"); do
+      case $f in
+        lock|partial|auxfiles|snapshot.ubuntu.com_ubuntu_"${id}"_*) ;;
+        archive.ubuntu.com_ubuntu_dists_noble_*|archive.ubuntu.com_ubuntu_dists_noble-updates_*|archive.ubuntu.com_ubuntu_dists_noble-backports_*|archive.ubuntu.com_ubuntu_dists_noble-security_*) ;;
+        *) echo "unexpected apt list: $f"; bad=1 ;;
+      esac
     done
-    [[ -e ${LISTS:-/var/lib/apt/lists}/snapshot.ubuntu.com_ubuntu_${id}_dists_noble_InRelease ]] || { echo "no InRelease for snapshot $id"; bad=1; }
+    [[ -e $d/archive.ubuntu.com_ubuntu_dists_noble_InRelease || -e $d/snapshot.ubuntu.com_ubuntu_${id}_dists_noble_InRelease ]] || { echo "no noble InRelease list"; bad=1; }
     exit $bad ;;
+  update-log)
+    # Every Get:/Hit: URL is archive.ubuntu.com/ubuntu (apt's display name of the source) or this snapshot; each
+    # archive line has a snapshot line (the real fetch), so there are no more archive lines than snapshot lines.
+    log=${2:?LOG}; id=${3:?ID}
+    awk -v id="$id" '
+      /^(Get|Hit):[0-9]+ / {
+        u = $2
+        if (u == "http://archive.ubuntu.com/ubuntu") a++
+        else if (u == "https://snapshot.ubuntu.com/ubuntu/" id) s++
+        else { print "unexpected source: " $0; bad = 1 }
+      }
+      END { if (!s) { print "no Get/Hit line from https://snapshot.ubuntu.com/ubuntu/" id; bad = 1 }
+            if (a > s) { print "more archive.ubuntu.com lines (" a ") than snapshot lines (" s ")"; bad = 1 }
+            exit bad }' "$log" ;;
   closure) closure "${2:-}" ;;
   packages)
     id=${3:?ID}

@@ -57,10 +57,22 @@ cp -r "$t/tree" "$t/t3"; echo x >"$t/t3/lib.so"; mkdir "$t/t3/lib"; echo x >"$t/
 cp -r "$t/tree" "$t/t4"; rm "$t/t4/share/qemu/bios.bin"; DIR=$t/t4 expect good 1 "bios.bin"
 
 # check-apt-snapshot.sh: the lists allowlist and the policy parser.
-chk=$root/scripts/check-apt-snapshot.sh; L=$t/lists; mkdir -p $L/partial; touch $L/lock $L/snapshot.ubuntu.com_ubuntu_ID1_dists_noble_InRelease
-LISTS=$L bash $chk lists ID1 >/dev/null || fail "apt lists: good set rejected"
+chk=$root/scripts/check-apt-snapshot.sh; L=$t/lists; mkdir -p $L/partial; touch $L/lock $L/archive.ubuntu.com_ubuntu_dists_noble_InRelease $L/archive.ubuntu.com_ubuntu_dists_noble-security_main_binary-amd64_Packages
+LISTS=$L bash $chk lists ID1 >/dev/null || fail "apt lists: real-named set rejected"
 touch $L/packages.microsoft.com_x; LISTS=$L bash $chk lists ID1 >/dev/null && fail "apt lists: foreign list accepted"; rm $L/packages.microsoft.com_x
-LISTS=$L bash $chk lists ID2 >/dev/null && fail "apt lists: other snapshot id accepted"
+touch $L/azure.archive.ubuntu.com_ubuntu_dists_noble_InRelease; LISTS=$L bash $chk lists ID1 >/dev/null && fail "apt lists: azure mirror list accepted"; rm $L/azure.archive.ubuntu.com_ubuntu_dists_noble_InRelease
+touch $L/archive.ubuntu.com_ubuntu_dists_jammy_InRelease; LISTS=$L bash $chk lists ID1 >/dev/null && fail "apt lists: other suite accepted"; rm $L/archive.ubuntu.com_ubuntu_dists_jammy_InRelease
+rm $L/archive.ubuntu.com_ubuntu_dists_noble_InRelease; LISTS=$L bash $chk lists ID1 >/dev/null && fail "apt lists: no noble InRelease accepted"
+# update-log: lines copied from a real run (qemu-build.yml, 2026-12-11).
+ul=$t/update.log
+printf '%s\n' 'Get:1 http://archive.ubuntu.com/ubuntu noble InRelease [256 kB]' 'Get:2 http://archive.ubuntu.com/ubuntu noble-updates InRelease [126 kB]' \
+  'Get:6 https://snapshot.ubuntu.com/ubuntu/20261211T000000Z noble InRelease [256 kB]' 'Get:10 https://snapshot.ubuntu.com/ubuntu/20261211T000000Z noble-updates InRelease [126 kB]' 'Fetched 73.7 MB in 16s (4519 kB/s)' >$ul
+bash $chk update-log $ul 20261211T000000Z >/dev/null || fail "update-log: real lines rejected"
+bash $chk update-log $ul 20261211T000001Z >/dev/null && fail "update-log: other snapshot id accepted"
+grep -v snapshot.ubuntu.com $ul >$t/u2.log; bash $chk update-log $t/u2.log 20261211T000000Z >/dev/null && fail "update-log: archive-only log accepted"
+{ cat $ul; echo 'Get:11 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages [1401 kB]'; } >$t/u3.log; bash $chk update-log $t/u3.log 20261211T000000Z >/dev/null && fail "update-log: unpaired archive line accepted"
+{ cat $ul; echo 'Get:11 http://azure.archive.ubuntu.com/ubuntu noble InRelease [256 kB]'; } >$t/u4.log; bash $chk update-log $t/u4.log 20261211T000000Z >/dev/null && fail "update-log: azure mirror line accepted"
+: >$t/u5.log; bash $chk update-log $t/u5.log 20261211T000000Z >/dev/null && fail "update-log: empty log accepted"
 src=$(printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://a/ noble/main amd64 Packages\n")
 bash $chk policy-ok <<<"$src" && fail "policy: dpkg-status-only version accepted"
 bash $chk policy-ok <<<"${src/Candidate: 2/Candidate: 3}" && fail "policy: installed != candidate accepted"
@@ -82,6 +94,7 @@ done
 "$gate" --check-manifest-only --manifest "$m" --sources "$root/packaging/patches/QEMU-SOURCES.txt" --patches "$root/packaging/patches" >/dev/null 2>&1 \
   || fail "the checked-in manifest's patches differ from QEMU-SOURCES.txt"
 w=$root/.github/workflows/qemu-build.yml
+grep -q "tee apt-update.log" "$w" && grep -q "check-apt-snapshot.sh update-log" "$w" || fail "workflow: no update-log proof"
 grep -q "check-apt-snapshot.sh closure" "$w" && grep -q "install --snapshot \"\$UBUNTU_SNAPSHOT\" -y --no-install-recommends" "$w" || fail "workflow: no closure upgrade to the snapshot"
 ! grep -q allow-downgrades "$w" || fail "workflow: downgrades allowed"
 grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
