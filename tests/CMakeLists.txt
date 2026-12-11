@@ -53,6 +53,18 @@ add_dependencies(wsmac_ssh_tests wsmac_fake_ssh)
 add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
+# C2: setup. fake_qemu_img stands in for qemu-img (info, convert, create, resize, check).
+add_executable(fake_qemu_img fake_qemu_img.cpp)
+foreach(_t wsmac_recovery_robust_tests wsmac_setup_payload_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE quince-core)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
+add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
+target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
+add_test(NAME wsm_recovery_script_tests COMMAND wsm_recovery_script_tests "${QUINCE_TEST_BASH}")
+
 set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh)
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
@@ -93,7 +105,6 @@ endif()
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsm_recovery_script_tests.cpp
     wsmac-guest-setup-tests.sh
     wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh
@@ -115,11 +126,9 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_paths_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
-    wsmac_recovery_robust_tests.cpp
     wsmac_remote_command_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_session_tests.cpp
-    wsmac_setup_payload_tests.cpp
     wsmac_share_mount_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp

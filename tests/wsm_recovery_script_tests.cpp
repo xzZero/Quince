@@ -1,23 +1,22 @@
 #include "wsm/recovery_script.hpp"
-#include <windows.h>
+#include "wsm/child_processes.hpp"
+#include <unistd.h>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
 bool run(const fs::path& bash, const fs::path& script) {
-    std::wstring command = L"\"" + bash.wstring() + L"\" \"" + script.wstring() + L"\"";
-    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
-    const auto wait = WaitForSingleObject(pi.hProcess, 15000);
-    if (wait != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return wait == WAIT_OBJECT_0 && code == 0;
+    const pid_t pid = wsm::runtime::spawn_owned({bash.string(), script.string()});
+    if (pid < 0) return false;
+    const auto code = wsm::runtime::wait_owned(pid, std::chrono::seconds(15));
+    if (!code) { wsm::runtime::kill_owned(pid); return false; }
+    return *code == 0;
 }
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
-    const auto base = fs::current_path() / ("wsm-transfer-test-" + std::to_string(GetCurrentProcessId()));
+    const auto base = fs::temp_directory_path() / ("wsm-transfer-test-" + std::to_string(getpid()));
     if (fs::exists(base)) return 2;
     fs::create_directory(base);
     const auto target = base / "received-script.sh", marker = base / "executed", harness = base / "test.sh", error_log = base / "copy.log";
@@ -40,7 +39,7 @@ int main(int argc, char** argv) {
     bad.erase(first, 1);
     write_harness(bad);
     if (run(argv[1], harness) || fs::exists(marker) || fs::file_size(error_log) == 0) return 5;
-    if (base.parent_path() != fs::current_path() || base.filename().string().rfind("wsm-transfer-test-", 0) != 0) return 6;
+    if (base.parent_path() != fs::temp_directory_path() || base.filename().string().rfind("wsm-transfer-test-", 0) != 0) return 6;
     // P3 R1: the script comes from the payload stick (a folder standing in for /Volumes/<stick>);
     // only this short command is typed. Without the stick nothing runs.
     // Security review L6: the copy is checked against the host's CRC and length, like a typed one,
@@ -86,6 +85,8 @@ int main(int argc, char** argv) {
     std::ofstream(base / "fakebin" / "mount", std::ios::binary) << "#!/bin/sh\n"
         "[ \"$1 $2 $3 $4 $5\" = '-t msdos -o rdonly /dev/disk9s1' ] && cp " <<
         wsm::runtime::guest_shell_quote((base / "unmounted").generic_string()) << "/* \"$6\"\n";
+    for (const char* tool : {"diskutil", "mount"})   // run through PATH, so executable
+        fs::permissions(base / "fakebin" / tool, fs::perms::owner_exec, fs::perm_options::add);
     const auto by_label = wsm::runtime::stick_copy_command("wsm-stage-installer.sh", "vols", "staged.sh", stage_text,
                                                            (base / "mnt").generic_string());
     std::ofstream(harness, std::ios::binary) << "cd " << wsm::runtime::guest_shell_quote(base.generic_string()) <<

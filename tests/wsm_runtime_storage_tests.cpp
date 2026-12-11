@@ -65,6 +65,26 @@ int main() {
     CHECK(wsm::runtime::drive_kind("/nonexistent/quince").empty());
     CHECK(wsm::runtime::drive_kind_is_fast("nvme") && !wsm::runtime::drive_kind_is_fast("hdd"));
 
+    // C2: mountinfo parsing (escapes, read-only, the source after " - "), and the mount holding a path.
+    std::ofstream(base / "mountinfo") <<
+        "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"
+        "30 22 0:40 / /mnt/my\\040data rw shared:9 master:2 - btrfs /dev/nvme0n1p3 rw,ssd\n"
+        "31 22 7:0 / /snap/core/1 ro,nodev - squashfs /dev/loop0 ro\n"
+        "32 22 0:25 / /run rw - tmpfs tmpfs rw\n"
+        "garbage\n";
+    const auto mounts = wsm::runtime::read_mounts(base / "mountinfo");
+    CHECK(mounts.size() == 4);
+    CHECK(mounts[1].point == "/mnt/my data" && mounts[1].source == "/dev/nvme0n1p3" && !mounts[1].read_only);
+    CHECK(mounts[2].read_only && mounts[3].source == "tmpfs");
+    CHECK(wsm::runtime::mount_point_of("/mnt/my data/vms", mounts) == "/mnt/my data");
+    CHECK(wsm::runtime::mount_point_of("/mnt/my datax", mounts) == "/");
+    CHECK(wsm::runtime::mount_point_of("/home/u", mounts) == "/");
+    CHECK(wsm::runtime::source_drive_kind("tmpfs").empty());
+    std::string fast_kind = "x";
+    uint64_t fast_free = 1;
+    CHECK(wsm::runtime::faster_drive_with_space("/", 1, &fast_kind, &fast_free, {{"/run", "tmpfs", false}}).empty() &&
+          fast_kind.empty() && fast_free == 0);
+
     // host_vm_product on a fake DMI tree.
     fs::create_directories(base / "dmi");
     std::ofstream(base / "dmi/sys_vendor") << "QEMU\n";

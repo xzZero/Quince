@@ -5,7 +5,7 @@
 #include "wsm/setup_assistant.hpp"
 #include "wsm/vm_toml.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -187,7 +187,7 @@ int main() {
 
     // The VM disk's size, as the host knows it: the qcow2 header's virtual size (big-endian at 24).
     {
-        const auto dir = fs::temp_directory_path() / ("wsmac-r1-" + std::to_string(GetCurrentProcessId()));
+        const auto dir = fs::temp_directory_path() / ("wsmac-r1-" + std::to_string(getpid()));
         fs::create_directories(dir);
         unsigned char header[32] = {'Q', 'F', 'I', 0xfb, 0, 0, 0, 3};
         const uint64_t size = 137438953472ull;

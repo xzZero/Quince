@@ -498,8 +498,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto storage_utf8 = wsm::runtime::runtime_storage_path(ctx.root).u8string();
         std::ostringstream o;
         o << "{\"reuse_installer\":" << (p.reuse_installer ? "true" : "false")
-          << ",\"whpx_ready\":" << (p.whpx_ready ? "true" : "false")
-          << ",\"whpx_problem\":\"" << json_escape_str(p.whpx_problem) << "\""
+          << ",\"kvm_ready\":" << (p.kvm_ready ? "true" : "false")
+          << ",\"kvm_problem\":\"" << json_escape_str(p.kvm_problem) << "\""
           << ",\"emulated\":" << (p.emulated ? "true" : "false")
           << ",\"macos_name\":\"" << json_escape_str(p.macos_name) << "\""
           << ",\"download_bytes\":" << p.download_bytes

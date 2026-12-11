@@ -106,7 +106,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | |
 | `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp` (Winsock) |
 | `src/wsm-runtime/include/wsm/progress_watch.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | |
+| `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | P1 done C2 |
 | `src/wsm-runtime/include/wsm/qemu_extra_args.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/recovery_script.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/reims_args.hpp` | builds | P0 | `reims_args.cpp` is the port |
@@ -161,7 +161,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/keychain.cpp` | port | P2 | |
 | `src/wsm-runtime/src/macos_profile.cpp` | builds | P0 | K1: every table row sets every field (-Wmissing-field-initializers) |
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | |
-| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | |
+| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2 |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1 |
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
@@ -200,7 +200,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | |
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests; K1 registers its eight tests and `quince_asset_tree` |
-| `tests/fake_qemu_img.cpp` | port | P1 | |
+| `tests/fake_qemu_img.cpp` | port | P1 | P1 done C2 |
 | `tests/fake_reims_ctl.cpp` | port | P1 | P1 done C1 |
 | `tests/fake_ssh.cpp` | port | P1 | P1 done C0 |
 | `tests/find-test-bash-tests.cmake` | delete | P0 | tests `find_test_bash.cmake` (delete) |
@@ -250,7 +250,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsm_fullscreen_tests.cpp` | delete | P0 | tests `wsm-compositor` |
 | `tests/wsm_qmp_inheritance_tests.cpp` | port | P1 | handle inheritance → `O_CLOEXEC` |
 | `tests/wsm_qmp_input_tests.cpp` | port | P1 | |
-| `tests/wsm_recovery_script_tests.cpp` | port | P1 | |
+| `tests/wsm_recovery_script_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsm_runtime_storage_tests.cpp` | port | P1 | |
 | `tests/wsmac-boot-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-devtools-tests.sh` | builds | P0 | guest script test |
@@ -298,7 +298,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | |
 | `tests/wsmac_port_rules_tests.cpp` | port | P3 | |
 | `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1 |
-| `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | |
+| `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1 |
 | `tests/wsmac_remote_command_tests.cpp` | port | P2 | |
@@ -306,7 +306,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets |
 | `tests/wsmac_session_tests.cpp` | port | P2 | |
-| `tests/wsmac_setup_payload_tests.cpp` | port | P1 | |
+| `tests/wsmac_setup_payload_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete) |
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
