@@ -4,6 +4,7 @@
 
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -31,6 +32,7 @@ std::string unquote(std::string s) {
 
 // ['a', '*.b'] -> a;*.b ; an item that is not a plain host pattern is dropped with a warning.
 std::string list_items(const std::string& s, std::vector<std::string>& warnings) {
+    int dropped = 0;
     std::string out;
     const auto open = s.find('['), close = s.rfind(']');
     if (open == std::string::npos || close == std::string::npos || close < open) return out;
@@ -38,14 +40,16 @@ std::string list_items(const std::string& s, std::vector<std::string>& warnings)
         const auto b = item.find_first_not_of(" \t");
         const std::string v = b == std::string::npos ? std::string() : unquote(item.substr(b));
         if (v.empty()) continue;
-        if (!host_proxy_detail::is_bypass_item(v)) { warnings.push_back("'" + v + "' is not a host pattern; ignored"); continue; }   // a space or ";" would split it
+        if (!host_proxy_detail::is_bypass_item(v)) { ++dropped; continue; }   // a space or ";" would split it
         out += (out.empty() ? "" : ";") + v;
     }
+    if (dropped) warnings.push_back(std::to_string(dropped) + " of GNOME's no-proxy entries are not host patterns; ignored");
     return out;
 }
 
 // The default runner: /usr/bin/gsettings, no shell, 2 s; stdout, or "" when it failed or timed out.
 std::string run_gsettings_default(const std::vector<std::string>& args) {
+    if (std::getenv("QUINCE_NO_GSETTINGS")) return {};   // tests: never the real dconf
     std::vector<std::string> argv = {"/usr/bin/gsettings"};
     argv.insert(argv.end(), args.begin(), args.end());
     int fd = -1;
@@ -57,7 +61,7 @@ std::string run_gsettings_default(const std::vector<std::string>& args) {
     if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
     std::string out;
     char buf[4096];
-    for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) != 0;) {
+    for (ssize_t n; out.size() < (64u << 10) && (n = ::read(fd, buf, sizeof buf)) != 0;) {   // capped: untrusted output
         if (n < 0) { if (errno == EINTR) continue; break; }
         out.append(buf, static_cast<size_t>(n));
     }
@@ -76,10 +80,18 @@ HostProxy read_host_proxy(const GsettingsRunner& run) {
     // lower case wins, as curl does; a URL value is reduced to host:port first.
     const std::string https = env("https_proxy", "HTTPS_PROXY"), http = env("http_proxy", "HTTP_PROXY");
     if (!http.empty() || !https.empty()) {
+        // Each value is checked alone: "p:1 evil:2" or "a:1;b:2" must not become further entries. Never echoed (credentials).
         std::string proxy;
-        if (!http.empty()) proxy += "http=" + strip_userinfo(http);
-        if (!https.empty()) proxy += (proxy.empty() ? "" : ";") + std::string("https=") + strip_userinfo(https);
-        return parse_host_proxy(proxy, env("no_proxy", "NO_PROXY"), "");
+        std::vector<std::string> bad;
+        for (const auto& [scheme, v] : {std::pair<const char*, std::string>{"http", http}, {"https", https}}) {
+            if (v.empty()) continue;
+            const std::string hp = strip_userinfo(v);
+            if (host_proxy_detail::normalize_host_port(hp).empty()) { bad.push_back(std::string("The ") + scheme + "_proxy variable is not host:port; ignored"); continue; }
+            proxy += (proxy.empty() ? "" : ";") + std::string(scheme) + "=" + hp;
+        }
+        HostProxy hp = parse_host_proxy(proxy, env("no_proxy", "NO_PROXY"), "");
+        hp.warnings.insert(hp.warnings.begin(), bad.begin(), bad.end());
+        return hp;
     }
     if (!run) return {};
     const auto get = [&](const char* schema, const char* key) {

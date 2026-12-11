@@ -107,6 +107,9 @@ int main() {
     setenv("http_proxy", "http://bob:s3cret@:80/", 1);
     const auto bad_cred = wsm::runtime::read_host_proxy(no_gs);
     CHECK(bad_cred.http.empty() && bad_cred.warnings.size() == 1 && bad_cred.warnings[0].find("s3cret") == std::string::npos);
+    setenv("http_proxy", "p:1 evil:2", 1);   // not host:port: neither field is set, the value is not echoed
+    const auto split = wsm::runtime::read_host_proxy(no_gs);
+    CHECK(split.http.empty() && split.https.empty() && split.warnings.size() == 1 && split.warnings[0].find("evil") == std::string::npos);
     unsetenv("http_proxy"); setenv("https_proxy", "http://127.0.0.1:3128", 1); setenv("no_proxy", "localhost,.corp.example", 1);
 
     // N2 (L-101): GNOME's settings through an injected gsettings; the environment is empty here.
@@ -133,7 +136,7 @@ int main() {
     gs["org.gnome.system.proxy.http host"] = "'proxy.corp'\n";
     gs["org.gnome.system.proxy ignore-hosts"] = "['ok.corp', 'bad;item', 'x y']\n";
     g = wsm::runtime::read_host_proxy(fake);
-    CHECK(g.bypass == std::vector<std::string>({"ok.corp"}) && g.warnings.size() == 2);
+    CHECK(g.bypass == std::vector<std::string>({"ok.corp"}) && g.warnings.size() == 1 && g.warnings[0].find("bad") == std::string::npos);
     gs["org.gnome.system.proxy mode"] = "'auto'\n";
     g = wsm::runtime::read_host_proxy(fake);
     CHECK(g.http.empty() && g.pac_url.empty() && g.empty() && g.warnings.size() == 1 && g.warnings[0].find("automatic proxy script") != std::string::npos);
