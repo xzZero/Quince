@@ -100,6 +100,19 @@ static int run(const fs::path& base) {
         CHECK(log.find("0123456789abcdef0123456789abcdef") == std::string::npos && log.find("/<redacted>/x") != std::string::npos);
         CHECK(log.size() - at < 2200);   // bounded
     }
+    {   // guest_probe's stream buffer: a line over 2 KiB, split across chunks, holding a token. The
+        // buffer is emptied mid-line; the rest of that line (the token's tail, too short to redact
+        // once cut) must be dropped when it arrives, not kept as if it began a line.
+        wsm::runtime::detail::LineTail t;
+        t.append("first line\n");
+        t.append(std::string(2100, '.'));                                   // no newline: emptied
+        CHECK(t.text.empty() && t.skip_to_nl);
+        t.append("/0123456789abcdef0123");                                  // still the same line
+        t.append("456789abcdef/y\nWARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n");
+        CHECK(t.text == "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n" && !t.skip_to_nl);
+        t.append(std::string(2000, '-') + "\nlast\n");                     // a cut with a newline: whole lines
+        CHECK(t.text.size() <= 2048 && t.text.back() == '\n' && t.text.find("WARNING") == std::string::npos);
+    }
     {   // The 2 KiB cut falls inside a token: redacted before the cut, so no part of it is logged.
         std::atomic<int> calls{0};
         const std::string hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

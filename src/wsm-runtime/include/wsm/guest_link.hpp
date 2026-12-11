@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -87,6 +88,16 @@ private:
     uint64_t next_token_ = 1;
     std::mutex running_mu_;   // held while one callback runs
 };
+
+namespace detail {
+// The last 2 KiB of a stream from a line start: a cut line could hold part of a token too short
+// to redact, so it is dropped, also when it goes on in later chunks.
+struct LineTail {
+    std::string text;
+    bool skip_to_nl = false;   // emptied mid-line: the rest of that line is dropped when it arrives
+    void append(std::string_view d);
+};
+} // namespace detail
 
 // guest_exec(g, "true", 10000); 0 = up. Never notes activity. err, if set, gets the last 2 KiB of
 // ssh's stderr (L-115: a changed host key shows there).

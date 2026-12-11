@@ -49,15 +49,6 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     }
 }
 
-// Keeps the last 2 KiB from a line start: a cut line could hold part of a token too short to redact.
-// shortcut: a single stderr line over 2 KiB is dropped whole only per call; ssh's lines are short.
-void keep_tail(std::string& s) {
-    if (s.size() <= 2048) return;
-    s.erase(0, s.size() - 2048);
-    const auto nl = s.find('\n');
-    s.erase(0, nl == std::string::npos ? s.size() : nl + 1);
-}
-
 } // namespace
 
 GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
@@ -145,8 +136,9 @@ void GuestLink::edge(bool up, int rc, const std::string& err) {
     std::string line = std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")";
     // L-115: why ssh failed (a changed host key), bounded; ssh stderr holds no secret, but redact anyway,
     // before the cut.
-    std::string said = redact_log_line(err.substr(0, err.find_last_not_of(" \r\n") + 1));   // npos + 1 == 0: all blank
-    keep_tail(said);
+    detail::LineTail tail;
+    tail.append(redact_log_line(err.substr(0, err.find_last_not_of(" \r\n") + 1)));   // npos + 1 == 0: all blank
+    const std::string& said = tail.text;
     if (!up && !said.empty()) line += "; ssh said:\n" + said;
     runtime_log_line(wsm::core::resolve_wsm_root(), line);
     std::vector<uint64_t> tokens;
@@ -167,14 +159,29 @@ void GuestLink::edge(bool up, int rc, const std::string& err) {
     }
 }
 
+void detail::LineTail::append(std::string_view d) {
+    if (skip_to_nl) {
+        const auto nl = d.find('\n');
+        if (nl == std::string_view::npos) return;
+        d.remove_prefix(nl + 1);
+        skip_to_nl = false;
+    }
+    text.append(d);
+    if (text.size() <= 2048) return;
+    text.erase(0, text.size() - 2048);
+    const auto nl = text.find('\n');
+    if (nl != std::string::npos) { text.erase(0, nl + 1); return; }
+    text.clear();
+    skip_to_nl = true;
+}
+
 int guest_probe(const GuestSsh& g, std::string* err) {
     if (!err) return guest_exec(g, "true", 10000);
     // stderr merged into the (empty) stdout of "true"; only the last 2 KiB (whole lines) are kept.
-    err->clear();
-    return detail::guest_run(g, "true", 10000, [err](std::string_view d) {
-        err->append(d);
-        keep_tail(*err);
-    }, nullptr, true);
+    detail::LineTail tail;
+    const int rc = detail::guest_run(g, "true", 10000, [&tail](std::string_view d) { tail.append(d); }, nullptr, true);
+    *err = std::move(tail.text);
+    return rc;
 }
 
 std::string home_links_script(const std::vector<std::pair<std::string, std::string>>& links) {
