@@ -2,6 +2,7 @@
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
 // instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
 #include "wsm/wsmd_routes.hpp"
+#include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/gpu_choice.hpp"
 #include "wsm/vm_toml.hpp"
@@ -17,6 +18,7 @@
 #include "wsm/host_probe.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/http_message.hpp"
+#include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/qmp_unix.hpp"
@@ -64,19 +66,11 @@ using wsm::http::HttpResponse;
 using json = nlohmann::json;
 using namespace std::chrono_literals;
 
-constexpr std::chrono::milliseconds kDefault = 10s;
+using namespace routes_internal;   // kDefault, busy_response, read_file_text
 
 HttpResponse http_response(int code, const std::string& /*reason*/, const std::string& body,
                            const std::string& content_type = "application/json") {
     return HttpResponse{code, body, content_type, {}};
-}
-
-std::string read_file_text(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
 }
 
 
@@ -151,8 +145,6 @@ JobKind fixed_kind(const char* kind) {
     return [kind](const json&) { return std::string(kind); };
 }
 
-HttpResponse busy_response() { return wsm::http::json_response(409, {{"ok", false}, {"error", "Busy, try again."}}); }
-
 // serial: the job changes VM, disk or setup state. It never runs beside setup or a serial
 // job of another kind (L-106); both checks run inside exclusive routes, so they cannot race.
 Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false) {
@@ -169,17 +161,6 @@ Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false
 }
 
 Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job(ctx, std::move(kind), std::move(work), true); }
-
-// A log line with every /<32 or 64 hex>/ URL segment (API, share and interop tokens), every
-// [name_]token=<...> query or fragment value (token=, api_token=, access_token=...) and every
-// "Bearer <...>" value replaced by <redacted>.
-std::string redact_log_line(const std::string& line) {
-    static const std::regex hex_segment("/[0-9A-Fa-f]{32}([0-9A-Fa-f]{32})?(?=[/\\s\"'?&#]|$)");
-    static const std::regex token_param("([?&#][A-Za-z_-]*token=)[^&#\\s\"']+", std::regex::icase);
-    static const std::regex bearer("Bearer\\s+\\S+", std::regex::icase);
-    const std::string no_params = std::regex_replace(line, token_param, "$1<redacted>");
-    return std::regex_replace(std::regex_replace(no_params, hex_segment, "/<redacted>"), bearer, "Bearer <redacted>");
-}
 
 // quince.conf with the [proxy] credentials (user:password@ in a proxy URL) replaced by <redacted>.
 std::string redact_config(const std::string& text) {
@@ -278,6 +259,7 @@ bool configure_startup(WsmdContext& ctx, bool on) {
 
 // ctx.guest_command, else guest_exec over the guest's ssh while the guest link is connected; -1 when not.
 int run_guest_command(WsmdContext& ctx, const std::string& command, std::string* out, uint32_t timeout_ms = 20000) {
+    BusyGuard busy(ctx.guest_busy);   // P2-JOBS: a long command keeps the VM awake
     if (ctx.guest_command) return ctx.guest_command(command, out);
     if (!ctx.guest_link.connected()) return -1;
     const int rc = guest_exec(guest_ssh_for_root(ctx.root), command, timeout_ms, out);
@@ -720,7 +702,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             keyboard_map[kKeyboardKeys[i]] = mac_key_name(keyboard_target(cfg.keyboard, i));
         }
         values.update(json{{"automount.enabled", cfg.automount_enabled}, {"interop.enabled", cfg.interop_enabled},
-                        {"interop.appendWindowsPath", cfg.interop_append_windows_path},
+                        {"interop.appendHostPath", cfg.interop_append_host_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
                         {"user.default", cfg.user_default}, {"proxy.mode", cfg.proxy_mode},
                         {"proxy.server", cfg.proxy_server}, {"proxy.bypass", cfg.proxy_bypass},

@@ -102,6 +102,11 @@ inline std::string graphics_for(const MacosProfile* p, std::string_view configur
     return p && p->reims_metal ? std::string(configured) : "vmware-svga";
 }
 const MacosProfile* macos_profile(std::string_view slug);   // nullptr when unknown
+// Bytes setup needs free: macOS's own download (0 when an offline installer is reused) plus the VM disk.
+// The one rule for setup's plan and `quince-debug doctor`.
+inline uint64_t setup_disk_needed(const MacosProfile& p, bool offline_installer) {
+    return (offline_installer ? 0 : p.download_bytes) + p.disk_needed_bytes;
+}
 // The slug setup recorded for the instance (config_dir()\macos, H1); nullopt when none or unknown.
 // Instances set up before P3 have none and run Tahoe.
 std::optional<std::string> recorded_macos(const VmPaths& vm);

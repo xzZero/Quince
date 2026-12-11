@@ -41,8 +41,8 @@ int main() {
 
     // Defaults.
     const auto d = parse_wsmac_config("");
-    CHECK(d.automount_enabled && d.interop_enabled && d.interop_append_windows_path && d.network_localhost_forwarding);
-    CHECK(d.interop_allow == std::vector<std::string>({"code", "explorer"}));
+    CHECK(d.automount_enabled && d.interop_enabled && d.interop_append_host_path && d.network_localhost_forwarding);
+    CHECK(d.interop_allow == std::vector<std::string>({"xdg-open", "code"}));
     CHECK(d.network_exclude_ports.empty());
     CHECK(d.user_default == "wsm");
     CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
@@ -69,12 +69,19 @@ int main() {
 
     // Every key typed.
     const auto all = parse_wsmac_config(
-        "[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\nallow=explorer\n"
+        "[automount]\nenabled=false\n[interop]\nenabled=false\nappendHostPath=false\nallow=xdg-open\n"
         "[user]\ndefault=dev_1\n");
-    CHECK(!all.automount_enabled && !all.interop_enabled && !all.interop_append_windows_path);
-    CHECK(all.interop_allow == std::vector<std::string>({"explorer"}));
+    CHECK(!all.automount_enabled && !all.interop_enabled && !all.interop_append_host_path);
+    CHECK(all.interop_allow == std::vector<std::string>({"xdg-open"}));
     CHECK(all.user_default == "dev_1");
     CHECK(all.warnings.empty());
+
+    // F1: explorer has no rule on Linux; the old key name is unknown now.
+    const auto ex = parse_wsmac_config("[interop]\nallow=xdg-open,code,explorer\nappendWindowsPath=false\n");
+    CHECK(ex.interop_allow == std::vector<std::string>({"xdg-open", "code"}) && has_warning(ex.warnings, "explorer") && has_warning(ex.warnings, "interop.appendWindowsPath") && ex.interop_append_host_path);
+    CHECK(parse_wsmac_config("").interop_allow == std::vector<std::string>({"xdg-open", "code"}));
+    const auto gc = parse_wsmac_config("[interop]\ngitCredentials=true\ngitCredentialHosts=GitHub.com, git.example.com:8443, bad host\n");
+    CHECK(gc.interop_git_credentials && gc.interop_git_credential_hosts == std::vector<std::string>({"github.com", "git.example.com:8443"}) && has_warning(gc.warnings, "bad host"));
 
     // Only names with a built-in rule are kept.
     const auto a = parse_wsmac_config("[interop]\nallow=code,cmd\n");
@@ -224,6 +231,7 @@ int main() {
     fs::create_directories(dir, ec);
     const auto missing = wsm::runtime::load_wsmac_config(dir / "none");
     CHECK(missing.network_localhost_forwarding && missing.warnings.empty());
+    CHECK(missing.user_default == "wsm" && missing.interop_append_host_path && missing.interop_allow == d.interop_allow);   // F1 keys too
     std::ofstream(dir / ".wsmacconfig", std::ios::binary) << "[user]\r\ndefault=root\r\n";
     const auto loaded = wsm::runtime::load_wsmac_config(dir / ".wsmacconfig");
     fs::remove_all(dir, ec);

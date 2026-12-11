@@ -1,6 +1,6 @@
 #!/bin/sh
 # Guest interop shim, installed as /usr/local/wsmac/bin/wsmac-interop with links named after the
-# allowlisted Windows programs (code, code.exe, explorer.exe). It asks wsmacd on the host to start
+# allowlisted Linux host programs (xdg-open, code). It asks quinced on the host to start
 # the program named by $0 with these arguments; the host decides what is allowed (P2 D1).
 # Only $PWD and the arguments are sent, never file contents. The token travels in a header file,
 # never in argv. WSMAC_TEST_ROOT and WSMAC_CURL exist for host tests only.
@@ -22,7 +22,7 @@ if [ -r "$conf" ]; then
         key=$(printf '%s' "${line%%=*}" | sed 's/[[:space:]]*$//')
         value=$(printf '%s' "${line#*=}" | sed 's/^[[:space:]]*//')
         if [ "$section.$key" = interop.enabled ] && [ "$value" = false ]; then
-            echo "$name: Windows interop is turned off in $conf" >&2
+            echo "$name: Linux interop is turned off in $conf" >&2
             exit 1
         fi
     done < "$conf"
@@ -30,7 +30,7 @@ fi
 
 token=$(cat "$HOME/.wsmac/interop-token" 2>/dev/null)
 if [ -z "$token" ]; then
-    echo "$name: no interop token in ~/.wsmac/interop-token; run WSMac guest setup" >&2
+    echo "$name: no interop token in ~/.wsmac/interop-token; run Quince guest setup" >&2
     exit 1
 fi
 
@@ -46,7 +46,7 @@ cwd=$PWD
 on_real_volume "$cwd" && cwd=/   # relative arguments then map to nothing on the host
 for a in "$@"; do
     if on_real_volume "$a"; then
-        echo "$name: $a: not a path on a shared Windows drive" >&2
+        echo "$name: $a: not a path on a shared folder" >&2
         exit 1
     fi
 done
@@ -56,8 +56,10 @@ body="{\"cwd\":\"$(b64 "$cwd")\",\"argv\":[\"$(b64 "$name")\""
 for a in "$@"; do body="$body,\"$(b64 "$a")\""; done
 body="$body]}"
 
+header=
+trap '[ -z "$header" ] || rm -f "$header"' EXIT
+trap 'exit 1' INT TERM HUP   # through the EXIT trap: sh skips it when a signal ends the shell
 header=$( (umask 077; mktemp "${TMPDIR:-/tmp}/wsmac-interop.XXXXXXXX") ) || exit 1
-trap 'rm -f "$header"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" > "$header"
 # --noproxy: a wsmac session exports http_proxy (alpha T2), and 10.0.2.2 is never behind it.
 reply=$(printf '%s' "$body" | "$curl" -sS -m 15 --noproxy '*' -H "@$header" -H 'Content-Type: application/json' \
@@ -66,6 +68,7 @@ reply=$(printf '%s' "$body" | "$curl" -sS -m 15 --noproxy '*' -H "@$header" -H '
 case $reply in
     *'"ok":true'*) exit 0 ;;
 esac
-error=$(printf '%s' "$reply" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
-echo "$name: ${error:-no reply from WSMac on the host}" >&2
+# The JSON string up to its first unescaped quote, then \" and \\ unescaped (BSD and GNU sed -E).
+error=$(printf '%s' "$reply" | sed -nE 's/.*"error":"(([^"\\]|\\.)*)".*/\1/p' | sed 's/\\\(.\)/\1/g')
+printf '%s: %s\n' "$name" "${error:-no reply from Quince on the host}" >&2   # not echo: some sh echo builtins read backslash escapes
 exit 1

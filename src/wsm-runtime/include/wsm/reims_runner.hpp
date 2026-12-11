@@ -16,6 +16,7 @@ struct ReimsRun {
     bool timed_out = false;
     bool cancelled = false;
     bool started = false;
+    bool group_left = false;   // after a timeout or cancel, reims-ctl's group still had processes after 10 min (WSMac L-120)
     std::string output;  // stdout and stderr together
 };
 

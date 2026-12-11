@@ -1,11 +1,12 @@
 #pragma once
 // P4 E3: Git credential sharing, opt-in ([interop] gitCredentials, off by default). The guest's
-// git-credential-wsmac helper asks wsmacd, and wsmacd asks the host's Git for Windows (and so Git
-// Credential Manager) through "git credential fill|approve|reject". A credential passes only on
+// git-credential-wsmac helper asks quinced, and quinced asks the host's git (and so its credential
+// helpers) through "git credential fill|approve|reject" (POSIX port: P2 D1, R1). A credential passes only on
 // git's stdin and stdout and in the guest-token HTTP exchange: never in a command line, a log or
 // a file.
-#include <windows.h>
+#include "wsm/share_policy.hpp"
 
+#include <cstdint>
 #include <algorithm>
 #include <filesystem>
 #include <string>
@@ -99,16 +100,17 @@ inline std::string git_credential_output(std::string_view text) {
     return out;
 }
 
-// Git for Windows' cmd\git.exe, found only through HKLM\SOFTWARE\GitForWindows InstallPath; empty
-// when Git for Windows is not installed.
-std::filesystem::path git_for_windows_exe();
+// /usr/bin/git when it exists and trusted_binary holds (root-owned up to "/", outside every share),
+// else empty. Never PATH.
+std::filesystem::path host_git_exe(const std::vector<Share>& shares);
 
-// Runs "<git> credential <verb>" with input on stdin and GIT_TERMINAL_PROMPT=0, in its own job
-// inside the wsmacd job, started in work_dir (created if missing) with no repository search
-// above it (GIT_CEILING_DIRECTORIES); its stdout (at most 64 KiB) goes to output. Returns git's exit code, -1
-// when it could not start, 255 after timeout_ms (git and everything it started are then killed,
-// and output is empty). Git Credential Manager may show its own window.
+// Runs "<git> credential <verb>" (an argv, no shell) with input on stdin and GIT_TERMINAL_PROMPT=0,
+// in its own process group (spawn_owned), started in work_dir (made with ensure_private_dir) with
+// no repository search above it (GIT_CEILING_DIRECTORIES); its stdout (at most 64 KiB) goes to
+// output; stderr to /dev/null. Returns git's exit code, -1 when it could not start or its input was not all
+// written, 255 after timeout_ms (git and everything in its group are then killed, and output is
+// empty). Never logs: the input and output hold the credential.
 int run_git_credential(const std::filesystem::path& git, const char* verb, const std::string& input, std::string& output,
-                       DWORD timeout_ms, const std::filesystem::path& work_dir);
+                       uint32_t timeout_ms, const std::filesystem::path& work_dir);
 
 } // namespace wsm::runtime

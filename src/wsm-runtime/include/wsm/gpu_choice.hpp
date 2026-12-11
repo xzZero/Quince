@@ -30,6 +30,10 @@ std::optional<int> next_gpu(const std::vector<GpuInfo>& gpus, std::optional<int>
 // The listed GPU a vm.toml [gpu] select names; nullopt for the automatic choice or an unlisted one.
 std::optional<int> selected_gpu(const std::vector<GpuInfo>& gpus, std::string_view select);
 
+// Quince L-116: provision.log's line for the GPU reims-vgpu uses, from `reims-ctl gpus`: the one the VM's
+// vm.toml [gpu] select names when listed, else reims-ctl's automatic choice (its first: discrete first).
+std::string reims_gpu_line(std::string_view listing, std::string_view select);
+
 using ReimsCall = std::function<int(const std::string& args, std::string* out)>;
 
 // `start <vm>`; while QEMU refuses the GPU, pins the next one (`set <vm> --gpu <n>`, kept for

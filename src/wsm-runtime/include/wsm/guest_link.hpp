@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -39,8 +40,11 @@ inline std::string dq_home(const std::string& p) {
 class GuestLink {
 public:
     // ssh: the current guest connection, nullopt when there is none to probe (no key, no ssh).
-    // probe: 0 = up (real: guest_probe).
+    // probe: 0 = up (real: guest_probe); the two-argument form also gives ssh's stderr, which a down
+    // edge logs (L-115).
     GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
+              std::chrono::milliseconds period = std::chrono::seconds(5));
+    GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&, std::string* err)> probe,
               std::chrono::milliseconds period = std::chrono::seconds(5));
     ~GuestLink();
     GuestLink(const GuestLink&) = delete;
@@ -60,10 +64,10 @@ public:
 
 private:
     void run();
-    void edge(bool up, int rc);
+    void edge(bool up, int rc, const std::string& err);
 
     std::function<std::optional<GuestSsh>()> ssh_;
-    std::function<int(const GuestSsh&)> probe_;
+    std::function<int(const GuestSsh&, std::string*)> probe_;
     std::chrono::milliseconds period_;
     std::atomic<bool> connected_{false};
     std::atomic<int64_t> last_activity_ms_;
@@ -85,10 +89,21 @@ private:
     std::mutex running_mu_;   // held while one callback runs
 };
 
-// guest_exec(g, "true", 10000); 0 = up. Never notes activity.
-int guest_probe(const GuestSsh& g);
+namespace detail {
+// The last 2 KiB of a stream from a line start: a cut line could hold part of a token too short
+// to redact, so it is dropped, also when it goes on in later chunks.
+struct LineTail {
+    std::string text;
+    bool skip_to_nl = false;   // emptied mid-line: the rest of that line is dropped when it arrives
+    void append(std::string_view d);
+};
+} // namespace detail
 
-// zsh commands for the home links once ~/Windows is mounted (L-116): made from the paths the host
+// guest_exec(g, "true", 10000); 0 = up. Never notes activity. err, if set, gets the last 2 KiB of
+// ssh's stderr (L-115: a changed host key shows there).
+int guest_probe(const GuestSsh& g, std::string* err = nullptr);
+
+// zsh commands for the home links once ~/Windows is mounted (WSMac L-116): made from the paths the host
 // knows, without listing the network volume (macOS' privacy rules refuse that to SSH, and an
 // unmatched zsh glob aborted the whole line). Each step stands alone. links: {name, target under
 // $HOME/Windows}, an empty target when no share covers that host folder; such a link is removed

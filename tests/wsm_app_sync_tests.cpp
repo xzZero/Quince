@@ -144,6 +144,32 @@ int main() {
     CHECK(!runtime_idle_ready(true, true, 0, false, 200000, 30000));   // a wsmac session sent a keep-alive 30 s ago
     CHECK(runtime_idle_ready(true, true, 0, false, 200000, 100000));   // none for 100 s: a crashed CLI no longer holds it
     CHECK(!runtime_idle_ready(true, true, 0, false, 200000, 89999));
+    {   // L-205: quinced's own app-sync scan (one ssh call every ~20 s) is not user activity.
+        const auto first_pause = [](const std::function<bool(int64_t)>& idle_at, const std::function<bool(int64_t)>& hold_at) {
+            int64_t since = 0;
+            for (int64_t t = 5000; t <= 15 * 60 * 1000; t += 5000)   // the supervisor's 5 s ticks
+                if (idle_pause_due(since, t, idle_at(t), hold_at(t))) return t;
+            return int64_t{-1};
+        };
+        const auto always = [](int64_t) { return true; };
+        const auto never = [](int64_t) { return false; };
+        CHECK(first_pause(always, never) == 190000);
+        // A 1.5 s scan every 21 s: a tick lands inside one every 105 s. The VM still pauses ~3 min in.
+        CHECK(first_pause(always, [](int64_t t) { return t % 21000 < 1500; }) == 195000);
+        // A scan running at the due tick defers the pause (never pause mid-call); it does not restart the timer.
+        CHECK(first_pause(always, [](int64_t t) { return t == 190000; }) == 195000);
+        // User activity (a command, a session's keep-alive, a forward) every 2 min keeps it awake.
+        CHECK(first_pause([](int64_t t) { return t % 120000 != 0; }, never) == -1);
+    }
+    {   // P2-JOBS: API jobs and route guest commands count as busy (api_work); app sync still does not.
+        CHECK(!runtime_busy(false, false, false, nullptr));
+        CHECK(runtime_busy(false, false, true, nullptr));
+        std::atomic<int> n{0};
+        {   BusyGuard a(n); BusyGuard b(n); CHECK(n == 2); }
+        CHECK(n == 0);
+        try { BusyGuard g(n); CHECK(n == 1); throw 1; } catch (int) {}
+        CHECK(n == 0);   // an exception still releases the guard
+    }
     CHECK(!compact_requested("after setup\n"));
     CHECK(compact_requested("asked\n"));
     CHECK(!maintenance_can_shutdown(3, 4, true, 0, false)); // A launch during maintenance cancels shutdown.

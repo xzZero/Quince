@@ -1,14 +1,16 @@
-// wsmac --integrate (P2 F2) on temp copies only: the ssh config block and the Windows Terminal
-// fragment, with --remove giving back the original bytes; and the --ssh-proxy relay against a
-// local echo server on an ephemeral port. The real %LOCALAPPDATA% and ~/.ssh are never touched.
+// quince --integrate (P2 F2) on files under $TMPDIR only: the ssh config Include block, the
+// Quince-owned ssh config, the .desktop launcher, with --remove giving back the original bytes;
+// and the --ssh-proxy relay against local servers on ephemeral ports. The real ~/.ssh and
+// ~/.local/share/applications are never touched.
 #include "wsmac/cli.hpp"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include <nlohmann/json.hpp>
-
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -41,295 +44,367 @@ size_t count(const std::string& s, const std::string& part) {
     for (size_t at = s.find(part); at != std::string::npos; at = s.find(part, at + 1)) ++n;
     return n;
 }
+unsigned mode_of(const fs::path& p) {
+    struct stat st{};
+    return ::stat(p.c_str(), &st) == 0 ? (st.st_mode & 07777) : 0xffff;
+}
 
 } // namespace
 
+static int quote_tests() {
+    CHECK(wsmac::ssh_config_quote("/a b/$x`y'z%") == std::optional<std::string>("'/a b/$x`y'\\''z%%'"));
+    CHECK(!wsmac::ssh_config_quote("/a\nb"));
+    CHECK(!wsmac::ssh_config_quote("/a\"b"));
+    CHECK(wsmac::desktop_exec_quote("/a b/$x\"%") == "\"/a b/\\$x\\\"%%\"");
+    CHECK(wsmac::desktop_exec_quote("/a`b") == "\"/a\\`b\"");
+    CHECK(wsmac::desktop_exec_quote("/a\\b") == "\"/a\\\\\\\\b\"");   // string-level escape, then the quoting rule
+    return 0;
+}
+
 static int integrate_tests(const fs::path& base) {
     wsmac::IntegratePaths p;
-    p.ssh_config = base / "profile" / ".ssh" / "config";
-    p.fragment = base / "local" / "Microsoft" / "Windows Terminal" / "Fragments" / "WSMac" / "wsmac.json";
-    p.exe = base / "Program Files" / "WSMac" / "bin" / "wsmac.exe";
+    p.ssh_config = base / "home" / ".ssh" / "config";
+    p.include_file = base / "config" / "quince" / "ssh_config";
+    p.desktop_file = base / "data" / "applications" / "quince-shell.desktop";
+    p.exe = base / "opt dir" / "bin" / "quince";
     p.key = base / "root" / "id_ed25519";
     p.known_hosts = base / "root" / "known_hosts";
     std::ostringstream err;
+    const std::string inc_line = "Include \"" + p.include_file.string() + "\"";
 
-    // An existing CRLF config with another host: kept byte for byte, one block after two runs.
-    const std::string original = "Host other\r\n    HostName example.org\r\n    User me\r\n";
-    spit(p.ssh_config, original);
+    // No ~/.ssh: the dir is created 0700 and the file 0600; --remove deletes the file again.
     CHECK(wsmac::integrate(p, err));
-    CHECK(wsmac::integrate(p, err));
-    std::string cfg = slurp(p.ssh_config);
-    CHECK(cfg.find(original) != std::string::npos && cfg.size() > original.size());
-    CHECK(cfg.find("Host wsmac") < cfg.find("Host other"));                                      // M3: before the first Host
-    CHECK(count(cfg, "# >>> wsmac >>>") == 1 && count(cfg, "# <<< wsmac <<<") == 1);
-    CHECK(cfg.find("Host wsmac\r\n") != std::string::npos);                                     // the file's own line ends
-    CHECK(cfg.find("ProxyCommand \"" + p.exe.string() + "\" --ssh-proxy") != std::string::npos);
-    CHECK(cfg.find("HostKeyAlias wsmac-guest") != std::string::npos);
-    CHECK(cfg.find("UserKnownHostsFile \"" + p.known_hosts.string() + "\"") != std::string::npos);
-
-    // The fragment: valid JSON, one profile, stable guid.
-    const auto frag = nlohmann::json::parse(slurp(p.fragment), nullptr, false);
-    CHECK(frag.is_object() && frag["profiles"].is_array() && frag["profiles"].size() == 1);
-    const auto& profile = frag["profiles"][0];
-    CHECK(profile["name"] == "WSMac (macOS)" && profile["commandline"] == "\"" + p.exe.string() + "\"");
-    CHECK(profile["guid"] == wsmac::wsmac_profile_guid() && wsmac::wsmac_profile_guid() == wsmac::wsmac_profile_guid());
-    CHECK(profile["guid"].get<std::string>().size() == 38 && profile["guid"].get<std::string>()[15] == '5');   // {...}, UUIDv5
-
-    // --remove: the original bytes, the fragment gone.
-    CHECK(wsmac::integrate_remove(p, err));
-    CHECK(slurp(p.ssh_config) == original && !fs::exists(p.fragment));
-    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == original);                 // twice: harmless
-
-    // No trailing newline, and a block written by hand edits after integrate: both survive.
-    const std::string bare = "Host a\n    User b";
-    spit(p.ssh_config, bare);
-    CHECK(wsmac::integrate(p, err));
-    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == bare);
-    CHECK(wsmac::integrate(p, err));
-    { std::ofstream(p.ssh_config, std::ios::binary | std::ios::app) << "Host mine\n"; }
-    CHECK(wsmac::integrate_remove(p, err));
-    cfg = slurp(p.ssh_config);
-    CHECK(cfg.find("Host mine\n") != std::string::npos && cfg.find("wsmac") == std::string::npos && cfg.rfind("Host a", 0) == 0);
-
-    // No config before: integrate creates it, --remove deletes it again.
-    fs::remove(p.ssh_config);
-    CHECK(wsmac::integrate(p, err) && fs::exists(p.ssh_config));
-    CHECK(wsmac::integrate_remove(p, err) && !fs::exists(p.ssh_config));
+    CHECK(mode_of(p.ssh_config.parent_path()) == 0700 && mode_of(p.ssh_config) == 0600);
+    CHECK(slurp(p.ssh_config) == "# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\n");
+    CHECK(mode_of(p.include_file) == 0600 && mode_of(p.include_file.parent_path()) == 0700);
+    const std::string inc = slurp(p.include_file);
+    CHECK(inc == "Host quince-guest\n"
+                 "    HostName quince-guest\n"
+                 "    User wsm\n"
+                 "    ProxyCommand '" + p.exe.string() + "' --ssh-proxy\n"
+                 "    IdentityFile \"" + p.key.string() + "\"\n"
+                 "    IdentitiesOnly yes\n"
+                 "    StrictHostKeyChecking yes\n"
+                 "    UserKnownHostsFile \"" + p.known_hosts.string() + "\"\n"
+                 "    HostKeyAlias quince-guest\n"
+                 "    ForwardAgent no\n"
+                 "    ForwardX11 no\n");
+    const std::string desk = slurp(p.desktop_file);
+    CHECK(desk == "[Desktop Entry]\nType=Application\nName=Quince (macOS shell)\nExec=\"" + p.exe.string() +
+                  "\"\nTerminal=true\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n");
+    CHECK(wsmac::integrate_remove(p, err) && !fs::exists(p.ssh_config) && !fs::exists(p.include_file) && !fs::exists(p.desktop_file));
     for (const auto& e : fs::directory_iterator(p.ssh_config.parent_path())) {
         std::cerr << "left behind: " << e.path().string() << "\n";
         return 1;
     }
 
-    // M3: global options stay first; a "Host *" that sets the same options comes after our block.
-    const std::string star = "ServerAliveInterval 5\nInclude conf.d/*\nHost *\n    UserKnownHostsFile /dev/null\n    StrictHostKeyChecking no\n";
+    // An existing CRLF config with another host: kept byte for byte, one block after two runs.
+    const std::string original = "Host other\r\n    HostName example.org\r\n    User me\r\n";
+    spit(p.ssh_config, original);
+    ::chmod(p.ssh_config.c_str(), 0644);
+    CHECK(wsmac::integrate(p, err));
+    CHECK(wsmac::integrate(p, err));
+    std::string cfg = slurp(p.ssh_config);
+    CHECK(cfg == "# >>> quince >>>\r\n" + inc_line + "\r\n# <<< quince <<<\r\n" + original);
+    CHECK(mode_of(p.ssh_config) == 0644);                                   // the user's mode is kept
+    const fs::path backup = p.ssh_config.string() + ".quince-backup";
+    CHECK(slurp(backup) == original && mode_of(backup) == 0600);
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == original && !fs::exists(backup));
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == original);   // twice: harmless
+
+    // No final newline: --remove gives back the exact bytes.
+    const std::string bare = "User me";
+    spit(p.ssh_config, bare);
+    CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "# >>> quince >>>") == 1);
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == bare);
+    // No final newline before a Host block: kept as is.
+    const std::string bare_host = "Host a\n    User b";
+    spit(p.ssh_config, bare_host);
+    CHECK(wsmac::integrate(p, err) && slurp(p.ssh_config).ends_with(bare_host));
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == bare_host);
+    // Edited by hand after integrate: --remove keeps the edits and drops only the block.
+    CHECK(wsmac::integrate(p, err));
+    { std::ofstream(p.ssh_config, std::ios::binary | std::ios::app) << "\nHost mine\n"; }
+    CHECK(wsmac::integrate_remove(p, err));
+    cfg = slurp(p.ssh_config);
+    CHECK(cfg.find("Host mine\n") != std::string::npos && cfg.find("quince") == std::string::npos && cfg.rfind("Host a", 0) == 0);
+
+    // Ruling: the block goes at the very top, before global options too, so a global
+    // StrictHostKeyChecking no or User cannot weaken quince-guest (ssh takes the first value).
+    const std::string star = "ServerAliveInterval 5\nInclude conf.d/*\nHost *\n    StrictHostKeyChecking no\n";
     spit(p.ssh_config, star);
     CHECK(wsmac::integrate(p, err));
-    cfg = slurp(p.ssh_config);
-    CHECK(cfg.rfind("ServerAliveInterval 5\n# >>> wsmac >>>\n", 0) == 0 && cfg.find("Host wsmac") < cfg.find("Include conf.d"));
+    CHECK(slurp(p.ssh_config) == "# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\n" + star);
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == star);
+    const std::string globals = "StrictHostKeyChecking no\nUser x\nHost other\n    HostName example.org\n";
+    spit(p.ssh_config, globals);
+    CHECK(wsmac::integrate(p, err) && wsmac::integrate(p, err));   // twice: still one block, still first
+    cfg = slurp(p.ssh_config);
+    CHECK(cfg.rfind("# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\nStrictHostKeyChecking no\n", 0) == 0);
+    CHECK(count(cfg, "# >>> quince >>>") == 1 && cfg.ends_with(globals));
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == globals);
 
-    // L10: a marker that is not at the start of a line is not WSMac's block.
-    const std::string quoted = "# see '# >>> wsmac >>>' in the docs\nHost a\n";
+    // L10: a marker that is not at the start of a line is not Quince's block.
+    const std::string quoted = "# see '# >>> quince >>>' in the docs\nHost a\n";
     spit(p.ssh_config, quoted);
-    CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "\n# >>> wsmac >>>") == 1);
+    CHECK(wsmac::integrate(p, err) && count(slurp(p.ssh_config), "# >>> quince >>>\n") == 1 && slurp(p.ssh_config).rfind("# >>> quince >>>\n", 0) == 0);
     CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == quoted);
 
     // L5: % in a path is written as %% (ssh expands %-tokens there).
     auto pct = p;
     pct.key = base / "100%" / "id";
-    CHECK(wsmac::integrate(pct, err) && slurp(p.ssh_config).find("IdentityFile \"" + (base / "100%%" / "id").string() + "\"") != std::string::npos);
-    CHECK(wsmac::integrate_remove(pct, err));
+    CHECK(wsmac::integrate(pct, err) && slurp(p.include_file).find("IdentityFile \"" + (base / "100%%" / "id").string() + "\"") != std::string::npos);
+    CHECK(wsmac::integrate_remove(pct, err) && slurp(p.ssh_config) == quoted);
 
-    // L-317: one "Host wsmac-<name>" per instance with that instance's key and known_hosts, and
-    // "wsmac" for the default instance; each ProxyCommand names its instance.
-    {
-        auto multi = p;
-        multi.instance = "sonoma-t";
-        multi.key = base / "sonoma" / "id_ed25519";
-        multi.known_hosts = base / "sonoma" / "known_hosts";
-        multi.hosts = {{"wsmac-default", base / "root" / "id_ed25519", base / "root" / "known_hosts"},
-                       {"sonoma-t", base / "sonoma" / "id_ed25519", base / "sonoma" / "known_hosts"},
-                       {"not-set-up", {}, {}}};
-        spit(p.ssh_config, original);
-        CHECK(wsmac::integrate(multi, err));
-        cfg = slurp(p.ssh_config);
-        const auto host = [&cfg](const std::string& alias) {
-            const size_t at = cfg.find("Host " + alias + "\r\n");
-            if (at == std::string::npos) return std::string();
-            return cfg.substr(at, cfg.find("Host ", at + 5) - at);
-        };
-        const std::string proxy = "ProxyCommand \"" + p.exe.string() + "\" --ssh-proxy ";
-        const auto uses = [&](const std::string& block, const std::string& name, const fs::path& dir) {
-            return block.find(proxy + name + "\r\n") != std::string::npos &&
-                   block.find("IdentityFile \"" + (dir / "id_ed25519").string() + "\"") != std::string::npos &&
-                   block.find("UserKnownHostsFile \"" + (dir / "known_hosts").string() + "\"") != std::string::npos;
-        };
-        CHECK(uses(host("wsmac"), "sonoma-t", base / "sonoma"));
-        CHECK(uses(host("wsmac-sonoma-t"), "sonoma-t", base / "sonoma"));
-        CHECK(uses(host("wsmac-wsmac-default"), "wsmac-default", base / "root"));
-        CHECK(host("wsmac-not-set-up").empty());                                                  // no key: no entry
-        CHECK(count(cfg, "# >>> wsmac >>>") == 1 && cfg.find("Host wsmac-sonoma-t") < cfg.find("Host other"));
-        CHECK(wsmac::integrate_remove(multi, err) && slurp(p.ssh_config) == original);
+    // F-20: other instances get "Host quince-guest-<name>" with their own key, pin and proxy name.
+    auto multi = p;
+    multi.hosts = {{"sonoma-t", base / "sonoma" / "id_ed25519", base / "sonoma" / "known_hosts"}};
+    CHECK(wsmac::integrate(multi, err));
+    const std::string minc = slurp(p.include_file);
+    const std::string son = minc.substr(minc.find("Host quince-guest-sonoma-t\n"));
+    CHECK(minc.rfind("Host quince-guest\n", 0) == 0);
+    CHECK(son.find("ProxyCommand '" + p.exe.string() + "' --ssh-proxy sonoma-t\n") != std::string::npos);
+    CHECK(son.find("IdentityFile \"" + (base / "sonoma" / "id_ed25519").string() + "\"") != std::string::npos);
+    CHECK(son.find("StrictHostKeyChecking yes\n") != std::string::npos && son.find("HostKeyAlias quince-guest\n") != std::string::npos);
+    CHECK(wsmac::integrate_remove(multi, err) && slurp(p.ssh_config) == quoted);
+
+    // A path ssh cannot quote: refused with a message, nothing written.
+    auto nl = p;
+    nl.exe = base / "bad\ndir" / "quince";
+    std::ostringstream nl_err;
+    CHECK(!wsmac::integrate(nl, nl_err) && !nl_err.str().empty());
+    CHECK(slurp(p.ssh_config) == quoted && !fs::exists(p.include_file) && !fs::exists(backup));
+    auto dq = p;
+    dq.known_hosts = base / "a\"b";
+    CHECK(!wsmac::integrate(dq, nl_err) && slurp(p.ssh_config) == quoted);
+    // S1 (F2 minor): ssh expands ${VAR} and reads a backslash in these values, and globs the
+    // Include path: refused, nothing written.
+    std::vector<wsmac::IntegratePaths> bads(6, p);
+    bads[0].key = base / "${HOME}" / "id";
+    bads[1].known_hosts = base / "a\\b";
+    bads[2].include_file = base / "conf*" / "ssh_config";
+    bads[3].include_file = base / "c?nf" / "ssh_config";
+    bads[4].include_file = base / "[c]onf" / "ssh_config";
+    bads[5].exe = base / "${x}" / "quince";
+    for (const auto& bad : bads) {
+        std::ostringstream bad_err;
+        CHECK(!wsmac::integrate(bad, bad_err) && !bad_err.str().empty());
+        CHECK(slurp(p.ssh_config) == quoted && !fs::exists(bad.include_file) && !fs::exists(p.include_file) && !fs::exists(backup));
     }
+    CHECK(!wsmac::ssh_config_quote("/a\\b") && !wsmac::ssh_config_quote("/a${b}"));
 
     // L4: no key, nothing written.
     auto nokey = p;
     nokey.key.clear();
-    const std::string before = slurp(p.ssh_config);
-    CHECK(!wsmac::integrate(nokey, err) && slurp(p.ssh_config) == before);
+    CHECK(!wsmac::integrate(nokey, err) && slurp(p.ssh_config) == quoted && !fs::exists(p.include_file));
 
-    // M2: an unreadable (here: locked) config is never overwritten, and neither is a link.
-    spit(p.ssh_config, quoted);
-    HANDLE lock = CreateFileW(p.ssh_config.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    CHECK(lock != INVALID_HANDLE_VALUE);
-    std::ostringstream locked_err;
-    CHECK(!wsmac::integrate(p, locked_err) && locked_err.str().find("cannot read") != std::string::npos);
-    CHECK(!wsmac::integrate_remove(p, locked_err));
-    CloseHandle(lock);
-    CHECK(slurp(p.ssh_config) == quoted && !fs::exists(p.ssh_config.wstring() + L".wsmac-backup"));
-    const fs::path real = base / "real-config";
-    spit(real, quoted);
+    // Review Focus 5: a symlinked config stays a link; its target gets the block, and --remove
+    // gives the target back.
+    const fs::path real = base / "dotfiles" / "config";
+    spit(real, original);
     fs::remove(p.ssh_config);
-    std::error_code lec;
-    fs::create_symlink(real, p.ssh_config, lec);   // needs Developer Mode or admin rights
-    if (lec) {
-        std::cout << "symlink not available (" << lec.message() << "): the link case is skipped\n";
-    } else {
-        std::ostringstream link_err;
-        CHECK(!wsmac::integrate(p, link_err) && link_err.str().find("is a link") != std::string::npos);
-        CHECK(fs::is_symlink(p.ssh_config) && slurp(real) == quoted);
+    fs::create_symlink(real, p.ssh_config);
+    CHECK(wsmac::integrate(p, err));
+    CHECK(fs::is_symlink(p.ssh_config) && fs::read_symlink(p.ssh_config) == real);
+    CHECK(slurp(real).rfind("# >>> quince >>>\r\n", 0) == 0 && slurp(real).ends_with(original));
+    CHECK(wsmac::integrate_remove(p, err) && fs::is_symlink(p.ssh_config) && slurp(real) == original);
+    // A dangling link or a link to something that is not a file: refused, nothing changed.
+    fs::remove(p.ssh_config);
+    fs::create_symlink(base / "nowhere", p.ssh_config);
+    std::ostringstream link_err;
+    CHECK(!wsmac::integrate(p, link_err) && !link_err.str().empty() && !fs::exists(base / "nowhere"));
+    fs::remove(p.ssh_config);
+    fs::create_symlink(base / "dotfiles", p.ssh_config);
+    CHECK(!wsmac::integrate(p, link_err) && fs::is_symlink(p.ssh_config));
+    fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): a start marker without an end marker: a warning, and one managed block on top.
+    const std::string orphan = "# >>> quince >>>\nHost a\n";
+    spit(p.ssh_config, orphan);
+    std::ostringstream warn;
+    CHECK(wsmac::integrate(p, warn) && warn.str().find("without") != std::string::npos);
+    CHECK(slurp(p.ssh_config) == "# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\n" + orphan);
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == orphan);
+    fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): no config at first (.quince-none), then ~/.ssh/config turned into a link:
+    // --remove empties the link's target, it never deletes it.
+    CHECK(wsmac::integrate(p, err) && fs::exists(p.ssh_config.string() + ".quince-none"));
+    const fs::path linked = base / "dotfiles" / "linked";
+    spit(linked, slurp(p.ssh_config));
+    fs::remove(p.ssh_config);
+    fs::create_symlink(linked, p.ssh_config);
+    CHECK(wsmac::integrate_remove(p, err) && fs::is_symlink(p.ssh_config) && fs::exists(linked) && slurp(linked).empty());
+    CHECK(!fs::exists(p.ssh_config.string() + ".quince-none"));
+    fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): ~/.ssh cannot be made: nothing is written, Quince's own ssh config neither.
+    if (::geteuid() != 0) {   // root writes anywhere
+        auto ro = p;
+        ro.ssh_config = base / "ro-home" / ".ssh" / "config";
+        fs::create_directories(ro.ssh_config.parent_path().parent_path());
+        ::chmod(ro.ssh_config.parent_path().parent_path().c_str(), 0555);
+        std::ostringstream ro_err;
+        const bool ro_ok = wsmac::integrate(ro, ro_err);
+        ::chmod(ro.ssh_config.parent_path().parent_path().c_str(), 0755);
+        CHECK(!ro_ok && !ro_err.str().empty() && !fs::exists(p.include_file) && !fs::exists(p.desktop_file));
     }
     return 0;
 }
+
+static int paths_tests(const fs::path& base) {
+    std::ostringstream err;
+    const std::string home = (base / "h").string();
+    auto p = wsmac::integrate_paths(home, "", "", (base / "root").string(), base / "quince", err);
+    CHECK(p && p->ssh_config == fs::path(home) / ".ssh" / "config");
+    CHECK(p->include_file == fs::path(home) / ".config" / "quince" / "ssh_config");
+    CHECK(p->desktop_file == fs::path(home) / ".local" / "share" / "applications" / "quince-shell.desktop");
+    CHECK(p->exe == base / "quince" && p->key.empty() && p->hosts.empty());   // no setup: no key
+    p = wsmac::integrate_paths(home, (base / "x").string(), (base / "y").string(), (base / "root").string(), base / "quince", err);
+    CHECK(p && p->include_file == base / "x" / "quince" / "ssh_config" && p->desktop_file == base / "y" / "applications" / "quince-shell.desktop");
+    p = wsmac::integrate_paths(home, "rel", "rel", (base / "root").string(), base / "quince", err);   // relative XDG: ignored
+    CHECK(p && p->include_file == fs::path(home) / ".config" / "quince" / "ssh_config");
+    std::ostringstream home_err;
+    CHECK(!wsmac::integrate_paths("", "", "", (base / "root").string(), base / "quince", home_err) && !home_err.str().empty());
+
+    // F-20: the default instance's key, plus every other set-up instance by name.
+    const fs::path root = base / "root2";
+    const fs::path def_guest = root / "runtime" / "config" / "guest";
+    const fs::path son_guest = root / "runtime" / "config" / "instances" / "sonoma-t" / "guest";
+    spit(def_guest / "id_ed25519", "k");
+    spit(son_guest / "id_ed25519", "k");
+    fs::create_directories(root / "runtime" / "config" / "instances" / "empty-1");   // not set up: no entry
+    const auto q = wsmac::integrate_paths(home, "", "", root.string(), base / "quince", err);
+    CHECK(q && q->key == def_guest / "id_ed25519" && q->known_hosts == def_guest / "known_hosts");
+    CHECK(q->hosts.size() == 1 && q->hosts[0].instance == "sonoma-t" && q->hosts[0].key == son_guest / "id_ed25519" &&
+          q->hosts[0].known_hosts == son_guest / "known_hosts");
+    return 0;
+}
+
+namespace {
+struct Listener {
+    int fd = -1;
+    uint16_t port = 0;
+    Listener() {
+        fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof a;
+        if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 1) != 0 ||
+            ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) return;
+        port = ntohs(a.sin_port);
+    }
+    ~Listener() { if (fd >= 0) ::close(fd); }
+};
+std::string read_all(int fd) {
+    std::string got;
+    char buf[65536];
+    for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) > 0;) got.append(buf, static_cast<size_t>(n));
+    return got;
+}
+void write_all(int fd, const std::string& s) {
+    for (size_t done = 0; done < s.size();) {
+        const ssize_t n = ::write(fd, s.data() + done, s.size() - done);
+        if (n <= 0) return;
+        done += static_cast<size_t>(n);
+    }
+}
+} // namespace
 
 static int relay_tests() {
-    // An echo server on an ephemeral port: the relay copies 1 MiB in and the same 1 MiB back out.
-    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CHECK(bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && listen(listener, 1) == 0);
-    int len = sizeof(addr);
-    getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len);
-    const uint16_t port = ntohs(addr.sin_port);
-    std::thread echo([listener] {
-        SOCKET c = accept(listener, nullptr, nullptr);
-        char buf[65536];
-        for (int n; (n = recv(c, buf, sizeof(buf), 0)) > 0;)
-            for (int sent = 0; sent < n;) sent += send(c, buf + sent, n - sent, 0);
-        shutdown(c, SD_SEND);
-        closesocket(c);
-    });
-
-    std::string payload(1u << 20, '\0');
-    for (size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<char>(i * 131 + 7);
-    HANDLE in_r, in_w, out_r, out_w;
-    CHECK(CreatePipe(&in_r, &in_w, nullptr, 0) && CreatePipe(&out_r, &out_w, nullptr, 0));
-    std::thread writer([&] {
-        DWORD n = 0;
-        WriteFile(in_w, payload.data(), static_cast<DWORD>(payload.size()), &n, nullptr);
-        CloseHandle(in_w);   // stdin closes: the relay ends
-    });
-    std::string got;
-    std::thread reader([&] {
-        char buf[65536];
-        DWORD n = 0;
-        while (ReadFile(out_r, buf, sizeof(buf), &n, nullptr) && n) got.append(buf, n);
-    });
-    const int rc = wsmac::relay_ssh(in_r, out_w, port);
-    CloseHandle(out_w);
-    writer.join();
-    reader.join();
-    echo.join();
-    closesocket(listener);
-    CloseHandle(in_r);
-    CloseHandle(out_r);
-    CHECK(rc == 0 && got == payload);
-
-    // L-231: the guest closes first while ssh keeps stdin open. Win32-OpenSSH hands the
-    // ProxyCommand an overlapped named pipe as stdin; the relay must still end soon.
-    SOCKET closer = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    sockaddr_in caddr{};
-    caddr.sin_family = AF_INET;
-    caddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CHECK(bind(closer, reinterpret_cast<sockaddr*>(&caddr), sizeof(caddr)) == 0 && listen(closer, 1) == 0);
-    len = sizeof(caddr);
-    getsockname(closer, reinterpret_cast<sockaddr*>(&caddr), &len);
-    std::thread close_first([closer] {
-        SOCKET c = accept(closer, nullptr, nullptr);
-        send(c, "bye", 3, 0);
-        closesocket(c);
-    });
-    const std::wstring pipe_name = L"\\\\.\\pipe\\wsmac-relay-test-" + std::to_wstring(GetCurrentProcessId());
-    HANDLE ssh_end = CreateNamedPipeW(pipe_name.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
-                                      PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr);
-    HANDLE proxy_in = CreateFileW(pipe_name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
-    CHECK(ssh_end != INVALID_HANDLE_VALUE && proxy_in != INVALID_HANDLE_VALUE);
-    HANDLE o_r, o_w;
-    CHECK(CreatePipe(&o_r, &o_w, nullptr, 0));
-    int closed_rc = -1;
-    std::thread relay([&] { closed_rc = wsmac::relay_ssh(proxy_in, o_w, ntohs(caddr.sin_port)); });
-    const bool ended = WaitForSingleObject(relay.native_handle(), 10000) == WAIT_OBJECT_0;
-    CloseHandle(ssh_end);   // ssh going away frees a stuck relay, so the test itself never hangs
-    relay.join();
-    close_first.join();
-    closesocket(closer);
-    CloseHandle(o_w);
-    char got_bye[8] = {};
-    DWORD nb = 0;
-    ReadFile(o_r, got_bye, sizeof(got_bye), &nb, nullptr);
-    CloseHandle(o_r);
-    CloseHandle(proxy_in);
-    CHECK(ended && closed_rc == 0 && std::string(got_bye, nb) == "bye");
-
-    // Nothing listening: 255, as ssh would report.
-    HANDLE a, b;
-    CHECK(CreatePipe(&a, &b, nullptr, 0));
-    CHECK(wsmac::relay_ssh(a, b, port) == 255);
-    CloseHandle(a);
-    CloseHandle(b);
-    return 0;
-}
-
-// F2 incident: a T2 run with a temp USERPROFILE still wrote the real ~/.ssh/config, because the
-// known folders ignore USERPROFILE. WSMAC_TEST_PROFILE_DIR must win, and every path integrate
-// writes must lie under it (checked by path, so the real profile is never read or written).
-static int profile_override_tests(const fs::path& base) {
-    const fs::path fake = base / "fake-profile";
-    const auto under_fake = [&](const fs::path& x) {
-        const auto rel = x.lexically_relative(fake);
-        return !rel.empty() && *rel.begin() != "..";
-    };
-    std::ostringstream err;
-    CHECK(SetEnvironmentVariableW(L"WSMAC_TEST_PROFILE_DIR", fake.c_str()));
-    auto p = wsmac::integrate_paths((base / "root").string(), base / "wsmac.exe", err);
-    CHECK(p && p->ssh_config == fake / ".ssh" / "config");
-    CHECK(p->fragment == fake / "AppData" / "Local" / "Microsoft" / "Windows Terminal" / "Fragments" / "WSMac" / "wsmac.json");
-    p->key = base / "root" / "id_ed25519";   // no setup in a test root: give integrate a key
-    p->known_hosts = base / "root" / "known_hosts";
-    CHECK(wsmac::integrate(*p, err) && fs::exists(p->ssh_config) && fs::exists(p->fragment));
-    CHECK(under_fake(p->ssh_config) && under_fake(p->fragment) && fs::exists(fake / ".ssh" / "config.wsmac-none"));
-    CHECK(wsmac::integrate_remove(*p, err) && !fs::exists(p->ssh_config) && !fs::exists(p->fragment));
-
-    {   // L-317: every set-up instance of the data root gets an entry; "wsmac" follows the default.
-        const fs::path root = base / "root2";
-        const fs::path def_guest = root / "runtime" / "config" / "guest";
-        const fs::path son_guest = root / "runtime" / "config" / "instances" / "sonoma-t" / "guest";
-        spit(def_guest / "id_ed25519", "tahoe key");
-        spit(son_guest / "id_ed25519", "sonoma key");
-        fs::create_directories(root / "runtime" / "config" / "instances" / "empty-1");   // not set up: no key
-        spit(root / "runtime" / "config" / "default-instance", "sonoma-t\n");
-        const auto q = wsmac::integrate_paths(root.string(), base / "wsmac.exe", err);
-        CHECK(q && q->instance == "sonoma-t" && q->key == son_guest / "id_ed25519" && q->known_hosts == son_guest / "known_hosts");
-        CHECK(q->hosts.size() == 2);
-        CHECK(q->hosts[0].instance == "wsmac-default" && q->hosts[0].key == def_guest / "id_ed25519" &&
-              q->hosts[0].known_hosts == def_guest / "known_hosts");
-        CHECK(q->hosts[1].instance == "sonoma-t" && q->hosts[1].key == son_guest / "id_ed25519");
+    // 1 MiB through an echo server: the relay copies it in and the same 1 MiB back out.
+    {
+        Listener l;
+        CHECK(l.port);
+        std::thread echo([&l] {
+            const int c = ::accept(l.fd, nullptr, nullptr);
+            char buf[65536];
+            for (ssize_t n; (n = ::recv(c, buf, sizeof buf, 0)) > 0;)
+                for (ssize_t sent = 0; sent < n;) sent += ::send(c, buf + sent, static_cast<size_t>(n - sent), MSG_NOSIGNAL);
+            ::close(c);
+        });
+        std::string payload(1u << 20, '\0');
+        for (size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<char>(i * 131 + 7);
+        int in[2], out[2];
+        CHECK(::pipe(in) == 0 && ::pipe(out) == 0);
+        std::thread writer([&] { write_all(in[1], payload); ::close(in[1]); });
+        std::string got;
+        std::thread reader([&] { got = read_all(out[0]); });
+        const int rc = wsmac::relay_ssh(in[0], out[1], l.port);
+        ::close(out[1]);
+        writer.join();
+        reader.join();
+        echo.join();
+        ::close(in[0]);
+        ::close(out[0]);
+        CHECK(rc == 0 && got == payload);
     }
-
-    // A relative override is refused, not resolved against the current folder.
-    CHECK(SetEnvironmentVariableW(L"WSMAC_TEST_PROFILE_DIR", L"rel/profile"));
-    std::ostringstream rel_err;
-    CHECK(!wsmac::integrate_paths((base / "root").string(), base / "wsmac.exe", rel_err) && !rel_err.str().empty());
-
-    // Unset: the known folder again, not the override.
-    CHECK(SetEnvironmentVariableW(L"WSMAC_TEST_PROFILE_DIR", nullptr));
-    const auto real = wsmac::integrate_paths((base / "root").string(), base / "wsmac.exe", err);
-    CHECK(real && !under_fake(real->ssh_config));
+    // Half-close: the server answers only after it read EOF; the answer still arrives.
+    {
+        Listener l;
+        CHECK(l.port);
+        std::thread server([&l] {
+            const int c = ::accept(l.fd, nullptr, nullptr);
+            const std::string asked = read_all(c);
+            const std::string reply = "got " + asked;
+            ::send(c, reply.data(), reply.size(), MSG_NOSIGNAL);
+            ::close(c);
+        });
+        int in[2], out[2];
+        CHECK(::pipe(in) == 0 && ::pipe(out) == 0);
+        write_all(in[1], "hello");
+        ::close(in[1]);
+        const int rc = wsmac::relay_ssh(in[0], out[1], l.port);
+        ::close(out[1]);
+        server.join();
+        CHECK(rc == 0 && read_all(out[0]) == "got hello");
+        ::close(in[0]);
+        ::close(out[0]);
+    }
+    // L-231: the guest closes first while ssh keeps stdin open: the relay ends anyway.
+    {
+        Listener l;
+        CHECK(l.port);
+        std::thread server([&l] {
+            const int c = ::accept(l.fd, nullptr, nullptr);
+            ::send(c, "bye", 3, MSG_NOSIGNAL);
+            ::close(c);
+        });
+        int in[2], out[2];
+        CHECK(::pipe(in) == 0 && ::pipe(out) == 0);
+        const int rc = wsmac::relay_ssh(in[0], out[1], l.port);   // in[1] stays open
+        ::close(out[1]);
+        server.join();
+        CHECK(rc == 0 && read_all(out[0]) == "bye");
+        for (int fd : {in[0], in[1], out[0]}) ::close(fd);
+    }
+    // Nothing listening: 255, as ssh would report, and nothing on out_fd.
+    {
+        uint16_t closed_port = 0;
+        { Listener l; closed_port = l.port; }
+        CHECK(closed_port);
+        int in[2], out[2];
+        CHECK(::pipe(in) == 0 && ::pipe(out) == 0);
+        CHECK(wsmac::relay_ssh(in[0], out[1], closed_port) == 255);
+        ::close(out[1]);
+        CHECK(read_all(out[0]).empty());
+        for (int fd : {in[0], in[1], out[0]}) ::close(fd);
+    }
     return 0;
 }
 
 int main() {
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return 1;
-    const fs::path base = fs::temp_directory_path() / ("wsmac-integrate-" + std::to_string(GetCurrentProcessId()));
+    const char* tmp = std::getenv("TMPDIR");
+    if (!tmp || !*tmp) { std::cerr << "TMPDIR must be set (CTest sandbox)\n"; return 1; }
+    const fs::path base = fs::path(tmp) / ("quince-integrate-" + std::to_string(::getpid()));
     std::error_code ec;
     fs::remove_all(base, ec);
-    int rc = integrate_tests(base);
-    if (rc == 0) rc = profile_override_tests(base);
+    int rc = quote_tests();
+    if (rc == 0) rc = integrate_tests(base);
+    if (rc == 0) rc = paths_tests(base);
     fs::remove_all(base, ec);
     if (rc == 0) rc = relay_tests();
-    WSACleanup();
     if (rc == 0) std::cout << "wsmac_integrate_tests passed\n";
     return rc;
 }

@@ -25,6 +25,7 @@ for a in "$@"; do
     prev=$a
 done
 cat > "$STUB_DIR/stdin"
+[ -z "${STUB_SLEEP-}" ] || sleep "$STUB_SLEEP"
 printf '%s' "$STUB_REPLY"
 EOF
 chmod +x "$base/bin/curl"
@@ -60,21 +61,46 @@ grep -q 'fake-pass\|ZmFrZS1wYXNz' "$base/args" && { echo "FAIL password in curl 
 grep -q "$token" "$base/args" && { echo "FAIL token in curl argv"; fail=1; }
 [ -z "$(ls -A "$base/tmp")" ] || { echo "FAIL files left in TMPDIR: $(ls -A "$base/tmp")"; fail=1; }
 
+# P2 X3: the helper sends control characters (CR, \001, an injected protocol line) on byte for
+# byte; it never strips or splits them. The stub only replies as the host would: the host's
+# refusal itself is proven by the C++ vectors (git_credential_input, wsmac_git_credential_tests).
+export STUB_REPLY='{"ok":false,"error":"The credential request has a control character."}'
+inject=$(printf 'protocol=https\nhost=github.com\r\x01\nprotocol=http\n')
+out=$(printf '%s' "$inject" | sh "$base/bin/git-credential-wsmac" get 2>/dev/null); rc=$?
+[ $rc -eq 1 ] && [ -z "$out" ] || { echo "FAIL inject: exit $rc [$out]"; fail=1; }
+[ "$(cat "$base/stdin")" = "{\"op\":\"get\",\"input\":\"$(b64 "$inject")\"}" ] || { echo "FAIL inject body: $(cat "$base/stdin")"; fail=1; }
+
 # An unknown operation is ignored (git's protocol): exit 0, curl not run.
 rm -f "$base/args"
 sh "$base/bin/git-credential-wsmac" capability < /dev/null; rc=$?
 [ $rc -eq 0 ] && [ ! -e "$base/args" ] || { echo "FAIL unknown op: exit $rc"; fail=1; }
 
 # A refusal (sharing off on the host): the message, exit 1, nothing on stdout.
-export STUB_REPLY='{"ok":false,"error":"Git credential sharing is off. Set [interop] gitCredentials=true in .wsmacconfig."}'
+export STUB_REPLY='{"ok":false,"error":"Git credential sharing is off. Set [interop] gitCredentials=true in quince.conf."}'
 out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>"$base/err"); rc=$?
 [ $rc -eq 1 ] && [ -z "$out" ] || { echo "FAIL refused: exit $rc [$out]"; fail=1; }
 grep -q 'gitCredentials=true' "$base/err" || { echo "FAIL refused message: $(cat "$base/err")"; fail=1; }
 
+# S2 (S1 follow-up): TERM or HUP while curl runs: the helper still removes the header file.
+for sig in TERM HUP; do
+    rm -f "$base/header-path"
+    (STUB_SLEEP=1 exec sh "$base/bin/git-credential-wsmac" get </dev/null) & pid=$!
+    i=0
+    while [ ! -s "$base/header-path" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    kill -$sig $pid
+    wait $pid
+    [ -s "$base/header-path" ] && [ ! -e "$(cat "$base/header-path")" ] || { echo "FAIL $sig: header file left behind"; fail=1; }
+done
+
+# S2 (S1 follow-up): an error with JSON-escaped quotes and backslashes is printed whole.
+export STUB_REPLY='{"ok":false,"error":"a \"b c\" d\\e: refused"}'
+out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>&1); rc=$?
+[ $rc -eq 1 ] && [ "$out" = 'git-credential-wsmac: a "b c" d\e: refused' ] || { echo "FAIL escaped error: exit $rc [$out]"; fail=1; }
+
 # No reply (curl fails): exit 1.
 export STUB_REPLY=''
-printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>/dev/null
-[ $? -eq 1 ] || { echo "FAIL no reply"; fail=1; }
+out=$(printf 'protocol=https\nhost=github.com\n' | sh "$base/bin/git-credential-wsmac" get 2>&1)
+[ $? -eq 1 ] && [ "$out" = "git-credential-wsmac: no reply from Quince on the host" ] || { echo "FAIL no reply: [$out]"; fail=1; }
 
 # No token: exit 1 with a message, curl not run.
 rm -f "$base/home/.wsmac/interop-token" "$base/args"

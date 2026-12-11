@@ -10,10 +10,14 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -82,6 +86,56 @@ int main(int argc, char** argv) {
     // Review item 6: a timed-out or cancelled call kills reims-ctl's whole tree...
     auto tree = run_reims(fake, root, "spawn 60000", 500ms);
     CHECK(tree.timed_out && !alive(tree.output));
+    {   // WSMac L-120: a cancel returns only once every process of reims-ctl's group has ended, also one
+        // that ends slowly after the SIGKILL. As this test's subreaper (for this block only), the
+        // killed grandchild stays in the group as our zombie until we reap it: the runner must wait.
+        const std::string file = root + "/tree.out";
+        std::filesystem::remove(file);
+        CHECK(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
+        std::atomic<bool> returned{false}, waited{false}, gave_up{false};
+        std::atomic<pid_t> grandchild{-1};
+        pid_t reaped = -1;
+        std::thread reaper([&] {
+            for (int i = 0; i < 500 && grandchild <= 0; ++i, std::this_thread::sleep_for(10ms)) {
+                std::ifstream in(file);
+                const std::string w((std::istreambuf_iterator<char>(in)), {});
+                if (w.rfind("pid ", 0) == 0 && w.find('\n') != npos) grandchild = static_cast<pid_t>(std::stol(w.substr(4)));
+            }
+            const pid_t gc = grandchild;
+            if (gc > 0) {
+                const std::string stat = "/proc/" + std::to_string(gc) + "/stat";
+                for (int i = 0; i < 500; ++i, std::this_thread::sleep_for(10ms)) {   // dead, a zombie
+                    std::string line;
+                    if (std::getline(std::ifstream(stat), line) && line[line.rfind(')') + 2] == 'Z') break;
+                }
+                std::this_thread::sleep_for(300ms);
+                waited = !returned;   // the runner still waits on the zombie
+                // ECHILD (or 0) until fake_reims_ctl has exited and the zombie is reparented to us.
+                for (int i = 0; i < 500 && reaped != gc; ++i, std::this_thread::sleep_for(10ms)) reaped = waitpid(gc, nullptr, WNOHANG);
+            }
+            if (reaped > 0 && reaped == gc) return;
+            // Never leave the runner polling for 10 min: reap what we adopted; the test then fails.
+            gave_up = true;
+            if (gc > 0) kill(gc, SIGKILL);
+            while (!returned) {
+                gc > 0 ? waitpid(gc, nullptr, WNOHANG) : waitpid(-1, nullptr, WNOHANG);
+                std::this_thread::sleep_for(10ms);
+            }
+        });
+        CancelToken k;
+        const auto kc = run_reims(fake, root, "tree \"" + file + "\"", 60s, &k, [&](const std::string& out) {
+            if (out.find("tree") != npos) k.cancel(); });
+        returned = true;
+        reaper.join();
+        prctl(PR_SET_CHILD_SUBREAPER, 0);
+        const auto size_now = [&] { std::error_code ec; const auto s = std::filesystem::file_size(file, ec); return ec ? 0 : s; };
+        const auto at_return = size_now();
+        CHECK(kc.cancelled && !kc.group_left && grandchild > 0);
+        CHECK(!gave_up && waited && reaped == grandchild);
+        CHECK(kill(grandchild, 0) != 0 && errno == ESRCH);   // gone at return, not merely a zombie
+        std::this_thread::sleep_for(100ms);
+        CHECK(size_now() == at_return);   // nothing writes after the runner returned
+    }
     // ...but never the QEMU that `start` leaves running, even while it holds the output pipe
     // (the read stops 5 s after reims-ctl exits).
     t0 = steady_clock::now();

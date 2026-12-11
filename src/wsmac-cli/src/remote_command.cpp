@@ -1,6 +1,7 @@
 #include "wsmac/cli.hpp"
 
 #include "wsm/guest_app_path.hpp"
+#include "wsm/secret_file.hpp"
 
 #include <stdexcept>
 #include <string_view>
@@ -31,6 +32,11 @@ void check_no_nul(const std::string& text) {
 
 } // namespace
 
+std::string new_run_id() {
+    std::string id;
+    return wsm::core::random_hex(8, id) ? id : std::string();
+}
+
 std::string pidfile_path(const std::string& run_id) {
     check_run_id(run_id);
     return "/tmp/wsmac-run-" + run_id + ".pid";
@@ -44,11 +50,11 @@ std::string build_remote_command(const RemoteSpec& spec) {
 
     // trap 'true', not trap '': an ignored signal stays ignored across exec, a handler does not,
     // so the child dies with 130 while this wrapper survives to report it (ssh would say 255).
-    // HUP keeps its default (L-221): when the PTY closes (wsmac or its console was killed) this
+    // HUP keeps its default (L-221): when the PTY closes (quince or its terminal was killed) this
     // wrapper, the session's controlling process, dies and the kernel hangs up the command too.
     // A trap would wait for the command to end first. The pid file then stays in /tmp.
     // Pipe mode has no tty, so nothing hangs up (L-222): a watchdog polls the sshd parent and,
-    // once it is gone (wsmac.exe and ssh.exe killed), hangs up this wrapper's process group.
+    // once it is gone (quince and ssh killed), hangs up this wrapper's process group.
     // Its stdio is /dev/null so it never holds the ssh channel open.
     std::string cmd = "trap 'true' INT TERM; printf %s $$ > " + pidfile +
                       "; wsmac_pp=$PPID; ( while kill -0 $wsmac_pp 2>/dev/null; do sleep 1; done; kill -HUP -- -$$ ) "
@@ -75,13 +81,13 @@ std::string build_remote_command(const RemoteSpec& spec) {
             if (!name.empty()) {
                 const auto root = guest_shell_quote(std::string(kVolumes) + name);
                 wait = " || { wsmac_n=0; while [ ! -e " + root + " ] && [ $wsmac_n -lt 180 ]; do [ $wsmac_n -eq 0 ] && "
-                       "printf 'wsmac: waiting for the shared folder %s\\n' " + root + " >&2; sleep 1 || break; "
+                       "printf 'quince: waiting for the shared folder %s\\n' " + root + " >&2; sleep 1 || break; "
                        "wsmac_n=$((wsmac_n+1)); done; " + cd + "; }";
             }
         }
-        cmd += cd + wait + " || { printf 'wsmac: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
+        cmd += cd + wait + " || { printf 'quince: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
     }
-    // sudo resets the environment, so the target user's shell gets LANG and WSMACENV through env.
+    // sudo resets the environment, so the target user's shell gets LANG and QUINCEENV's variables through env.
     if (spec.user) cmd += "sudo -n -H -u " + guest_shell_quote(*spec.user) + " /usr/bin/env" + env_args + " ";
     cmd += "/bin/zsh -l";
     if (!spec.words.empty()) {
@@ -89,12 +95,10 @@ std::string build_remote_command(const RemoteSpec& spec) {
             cmd += " -c 'exec -- \"$0\" \"$@\"'";   // "--": a first word such as -x is not an exec option (L7)
             for (const auto& word : spec.words) cmd += " " + guest_shell_quote(word);
         } else {
-            // WSL semantics: argv joined with single spaces, interpreted by the guest shell. A word
-            // the user quoted stays one literal word (wsl.exe passes its raw command line on).
-            const bool flags = spec.quoted.size() == spec.words.size();
+            // ssh/wsl semantics: argv joined with single spaces, interpreted by the guest shell.
+            // POSIX argv does not show which words the user quoted, so the host shell already decided.
             std::string joined;
-            for (size_t i = 0; i < spec.words.size(); ++i)
-                joined += (i ? " " : "") + (flags && spec.quoted[i] ? guest_shell_quote(spec.words[i]) : spec.words[i]);
+            for (size_t i = 0; i < spec.words.size(); ++i) joined += (i ? " " : "") + spec.words[i];
             cmd += " -c " + guest_shell_quote(joined);
         }
     }

@@ -1,7 +1,8 @@
 #pragma once
 // P4 K1: signing identities and provisioning profiles into the guest's login keychain, and a
-// keychain unlock for codesign over ssh (wsmac-keychain.sh). Decision D-9: no password is ever in
-// an argv; both travel on the stdin of "/bin/sh -s" and from there on the stdin of "security -i".
+// keychain unlock for codesign over ssh (wsmac-keychain.sh); built on Linux unchanged (P2 X1).
+// Decision D-9: no password is ever in an argv; both travel on the stdin of "/bin/sh -s" and from
+// there on the stdin of "security -i".
 #include <filesystem>
 #include <optional>
 #include <string>

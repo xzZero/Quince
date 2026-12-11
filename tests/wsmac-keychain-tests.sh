@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 # P4 K1: wsmac-keychain.sh under sh with a stub "security" that logs its argv and, for "-i", its
 # stdin. $1: a folder with the stdin files wsmac_keychain_tests wrote (identity, profile, unlock).
 set -u
@@ -40,7 +40,7 @@ run() {
 # Identity: argv never holds a password; security -i gets the three commands in order.
 run identity "$in/identity"
 check test "$rc" = 0
-check test "$(tail -n 1 <<< "$out")" = 'KEYCHAIN identity WSMac Test Signing'
+check test "$(printf '%s\n' "$out" | tail -n 1)" = 'KEYCHAIN identity WSMac Test Signing'
 check test "$(grep -c '^argv:.*secret' "$LOG")" = 0
 check grep -qx 'argv:-i' "$LOG"
 kc=$base/root/home/Library/Keychains/login.keychain-db
@@ -54,7 +54,7 @@ check test -z "$(ls "$base/tmp")"                          # and its temporary c
 # Profile: copied under its UUID; a UUID like ../x is refused.
 PROFILE_UUID=12345678-ABCD-ef01-2345-6789abcdef01 run profile "$in/profile"
 check test "$rc" = 0
-check test "$(tail -n 1 <<< "$out")" = 'KEYCHAIN profile 12345678-ABCD-ef01-2345-6789abcdef01'
+check test "$(printf '%s\n' "$out" | tail -n 1)" = 'KEYCHAIN profile 12345678-ABCD-ef01-2345-6789abcdef01'
 check test "$(cat "$base/root/home/Library/Developer/Xcode/UserData/Provisioning Profiles/12345678-ABCD-ef01-2345-6789abcdef01.mobileprovision")" = 'PROFILE-BYTES'
 PROFILE_UUID=../x run badprofile "$in/profile"
 check test "$rc" = 2

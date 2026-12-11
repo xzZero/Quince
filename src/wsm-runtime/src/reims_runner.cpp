@@ -12,6 +12,7 @@
 #include <climits>
 #include <filesystem>
 #include <optional>
+#include <thread>
 
 namespace wsm::runtime {
 
@@ -98,6 +99,14 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
         if (!wait_owned(pid, seconds(5))) { kill(pid, SIGKILL); wait_owned(pid, milliseconds::max()); }
     } else {
         kill_owned(pid);   // reims-ctl's whole group: a download or qemu-img it started ends too
+        // WSMac L-120: a killed reims-util ends only once its write to a slow disk is done. Return when the
+        // group is empty (a zombie counts until reaped), so nothing writes after a cancel. The pgid
+        // stays reserved while any member is left, so it is not recycled while we poll.
+        const auto give_up = steady_clock::now() + minutes(10);
+        while (kill(-pid, 0) == 0 || errno == EPERM) {
+            if (steady_clock::now() >= give_up) { run.group_left = true; break; }
+            std::this_thread::sleep_for(milliseconds(50));
+        }
     }
     if (pidfd >= 0) close(pidfd);
     // The rest of the output; a grandchild (QEMU) may still hold the pipe's write end: stop after 5 s.

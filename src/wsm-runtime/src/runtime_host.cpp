@@ -116,7 +116,8 @@ std::string RuntimeHost::reims_ctl_state() const {
 int RuntimeHost::reims(const std::string& args, std::string* out) const {
     const ReimsRun run = run_reims(reims_ctl_, root_, args, reims_timeout(args));
     const std::string result = !run.started ? "not started" : run.timed_out ? "timed out" : std::to_string(run.exit_code);
-    append_log(runtime_log(root_), "reims-ctl " + args + " -> " + result + "\n" + run.output + "\n");   // rotated (TD-42)
+    const std::string left = run.group_left ? " (reims-ctl's processes still running after 10 min)" : "";
+    append_log(runtime_log(root_), "reims-ctl " + args + " -> " + result + left + "\n" + run.output + "\n");   // rotated (TD-42)
     if (out) *out = run.output;
     return run.started && !run.timed_out ? run.exit_code : -1;
 }

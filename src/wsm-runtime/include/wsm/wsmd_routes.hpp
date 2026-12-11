@@ -7,10 +7,12 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_link.hpp"
+#include "wsm/interop.hpp"
 #include "wsm/job_runner.hpp"
 #include "wsm/keyboard_map.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/runtime_idle.hpp"
 #include "wsm/webdav_server.hpp"
 
 #include <atomic>
@@ -50,10 +52,22 @@ struct WsmdContext {
     std::function<void()> remount_share;                    // replaces streamer.set_share
     std::function<void(const KeyboardMap&)> apply_keyboard; // beta.1 import; default empty (nothing applied until P3's key path)
     std::function<void()> request_quit;                     // beta.1 import; quinced: raise its own SIGTERM (A5b's one exit path)
+    // P2 D1 (I7, R1): the interop group (wsmd_routes_interop.cpp).
+    std::string interop_token;   // the guest's own token (load_or_create_interop_token); empty: no guest routes
+    std::function<std::string(const InteropPlan&)> interop_launch;
+        // default: launch_interop(plan, shares); "" when started, else the reply's error
+    std::function<int(const std::string& stdin_text, uint32_t timeout_ms, const std::function<void(const std::string&)>& on_line)> guest_script;
+        // beta.1 (devtools, keychain); default: run_guest_script when guest_link.connected(), else -1
+    std::atomic<int> guest_busy{0};  // route-driven guest commands running (P2-JOBS); read by quinced's idle supervisor
+    std::function<int(const char* verb, const std::string& input, std::string& output)> git_credential;
+        // beta.1; default: run_git_credential(host_git_exe(shares), ...), -2 when there is no trusted git
 };
 
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 // GET /api/settings/auto-start's answer: ctx.auto_start_enabled, else systemctl --user is-enabled quinced.service.
 bool auto_start_enabled(WsmdContext& ctx);
+// P2 D1: /api/interop/exec and /api/interop/git-credential (guest-reachable, interop token only),
+// /api/devtools/install, /api/keychain/import and /unlock (wsmd_routes_interop.cpp).
+void register_interop_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 
 } // namespace wsm::runtime

@@ -11,7 +11,14 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
+#include <iostream>
+#include <iterator>
+
+#include <termios.h>
+#include <unistd.h>
 
 namespace wsmac {
 namespace {
@@ -19,18 +26,22 @@ namespace {
 using json = nlohmann::json;
 
 // Long VM routes block until done (wsmacd route timeout 900 s); wait a little longer.
-constexpr DWORD kLongTimeoutMs = 905000;
+constexpr uint32_t kLongTimeoutMs = 905000;
 
 constexpr const char* kUsage =
-    "Usage: wsmac [options] [command [args...]]\n"
+    "Usage: quince [options] [command [args...]]\n"
     "\n"
     "Runs command in the macOS guest, or an interactive login shell when no command is given.\n"
     "\n"
     "Options:\n"
     "  -e, --exec          Run the command without the guest shell interpreting it\n"
-    "  --cd <dir>          Start in <dir> (a Windows path, a guest path, or ~)\n"
+    "  --cd <dir>          Start in <dir> (a Linux path inside a share, a guest path, or ~)\n"
     "  -u, --user <name>   Run as this guest user\n"
     "  --                  Treat every following word as part of the command\n"
+    "\n"
+    "Quote guest paths: quince --cd '~/dir' ... (an unquoted ~ is your Linux home)\n"
+    "QUINCEENV passes the host variables it names to the guest command; other local users can read\n"
+    "their values (ps, /proc), so never pass secrets that way (L-210)\n"
     "\n"
     "Commands:\n"
     "  --status            Show the state of the macOS runtime\n"
@@ -43,7 +54,7 @@ constexpr const char* kUsage =
     "  --export <name> <file.tar>\n"
     "                      Write a stopped instance to a tar. It holds the whole macOS disk (account,\n"
     "                      files, the auto-login password obfuscated in /etc/kcpassword) and vm.toml\n"
-    "                      (host paths, the MAC address): keep exports private, as you would the PC\n"
+    "                      (host paths, the MAC address): keep exports private, as you would the computer\n"
     "  --snapshot <name> [<snapshot>]\n"
     "                      List a stopped instance's snapshots, or take one (disk and UEFI settings)\n"
     "  --restore <name> <snapshot>, --snapshot-delete <name> <snapshot>\n"
@@ -53,13 +64,13 @@ constexpr const char* kUsage =
     "  --keychain-import <file>\n"
     "                      Import a signing identity (.p12, .pfx; asks for its password) or a\n"
     "                      provisioning profile (.mobileprovision) into macOS for codesign and Xcode\n"
-    "  --keychain-unlock   Unlock the macOS login keychain for codesign over wsmac\n"
+    "  --keychain-unlock   Unlock the macOS login keychain for codesign over quince\n"
     "  --import <name> <file.tar> [<dir>]\n"
     "                      Add an exported instance as <name>; then run --repair <name>\n"
     "  --import-in-place <name> <dir>\n"
     "                      Register an instance whose files are already in <dir>;\n"
     "                      --unregister never deletes <dir> or its files\n"
-    "  --repair <name>     Set up WSMac's macOS account in an instance again\n"
+    "  --repair <name>     Set up Quince's macOS account in an instance again\n"
     "  --install [--version <macOS>] [--name <name>] --accept-license\n"
     "                      Install macOS (default tahoe) without the setup window; --accept-license\n"
     "                      accepts Apple's macOS licence; --name is needed once an instance exists;\n"
@@ -74,7 +85,7 @@ constexpr const char* kUsage =
     "  --set-default <name>\n"
     "                      Make <name> the default instance (no macOS may be running)\n"
     "  --move-storage <folder> | --resume | --rollback | --delete-old\n"
-    "                      Move WSMac's storage (all instances, macOS stopped) to <folder>;\n"
+    "                      Move Quince's storage (all instances, macOS stopped) to <folder>;\n"
     "                      --delete-old frees the old copy after macOS started from the new one\n"
     "  --resize-disk <size> [--restart]\n"
     "                      Make the selected instance's disk larger (such as 160G or 1T)\n"
@@ -82,33 +93,32 @@ constexpr const char* kUsage =
     "                      Change memory and cores; without --restart they apply at the next start\n"
     "  --shutdown          Shut the guest down and stop the runtime\n"
     "  --terminate         Stop the runtime at once, without a guest shutdown\n"
-    "  --path [-u|-w|-m] <path>\n"
-    "                      Convert a path: -u Windows to guest (default), -w guest to Windows,\n"
-    "                      -m guest to Windows with forward slashes\n"
+    "  --path [-g|-l] <path>\n"
+    "                      Convert a path: -g Linux to guest (default), -l guest to Linux\n"
     "  --ssh-proxy [<name>]\n"
     "                      Relay stdin/stdout to the guest SSH port (for ssh ProxyCommand); with\n"
-    "                      a name, only while WSMac works on that instance\n"
+    "                      a name, only while Quince works on that instance\n"
     "  --integrate [--remove]\n"
-    "                      Add (or remove) the Windows Terminal profile and the SSH config entries:\n"
-    "                      \"wsmac\" for the default instance, \"wsmac-<name>\" for each instance\n"
+    "                      Add (or remove) the ssh entry \"quince-guest\" (\"quince-guest-<name>\" for\n"
+    "                      each other instance) and the Quince shell launcher\n"
     "  --enable-file-access, --disable-file-access\n"
-    "                      Open the macOS setting that lets wsmac read your shared folders\n"
+    "                      Open the macOS setting that lets quince read your shared folders\n"
     "                      (Privacy & Security > Full Disk Access for remote logins)\n"
     "                      and wait until you change it\n"
-    "  --quit              Shut macOS down and quit WSMac on Windows\n"
+    "  --quit              Shut macOS down and quit Quince\n"
     "  --version           Show version information\n"
     "  --help              Show this help\n";
 
 // The JSON reply of a call, or nothing after printing why to err.
 std::optional<json> call(const std::string& method, const std::string& path, const std::string& token, uint16_t port,
-                         DWORD timeout_ms, std::ostream& err, const std::string& body = {}) {
+                         uint32_t timeout_ms, std::ostream& err, const std::string& body = {}) {
     const auto reply = wsm::api::request(method, path, token, body, timeout_ms, port);
     if (reply.status == 0) {
-        err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n";
+        err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n";
         return std::nullopt;
     }
     if (reply.status == 401) {
-        err << "wsmac: WSMac's service rejected the API token.\n";
+        err << "quince: Quince's service rejected the API token.\n";
         return std::nullopt;
     }
     json j = json::parse(reply.body, nullptr, false);
@@ -116,7 +126,7 @@ std::optional<json> call(const std::string& method, const std::string& path, con
         const std::string why = j.is_object() && j.contains("error") && j["error"].is_string()
                                     ? j["error"].get<std::string>()
                                     : "HTTP " + std::to_string(reply.status);
-        err << "wsmac: " << path << " failed: " << why << "\n";
+        err << "quince: " << path << " failed: " << why << "\n";
         return std::nullopt;
     }
     return j;
@@ -126,11 +136,11 @@ int stop(const std::string& path, const std::string& token, uint16_t port, std::
     // /api/vm/stop is a job (P1 C3); /api/vm/terminate answers at once. run_job takes both.
     const auto j = wsm::api::run_job(path, json::object(), token, kLongTimeoutMs, port);
     if (!j) {
-        err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ", or " << path << " did not finish.\n";
+        err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ", or " << path << " did not finish.\n";
         return 1;
     }
     if (!j->is_object() || !j->value("ok", false)) {
-        err << "wsmac: " << path << " failed: " << j->value("error", std::string("unknown error")) << "\n";
+        err << "quince: " << path << " failed: " << j->value("error", std::string("unknown error")) << "\n";
         return 1;
     }
     out << "The macOS runtime is stopped.\n";
@@ -138,16 +148,10 @@ int stop(const std::string& path, const std::string& token, uint16_t port, std::
 }
 
 int path_tool(const Options& o, const std::vector<wsm::runtime::Share>& shares, std::ostream& out, std::ostream& err) {
-    const std::wstring& mode = o.args.at(0);
-    const std::wstring& input = o.args.at(1);
-    if (mode == L"-u") {
-        if (const auto guest = wsm::runtime::windows_to_guest(shares, input)) { out << *guest << "\n"; return 0; }
-    } else if (auto win = wsm::runtime::guest_to_windows(shares, to_utf8(input))) {
-        if (mode == L"-m") std::replace(win->begin(), win->end(), L'\\', L'/');
-        out << to_utf8(*win) << "\n";
-        return 0;
-    }
-    err << "wsmac --path: " << wsm::runtime::not_shared_message(to_utf8(input)) << "\n";
+    const std::string& input = o.args.at(1);
+    const auto mapped = o.args.at(0) == "-g" ? wsm::runtime::host_to_guest(shares, input) : wsm::runtime::guest_to_host(shares, input);
+    if (mapped) { out << *mapped << "\n"; return 0; }
+    err << wsm::runtime::not_shared_message(input, "quince --path") << "\n";
     return 1;
 }
 
@@ -178,12 +182,15 @@ int list_instances(bool verbose, const std::string& token, uint16_t port, std::o
 int list_versions(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const auto j = call("GET", "/api/versions", token, port, 30000, err);
     if (!j) return 1;
-    out << "  " << column("NAME", 11) << "FRIENDLY NAME\n";
+    out << "  " << column("NAME", 11) << column("FRIENDLY NAME", 16) << "GPU\n";
     if (j->contains("versions") && (*j)["versions"].is_array())
         for (const auto& v : (*j)["versions"]) {
             if (!v.is_object()) continue;
-            out << "  " << column(v.value("slug", std::string()), 11) << v.value("name", std::string())
-                << (v.value("supported", false) ? "" : " (not supported yet)") << "\n";
+            // Round 6 C3: the label comes from reims-ctl's "graphics" only.
+            const std::string g = v.value("graphics", std::string());
+            out << "  " << column(v.value("slug", std::string()), 11)
+                << column(v.value("name", std::string()) + (v.value("supported", false) ? "" : " (not supported yet)"), 16)
+                << (g == "reims-vgpu" ? "reims Metal" : g == "vmware-svga" ? "fallback" : "") << "\n";
         }
     return 0;
 }
@@ -207,10 +214,10 @@ int list_usb(const std::string& token, uint16_t port, std::ostream& out, std::os
     return 0;
 }
 
-std::string absolute_utf8(const std::wstring& p) {
+std::string absolute_utf8(const std::string& p) {
     std::error_code ec;
     const auto a = std::filesystem::absolute(std::filesystem::path(p), ec);
-    return to_utf8(ec ? p : a.wstring());
+    return ec ? p : a.string();
 }
 
 // P3 L2: unregister, export and import run as wsmacd jobs; this waits for the result.
@@ -224,10 +231,10 @@ int instance_job(const Options& o, const std::string& token, uint16_t port, std:
         if (o.args.size() > 1) body["dir"] = absolute_utf8(o.args.at(1));
     }
     if (o.verb == Verb::ImportInPlace) { path = "/api/instances/import-in-place"; body["dir"] = absolute_utf8(o.args.at(0)); }
-    if (o.verb == Verb::Clone) { path = "/api/instances/clone"; body["new_name"] = to_utf8(o.args.at(0)); }   // P4 V2
+    if (o.verb == Verb::Clone) { path = "/api/instances/clone"; body["new_name"] = o.args.at(0); }   // P4 V2
     const auto j = wsm::api::run_job(path, body, token, 36000000, port);   // an export of a large disk takes hours
-    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 1; }
-    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 1; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
     if (j->contains("hint") && (*j)["hint"].is_string()) out << (*j)["hint"].get<std::string>() << "\n";
     out << "Done.\n";
     return 0;
@@ -255,15 +262,15 @@ int resource_command(const Options& o, const std::string& token, uint16_t port, 
                 {"restart", o.restart}};
     }
     const auto j = wsm::api::run_job(path, body, token, 36000000, port);   // a copy of a large disk takes hours
-    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
     if (!j->value("ok", false)) {
-        if (j->value("cancelled", false)) { err << "wsmac: no folder was chosen.\n"; return 1; }
+        if (j->value("cancelled", false)) { err << "quince: no folder was chosen.\n"; return 1; }
         const std::string why = j->value("error", std::string("unknown error"));
-        err << "wsmac: " << why << "\n";
+        err << "quince: " << why << "\n";
         return why == "Busy, try again." ? 5 : 1;
     }
     if (j->value("warn_overcommit", false))
-        err << "wsmac: warning: the disk can now grow larger than the free space on its drive. If the drive fills up, macOS pauses.\n";
+        err << "quince: warning: the disk can now grow larger than the free space on its drive. If the drive fills up, macOS pauses.\n";
     if (o.verb == Verb::MoveStorage && o.storage_action == "delete-old")
         out << "The old copy was deleted (" << j->value("freed_bytes", 0ull) / 1000000000ull << " GB freed).\n";
     else if (o.verb == Verb::MoveStorage && o.storage_action == "rollback")
@@ -272,7 +279,7 @@ int resource_command(const Options& o, const std::string& token, uint16_t port, 
         out << "The storage is now in " << j->value("path", std::string()) << ".\n";
     else if (o.verb == Verb::MoveStorage)
         out << "The storage is now in " << j->value("path", std::string())
-            << ". Start macOS once, then run wsmac --move-storage --delete-old to free the old copy.\n";
+            << ". Start macOS once, then run quince --move-storage --delete-old to free the old copy.\n";
     else if (j->value("applies", std::string()) == "now")
         out << "Done. macOS was restarted with the new settings.\n";
     else
@@ -284,14 +291,14 @@ int repair(const std::string& name, const std::string& token, uint16_t port, std
     if (!call("POST", "/api/setup/repair", token, port, 30000, err, json{{"vm", name}}.dump())) return 1;
     std::string last;
     for (;;) {
-        Sleep(2000);
+        std::this_thread::sleep_for(std::chrono::seconds(2));
         const auto p = call("GET", "/api/setup/progress", token, port, 10000, err);
         if (!p) return 1;
         const std::string line = p->value("title", std::string()) + " " + p->value("detail", std::string());
         if (line != last) { out << line << std::endl; last = line; }   // L-308: shown at once when redirected
         if (!p->value("busy", false)) {
             if (p->value("state", std::string()) == "ready") return 0;
-            err << "wsmac: " << p->value("error", std::string("the repair failed")) << "\n";
+            err << "quince: " << p->value("error", std::string("the repair failed")) << "\n";
             return 1;
         }
     }
@@ -302,6 +309,17 @@ std::string reply_error(const wsm::api::Reply& r) {
     const json j = json::parse(r.body, nullptr, false);
     return j.is_object() && j.contains("error") && j["error"].is_string() ? j["error"].get<std::string>()
                                                                           : "HTTP " + std::to_string(r.status);
+}
+
+
+// read_secret_line: the saved terminal, for the SIGINT/SIGTERM/SIGHUP/SIGQUIT handler (one prompt at a time).
+struct termios g_saved_tty {};
+int g_tty_fd = -1;
+
+void restore_tty_and_reraise(int sig) {
+    ::tcsetattr(g_tty_fd, TCSAFLUSH, &g_saved_tty);   // async-signal-safe
+    ::signal(sig, SIG_DFL);
+    ::raise(sig);
 }
 
 } // namespace
@@ -316,10 +334,10 @@ int run_file_access(const Options& o, const std::string& token, uint16_t port, s
     };
     auto now = state();
     if (!now) return 255;
-    out << "File access for wsmac (Full Disk Access for remote logins): " << *now << "\n";
+    out << "File access for quince (Full Disk Access for remote logins): " << *now << "\n";
     if (*now == want) return 0;
     if (o.file_access_on)
-        out << "This lets any SSH login to the Mac read all of its files. Only this PC can log in, with WSMac's key.\n";
+        out << "This lets any SSH login to the Mac read all of its files. Only this computer can log in, with Quince's key.\n";
     if (!call("POST", "/api/settings/file-access/open", token, port, 35000, err, "{}")) return 1;
     out << "Opened System Settings in macOS.\n" << wsm::runtime::file_access_steps(o.file_access_on) << "\n"
         << "Waiting for the change..." << std::endl;
@@ -328,46 +346,46 @@ int run_file_access(const Options& o, const std::string& token, uint16_t port, s
         now = state();
         if (!now) return 255;
         if (*now == want) {
-            out << "File access for wsmac: " << *now << "\n";
+            out << "File access for quince: " << *now << "\n";
             return 0;
         }
     }
-    out << "File access for wsmac is still " << *now << ". Run this command again after changing the setting.\n";
+    out << "File access for quince is still " << *now << ". Run this command again after changing the setting.\n";
     return 1;
 }
 
 int run_install(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                 const std::atomic<bool>* cancelled, std::chrono::milliseconds poll) {
     if (!o.accept_license) {
-        err << "wsmac: installing macOS needs Apple's macOS Software License Agreement:\n"
+        err << "quince: installing macOS needs Apple's macOS Software License Agreement:\n"
                "  https://www.apple.com/legal/sla/\n"
                "Read it, then run the command again with --accept-license to accept it.\n";
         return 3;
     }
-    auto unreachable = [&] { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; };
+    auto unreachable = [&] { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; };
     // The instance: --name, or the default one (wsmacd's choice) while none exists yet.
     const auto list = wsm::api::request("GET", "/api/instances", token, {}, 30000, port);
     if (list.status == 0) return unreachable();
     const json lj = json::parse(list.body, nullptr, false);
-    if (list.status != 200 || !lj.is_object()) { err << "wsmac: /api/instances failed: " << reply_error(list) << "\n"; return 1; }
+    if (list.status != 200 || !lj.is_object()) { err << "quince: /api/instances failed: " << reply_error(list) << "\n"; return 1; }
     const json items = lj.contains("instances") && lj["instances"].is_array() ? lj["instances"] : json::array();
     if (!o.instance && !items.empty()) {
-        err << "wsmac: a macOS instance exists already; name the new one with --name <name>.\n";
+        err << "quince: a macOS instance exists already; name the new one with --name <name>.\n";
         return 2;
     }
     for (const auto& i : items)
         if (o.instance && i.is_object() && i.value("name", std::string()) == *o.instance && i.value("ready", false)) {
-            err << "wsmac: " << *o.instance << " is already installed.\n";
+            err << "quince: " << *o.instance << " is already installed.\n";
             return 2;
         }
-    json body{{"license_accepted", true}, {"macos", o.macos}, {"via", "wsmac --install --accept-license"}};
+    json body{{"license_accepted", true}, {"macos", o.macos}, {"via", "quince --install --accept-license"}};
     if (o.instance) body["instance"] = *o.instance;
     if (o.allow_unsupported) body["allow_unsupported"] = true;
     const auto begin = wsm::api::request("POST", "/api/setup/begin", token, body.dump(), 30000, port);
     if (begin.status == 0) return unreachable();
     if (begin.status != 200) {
         const std::string why = reply_error(begin);
-        err << "wsmac: " << why << "\n";
+        err << "quince: " << why << "\n";
         if (begin.status == 409) return 5;
         if (begin.status == 400 && why.rfind("Unknown or unsupported macOS version", 0) == 0) return 4;
         return 1;
@@ -382,12 +400,12 @@ int run_install(const Options& o, const std::string& token, uint16_t port, std::
                 return 130;
             }
             if (waited >= poll) break;
-            Sleep(static_cast<DWORD>(std::min<long long>(50, (poll - waited).count())));
+            std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(std::chrono::milliseconds(50), poll - waited));
         }
         const auto r = wsm::api::request("GET", "/api/setup/progress", token, {}, 10000, port);
         if (r.status == 0) return unreachable();
         const json p = json::parse(r.body, nullptr, false);
-        if (r.status != 200 || !p.is_object()) { err << "wsmac: /api/setup/progress failed: " << reply_error(r) << "\n"; return 1; }
+        if (r.status != 200 || !p.is_object()) { err << "quince: /api/setup/progress failed: " << reply_error(r) << "\n"; return 1; }
         char pct[16];
         std::snprintf(pct, sizeof(pct), "[%3d%%] ", static_cast<int>(p.value("percent", 0.0)));
         const std::string detail = p.value("detail", std::string());
@@ -396,7 +414,7 @@ int run_install(const Options& o, const std::string& token, uint16_t port, std::
         if (!p.value("busy", false)) {
             if (p.value("state", std::string()) == "ready") return o.devtools ? run_devtools(token, port, out, err) : 0;
             const std::string why = p.value("error", std::string());
-            err << "wsmac: " << (why.empty() ? "setup stopped." : why) << "\n";
+            err << "quince: " << (why.empty() ? "setup stopped." : why) << "\n";
             return 1;
         }
     }
@@ -404,7 +422,7 @@ int run_install(const Options& o, const std::string& token, uint16_t port, std::
 
 int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err, uint32_t guest_wait_ms) {
     if (!wait_for_guest(token, port, guest_wait_ms)) {
-        err << "wsmac: the macOS guest did not answer within " << guest_wait_ms / 60000 << " minutes.\n";
+        err << "quince: the macOS guest did not answer within " << guest_wait_ms / 60000 << " minutes.\n";
         return 255;
     }
     const Heartbeat keep_awake(token, port);
@@ -414,8 +432,8 @@ int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std
                                          const std::string stage = st.value("stage", std::string());
                                          if (!stage.empty() && stage != last) { out << stage << std::endl; last = stage; }
                                      });
-    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
-    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("the developer tools install failed")) << "\n"; return 1; }
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("the developer tools install failed")) << "\n"; return 1; }
     out << "Command Line Tools " << j->value("clt", std::string("?")) << " and MacPorts " << j->value("port", std::string("?"))
         << " are installed.\n";
     return 0;
@@ -425,7 +443,7 @@ int run_xcode_install(const Options& o, const std::string& token, uint16_t port,
                       std::chrono::milliseconds poll) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(std::filesystem::path(o.args.at(0)), ec)) {
-        err << "wsmac: " << to_utf8(o.args.at(0)) << " was not found.\n";
+        err << "quince: " << o.args.at(0) << " was not found.\n";
         return 1;
     }
     const json body{{"path", absolute_utf8(o.args.at(0))}, {"accept_license", true}, {"ios_platform", true}, {"open_after", false}};
@@ -438,23 +456,59 @@ int run_xcode_install(const Options& o, const std::string& token, uint16_t port,
         std::this_thread::sleep_for(poll);
         const auto s = call("GET", "/api/apps/install/status", token, port, 30000, err);
         if (!s) return 255;
-        if (s->value("job", 0ull) != job) { err << "wsmac: another install replaced this one.\n"; return 1; }
+        if (s->value("job", 0ull) != job) { err << "quince: another install replaced this one.\n"; return 1; }
         const std::string stage = s->value("stage", std::string());
         if (!stage.empty() && stage != last) { out << stage << std::endl; last = stage; }
         if (!s->value("done", false)) continue;
         if (s->value("ok", false)) { out << "Xcode is installed.\n"; return 0; }
-        err << "wsmac: " << s->value("error", std::string("the install failed")) << "\n";
+        err << "quince: " << s->value("error", std::string("the install failed")) << "\n";
         return 1;
     }
 }
 
-// P4 K1: wsmacd checks the file and runs the guest step as a job; the password is in the body only.
+std::optional<std::string> read_secret_line(int fd, const std::string& prompt) {
+    constexpr int kSignals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};   // each would leave echo off
+    struct sigaction old[std::size(kSignals)] {};
+    const bool tty = ::isatty(fd) == 1 && ::tcgetattr(fd, &g_saved_tty) == 0;
+    if (tty) {
+        std::cerr << prompt << std::flush;
+        g_tty_fd = fd;
+        struct sigaction sa {};
+        sa.sa_handler = restore_tty_and_reraise;
+        sigemptyset(&sa.sa_mask);
+        for (const int s : kSignals) sigaddset(&sa.sa_mask, s);
+        for (size_t i = 0; i < std::size(kSignals); ++i) ::sigaction(kSignals[i], &sa, &old[i]);
+        struct termios quiet = g_saved_tty;
+        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        ::tcsetattr(fd, TCSAFLUSH, &quiet);
+    }
+    // One byte at a time: nothing after the line is consumed. At most 4096 bytes (a tty's own
+    // line limit), so a redirected stdin without a newline cannot grow memory; such a line is refused.
+    std::string line;
+    bool ended = false;   // a newline or EOF before 4096 bytes
+    for (char c; line.size() < 4096;) {
+        const ssize_t n = ::read(fd, &c, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || c == '\n') { ended = true; break; }
+        line += c;
+    }
+    if (tty) {
+        ::tcsetattr(fd, TCSAFLUSH, &g_saved_tty);
+        for (size_t i = 0; i < std::size(kSignals); ++i) ::sigaction(kSignals[i], &old[i], nullptr);
+        std::cerr << "\n";
+    }
+    if (!ended) return std::nullopt;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
+// P4 K1: quinced checks the file and runs the guest step as a job; the password is in the body only.
 int keychain_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const bool import = o.verb == Verb::KeychainImport;
     const json body = import ? json{{"file", absolute_utf8(o.args.at(0))}, {"password", o.password}} : json::object();
     const auto j = wsm::api::run_job(import ? "/api/keychain/import" : "/api/keychain/unlock", body, token, 5 * 60 * 1000, port);
-    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
-    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("the keychain step failed")) << "\n"; return 1; }
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("the keychain step failed")) << "\n"; return 1; }
     const std::string result = j->value("result", std::string());
     if (result == "unlocked") out << "The login keychain is unlocked.\n";
     else out << "Imported " << result << ".\n";   // "identity <name>" or "profile <UUID>"
@@ -473,10 +527,10 @@ int snapshot_command(const Options& o, const std::string& token, uint16_t port, 
     }
     const char* action = o.verb == Verb::Snapshot ? "create" : o.verb == Verb::Restore ? "restore" : "delete";
     const auto j = wsm::api::run_job("/api/instances/snapshot",
-                                     json{{"name", *o.instance}, {"snapshot", to_utf8(o.args.at(0))}, {"action", action}}, token,
+                                     json{{"name", *o.instance}, {"snapshot", o.args.at(0)}, {"action", action}}, token,
                                      3 * 60 * 60 * 1000, port);
-    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
-    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
     out << "Done.\n";
     return 0;
 }
@@ -486,19 +540,19 @@ int run_quit(const std::string& token, uint16_t port, std::ostream& out, std::os
     // 202 is the answer; no answer at all is fine when wsmacd is already gone.
     const auto reply = wsm::api::request("POST", "/api/quit", token, "{}", 10000, port);
     if (reply.status != 202 && daemon_running()) {
-        err << "wsmac: WSMac did not accept the quit request: " << (reply.status ? reply_error(reply) : "no answer") << "\n";
+        err << "quince: Quince did not accept the quit request: " << (reply.status ? reply_error(reply) : "no answer") << "\n";
         return 1;
     }
-    out << "Shutting macOS down and quitting WSMac..." << std::endl;
+    out << "Shutting macOS down and quitting Quince..." << std::endl;
     const auto end = std::chrono::steady_clock::now() + timeout;
     while (daemon_running()) {
         if (std::chrono::steady_clock::now() >= end) {
-            err << "wsmac: WSMac is still running after " << timeout.count() / 1000 << " s.\n";
+            err << "quince: Quince is still running after " << timeout.count() / 1000 << " s.\n";
             return 1;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(500, timeout.count())));
     }
-    out << "WSMac has quit.\n";
+    out << "Quince has quit.\n";
     return 0;
 }
 
@@ -525,7 +579,7 @@ bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms
         }
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count();
         if (left <= 0) return false;
-        Sleep(static_cast<DWORD>(std::min<long long>(left, 500)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(left, 500)));
     }
 }
 
@@ -533,17 +587,17 @@ std::optional<uint16_t> ssh_proxy_port(const std::optional<std::string>& instanc
                                        uint32_t timeout_ms, std::ostream& err) {
     if (instance) {
         const auto current = wsm::api::service_instance(token, port);
-        if (!current) { err << "wsmac: WSMac's service did not answer.\n"; return std::nullopt; }
+        if (!current) { err << "quince: Quince's service did not answer.\n"; return std::nullopt; }
         if (*current != *instance) {
-            err << "wsmac: this ssh entry is for " << *instance << ", but WSMac works on " << *current
-                << ". Run 'wsmac --set-default " << *instance << "' first.\n";
+            err << "quince: this ssh entry is for " << *instance << ", but Quince works on " << *current
+                << ". Run 'quince --set-default " << *instance << "' first.\n";
             return std::nullopt;
         }
     }
     const auto start = wsm::api::run_job("/api/vm/start", json::object(), token, 905000, port);
-    if (!start || !start->is_object() || !start->value("ok", false)) { err << "wsmac: the macOS runtime didn't start.\n"; return std::nullopt; }
+    if (!start || !start->is_object() || !start->value("ok", false)) { err << "quince: the macOS runtime didn't start.\n"; return std::nullopt; }
     uint16_t ssh_port = 0;
-    if (!wait_for_guest(token, port, timeout_ms, &ssh_port) || !ssh_port) { err << "wsmac: the macOS guest did not answer.\n"; return std::nullopt; }
+    if (!wait_for_guest(token, port, timeout_ms, &ssh_port) || !ssh_port) { err << "quince: the macOS guest did not answer.\n"; return std::nullopt; }
     return ssh_port;
 }
 
@@ -587,12 +641,12 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         out << kUsage;
         return 0;
     case Verb::Version: {
-        out << "WSMac version: " << wsm::kWsmVersion << "\n";
+        out << "Quince version: " << wsm::kWsmVersion << "\n";
         // Best effort and quiet: --version works without the service.
         const auto reply = wsm::api::request("GET", "/api/health", token, {}, 2000, port);
         const json j = json::parse(reply.body, nullptr, false);
         if (reply.status == 200 && j.is_object() && j.contains("version") && j["version"].is_string())
-            out << "wsmacd: " << j["version"].get<std::string>() << "\n";
+            out << "quinced: " << j["version"].get<std::string>() << "\n";
         return 0;
     }
     case Verb::Status: {
@@ -643,8 +697,14 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         return snapshot_command(o, token, port, out, err);
     case Verb::Quit:
         break;   // main runs it: it needs the process check
-    case Verb::Devtools:
+    case Verb::Devtools: {   // upstream's main: start macOS first, then the job (run_devtools waits for the guest)
+        const auto start = wsm::api::run_job("/api/vm/start", json::object(), token, 905000, port);
+        if (!start || !start->is_object() || !start->value("ok", false)) {
+            err << "quince: the macOS runtime didn't start.\n";
+            return 255;
+        }
         return run_devtools(token, port, out, err);
+    }
     case Verb::XcodeInstall:
         return run_xcode_install(o, token, port, out, err);
     case Verb::SetDefault: {
@@ -663,7 +723,7 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     case Verb::Integrate:
         break;
     }
-    err << "wsmac: this command is not implemented yet.\n";
+    err << "quince: this command is not implemented yet.\n";
     return 1;
 }
 

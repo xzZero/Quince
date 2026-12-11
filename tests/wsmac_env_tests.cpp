@@ -1,6 +1,11 @@
-// WSMACENV (P2 D3): which Windows variables reach the guest, and how /p and /l translate paths.
+// QUINCEENV (P2 D3): which host variables reach the guest, and how /p and /l translate paths.
+// Paths are real folders under $TMPDIR: the mapping uses realpath.
 #include "wsmac/cli.hpp"
 
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -16,44 +21,63 @@
     } \
 } while (0)
 
+namespace fs = std::filesystem;
 using Env = std::vector<std::pair<std::string, std::string>>;
 
-static Env vars(const std::wstring& spec, const std::map<std::wstring, std::wstring>& windows, std::string* warnings = nullptr) {
-    std::ostringstream warn;
-    auto lookup = [&](const std::wstring& name) -> std::optional<std::wstring> {
-        const auto it = windows.find(name);
-        if (it == windows.end()) return std::nullopt;
-        return it->second;
-    };
-    const std::vector<wsm::runtime::Share> shares = {{"C", L"C:\\", wsm::runtime::DriveAccess::ReadWrite},
-                                                     {"D", L"D:\\", wsm::runtime::DriveAccess::ReadOnly}};
-    Env env = wsmac::wsmacenv_vars(spec, lookup, shares, warn);
-    if (warnings) *warnings = warn.str();
-    return env;
-}
-
 int main() {
-    const std::map<std::wstring, std::wstring> win = {
-        {L"GOPATH", L"C:\\go"}, {L"FOO", L"a'b"}, {L"LIST", L"C:\\a;D:\\b"}, {L"BAD-NAME", L"x"},
-        {L"UNC", L"\\\\server\\s"}, {L"UML", L"\u00fc"}, {L"OUT", L"w"}, {L"Q", L"x;y"},
+    const char* tmp = std::getenv("TMPDIR");
+    const fs::path base = fs::path(tmp && *tmp ? tmp : fs::temp_directory_path().c_str()) / ("wsmac_env_" + std::to_string(getpid()));
+    fs::remove_all(base);
+    fs::create_directories(base / "Quince-share" / "go");
+    fs::create_directories(base / "Quince-share" / "a");
+    fs::create_directories(base / "data" / "b");
+    const std::string b = fs::canonical(base).string();
+    const std::vector<wsm::runtime::Share> shares = {
+        {"Quince-share", base / "Quince-share", wsm::runtime::DriveAccess::ReadWrite},
+        {"data", base / "data", wsm::runtime::DriveAccess::ReadOnly}};
+
+    const std::map<std::string, std::string> host = {
+        {"GOPATH", b + "/Quince-share/go"}, {"FOO", "a'b"}, {"EVIL", "`id`\nx"}, {"BAD-NAME", "x"},
+        {"LIST", b + "/Quince-share/a:" + b + "/data/b"}, {"ETC", "/etc"}, {"OUT", "w"}, {"UML", "\xc3\xbc"},
+        {"REL", "go"}, {"LISTBAD", b + "/Quince-share/a:/etc"}, {"NEW", b + "/Quince-share/not-yet"},
     };
-    CHECK(vars(L"GOPATH/p:FOO", win) == (Env{{"GOPATH", "/Volumes/C/go"}, {"FOO", "a'b"}}));
-    CHECK(vars(L"LIST/l", win) == (Env{{"LIST", "/Volumes/C/a:/Volumes/D/b"}}));
-    CHECK(vars(L"FOO/u", win) == (Env{{"FOO", "a'b"}}));
-    CHECK(vars(L"UML", win) == (Env{{"UML", "\xc3\xbc"}}));
-    CHECK(vars(L"OUT/w", win).empty());                       // guest-to-Windows only: not sent
-    CHECK(vars(L"MISSING:FOO", win) == (Env{{"FOO", "a'b"}}));   // unset: skipped
-    CHECK(vars(L"", win).empty());
-    CHECK(vars(L"::FOO::", win) == (Env{{"FOO", "a'b"}}));
+    std::string warnings;
+    const auto vars = [&](const std::string& spec) {
+        std::ostringstream warn;
+        auto lookup = [&](const std::string& n) -> std::optional<std::string> {
+            const auto it = host.find(n);
+            if (it == host.end()) return std::nullopt;
+            return it->second;
+        };
+        Env env = wsmac::quinceenv_vars(spec, lookup, shares, warn);
+        warnings = warn.str();
+        return env;
+    };
 
-    std::string warn;
-    CHECK(vars(L"BAD-NAME:FOO", win, &warn) == (Env{{"FOO", "a'b"}}));
-    CHECK(warn.find("BAD-NAME") != std::string::npos);
-    CHECK(vars(L"FOO/x", win, &warn).empty() && warn.find("FOO/x") != std::string::npos);   // unknown flag
-    CHECK(vars(L"FOO/pl", win, &warn).empty());                                             // /p and /l conflict
-    CHECK(vars(L"UNC/p", win, &warn).empty() && warn.find("UNC") != std::string::npos);     // not mappable
-    CHECK(vars(L"Q/l", win, &warn).empty());
+    int rc = [&]() -> int {
+        CHECK(vars("GOPATH/p:FOO") == (Env{{"GOPATH", "/Volumes/Quince-share/go"}, {"FOO", "a'b"}}));
+        CHECK(vars("EVIL") == (Env{{"EVIL", "`id`\nx"}}));   // B1 quotes it
+        CHECK(vars("LIST/l") == (Env{{"LIST", "/Volumes/Quince-share/a:/Volumes/data/b"}}));
+        CHECK(vars("FOO/u") == (Env{{"FOO", "a'b"}}));
+        CHECK(vars("UML") == (Env{{"UML", "\xc3\xbc"}}));
+        CHECK(vars("OUT/w").empty());                         // guest-to-host only: not sent
+        CHECK(vars("MISSING:FOO") == (Env{{"FOO", "a'b"}}));  // unset: skipped
+        CHECK(vars("").empty());
+        CHECK(vars("::FOO::") == (Env{{"FOO", "a'b"}}));
 
+        CHECK(vars("BAD-NAME:FOO") == (Env{{"FOO", "a'b"}}) && warnings.find("BAD-NAME") != std::string::npos);
+        CHECK(vars("FOO/x").empty() && warnings.find("FOO/x") != std::string::npos);   // unknown flag
+        CHECK(vars("FOO/pl").empty() && !warnings.empty());                             // /p and /l conflict
+        CHECK(vars("ETC/p").empty() && warnings.find("ETC") != std::string::npos);      // not in a share
+        CHECK(vars("REL/p").empty() && warnings.find("REL") != std::string::npos);      // relative
+        // A path in a share that does not exist (yet) cannot be resolved: the warning says so.
+        CHECK(vars("NEW/p").empty() && warnings == "quince: QUINCEENV: skipping NEW (not an existing path inside a share)\n");
+        CHECK(vars("LISTBAD/l").empty() && warnings.find("LISTBAD") != std::string::npos);
+        CHECK(vars("PATH:HOME:AWS_SECRET_ACCESS_KEY").empty());   // nothing leaves unless named
+        return 0;
+    }();
+    fs::remove_all(base);
+    if (rc) return rc;
     std::cout << "wsmac_env_tests passed\n";
     return 0;
 }

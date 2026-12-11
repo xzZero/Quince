@@ -11,9 +11,11 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/http_server.hpp"
+#include "wsm/interop_token.hpp"
 #include "wsm/job_runner.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/port_forwarder.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/reims_contract.hpp"
 #include "wsm/reims_registry.hpp"
@@ -158,14 +160,27 @@ int main() {
     guest_link.start();
 
     std::atomic<int64_t> cli_keepalive_ms{0};
-    std::atomic<bool> app_sync_busy{false};
+    std::atomic<int> app_sync_busy{0};
     wsm::runtime::JobRunner jobs;
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
     ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };
+    // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
+    // P2 E2: localhost forwarding. Polls guest_link every 500 ms on its own thread (I15); an active
+    // forward holds off the idle pause, and /api/forwards lists the ports.
+    wsm::runtime::PortForwarder forwarder(
+        guest_ssh, wsm::runtime::spawn_owned_ssh, [&] { return guest_link.connected(); },
+        [] { return wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()); },
+        [&](const std::string& s) { wsm::runtime::append_log(runtime_log, "forward: " + s + "\n"); });
+    ctx.forwarded_ports = [&] { return forwarder.forwarded(); };
+    ctx.extra_busy = [&] { return forwarder.active(); };
+    ctx.interop_token = wsm::runtime::load_or_create_interop_token(wsm_root);
+    if (ctx.interop_token.empty()) std::cerr << "[quinced] Interop is off: cannot create or read the interop token\n";
     wsm::runtime::register_wsmd_routes(router, ctx);
+    wsm::runtime::register_interop_routes(router, ctx);
+    forwarder.start();
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
 
@@ -238,18 +253,14 @@ int main() {
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
             // P3: windows come from the window streamer; headless there are none.
             const int64_t keepalive = cli_keepalive_ms.load();
-            const bool busy = provisioner.busy() || installer.busy() || app_sync_busy.load() || (ctx.extra_busy && ctx.extra_busy());
+            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), jobs.any_running() || ctx.guest_busy.load() > 0, ctx.extra_busy);
             const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
                               !fs::exists(config_dir / "no-autopause");
-            if (!idle) { idle_since = 0; continue; }
-            if (idle_since == 0) idle_since = now;
-            if (now - idle_since > 3 * 60 * 1000) {
-                idle_since = 0;
-                // P4: the maintenance compact (compact-pending) moves here with wsmd_routes_instances.cpp.
-                if (runtime.pause(e)) idle_paused_at = clock_ms(CLOCK_MONOTONIC);
-            }
+            // P4: the maintenance compact (compact-pending) moves here with wsmd_routes_instances.cpp.
+            if (wsm::runtime::idle_pause_due(idle_since, now, idle, app_sync_busy.load() > 0) && runtime.pause(e))
+                idle_paused_at = clock_ms(CLOCK_MONOTONIC);
         }
     }).detach();
 
@@ -265,10 +276,11 @@ int main() {
             if (!guest_link.connected() || provisioner.busy() || installer.busy() ||
                 fs::exists(runtime.current().setup_running()) || !fs::exists(runtime.current().ready_marker()))
                 continue;
-            app_sync_busy = true;
             std::string out;
-            const int rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
-            app_sync_busy = false;
+            int rc;
+            {   wsm::runtime::BusyGuard scan(app_sync_busy);   // released even if guest_exec throws
+            rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
+            }
             if (rc != 0) continue;
             wsm::runtime::AppSyncPlan plan;
             {
@@ -297,14 +309,16 @@ int main() {
 
     // Graceful exit. Finish a setup's cancel path first, then take no new request, then shut macOS
     // down properly (a kill marks its disk dirty and the next boot repairs it). Budget against the
-    // unit's TimeoutStopSec=240: guest link stop <= 6 s, the mounter never waits, reims-ctl stop
-    // <= 180 s. A setup cancel (<= 60 s) and a long reims-ctl stop exclude each other: the cancel
-    // path powers the VM off, so the stop after it is quick (worst case 60 + 6 s, or 6 + 180 s).
+    // unit's TimeoutStopSec=240: forwarder stop <= 2 s, guest link stop <= 6 s, the mounter never
+    // waits, reims-ctl stop <= 180 s. A setup cancel (<= 60 s) and a long reims-ctl stop exclude each
+    // other: the cancel path powers the VM off, so the stop after it is quick (worst case
+    // 60 + 2 + 6 s, or 2 + 6 + 180 s).
     if (std::string err; provisioner.cancel(err)) {
         // shortcut: waits at most 60 s for the setup worker's cancel path; raise if T2 sees it cut short.
         for (int i = 0; i < 600 && provisioner.busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     server.stop();
+    forwarder.stop();   // kills and reaps every forward (< 2 s) before its thread exits (I15)
     guest_link.stop();
     mounter.abandon();   // an in-flight mount (ssh, up to ~150 s) is killed by stop_child_processes
     if (runtime.pid()) {

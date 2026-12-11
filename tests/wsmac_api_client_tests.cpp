@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -97,20 +98,62 @@ static int run() {
     CHECK(!wsm::api::service_instance("tok", port));            // no "instance" field
 
     // M3: the token goes only to this install's quinced. This test process is the listener here.
+    // start never runs the real systemctl here: every call passes a recording double.
     CHECK(wsm::core::tcp_listener_owner(port) == getpid());
-    const std::string other = wsm::api::ensure_service("/nonexistent", port);   // listening, but not quinced
+    int starts = 0;
+    auto start_false = [&starts] { ++starts; return false; };
+    auto yes = [](const std::filesystem::path&, uint16_t) { return true; };
+    auto no = [](const std::filesystem::path&, uint16_t) { return false; };
+    const std::string other = wsm::api::ensure_service("/nonexistent", port, 3, start_false);   // listening, but not quinced
     CHECK(!other.empty() && other.find("quinced") != std::string::npos && other.find(std::to_string(port)) != std::string::npos);
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, yes).empty());
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, no) ==
+          "Another program, not this Quince's quinced, is listening on 127.0.0.1:" + std::to_string(port) +
+          ". The API token is not sent to it.");
+    CHECK(starts == 0);
     server.stop();
     CHECK(!wsm::core::tcp_listener_owner(port));
 
-    // Closed port: status 0, and ensure_service fails when the daemon exe is missing.
+    // Closed port: status 0, and ensure_service fails when the daemon does not come up.
     CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 1000, port).status == 0);
+    unsetenv("QUINCE_ROOT");
+    auto t2 = steady_clock::now();
+    std::string failed = wsm::api::ensure_service("", port, 3, start_false, yes);   // relative dir: refused at once (F-07)
+    CHECK(failed.find("quinced") != std::string::npos && failed.find(std::to_string(port)) != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 2500ms && starts == 0);
     const auto empty_dir = std::filesystem::temp_directory_path() / ("quince-api-client-" + std::to_string(getpid()));
     std::filesystem::create_directories(empty_dir);
-    const std::string spawned = wsm::api::ensure_service(empty_dir, port);
+    t2 = steady_clock::now();
+    failed = wsm::api::ensure_service(empty_dir, port, 3, start_false, yes);   // no unit, no <dir>/quinced
+    CHECK(failed.find("quinced.service") != std::string::npos && failed.find(std::to_string(port)) != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 2500ms && starts == 1);
+    // S1 (A1 minor): no executable <dir>/quinced: fails at once, naming the path (no 100 ms polls).
+    CHECK(failed.find((empty_dir / "quinced").string() + " is not an executable file") != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 100ms);
+    setenv("QUINCE_ROOT", empty_dir.c_str(), 1);   // a dev root: the unit would not see it
+    CHECK(!wsm::api::ensure_service(empty_dir, port, 3, start_false, yes).empty() && starts == 1);
+    std::ofstream(empty_dir / "quinced") << "#!/bin/sh\n";   // a plain file, not executable
+    t2 = steady_clock::now();
+    failed = wsm::api::ensure_service(empty_dir, port, 3, start_false, yes);
+    CHECK(failed.find((empty_dir / "quinced").string() + " is not an executable file") != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 100ms && starts == 1);
+    unsetenv("QUINCE_ROOT");
     std::error_code ec;
     std::filesystem::remove_all(empty_dir, ec);
-    CHECK(spawned.find("quinced") != std::string::npos && spawned.find(std::to_string(port)) != std::string::npos);
+
+    // The unit starts the service: ensure_service waits for it, then verifies it.
+    std::optional<wsm::http::HttpServer> restarted;
+    auto start_server = [&] {
+        restarted.emplace(router);
+        std::string e2;
+        if (!restarted->listen(port, e2)) return false;
+        restarted->start();
+        return true;
+    };
+    auto self = [](const std::filesystem::path&, uint16_t p) { return wsm::core::verify_api_listener(wsm::core::trusted_api_server(), p); };
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_server, self).empty());
+    CHECK(restarted && restarted->port() == port);
+    restarted->stop();
 
     // A server that sends no Content-Type: content_type is empty.
     {

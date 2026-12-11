@@ -13,7 +13,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
 
 (async () => {
   const values = {
-    "automount.enabled": true, "interop.enabled": true, "interop.appendWindowsPath": true,
+    "automount.enabled": true, "interop.enabled": true, "interop.appendHostPath": true,
     "network.localhostForwarding": true, "network.excludePorts": "", "user.default": "wsm",
     "proxy.mode": "auto", "proxy.server": "", "proxy.bypass": "",
   };

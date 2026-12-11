@@ -7,13 +7,17 @@ add_library(quince-core STATIC
     src/app_installer.cpp
     src/app_registry.cpp
     src/http_server.cpp
+    src/git_credential.cpp
     src/gpu_choice.cpp
     src/guest_link.cpp
     src/guest_setup.cpp
+    src/log_file.cpp
     src/host_proxy.cpp
     src/http_message.cpp
     src/job_runner.cpp
+    src/keychain.cpp
     src/macos_profile.cpp
+    src/port_forwarder.cpp
     src/reims_args.cpp
     src/reims_runner.cpp
     src/resource_change.cpp
@@ -27,6 +31,7 @@ add_library(quince-core STATIC
     src/vm_toml.cpp
     src/webdav_server.cpp
     src/wsmd_routes.cpp
+    src/wsmd_routes_interop.cpp
 )
 target_include_directories(quince-core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -47,3 +52,9 @@ configure_file("${PROJECT_SOURCE_DIR}/packaging/systemd/quinced.service.in" "${C
 set(QUINCED_PATH "${CMAKE_BINARY_DIR}/bin/quinced")
 configure_file("${PROJECT_SOURCE_DIR}/packaging/systemd/quinced.service.in" "${CMAKE_BINARY_DIR}/quinced-dev.service" @ONLY)
 install(FILES "${CMAKE_BINARY_DIR}/quinced.service" DESTINATION lib/systemd/user)
+
+# F3: the debug CLI.
+add_executable(quince-debug src/wsm_cli.cpp)
+set_target_properties(quince-debug PROPERTIES OUTPUT_NAME "quince-debug")   # = wsm::product::kCliExe
+target_link_libraries(quince-debug PRIVATE quince-core)
+install(TARGETS quince-debug)

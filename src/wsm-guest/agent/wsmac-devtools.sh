@@ -57,7 +57,7 @@ else
     esac
     # $major is digits only here, so the eval reads one of the pinned variables and nothing else.
     eval "url=\${WSMAC_PORT_PKG_URL_$major-} sha=\${WSMAC_PORT_PKG_SHA256_$major-}"
-    [ -n "$url" ] && [ -n "$sha" ] || die 4 "WSMac pins no MacPorts installer for macOS $macos."
+    [ -n "$url" ] && [ -n "$sha" ] || die 4 "Quince pins no MacPorts installer for macOS $macos."
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/wsmac-port.XXXXXXXX") || die 4 "Could not make a temporary folder."
     trap 'rm -rf "$tmp"' EXIT
     pkg=$tmp/MacPorts.pkg

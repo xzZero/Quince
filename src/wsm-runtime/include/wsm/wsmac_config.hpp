@@ -22,7 +22,7 @@
 namespace wsm::runtime {
 
 // Interop rule names that have a built-in rule (Task D1 owns the rules themselves).
-inline const std::vector<std::string> kInteropRuleNames = {"code", "explorer"};
+inline const std::vector<std::string> kInteropRuleNames = {"xdg-open", "code"};
 
 // One manual port forwarding rule (B-5): host port on Windows to guest port in macOS, through
 // QEMU's user network. lan = bound to 0.0.0.0 (other devices can reach it), else 127.0.0.1.
@@ -37,8 +37,8 @@ inline constexpr size_t kMaxPortRules = 64;   // each rule is a QEMU listener; k
 struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
-    bool interop_append_windows_path = true;   // interop.appendWindowsPath: D3
-    std::vector<std::string> interop_allow = {"code", "explorer"};   // interop.allow
+    bool interop_append_host_path = true;      // interop.appendHostPath: D3
+    std::vector<std::string> interop_allow = {"xdg-open", "code"};   // interop.allow
     bool interop_git_credentials = false;      // interop.gitCredentials: P4 E3, the guest may ask the host's Git for credentials
     std::vector<std::string> interop_git_credential_hosts;   // interop.gitCredentialHosts: the only hosts E3 answers for (M1)
     bool network_localhost_forwarding = true;  // network.localhostForwarding: E2
@@ -144,7 +144,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         };
         if (key == "automount.enabled") set_bool(cfg.automount_enabled);
         else if (key == "interop.enabled") set_bool(cfg.interop_enabled);
-        else if (key == "interop.appendWindowsPath") set_bool(cfg.interop_append_windows_path);
+        else if (key == "interop.appendHostPath") set_bool(cfg.interop_append_host_path);
         else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
         else if (key == "network.localhostForwarding") set_bool(cfg.network_localhost_forwarding);
         else if (key == "interop.gitCredentialHosts") {
@@ -244,7 +244,7 @@ struct WsmacSettableKey { const char* key; bool now; };
 inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"automount.enabled", false},          // guest setup at each share mount
     {"interop.enabled", true},             // read per interop request
-    {"interop.appendWindowsPath", false},  // guest setup
+    {"interop.appendHostPath", false},     // guest setup
     {"network.localhostForwarding", false},// the port watcher's session
     {"network.excludePorts", false},
     {"user.default", true},                // read by each wsmac run

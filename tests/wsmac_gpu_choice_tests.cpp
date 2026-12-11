@@ -112,6 +112,10 @@ int main() {
         CHECK(next_gpu(lg, 1) == 2);
         CHECK(!next_gpu(lg, 2));
         CHECK(selected_gpu(lg, "10de:1436") == 1);
+        // Quince L-116: provision.log names the GPU reims-vgpu uses, not the boot VGA (the HD 630 here).
+        CHECK(wsm::runtime::reims_gpu_line(lin, "") == "GPU for reims-vgpu: Quadro M2200 [10de:1436] (reims-ctl GPU 1, automatic choice)");
+        CHECK(wsm::runtime::reims_gpu_line(lin, "8086:591b") == "GPU for reims-vgpu: Intel(R) HD Graphics 630 (KBL GT2) [8086:591b] (reims-ctl GPU 2, set for this VM)");
+        CHECK(wsm::runtime::reims_gpu_line("", "") == "GPU for reims-vgpu: none listed by reims-ctl gpus");
         // NVIDIA module missing (kernel drift, L-003): reims-ctl lists only the HD 630.
         const auto intel_only = parse_reims_gpus(
             " 1. Intel(R) HD Graphics 630 (KBL GT2)  [8086:591b]  /usr/share/vulkan/icd.d/intel_icd.json\n");

@@ -45,6 +45,7 @@ add_custom_target(quince-assets ALL
     ${_quince_asset_cmds} VERBATIM)
 
 add_subdirectory(src/wsm-runtime)
+add_subdirectory(src/wsmac-cli)
 
 enable_testing()
 add_subdirectory(tests)

@@ -40,7 +40,7 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     if (share_on) shares = effective_shares(load_shares(root));
     try {
         const int rc = run_guest_setup(g, guest_setup_stdin(
-            *files, shares, cfg.interop_append_windows_path, token, wsm::core::api_port(), wsm::kWsmVersion,
+            *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,
             effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy),
             cfg.interop_enabled && cfg.interop_git_credentials));
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
@@ -52,6 +52,10 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
 } // namespace
 
 GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
+                     std::chrono::milliseconds period)
+    : GuestLink(std::move(ssh), [probe = std::move(probe)](const GuestSsh& g, std::string*) { return probe(g); }, period) {}
+
+GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&, std::string*)> probe,
                      std::chrono::milliseconds period)
     : ssh_(std::move(ssh)), probe_(std::move(probe)), period_(period), last_activity_ms_(now_ms()) {}
 
@@ -101,31 +105,42 @@ void GuestLink::run() {
         if (const auto g = ssh_()) {
             // The probe runs on its own thread so stop() never waits for a hung one.
             auto rc = std::make_shared<std::optional<int>>();
-            std::thread([wake, rc, probe = probe_, g = *g] {
-                const int r = probe(g);
+            auto err = std::make_shared<std::string>();
+            std::thread([wake, rc, err, probe = probe_, g = *g] {
+                std::string e;
+                const int r = probe(g, &e);
                 std::lock_guard<std::mutex> lk(wake->mu);
                 *rc = r;
+                *err = std::move(e);
                 wake->cv.notify_all();
             }).detach();
             int result;
+            std::string said;
             {
                 std::unique_lock<std::mutex> lk(wake->mu);
                 wake->cv.wait(lk, [&] { return wake->stopping || rc->has_value(); });
                 if (wake->stopping) return;
                 result = **rc;
+                said = std::move(*err);
             }
-            if ((result == 0) != connected_.load()) edge(result == 0, result);
+            if ((result == 0) != connected_.load()) edge(result == 0, result, said);
         }
         std::unique_lock<std::mutex> lk(wake->mu);
         if (wake->cv.wait_for(lk, period_, [&] { return wake->stopping; })) return;
     }
 }
 
-void GuestLink::edge(bool up, int rc) {
+void GuestLink::edge(bool up, int rc, const std::string& err) {
     connected_ = up;
     note_activity();
-    runtime_log_line(wsm::core::resolve_wsm_root(),
-                     std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")");
+    std::string line = std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")";
+    // L-115: why ssh failed (a changed host key), bounded; ssh stderr holds no secret, but redact anyway,
+    // before the cut.
+    detail::LineTail tail;
+    tail.append(redact_log_line(err.substr(0, err.find_last_not_of(" \r\n") + 1)));   // npos + 1 == 0: all blank
+    const std::string& said = tail.text;
+    if (!up && !said.empty()) line += "; ssh said:\n" + said;
+    runtime_log_line(wsm::core::resolve_wsm_root(), line);
     std::vector<uint64_t> tokens;
     {
         std::lock_guard<std::mutex> lk(subs_mu_);
@@ -144,7 +159,30 @@ void GuestLink::edge(bool up, int rc) {
     }
 }
 
-int guest_probe(const GuestSsh& g) { return guest_exec(g, "true", 10000); }
+void detail::LineTail::append(std::string_view d) {
+    if (skip_to_nl) {
+        const auto nl = d.find('\n');
+        if (nl == std::string_view::npos) return;
+        d.remove_prefix(nl + 1);
+        skip_to_nl = false;
+    }
+    text.append(d);
+    if (text.size() <= 2048) return;
+    text.erase(0, text.size() - 2048);
+    const auto nl = text.find('\n');
+    if (nl != std::string::npos) { text.erase(0, nl + 1); return; }
+    text.clear();
+    skip_to_nl = true;
+}
+
+int guest_probe(const GuestSsh& g, std::string* err) {
+    if (!err) return guest_exec(g, "true", 10000);
+    // stderr merged into the (empty) stdout of "true"; only the last 2 KiB (whole lines) are kept.
+    detail::LineTail tail;
+    const int rc = detail::guest_run(g, "true", 10000, [&tail](std::string_view d) { tail.append(d); }, nullptr, true);
+    *err = std::move(tail.text);
+    return rc;
+}
 
 std::string home_links_script(const std::vector<std::pair<std::string, std::string>>& links) {
     std::string s;
@@ -170,7 +208,7 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
         // folder and in Finder's sidebar, and Save dialogs start in Linux Documents once, so
         // a document saved from a Mac app is simply in Documents on Linux.
         // The /Volumes/<share> links belong to wsmac-guest-setup.sh (deploy_guest_setup, after
-        // these). Home links come from the host's paths; the volume is never listed (L-116).
+        // these). Home links come from the host's paths; the volume is never listed (WSMac L-116).
         out.push_back("if mount | grep -q \" on $HOME/Windows \"; then " +
                       home_links_script({{"Linux Desktop", desk}, {"Linux Documents", docs}, {"Linux Downloads", down}}) +
                       "; fi; true");
