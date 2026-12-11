@@ -246,9 +246,11 @@ std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path
         add(home / ".gitconfig");
         // Autostart and exec vectors, as WSMac protected Startup, Start menu and profiles: what a
         // login, a session or a shell runs.
-        for (const char* d : {".config/git", ".config/autostart", ".config/systemd/user", ".config/environment.d",
-                              ".config/plasma-workspace/env", ".config/autostart-scripts", ".config/fish",
-                              ".local/share/applications", ".local/share/flatpak/exports", ".local/bin"})
+        for (const char* d : {".config/git", ".config/autostart", ".config/systemd/user", ".config/systemd/user.control",
+                              ".config/environment.d", ".config/plasma-workspace/env", ".config/plasma-workspace/shutdown",
+                              ".config/autostart-scripts", ".config/fish", ".local/share/applications",
+                              ".local/share/systemd/user", ".local/share/dbus-1/services", ".local/share/flatpak/exports",
+                              ".local/share/flatpak/overrides", ".local/bin"})
             add(home / d);
         for (const char* f : {".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".pam_environment",
                               ".xprofile", ".xsessionrc", ".xinitrc", ".xsession"})
@@ -259,13 +261,16 @@ std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path
         for (const char* f : {".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout"}) add(zdot / f);
     if (const fs::path cfg = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config"); !cfg.empty()) {
         add(cfg / wsm::product::kDataDirName);
-        for (const char* d : {"git", "autostart", "systemd/user", "environment.d",
-                              "plasma-workspace/env", "autostart-scripts", "fish"})
+        for (const char* d : {"git", "autostart", "systemd/user", "systemd/user.control", "environment.d",
+                              "plasma-workspace/env", "plasma-workspace/shutdown", "autostart-scripts", "fish"})
             add(cfg / d);
     }
     if (const fs::path data = wsm::core::xdg_dir("XDG_DATA_HOME", ".local/share"); !data.empty()) {
         add(data / "applications");
         add(data / "flatpak" / "exports");   // its share/applications is on XDG_DATA_DIRS
+        add(data / "flatpak" / "overrides");
+        add(data / "systemd" / "user");        // user units, as in ~/.config/systemd/user
+        add(data / "dbus-1" / "services");     // D-Bus activates these on demand
     }
     if (const char* run = std::getenv("XDG_RUNTIME_DIR")) add(fs::path(run) / wsm::product::kDataDirName);
     // A path not made yet stays protected (weakly_canonical): the guest must not create ~/.ssh.

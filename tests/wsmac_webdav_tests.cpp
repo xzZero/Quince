@@ -433,6 +433,9 @@ int main() {
           has(home / ".config" / "plasma-workspace" / "env") && has(home / ".config" / "autostart-scripts") &&
           has(home / ".config" / "fish") && has(home / ".local" / "bin") &&
           has(home / ".local" / "share" / "flatpak" / "exports"));
+    CHECK(has(home / ".local" / "share" / "systemd" / "user") && has(home / ".config" / "systemd" / "user.control") &&
+          has(home / ".local" / "share" / "dbus-1" / "services") && has(home / ".config" / "plasma-workspace" / "shutdown") &&
+          has(home / ".local" / "share" / "flatpak" / "overrides"));
     {   // $ZDOTDIR moves zsh's rc files.
         setenv("ZDOTDIR", (tmp / "zdot").c_str(), 1);
         const auto z = share_protected_paths(root, tmp / "bin", tmp / "ui");
@@ -454,6 +457,9 @@ int main() {
               in(tmp / "xdg" / "environment.d") && in(tmp / "xdgdata" / "applications") && in(home / ".config" / "git"));
         CHECK(in(tmp / "xdg" / "plasma-workspace" / "env") && in(tmp / "xdg" / "autostart-scripts") && in(tmp / "xdg" / "fish") &&
               in(tmp / "xdgdata" / "flatpak" / "exports"));
+        CHECK(in(tmp / "xdg" / "systemd" / "user.control") && in(tmp / "xdg" / "plasma-workspace" / "shutdown") &&
+              in(tmp / "xdgdata" / "systemd" / "user") && in(tmp / "xdgdata" / "dbus-1" / "services") &&
+              in(tmp / "xdgdata" / "flatpak" / "overrides"));
         CHECK(!share_path_allowed((tmp / "xdg" / "git" / "config").string(), tmp, ShareUse::Entry, with_xdg));
         CHECK(share_path_allowed((tmp / "xdg" / "notes.txt").string(), tmp, ShareUse::Entry, with_xdg));
     }
