@@ -268,22 +268,34 @@ std::optional<InstallerKind> usable_installer(const fs::path& f) {
     return InstallerKind::Online;
 }
 
-// sha256sum's hash of f (lower-case hex), "" when it can't run. About 10 s for 1 GB on a hard disk.
-std::string file_sha256(const fs::path& f) {
+// sha256sum's hash of f (lower-case hex), "" when it can't run, takes over 10 minutes or setup is
+// cancelled. About 10 s for 1 GB on a hard disk.
+std::string file_sha256(const fs::path& f, const CancelToken& cancel) {
     int out_fd = -1;
     SpawnOptions o;
     o.stdout_read = &out_fd;
-    const pid_t pid = spawn_owned({"/usr/bin/sha256sum", f.string()}, o);
+    const pid_t pid = spawn_owned({"/usr/bin/sha256sum", "--", f.string()}, o);
     if (pid < 0) return {};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
     std::string out;
     char buf[256];
-    for (ssize_t n; (n = read(out_fd, buf, sizeof(buf))) != 0;) {
-        if (n < 0) { if (errno == EINTR) continue; break; }
-        out.append(buf, static_cast<size_t>(n));
+    bool eof = false;
+    while (!eof && !cancel.cancelled()) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) break;
+        pollfd p[2] = {{out_fd, POLLIN, 0}, {cancel.fd(), POLLIN, 0}};
+        const int r = poll(p, 2, static_cast<int>(left));
+        if (r < 0 && errno != EINTR) break;
+        if (r <= 0 || !p[0].revents) continue;   // EINTR, timeout or cancel: rechecked by the loop
+        const ssize_t n = read(out_fd, buf, sizeof(buf));
+        if (n > 0) out.append(buf, static_cast<size_t>(n));
+        else if (n == 0 || errno != EINTR) eof = true;
     }
     close(out_fd);
-    const auto rc = wait_owned(pid, std::chrono::minutes(10));
+    const auto rc = eof ? wait_owned(pid, std::chrono::seconds(10)) : std::nullopt;
     if (!rc) { kill_owned(pid, std::chrono::milliseconds(500)); return {}; }
+    // A name with "\" or a newline makes sha256sum escape it and start the line with "\".
+    if (!out.empty() && out[0] == '\\') out.erase(0, 1);
     return *rc == 0 && out.size() >= 64 ? out.substr(0, 64) : std::string();
 }
 
@@ -679,7 +691,7 @@ bool Provisioner::step_create_runtime() {
     // K5: both checks come before any download or create.
     if (p.reuse_installer && p.installer_online) {
         set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
-        const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path);
+        const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path, cancel_);
         if (got.empty()) { fail("WSMac couldn't check the macOS installer " + p.installer_path + "."); return false; }
         if (got != want) { fail("The macOS installer " + p.installer_path + " does not match its recorded SHA-256."); return false; }
     }

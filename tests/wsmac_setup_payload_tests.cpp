@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -53,8 +54,10 @@ static std::string slurp(const fs::path& p) {
 }
 
 // A fake online installer: sparse (no disk blocks), its last 512 bytes start "koly" when koly is
-// set, plus a .sha256 sidecar written by sha256sum in the file's folder.
+// set, plus a .sha256 sidecar written by sha256sum in the file's folder. Identical fakes are
+// hashed once (each is hundreds of MiB).
 static void make_dmg(const fs::path& f, uint64_t size, bool koly) {
+    static std::map<std::pair<uint64_t, bool>, std::string> hashed;
     fs::create_directories(f.parent_path());
     { std::ofstream(f, std::ios::binary | std::ios::trunc); }
     fs::resize_file(f, size);
@@ -63,9 +66,15 @@ static void make_dmg(const fs::path& f, uint64_t size, bool koly) {
         io.seekp(static_cast<std::streamoff>(size - 512));
         io.write("koly", 4);
     }
+    const fs::path sidecar = f.string() + ".sha256";
+    if (const auto it = hashed.find({size, koly}); it != hashed.end()) {
+        std::ofstream(sidecar) << it->second << "  " << f.filename().string() << "\n";
+        return;
+    }
     const std::string cmd = "cd '" + f.parent_path().string() + "' && sha256sum '" + f.filename().string() + "' > '" +
                             f.filename().string() + ".sha256'";
     if (std::system(cmd.c_str()) != 0) std::cerr << "sha256sum failed for " << f << "\n";
+    hashed[{size, koly}] = slurp(sidecar).substr(0, 64);
 }
 
 int main(int argc, char** argv) {
@@ -193,6 +202,16 @@ int main(int argc, char** argv) {
         fs::path dmg;
         const auto c = create("sonoma", [&](const fs::path& r) {
             dmg = r / "elsewhere/macOS-Sonoma-online-installer.dmg";
+            make_dmg(dmg, 400ull << 20, true);
+            fs::create_directories(r / "runtime/config");
+            std::ofstream(r / "runtime/config/installer-path.txt") << dmg.string() << "\n";
+        });
+        CHECK(c.ok && c.online && c.calls.find("--installer " + dmg.string() + " ") != std::string::npos);
+    }
+    {   // a backslash in the path: sha256sum prefixes its line with "\", which is not part of the hash
+        fs::path dmg;
+        const auto c = create("sonoma", [&](const fs::path& r) {
+            dmg = r / "else\\where/macOS-Sonoma-online-installer.dmg";
             make_dmg(dmg, 400ull << 20, true);
             fs::create_directories(r / "runtime/config");
             std::ofstream(r / "runtime/config/installer-path.txt") << dmg.string() << "\n";
