@@ -88,7 +88,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_clock.hpp` | port | P1 | `gmtime_s` → `gmtime_r` |
 | `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`) |
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | |
-| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh` |
+| `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3 |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
@@ -127,9 +127,9 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`) |
-| `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600 |
-| `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33) |
+| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
+| `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
+| `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33); P1 done E3 |
 | `src/wsm-runtime/include/wsm/storage_move.hpp` | port | P4 | `std::wstring` volume fs |
 | `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/tray_icon.hpp` | delete | P0 | no tray in v1 (non-goal) |
@@ -309,7 +309,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_setup_payload_tests.cpp` | port | P1 | |
 | `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete) |
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
-| `tests/wsmac_ssh_tests.cpp` | port | P1 | |
+| `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
 | `tests/wsmac_storage_move_tests.cpp` | port | P4 | |
 | `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | |
 | `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp`, deleted with it) |

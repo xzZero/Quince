@@ -14,11 +14,15 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -69,6 +73,7 @@ inline bool guest_host_key_pinned(const std::filesystem::path& known_hosts) {
 inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
                       std::string* out = nullptr, const std::string* stdin_text = nullptr) {
     if (out) out->clear();
+    // shortcut: QEMU could lose the port between this check and ssh's connect (TOCTOU); closing that needs ssh to use a pre-connected fd.
     if (!guest_host_key_pinned(g.known_hosts)) {
         const auto owner = wsm::core::tcp_listener_owner(static_cast<uint16_t>(g.port));
         if (!owner || !process_runs_executable(*owner, g.qemu_exe)) {
@@ -127,7 +132,8 @@ inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t tim
     while (sigtimedwait(&pipe_set, nullptr, &zero) > 0) {}   // drop a SIGPIPE raised by our write
     pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
     const auto rc = timed_out ? std::nullopt : wait_owned(pid, left_ms());
-    if (!rc) { kill_owned(pid); return -1; }
+    // A short grace keeps the overrun past timeout_ms to about 200 ms (ssh exits promptly on SIGTERM).
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return -1; }
     return *rc;
 }
 
