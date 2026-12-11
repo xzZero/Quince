@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -253,6 +254,28 @@ int main() {
     fs::create_symlink("socket:[4242]", fake / "1235" / "fd" / "5");
     CHECK(wsm::http::peer_is_guest_at(shared, fake));                               // 1235 has no readable exe
     CHECK(wsm::core::loopback_tcp_owners(0xD431, 0x44D5, fake).size() == 2);
+    // P2-PROC: exact link match only, and every holder found: near-miss links, a long link and a
+    // non-pid dir own nothing; a third holder whose match follows other fds is still reported.
+    fs::create_directories(fake / "1236" / "fd");
+    fs::create_symlink("socket:[42420]", fake / "1236" / "fd" / "3");
+    fs::create_symlink("socket:[4242", fake / "1236" / "fd" / "4");
+    fs::create_symlink("xsocket:[4242]", fake / "1236" / "fd" / "5");
+    fs::create_symlink("socket:[4242]" + std::string(80, 'x'), fake / "1236" / "fd" / "6");
+    fs::create_directories(fake / "12a" / "fd");
+    fs::create_symlink("socket:[4242]", fake / "12a" / "fd" / "3");
+    CHECK(wsm::core::loopback_tcp_owners(0xD431, 0x44D5, fake).size() == 2);
+    fs::create_directories(fake / "1237" / "fd");
+    fs::create_symlink("/dev/null", fake / "1237" / "fd" / "0");
+    fs::create_symlink("pipe:[9]", fake / "1237" / "fd" / "1");
+    fs::create_symlink("socket:[4242]", fake / "1237" / "fd" / "9");
+    {
+        auto all = wsm::core::loopback_tcp_owners(0xD431, 0x44D5, fake);
+        std::sort(all.begin(), all.end());
+        CHECK((all == std::vector<pid_t>{1234, 1235, 1237}));
+    }
+    fs::remove_all(fake / "1236");
+    fs::remove_all(fake / "1237");
+    fs::remove_all(fake / "12a");
     fs::create_symlink(exe, fake / "1235" / "exe");
     CHECK(wsm::http::peer_is_guest_at(shared, fake));                               // QEMU scanned after the other owner
     fs::remove(fake / "1234" / "exe");
