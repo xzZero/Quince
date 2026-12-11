@@ -27,6 +27,8 @@
     `--ssh-proxy`; `quince-debug` (`doctor` with the NVIDIA check, `vm-cmd`, `apps`).
   - The beta.1 developer verbs on Linux: `--keychain-import`/`--keychain-unlock`, `--devtools` (CLT and
     MacPorts), guest Git credentials from the host's `git credential`.
+  - Setup from an online (recovery) installer alone: Recovery's own `startosinstall` downloads macOS from
+    Apple inside the guest (~16-20 GB, Apple's current release; L-114).
   - P4 verbs print "available in a later Quince release (P4)" and exit 2.
   - Open limits: L-201 to L-210 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
     [docs/roadmap/reports/P2.md](docs/roadmap/reports/P2.md).
