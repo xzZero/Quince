@@ -244,6 +244,7 @@ P7 iOS, P8 release and packaging.
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
+| `tests/notices-tests.sh` | builds | P8 | tests NOTICE, THIRD_PARTY_NOTICES.md, docs/LEGAL.md and `packaging/copy-notices.sh`; added by P8 N1 |
 | `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
@@ -356,6 +357,7 @@ P7 iOS, P8 release and packaging.
 | `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script; P1 done Q1 |
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
+| `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |

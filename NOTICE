@@ -1,3 +1,9 @@
+Quince, macOS on Linux, a fork of WSMac
+Copyright 2026 Quince contributors
+https://github.com/xzZero/Quince
+
+Quince is a fork of WSMac (github.com/xzZero/WSMac), itself a fork of WSM.
+
 WSMac — Windows Subsystem for macOS, a fork of WSM
 Copyright 2026 WSMac contributors
 https://github.com/xzZero/WSMac
@@ -16,12 +22,10 @@ that license. This notice does not replace the license terms.
 Third-party code and bundled components retain their own licenses and
 copyright holders. See THIRD_PARTY_NOTICES.md and LICENSES/third-party/.
 In particular, this license does not relicense QEMU, reims-vgpu,
-metal2vulkan, Microsoft WebView2 or their dependencies.
+metal2vulkan, WebKitGTK, the bundled Ubuntu libraries or their dependencies.
 
 macOS, application interfaces shown in screenshots/videos, trademarks and
 community-contributed media are not licensed as WSM source code by this
 notice. Their respective owners retain their rights. WSMac is independent
 of Apple, Microsoft and the WSM project; attribution does not imply
 endorsement.
-
-Quince is a fork of WSMac (github.com/xzZero/WSMac), itself a fork of WSM.
