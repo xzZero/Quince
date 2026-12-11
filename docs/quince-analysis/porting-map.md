@@ -287,7 +287,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1; P2 done D1 (xdg-open allow) |
 | `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
-| `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1; P2 done X2; P2 done P2SYNC |
+| `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1; P2 done X2; P2 done P2SYNC; P2 done FW (registered as wsmac_devtools_host_tests) |
 | `tests/wsmac_env_tests.cpp` | port | P2 | P2 done D3 |
 | `tests/wsmac_git_credential_tests.cpp` | port | P2 | P2 done D1 (R1: host git run under $TMPDIR, ctest wsmac_git_credential_host_tests); P2 done X3 |
 | `tests/wsmac_gpu_choice_tests.cpp` | port | P1 | P1 done K1; P2 done P2-L120 |

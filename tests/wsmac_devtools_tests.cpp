@@ -60,6 +60,8 @@ int main() {
         CHECK(url == std::string("https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-") + names[i] + ".pkg");
         CHECK(sha.size() == 64 && sha.find_first_not_of("0123456789abcdef") == std::string::npos);
     }
+    // One pin exactly (FW I-2): a changed hash is a reviewed change, never an accident.
+    CHECK(std::string(mp.pkgs[2].sha256) == "588f14ccd3c6199559a070a80e6cddd6871721a08cc434775bf54378fd667910");
     // L-405: the job limit is 3 hours (the CLT alone took 69 min on a SATA HDD).
     static_assert(wsm::runtime::kDevtoolsTimeoutMs == 3ul * 60 * 60 * 1000);
     std::cout << "wsmac_devtools_tests passed\n";

@@ -197,6 +197,10 @@ add_test(NAME wsmac_git_credential_host_tests COMMAND wsmac_git_credential_tests
 add_executable(wsmac_port_forwarder_tests wsmac_port_forwarder_tests.cpp)
 target_link_libraries(wsmac_port_forwarder_tests PRIVATE quince-core)
 add_test(NAME wsmac_port_forwarder_tests COMMAND wsmac_port_forwarder_tests)
+# X2: the developer tools stdin, result parsing and the MacPorts pin (wsmac-devtools-tests.sh has the name wsmac_devtools_tests).
+add_executable(wsmac_devtools_tests wsmac_devtools_tests.cpp)
+target_link_libraries(wsmac_devtools_tests PRIVATE quince-core)
+add_test(NAME wsmac_devtools_host_tests COMMAND wsmac_devtools_tests)
 
 # X1: keychain stdin, the fake ssh, and wsmac-keychain.sh under /bin/sh (wsmac-keychain-tests.sh).
 add_executable(wsmac_keychain_tests wsmac_keychain_tests.cpp)
@@ -210,7 +214,6 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_bundle_id_tests.cpp
-    wsmac_devtools_tests.cpp
     wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
