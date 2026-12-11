@@ -76,7 +76,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | G3 | [T2 spike] iOS Simulator | blocked | Xcode (G1) | 2026-12-11 |
 | P2 | Z1 | [T2] P2 conformance (lane a 11P/0F/4S, lane b 11P/0F; B3 idle FAIL -> L-205), review, report, PR (#8) | done | c9fa11d | 2026-12-11 |
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 83ff0ae..952ee21 | 2026-12-11 |
-| P8 | S0 | Phase start, inputs, owner questions | done | this commit | 2026-12-11 |
+| P8 | S0 | Phase start, inputs, owner questions | done | 37c6fee..f98e3d3 | 2026-12-11 |
 | P8 | B1 | Kernel-7.0 patches and the SDL helper become shipped files | todo | - | 2026-12-11 |
 | P8 | B2 | Reproducible Linux build of QEMU, reims-ctl and reims-util | todo | - | 2026-12-11 |
 | P8 | B3 | QEMU build workflow, pin manifest and ship gate | todo | - | 2026-12-11 |
