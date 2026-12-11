@@ -18,6 +18,8 @@ struct WinDesc {
     bool above_parent = false;   // the menu bar: anchored to the parent's top edge, gravity top
 };
 
+// Rule for implementations: no call blocks on, or calls back into, the caller. The streamer calls
+// upsert and destroy while holding its own window-list lock (W2).
 class WindowSink {
 public:
     virtual ~WindowSink() = default;

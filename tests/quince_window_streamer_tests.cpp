@@ -145,11 +145,14 @@ void test_parse_watch_line() {
     CHECK(parse_watch_line("C " + b64("\xff")).kind == WatchEvent::Bad);
     CHECK(parse_watch_line("C " + b64("\xed\xa0\x80")).kind == WatchEvent::Bad);   // a surrogate
     CHECK(parse_watch_line("C !!!!").kind == WatchEvent::Bad);
+    CHECK(parse_watch_line("C =").kind == WatchEvent::Bad);   // empty text
+    CHECK(parse_watch_line("C ").kind == WatchEvent::Bad);
 
     CHECK(sanitize_owner("Evil\nExec=x\x7f") == "Evil Exec=x");
     CHECK(sanitize_owner("a\xff" "b") == "a\xef\xbf\xbd" "b");
     CHECK(sanitize_owner("x\xc2\x85y") == "x y");   // C1 (NEL)
     CHECK(sanitize_owner("  Xcode \t") == "Xcode");
+    CHECK(sanitize_owner("evil\xe2\x80\xaegnp.exe\xe2\x80\x8b") == "evilgnp.exe");   // U+202E, U+200B dropped
 
     CHECK(app_id_for("com.apple.Safari") == "quince.com.apple.Safari");
     CHECK(app_id_for(std::string(201, 'a')) == "quince.unknown");
@@ -384,10 +387,19 @@ void test_icon_tar() {
         out.resize((out.size() + 511) / 512 * 512, '\0');
         return out;
     };
-    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + "rest";
+    auto chunk = [](const std::string& type, const std::string& data) {
+        std::string c;
+        for (int s = 24; s >= 0; s -= 8) c += static_cast<char>((data.size() >> s) & 0xFF);
+        return c + type + data + std::string(4, '\0');   // CRC not checked
+    };
+    const std::string ihdr = std::string("\0\0\1\0\0\0\1\0\x08\x06\0\0\0", 13);   // 256 x 256
+    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + chunk("IHDR", ihdr) + chunk("IDAT", "xx") + chunk("IEND", "");
+    const std::string huge = std::string("\x89PNG\r\n\x1a\n", 8) + chunk("IHDR", std::string("\0\0\x20\0\0\0\1\0\x08\x06\0\0\0", 13)) + chunk("IEND", "");
+    const std::string cut = png.substr(0, png.size() - 5);
     const std::string tar = entry("./", '5', "") + entry("./com.apple.finder.png", '0', png) + entry("../evil.png", '0', png) +
                             entry("./a/../../b.png", '0', png) + entry("./com.apple.Safari.png", '2', "") +
                             entry("./._com.apple.finder.png", '0', png) + entry("./com.apple.notpng.png", '0', "GIF89a") +
+                            entry("./com.apple.huge.png", '0', huge) + entry("./com.apple.cut.png", '0', cut) +
                             entry("./PaxHeader", 'x', "30 path=../../x.png\n") + std::string(1024, '\0');
     const auto dir = temp_root("icons");
     CHECK(extract_icon_tar(tar, dir) == 1);
@@ -401,6 +413,107 @@ void test_icon_tar() {
 
 } // namespace
 
+// Important 1: finished helpers are joined as new ones start; the live count stays bounded.
+void test_helpers_bounded() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("helpers");
+    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    ws.handle_watch_line("S 64 48");   // watching: host clipboard changes go to the guest
+    size_t most = 0;
+    std::string err;
+    for (int i = 0; i < 500; ++i) {
+        ws.set_guest_clipboard("copy " + std::to_string(i));   // one helper each (quick fails fast: no ssh)
+        ws.launch_app("com.apple.TextEdit", err);
+        most = std::max(most, ws.helper_count());
+    }
+    CHECK(most <= 64);
+    CHECK(wait_until([&] { return ws.helper_count() == 0; }, 3000));
+    ws.stop();
+    fs::remove_all(root);
+}
+
+GuestSsh pinned_ssh(const fs::path& root) {
+    std::ofstream(root / "known_hosts") << "quince-guest ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyNotAKey\n";
+    GuestSsh g;
+    g.ssh_exe = "/usr/bin/ssh";
+    g.key = root / "id_ed25519";
+    g.known_hosts = root / "known_hosts";
+    g.port = 54299;
+    return g;
+}
+
+// Important 2: the share mount's ssh is tracked, so stop() ends a stalled one at once.
+void test_stalled_mount_stop() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("mount");
+    const GuestSsh g = pinned_ssh(root);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    std::atomic<int> spawned{0};
+    ws.set_spawn_for_tests([&](const std::vector<std::string>&, int* out, int* in, bool merge) -> pid_t {
+        ++spawned;   // a guest that never answers: ssh stand-in that just sleeps
+        return wsm::runtime::detail::spawn_ssh({"/usr/bin/sleep", "60"}, out, in, merge);
+    });
+    ws.handle_watch_line("S 64 48");
+    ws.set_share("http://127.0.0.1:1/share", true);
+    CHECK(wait_until([&] { return spawned.load() >= 1; }, 3000));
+    const auto t0 = std::chrono::steady_clock::now();
+    ws.stop();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
+    const int after = spawned.load();
+    ws.mount_share();   // after stop(): no guest command starts
+    CHECK(spawned.load() == after);
+    fs::remove_all(root);
+}
+
+// Important 3: the icon tar copy stops past its cap; nothing is left on disk.
+void test_icon_copy_capped() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("iconcap");
+    const GuestSsh g = pinned_ssh(root);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    std::atomic<long> bytes{0};
+    ws.set_spawn_for_tests([&](const std::vector<std::string>&, int* out, int* in, bool merge) -> pid_t {
+        return wsm::runtime::detail::spawn_ssh({"/usr/bin/head", "-c", std::to_string(bytes.load()), "/dev/zero"}, out, in, merge);
+    });
+    const fs::path local = root / "system-icons.tar";
+    bytes = (1 << 20) + 1;
+    CHECK(!ws.copy_icon_tar(local, 1 << 20));
+    size_t files = 0;
+    for (const auto& e : fs::directory_iterator(root)) files += e.path().filename() != "known_hosts";
+    CHECK(files == 0);   // no tar, no temp file
+    bytes = 4096;
+    CHECK(ws.copy_icon_tar(local, 1 << 20));
+    CHECK(fs::exists(local) && fs::file_size(local) == 4096);
+    CHECK(WindowStreamer::kIconTarMax == 256ull << 20);
+    ws.stop();
+    fs::remove_all(root);
+}
+
+// Review minor 5: QEMU that accepts QMP connections and never answers bounds stop() (~5 s screendump timeout).
+void test_stalled_qmp_stop() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("qmpstall");
+    const std::string dir = runtime_socket_dir(root.string());
+    CHECK(!dir.empty());
+    if (dir.empty()) return;
+    const int cap = listen_unix(dir + "/cap.sock"), in = listen_unix(dir + "/in.sock");
+    CHECK(cap >= 0 && in >= 0);
+    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    ws.start();
+    ws.handle_watch_line("S 64 48");
+    ws.handle_watch_line("W 7|42|0|8|8|32|24|TextEdit|com.apple.TextEdit");   // no VNC: the capture loop asks for screendumps
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    const auto t0 = std::chrono::steady_clock::now();
+    ws.stop();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(8));
+    close(cap); close(in);
+    fs::remove_all(root);
+}
+
 int main() {
     test_parse_watch_line();
     test_apply_window_list();
@@ -408,6 +521,10 @@ int main() {
     test_guest_triggers_no_host_spawn();
     test_vnc_frames_and_qmp_input();
     test_icon_tar();
+    test_helpers_bounded();
+    test_stalled_mount_stop();
+    test_icon_copy_capped();
+    test_stalled_qmp_stop();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "ok\n";
     return 0;

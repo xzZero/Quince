@@ -24,6 +24,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
@@ -31,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <optional>
@@ -54,7 +56,7 @@ struct WatchEvent { enum Kind { Screen, Setup, Windows, Keepalive, Clipboard, Di
 // A C line may be longer than 1 MiB, up to the base64 of kClipboardMax bytes (else no clipboard
 // over ~786 kB would ever arrive). An entry that breaks a field cap is dropped, the rest kept.
 WatchEvent parse_watch_line(std::string_view line);
-std::string sanitize_owner(std::string_view s);    // invalid UTF-8 -> U+FFFD, C0/C1/DEL -> ' ', trimmed
+std::string sanitize_owner(std::string_view s);    // invalid UTF-8 -> U+FFFD, C0/C1/DEL -> ' ', format chars (bidi, zero-width) dropped, trimmed
 std::string app_id_for(std::string_view bundle);   // "quince." + bundle when valid_desktop_bundle_id, else "quince.unknown"
 // The system icons tar from the guest (wsm-system-icons.sh), unpacked in-process: only regular
 // files named <valid_bundle_id>.png (an optional "./" prefix), at most 8 MiB, starting with the PNG
@@ -153,7 +155,13 @@ public:
     // One reporter line, as the watch session reads it (public for tests). Returns its kind.
     WatchEvent::Kind handle_watch_line(std::string_view line);
     // Tests: every ssh and scp the streamer starts goes through f instead of detail::spawn_ssh.
-    void set_spawn_for_tests(GuestSpawn f) { spawn_ = std::move(f); }
+    // Before start() only: the threads read spawn_ without a lock.
+    void set_spawn_for_tests(GuestSpawn f) { assert(!running_.load()); spawn_ = std::move(f); }
+    // Tests: live helper threads (the finished ones are joined first).
+    size_t helper_count();
+    // The guest's system icons tar to local, refused while it streams past max_bytes (P1 guest_copy_from).
+    static constexpr uint64_t kIconTarMax = 256ull << 20;   // ~100 icons of 256x256 are a few MB
+    bool copy_icon_tar(const std::filesystem::path& local, uint64_t max_bytes = kIconTarMax);
 
     // Returns true when the event belonged to a streamed window (and was forwarded).
     bool on_mouse_move(const proto::InputMouseMoveEvent& ev);
@@ -451,6 +459,7 @@ private:
 
     // Every guest ssh/scp: through spawn_, tracked while it runs so stop() can end it (live_mu_).
     pid_t spawn_tracked(const std::vector<std::string>& argv, int* out, int* in, bool merge) const;
+    template <class F> void with_tracked_spawn(F&& f) const;
     void untrack(pid_t pid) const;
     mutable std::mutex live_mu_;
     mutable std::set<pid_t> live_;
@@ -461,9 +470,11 @@ private:
     std::condition_variable stop_cv_;
     bool link_up_ = false;
     // Short-lived work (quits, relaunches, placements, first-connect work) on a thread stop() joins (TD-45).
-    void helper(std::function<void()> f);
+    // Returns false (f not run) once stop() began. Finished helpers are joined on the next call.
+    bool helper(std::function<void()> f);
+    struct Helper { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
     std::mutex helpers_mu_;
-    std::vector<std::thread> helpers_;
+    std::vector<Helper> helpers_;
     std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
 };
 

@@ -256,7 +256,7 @@ inline bool guest_copy_to(const GuestSsh& g, int src_fd, const std::string& remo
 // Copies the guest file remote_abs to local: `cat -- '<remote_abs>'` into an O_EXCL 0600 temp file
 // next to local, renamed into place. False, and no file, on failure or past max_bytes.
 inline bool guest_copy_from(const GuestSsh& g, const std::string& remote_abs, const std::filesystem::path& local,
-                            uint64_t max_bytes, uint32_t timeout_ms) {
+                            uint64_t max_bytes, uint32_t timeout_ms, const GuestSpawn* spawn = nullptr) {
     static std::atomic<unsigned> counter{0};
     std::filesystem::path tmp = local;
     tmp += ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++counter);
@@ -274,7 +274,7 @@ inline bool guest_copy_from(const GuestSsh& g, const std::string& remote_abs, co
             if (n <= 0) { ok = false; return; }
             done += static_cast<size_t>(n);
         }
-    }, nullptr, false);
+    }, nullptr, false, -1, spawn);
     ok = ::close(fd) == 0 && ok && rc == 0;
     if (!ok || ::rename(tmp.c_str(), local.c_str()) != 0) {
         ::unlink(tmp.c_str());

@@ -40,6 +40,7 @@
 #include <sstream>
 #include <filesystem>
 #include <algorithm>
+#include <charconv>
 #include <climits>
 #include <tuple>
 #include <cstdlib>
@@ -200,6 +201,10 @@ std::string sanitize_owner(std::string_view s) {
         if (!u) { out += "\xEF\xBF\xBD"; ++i; continue; }
         const uint32_t cp = u->first;
         if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) out += ' ';
+        else if (cp == 0xAD || cp == 0x61C || cp == 0x180E || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+                 (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || (cp >= 0xFFF9 && cp <= 0xFFFB)) {
+            // format characters (bidi overrides, zero-width): dropped, so a title cannot spoof another
+        }
         else out.append(s.substr(i, u->second));
         i += u->second;
     }
@@ -228,7 +233,7 @@ WatchEvent parse_watch_line(std::string_view line) {
     }
     if (line.rfind("C ", 0) == 0) {
         auto text = b64_decode(line.substr(2));
-        if (!text || text->size() > kClipboardMax || !valid_utf8(*text)) return e;
+        if (!text || text->empty() || text->size() > kClipboardMax || !valid_utf8(*text)) return e;   // the JXA never sends ""
         e.kind = WatchEvent::Clipboard; e.text = std::move(*text);
         return e;
     }
@@ -265,6 +270,28 @@ WatchEvent parse_watch_line(std::string_view line) {
     return e;
 }
 
+namespace {
+// The PNG's chunk structure, before desktop image loaders ever read guest bytes: the signature,
+// IHDR first (13 bytes, sides 1..1024), every chunk inside the body, IEND last.
+// CRCs and pixel data are not checked.
+bool png_shape_ok(std::string_view b) {
+    const auto be = [&](size_t at) {
+        return (uint32_t(uint8_t(b[at])) << 24) | (uint32_t(uint8_t(b[at + 1])) << 16) | (uint32_t(uint8_t(b[at + 2])) << 8) | uint8_t(b[at + 3]);
+    };
+    if (b.size() < 8 + 25 + 12 || b.substr(0, 8) != std::string_view("\x89PNG\r\n\x1a\n", 8)) return false;
+    if (be(8) != 13 || b.substr(12, 4) != "IHDR") return false;
+    const uint32_t w = be(16), h = be(20);
+    if (w < 1 || h < 1 || w > 1024 || h > 1024) return false;
+    for (size_t at = 8, n = 0; at + 12 <= b.size() && n < 4096; ++n) {
+        const uint32_t len = be(at);
+        if (len > b.size() - at - 12) return false;
+        if (b.substr(at + 4, 4) == "IEND") return len == 0 && at + 12 == b.size();
+        at += 12 + len;
+    }
+    return false;
+}
+} // namespace
+
 int extract_icon_tar(std::string_view tar, const std::filesystem::path& dir) {
     constexpr size_t kIconMax = 8u << 20;
     int written = 0;
@@ -289,12 +316,14 @@ int extract_icon_tar(std::string_view tar, const std::filesystem::path& dir) {
         const std::string_view body = tar.substr(data, static_cast<size_t>(bytes));
         const bool png_name = name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0 &&
                               valid_bundle_id(std::string_view(name).substr(0, name.size() - 4));
-        if ((type == '0' || type == '\0') && h[345] == '\0' && png_name && body.size() <= kIconMax &&
-            body.substr(0, 8) == std::string_view("\x89PNG\r\n\x1a\n", 8)) {
-            const int fd = ::open((dir / name).c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if ((type == '0' || type == '\0') && h[345] == '\0' && png_name && body.size() <= kIconMax && png_shape_ok(body)) {
+            // A temp file renamed into place: a failed write never leaves a cut icon.
+            const fs::path tmp = dir / (name + ".part");
+            const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
             if (fd >= 0) {
-                if (write_all(fd, body)) ++written;
-                ::close(fd);
+                const bool ok = write_all(fd, body) && ::close(fd) == 0;
+                if (ok && ::rename(tmp.c_str(), (dir / name).c_str()) == 0) ++written;
+                else ::unlink(tmp.c_str());
             }
         }
         at = next;
@@ -354,8 +383,9 @@ while (true) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
-      if (t && t.length > 0 && t.length < 1000000)
-        out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
+      var d = (t && t.length > 0) ? t.dataUsingEncoding($.NSUTF8StringEncoding) : null;
+      if (d && d.length > 0 && d.length <= 1000000)   // the host's cap, in UTF-8 bytes (kClipboardMax)
+        out("C " + ObjC.unwrap(d.base64EncodedStringWithOptions(0)));
     }
   }
   var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
@@ -417,10 +447,23 @@ bool WindowStreamer::idle(int ms) {
     return running_.load();
 }
 
-void WindowStreamer::helper(std::function<void()> f) {
+bool WindowStreamer::helper(std::function<void()> f) {
     std::lock_guard<std::mutex> lk(helpers_mu_);
-    if (stopping_.load()) return;
-    helpers_.emplace_back(std::move(f));
+    if (stopping_.load()) return false;
+    // Join the helpers that finished, so a long-running quinced keeps only the live ones.
+    for (auto it = helpers_.begin(); it != helpers_.end();) {
+        if (it->done->load()) { it->thread.join(); it = helpers_.erase(it); }
+        else ++it;
+    }
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    helpers_.push_back({std::thread([f = std::move(f), done] { f(); done->store(true); }), done});
+    return true;
+}
+
+size_t WindowStreamer::helper_count() {
+    std::lock_guard<std::mutex> lk(helpers_mu_);
+    std::erase_if(helpers_, [](Helper& h) { if (!h.done->load()) return false; h.thread.join(); return true; });
+    return helpers_.size();
 }
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
@@ -685,7 +728,20 @@ bool WindowStreamer::force_quit(uint32_t pid, std::string& err) {
     return true;
 }
 
+// Runs f with a spawner that tracks every child it starts (stop() signals them), then untracks them.
+template <class F> void WindowStreamer::with_tracked_spawn(F&& f) const {
+    std::vector<pid_t> mine;
+    const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+        const pid_t pid = spawn_tracked(argv, o, i, merge);
+        if (pid > 0) mine.push_back(pid);
+        return pid;
+    };
+    f(&spawn);
+    for (pid_t pid : mine) untrack(pid);
+}
+
 void WindowStreamer::mount_share() {
+    if (stopping_.load()) return;
     std::string url;
     bool on;
     {
@@ -694,7 +750,8 @@ void WindowStreamer::mount_share() {
         on = share_on_;
     }
     // G1: the mount, the home links and the guest setup are guest_link's (quinced runs them headless).
-    if (const auto g = ssh_()) mount_guest_share(root_, *g, url, on);
+    // Its ssh calls go through the tracked spawner, so stop() ends a stalled mount at once.
+    if (const auto g = ssh_()) with_tracked_spawn([&](const GuestSpawn* spawn) { mount_guest_share(root_, *g, url, on, spawn); });
 }
 
 // Icons for the "System Apps" folder (Finder, Calculator, ...), rendered inside macOS once and
@@ -708,27 +765,37 @@ void WindowStreamer::fetch_system_icons() {
     if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-system-icons.sh").string(), "Library/Caches/WSM/wsm-system-icons.sh")) return;
     std::string out;
     if (guest_exec("zsh ~/Library/Caches/WSM/wsm-system-icons.sh ~/Library/Caches/WSM/system-icons.tar", &out, 11 * 60 * 1000) != 0) return;
+    // "ICONS <done> <total>" from the guest: from_chars, so an overflowing number is no number.
     int done = 0, total = 0;
     const auto at = out.find("ICONS ");
-    if (at == std::string::npos || std::sscanf(out.c_str() + at + 6, "%d %d", &done, &total) < 1 || done <= 0) return;
+    if (at == std::string::npos) return;
+    const char* p = out.data() + at + 6;
+    const char* const end = out.data() + out.size();
+    const auto r = std::from_chars(p, end, done);
+    if (r.ec != std::errc() || done <= 0) return;
+    if (r.ptr < end && *r.ptr == ' ' && (std::from_chars(r.ptr + 1, end, total).ec != std::errc() || total < 0)) total = 0;
     fs::create_directories(dir, ec);
     const fs::path tar = dir / "system-icons.tar";
-    if (!copy_from_guest("Library/Caches/WSM/system-icons.tar", tar.string())) return;
+    if (!copy_icon_tar(tar)) return;   // refused during the copy past kIconTarMax
     std::string bytes;
     {
         std::ifstream f(tar, std::ios::binary);
-        constexpr std::streamsize kTarMax = 256 << 20;   // ~100 icons of 256x256 are a few MB
-        std::vector<char> buf(1 << 16);
-        while (f && static_cast<std::streamsize>(bytes.size()) <= kTarMax) {
-            f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-            bytes.append(buf.data(), static_cast<size_t>(f.gcount()));
-        }
-        if (static_cast<std::streamsize>(bytes.size()) > kTarMax) bytes.clear();
+        bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     }
     fs::remove(tar, ec);
     if (extract_icon_tar(bytes, dir) < 0) stream_log(root_) << "System icons: the archive from the guest was malformed\n";
     // A few bundles have no identifier; a slow first run that stopped early is retried next start.
     if (total > 0 && done + 3 >= total) std::ofstream(dir / "complete") << done << "\n";
+}
+
+bool WindowStreamer::copy_icon_tar(const std::filesystem::path& local, uint64_t max_bytes) {
+    const auto g = ssh_();
+    if (!g || stopping_.load()) return false;
+    bool ok = false;
+    with_tracked_spawn([&](const GuestSpawn* spawn) {
+        ok = guest_copy_from(*g, "/Users/wsm/Library/Caches/WSM/system-icons.tar", local, max_bytes, 120000, spawn);
+    });
+    return ok;
 }
 
 std::string WindowStreamer::check_app(const std::string& bundle_path) {
@@ -860,10 +927,10 @@ void WindowStreamer::stop() {
     for (std::thread* t : {&vnc_thread_, &watch_thread_, &capture_thread_, &menubar_thread_, &dump_thread_, &input_thread_, &setup_thread_})
         if (t->joinable()) t->join();
     for (;;) {   // helpers may start helpers (request_place, first-connect work): join until none is left
-        std::vector<std::thread> ts;
-        { std::lock_guard<std::mutex> lk(helpers_mu_); ts.swap(helpers_); }
-        if (ts.empty()) break;
-        for (auto& t : ts) t.join();
+        std::vector<Helper> hs;
+        { std::lock_guard<std::mutex> lk(helpers_mu_); hs.swap(helpers_); }
+        if (hs.empty()) break;
+        for (auto& h : hs) h.thread.join();
     }
     std::lock_guard<std::mutex> lk(sh_mu_);
     close_shell();
@@ -875,7 +942,9 @@ std::string WindowStreamer::debug_json() const {
         std::lock_guard<std::mutex> lk(mu_);
         for (const auto& [wid, g] : wins_) wins.push_back(g);
     }
-    std::ostringstream o;   // the sink's stats outside mu_: never mu_ before the host's lock
+    // stats() outside mu_ keeps mu_ short. upsert/destroy do run under mu_ (apply_window_list):
+    // that relies on WindowSink's rule that its calls never call back into the streamer.
+    std::ostringstream o;
     o << "[";
     bool first = true;
     for (const auto& g : wins) {
@@ -2337,30 +2406,36 @@ void WindowStreamer::request_place(const Place& p) {
         if (place_busy_) return;
         place_busy_ = true;
     }
-    helper([this] {
+    const bool started = helper([this] {
         for (;;) {
             // Windows sends a few sizes in a row (Snap animates): act on the last one.
-            idle(150);
+            const bool run = idle(150);
             Place next;
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (place_req_.empty() || !running_.load()) { place_req_.clear(); place_busy_ = false; return; }
+                if (place_req_.empty() || !run) { place_req_.clear(); place_busy_ = false; return; }
                 next = place_req_.begin()->second;
                 place_req_.erase(place_req_.begin());
             }
             drag_place(next);
         }
     });
+    if (!started) {   // stopping: nothing runs, and a later start() may place again
+        std::lock_guard<std::mutex> lk(mu_);
+        place_req_.clear();
+        place_busy_ = false;
+    }
 }
 
 void WindowStreamer::drag_place(const Place& p) {
     // No Accessibility permission in the runtime: the window is moved by its title bar and sized
     // by its bottom-right corner with the pointer, as a person would.
-    for (int i = 0; i < 40; ++i) {
-        std::lock_guard<std::mutex> hk(held_mu_);
-        if (!held_buttons_) break;
-        if (i == 39) return;
-        idle(50);
+    for (int i = 0; i < 40; ++i) {   // the user's own press first (waited for without the lock)
+        {
+            std::lock_guard<std::mutex> hk(held_mu_);
+            if (!held_buttons_) break;
+        }
+        if (i == 39 || !idle(50)) return;
     }
     GuestWin g;
     int sw = 0, sh = 0;
@@ -2384,7 +2459,7 @@ void WindowStreamer::drag_place(const Place& p) {
     };
     auto wait_for = [&](auto done) {
         for (int i = 0; i < 30; ++i) {
-            idle(50);
+            if (!idle(50)) return false;
             GuestWin c;
             if (!current(c)) return false;
             g = c;
@@ -2451,7 +2526,7 @@ void WindowStreamer::drag_place(const Place& p) {
     };
     // Edges that grow the window first, then those that shrink it: the app's minimum size is
     // never hit on the way, and the target lies on the screen.
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 2 && running_.load(); ++pass) {
         const bool grow = pass == 0;
         if (g.x != p.x && (p.x < g.x) == grow) {
             if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
@@ -2513,7 +2588,7 @@ void WindowStreamer::leave_native_fullscreen() {
             // macOS animates out of the Space (~1 s); then the user still gets a fullscreen app,
             // WSM's own (the Mac window fills the screen, the Windows window the monitor).
             for (int i = 0; i < 40; ++i) {
-                idle(100);
+                if (!idle(100)) return;   // stopping: no fullscreen request after stop()
                 GuestWin g;
                 if (!lookup(id, g)) return;
                 std::lock_guard<std::mutex> lk(mu_);
@@ -2524,7 +2599,7 @@ void WindowStreamer::leave_native_fullscreen() {
             GuestWin last;
             int64_t still_since = now_ms();
             for (int i = 0; i < 60 && now_ms() - still_since < 900; ++i) {
-                idle(100);
+                if (!idle(100)) return;   // stopping: no fullscreen request after stop()
                 GuestWin g;
                 if (!lookup(id, g)) return;
                 if (g.x != last.x || g.y != last.y || g.w != last.w || g.h != last.h) { last = g; still_since = now_ms(); }
