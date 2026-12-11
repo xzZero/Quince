@@ -1,9 +1,9 @@
 // JobRunner (TD-04): long operations run as jobs that clients poll.
 #include "wsm/job_runner.hpp"
 
-#include <windows.h>
-
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -16,6 +16,8 @@
 } while (0)
 
 using wsm::runtime::JobControl;
+
+static void Sleep(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 static nlohmann::json wait_done(const wsm::runtime::JobRunner& jobs, uint64_t id) {
     nlohmann::json st;

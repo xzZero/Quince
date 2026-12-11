@@ -16,7 +16,7 @@ inline std::optional<std::string> clock_fix_command(int64_t host_utc_s, int64_t 
     if (d > -2 && d < 2) return std::nullopt;
     const std::time_t t = static_cast<std::time_t>(host_utc_s);
     std::tm tm{};
-    if (gmtime_s(&tm, &t) != 0) return std::nullopt;
+    if (!gmtime_r(&t, &tm)) return std::nullopt;
     char buf[64];
     std::snprintf(buf, sizeof(buf), "sudo -n /bin/date -u %02d%02d%02d%02d%04d.%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
                   tm.tm_min, tm.tm_year + 1900, tm.tm_sec);
@@ -24,7 +24,7 @@ inline std::optional<std::string> clock_fix_command(int64_t host_utc_s, int64_t 
 }
 
 // True when the wall clock moved at least 30 s more than the unbiased interrupt time, which
-// stops while the host sleeps (QueryUnbiasedInterruptTime).
+// stops while the host sleeps (CLOCK_MONOTONIC on Linux; wall = CLOCK_REALTIME).
 inline bool host_slept(int64_t wall_delta_ms, int64_t unbiased_delta_ms) {
     return wall_delta_ms - unbiased_delta_ms >= 30000;
 }

@@ -21,7 +21,8 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_keyboard_map_tests wsmac_product_tests wsmac_config_tests wsmac_gpu_choice_tests wsmac_macos_profile_tests
         wsmac_reims_args_tests wsmac_vm_paths_tests wsmac_vm_toml_tests
         wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
-        wsmac_http_server_tests wsmac_api_client_tests)
+        wsmac_http_server_tests wsmac_api_client_tests
+        wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -97,17 +98,14 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_desktop_probe_tests.cpp
     wsmac_env_tests.cpp
     wsmac_git_credential_tests.cpp
-    wsmac_guest_clock_tests.cpp
     wsmac_guest_setup_tests.cpp
     wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
     wsmac_integrate_tests.cpp
     wsmac_interop_tests.cpp
-    wsmac_job_runner_tests.cpp
     wsmac_keychain_tests.cpp
     wsmac_lifecycle_tests.cpp
-    wsmac_log_rotation_tests.cpp
     wsmac_paths_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp

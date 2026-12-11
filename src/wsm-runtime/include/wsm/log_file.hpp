@@ -1,11 +1,17 @@
 #pragma once
 // Bounded logs (TD-42): provision.log and runtime.log used to grow forever (reims-ctl create
 // prints download progress for hours).
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string_view>
+
+#include "wsm/secret_file.hpp"
 
 namespace wsm::runtime {
 
@@ -20,12 +26,21 @@ inline std::mutex& log_file_mutex() {
 inline void append_log(const std::filesystem::path& file, std::string_view text, uint64_t max_bytes = 5 * 1024 * 1024) {
     std::lock_guard<std::mutex> lock(log_file_mutex());
     std::error_code ec;
-    std::filesystem::create_directories(file.parent_path(), ec);
+    // An existing dir that is not ours (or a failure) is not fatal: logging must never throw.
+    if (file.has_parent_path()) wsm::core::ensure_private_dir(file.parent_path());
     if (const auto size = std::filesystem::file_size(file, ec); !ec && size > 0 && size + text.size() > max_bytes) {
-        // shortcut: C3 adds the 0600 mode and ensure_private_dir; this is only the rename (C1 needed it to build).
         std::filesystem::rename(file, std::filesystem::path(file) += ".1", ec);
     }
-    std::ofstream(file, std::ios::binary | std::ios::app).write(text.data(), static_cast<std::streamsize>(text.size()));
+    // O_NOFOLLOW: a symlink planted at the log path is not followed. 0600 applies to new files only.
+    const int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    for (size_t done = 0; done < text.size();) {
+        const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += static_cast<size_t>(n);
+    }
+    ::close(fd);
 }
 
 } // namespace wsm::runtime
