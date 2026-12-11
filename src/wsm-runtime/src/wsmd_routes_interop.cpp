@@ -172,9 +172,11 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 keep_devtools_line(lines, l);
                 if (l.rfind("STAGE ", 0) == 0) c.progress(0, l.substr(6));
             };
-            constexpr uint32_t kHour = 60 * 60 * 1000;   // the CLT download is about 1 GB
-            const int rc = run_script(ctx, in, kHour, on_line);
+            const int rc = run_script(ctx, in, kDevtoolsTimeoutMs, on_line);
             if (rc == -1) return {{"ok", false}, {"error", "Start macOS first."}};
+            if (rc == kGuestScriptTimedOut)   // L-405: ssh is cut, but softwareupdate in macOS goes on
+                return {{"ok", false}, {"error", "The developer tools install took longer than 3 hours, so Quince stopped waiting. "
+                                                 "softwareupdate may still be running in macOS: run quince --devtools --accept-license again later."}};
             const auto r = devtools_result(rc, lines);
             if (!r.ok) return {{"ok", false}, {"error", r.error}};
             if (!wsm::core::write_secret_file(ctx.runtime.current().config_dir() / "devtools", r.line + "\n"))

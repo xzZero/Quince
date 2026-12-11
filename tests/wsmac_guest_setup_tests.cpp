@@ -144,6 +144,9 @@ int main() {
         const auto t0 = std::chrono::steady_clock::now();
         CHECK(wsm::runtime::run_guest_setup(g, in, 300) == -1);
         CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6));
+        // L-405: run_guest_script's timeout is kGuestScriptTimedOut (258), which no ssh exit code can be.
+        CHECK(wsm::runtime::run_guest_script(g, "SCRIPT\n", 300, [](const std::string&) {}) == wsm::runtime::kGuestScriptTimedOut);
+        static_assert(wsm::runtime::kGuestScriptTimedOut == 258);
         unsetenv("WSMAC_FAKE_SSH_SLEEP_MS");
     }
     unsetenv("WSMAC_FAKE_SSH_LOG");

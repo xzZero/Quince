@@ -90,7 +90,7 @@ int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeou
 
 int run_guest_script(const GuestSsh& g, const std::string& stdin_text, uint32_t timeout_ms,
                      const std::function<void(const std::string&)>& on_line) {
-    return guest_exec_lines(g, "/bin/sh -s", timeout_ms, on_line, &stdin_text);
+    return guest_exec_lines(g, "/bin/sh -s", timeout_ms, on_line, &stdin_text, kGuestScriptTimedOut);
 }
 
 } // namespace wsm::runtime

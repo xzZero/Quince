@@ -6,6 +6,7 @@
 #include "wsm/api_router.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/devtools.hpp"
+#include "wsm/guest_setup.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/interop_token.hpp"
 #include "wsm/keychain.hpp"
@@ -317,7 +318,8 @@ static int run(const std::filesystem::path& base) {
         CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 port=2.12.7");
         struct stat mst{};
         CHECK(::stat((runtime.current().config_dir() / "devtools").c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600);
-        CHECK(timeout_ms == 3600000);   // an hour: the CLT download is about 1 GB
+        // L-405: the CLT install alone took 69 min on a SATA HDD; the job allows 3 hours.
+        CHECK(timeout_ms == wsm::runtime::kDevtoolsTimeoutMs && wsm::runtime::kDevtoolsTimeoutMs == 3u * 60 * 60 * 1000);
         {   // The marker cannot be written (a folder in its place): the install is not reported as recorded.
             const auto marker_path = runtime.current().config_dir() / "devtools";
             std::filesystem::remove(marker_path);
@@ -333,6 +335,16 @@ static int run(const std::filesystem::path& base) {
         };
         auto bad = wait_job(install(R"({"accept_license":true})"));
         CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "MacPorts' installer has the wrong SHA-256 (00).");
+        ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>& on_line) {
+            on_line("STAGE Installing Command Line Tools for Xcode-16.2.");
+            return wsm::runtime::kGuestScriptTimedOut;
+        };
+        auto late = wait_job(install(R"({"accept_license":true})"));   // L-405: the limit cut ssh
+        const std::string late_error = late.at("result").at("error");
+        CHECK(late.at("result").at("ok") == false && late_error.find("3 hours") != std::string::npos &&
+              late_error.find("softwareupdate may still be running") != std::string::npos &&
+              late_error.find("quince --devtools --accept-license again later") != std::string::npos);
+        ctx.guest_script = nullptr;
     }
     const auto wait_for = [&](const wsm::http::HttpResponse& started) {
         nlohmann::json t;

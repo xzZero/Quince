@@ -57,7 +57,9 @@ inline bool append_guest_output(std::string& buf, std::string_view data) {
 
 // run_guest_setup for a script whose output matters (P2 devtools, keychain): guest_exec_lines, so each
 // stdout or stderr line (CR removed, cut at kMaxGuestLine) goes to on_line as it arrives, on the
-// calling thread. Same exit codes as run_guest_setup.
+// calling thread. Same exit codes as run_guest_setup, except kGuestScriptTimedOut when timeout_ms ran
+// out and ssh was killed (L-405).
+inline constexpr int kGuestScriptTimedOut = 258;   // above 255, so no ssh or remote exit code
 int run_guest_script(const GuestSsh& g, const std::string& stdin_text, uint32_t timeout_ms,
                      const std::function<void(const std::string&)>& on_line);
 

@@ -125,8 +125,10 @@ inline std::optional<std::vector<std::string>> guest_argv(const GuestSsh& g, con
 
 // guest_exec's body: output (stdout, plus stderr when merge_stderr) goes to sink as it arrives;
 // an empty sink sends stdout to /dev/null.
+// timeout_rc is returned when timeout_ms ran out and ssh was killed.
 inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
-                     const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr) {
+                     const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr,
+                     int timeout_rc = -1) {
     const auto planned = guest_argv(g, remote, !stdin_text);
     if (!planned) return -1;
     const auto& argv = *planned;
@@ -177,7 +179,7 @@ inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t time
     pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
     const auto rc = timed_out ? std::nullopt : wait_owned(pid, left_ms());
     // A short grace keeps the overrun past timeout_ms to about 200 ms (ssh exits promptly on SIGTERM).
-    if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return -1; }
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return timeout_rc; }
     // A guest that stopped reading early may have run a truncated script: never give its exit code.
     if (stdin_text && written != stdin_text->size()) return -1;
     return *rc;
@@ -199,12 +201,12 @@ inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t tim
 }
 
 // guest_exec, with each stdout or stderr line (CR removed, cut at kMaxGuestLine) handed to on_line
-// on the calling thread as it arrives. Same exit codes as guest_exec.
+// on the calling thread as it arrives. Same exit codes as guest_exec, except timeout_rc on a timeout.
 inline int guest_exec_lines(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
                             const std::function<void(const std::string& line)>& on_line,
-                            const std::string* stdin_text = nullptr) {
+                            const std::string* stdin_text = nullptr, int timeout_rc = -1) {
     GuestLines lines(on_line);
-    const int rc = detail::guest_run(g, remote, timeout_ms, [&](std::string_view d) { lines.feed(d); }, stdin_text, true);
+    const int rc = detail::guest_run(g, remote, timeout_ms, [&](std::string_view d) { lines.feed(d); }, stdin_text, true, timeout_rc);
     lines.finish();
     return rc;
 }
