@@ -1046,7 +1046,7 @@ async function refreshShareDrives() {
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
 const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
-  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath",
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendHostPath",
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };

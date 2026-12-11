@@ -8,6 +8,8 @@ WSMac keeps its settings in two places, like WSL:
   keeps the default and shows a warning. The Manager changes only the line for the setting you
   change, so your comments and other lines stay.
 
+On Linux the file is `$XDG_CONFIG_HOME/quince/quince.conf` (read on each use; no reload route). The keys below are the same.
+
 "Next start" means the change takes effect the next time macOS starts. Use Shut down in
 Settings, then open a Mac app or run `wsmac`.
 
@@ -118,11 +120,13 @@ not reach the box.
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
 | `[interop] enabled` | Settings > Interop, `.wsmacconfig` | `true` | `false`: macOS commands such as `code .` cannot start Windows apps. Applies at once. |
-| `[interop] allow` | `.wsmacconfig` only. Settings shows it but cannot change it. | `code, explorer` | The Windows apps that macOS may start. Each name must have a built-in rule. It is a security boundary, so only the file changes it. |
-| `[interop] appendWindowsPath` | Settings > Interop, `.wsmacconfig` | `true` | Puts the interop commands (`code`, `explorer.exe`) on the macOS `PATH`. Next start. |
+| `[interop] allow` | `.wsmacconfig` only. Settings shows it but cannot change it. | `xdg-open, code` | The Linux programs that macOS may start. `explorer` has no rule on Linux and is ignored with a warning. Each name must have a built-in rule. It is a security boundary, so only the file changes it. |
+| `[interop] appendHostPath` | Settings > Interop, `.wsmacconfig` | `true` | Puts the interop commands (`code`, `xdg-open`) on the macOS `PATH`. Renamed from `appendWindowsPath`, which is now an unknown key. Next start. |
 | `[interop] gitCredentials` | `.wsmacconfig` only. A security boundary, like `allow`. | `false` | `true`: `git` in macOS asks your Windows Git (Git for Windows and its Git Credential Manager) for `https` credentials, so you sign in once on Windows. Needs `[interop] enabled`. macOS gets the helper and a marked block in `~/.gitconfig` at the next start; the host refuses at once when it is `false`. The credential is never in a command line, a log or a file. |
 | `[interop] gitCredentialHosts` | `.wsmacconfig` only. A security boundary, like `allow`. | empty | The only hosts `gitCredentials` answers for: a comma list of exact host names, each with an optional `:port` (`github.com, dev.azure.com`). No wildcards; case does not matter. Empty means no host, so nothing is shared even with `gitCredentials = true`. For a listed host, macOS may also store (`approve`) and erase (`reject`) the Windows credential, so a renewed or revoked token reaches Windows. Only `username`, `password` and `password_expiry_utc` go back to macOS. A refused host is logged by name. Applies at once. |
 | `[user] default` | Settings > Interop, `.wsmacconfig` | `wsm` | The macOS user that `wsmac` runs as when `-u` is not given. Applies at once. |
+| Guest `/etc/wsmac.conf` `boot.command` | In the macOS guest only | empty | A command macOS runs at boot (`com.wsmac.boot`). |
+| Guest `/etc/wsmac.conf` `interop.enabled` | In the macOS guest only | `true` | `false`: the guest shims refuse to call the host. |
 
 ## Example `.wsmacconfig`
 
@@ -142,7 +146,7 @@ bypass = *.corp.example; intranet
 
 [interop]
 enabled = true
-allow = code, explorer
+allow = xdg-open, code
 
 [keyboard]
 preset = mac-style

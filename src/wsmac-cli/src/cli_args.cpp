@@ -223,4 +223,10 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
     return r;
 }
 
+std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg) {
+    if (o.user) return o.user;
+    if (cfg.user_default != "wsm") return cfg.user_default;
+    return std::nullopt;
+}
+
 } // namespace wsmac

@@ -20,6 +20,15 @@ static wsmac::ParseResult P(const Args& a) { return wsmac::parse_args(a); }
 static bool is_error(const Args& a) { return !P(a).error.empty(); }
 
 int main() {
+    {   // F1: effective_user: -u wins, else user.default unless it is wsm.
+        wsm::runtime::WsmacConfig c;
+        wsmac::Options o;
+        CHECK(!wsmac::effective_user(o, c));
+        c.user_default = "admin";
+        CHECK(wsmac::effective_user(o, c) == "admin");
+        o.user = "root";
+        CHECK(wsmac::effective_user(o, c) == "root");
+    }
     CHECK(P({}).error.empty() && P({}).opt.verb == Verb::Shell);
 
     {   // P3 H2 version_verb_vs_install_option: --version alone is WSMac's version; after --install

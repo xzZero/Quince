@@ -5,7 +5,7 @@
 #
 # From the host (guest_setup.hpp):
 #   WSMAC_SHARES         the share table, "name<TAB>host root" per line; empty removes every link
-#   WSMAC_APPEND_PATH    "false" leaves the interop shims off PATH ([interop] appendWindowsPath)
+#   WSMAC_APPEND_PATH    "false" leaves the interop shims off PATH ([interop] appendHostPath)
 #   WSMAC_TOKEN          the interop token (32 hex), stored in ~/.wsmac/interop-token, mode 600
 #   WSMAC_API_PORT       wsmacd's API port, for the interop shim
 #   WSMAC_VERSION        written to /Library/WSM/wsmac-guest-version when everything is done

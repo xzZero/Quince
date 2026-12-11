@@ -40,7 +40,7 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     if (share_on) shares = effective_shares(load_shares(root));
     try {
         const int rc = run_guest_setup(g, guest_setup_stdin(
-            *files, shares, cfg.interop_append_windows_path, token, wsm::core::api_port(), wsm::kWsmVersion,
+            *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,
             effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy),
             cfg.interop_enabled && cfg.interop_git_credentials));
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));

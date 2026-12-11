@@ -3,6 +3,7 @@
 
 #include "wsm/api_client.hpp"
 #include "wsm/api_token.hpp"
+#include "wsm/host_proxy.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/share_policy.hpp"
@@ -79,21 +80,21 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
     const auto here = std::filesystem::current_path(cwd_ec);   // a deleted folder: ~ and the notice
     spec.guest_cwd = wsmac::resolve_guest_cwd(o, here.string(), current_shares(root), std::cerr);
     const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
-    spec.user = o.user;
-    if (!spec.user) {
-        for (const auto& w : cfg.warnings) std::cerr << "quince: config: " << w << "\n";
-        if (cfg.user_default != "wsm") spec.user = cfg.user_default;   // wsm is the ssh login user
-    }
+    if (!o.user) for (const auto& w : cfg.warnings) std::cerr << "quince: config: " << w << "\n";
+    spec.user = wsmac::effective_user(o, cfg);
     spec.exec = o.exec;
+    // The host proxy (L-101: env only) goes to the guest command; QUINCEENV may override it. Never logged: URLs can hold credentials.
+    spec.env = wsm::runtime::proxy_env(wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, wsm::runtime::read_host_proxy));
     // Only what QUINCEENV names leaves the host; the host environment is never sent wholesale.
     const char* qenv = std::getenv("QUINCEENV");
-    spec.env = wsmac::quinceenv_vars(
+    auto qvars = wsmac::quinceenv_vars(
         qenv ? qenv : "",
         [](const std::string& n) -> std::optional<std::string> {
             const char* v = std::getenv(n.c_str());
             return v ? std::optional<std::string>(v) : std::nullopt;
         },
         current_shares(root), std::cerr);
+    spec.env.insert(spec.env.end(), qvars.begin(), qvars.end());
     spec.words = o.args;
     std::string remote;
     try {

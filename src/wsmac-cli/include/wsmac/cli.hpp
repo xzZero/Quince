@@ -1,6 +1,7 @@
 #pragma once
 #include "wsm/guest_ssh.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/wsmac_config.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -52,6 +53,9 @@ struct Options {
 struct ParseResult { Options opt; std::string error; };   // error non-empty = usage error, exit 2
 
 ParseResult parse_args(const std::vector<std::string>& argv);   // argv[0] excluded
+
+// The guest user for run/shell: -u if given, else user.default when it is not "wsm" (the ssh login user), else none.
+std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg);
 
 // --integrate (F2): WSMac's block in ~/.ssh/config and WSMac's Windows Terminal fragment. The block
 // has "Host wsmac" for the default instance and, L-317, "Host wsmac-<name>" for every instance.
