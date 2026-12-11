@@ -1,0 +1,726 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:12:56 +0100
+Subject: [PATCH] fix(updater): validate release tags, parse with nlohmann,
+ check before shutdown (TD-21, TD-38)
+
+valid_release_tag() accepts only v?N.N.N (1-6 digits each). parse_release()
+reads the feed with nlohmann::json without throwing, takes only the
+WSMac-Setup-<version>.exe asset downloaded from github.com, and a
+sha256 digest only with 64 hex digits. json_string_after is gone.
+/api/update/install answers 409 "WSMac is up to date." before any
+shutdown when no update is known. The updater stays disabled
+(kUpdaterEnabled=false); tests use fixtures only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/updater.hpp |  16 ++++
+ src/wsm-runtime/src/updater.cpp         | 104 +++++++++++++++---------
+ src/wsm-runtime/src/wsmd_routes.cpp     |   8 +-
+ tests/CMakeLists.txt                    |   4 +
+ tests/wsmac_updater_tests.cpp           |  61 ++++++++++++++
+ tests/wsmac_wsmd_routes_tests.cpp       |   3 +
+ 6 files changed, 155 insertions(+), 41 deletions(-)
+ create mode 100644 tests/wsmac_updater_tests.cpp
+
+diff --git a/src/wsm-runtime/include/wsm/updater.hpp b/src/wsm-runtime/include/wsm/updater.hpp
+index 094301d..b670783 100644
+--- a/src/wsm-runtime/include/wsm/updater.hpp
++++ b/src/wsm-runtime/include/wsm/updater.hpp
+@@ -14,7 +14,9 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <mutex>
++#include <optional>
+ #include <string>
++#include <string_view>
+ #include <thread>
+ 
+ namespace wsm::runtime {
+@@ -22,6 +24,20 @@ namespace wsm::runtime {
+ // -1, 0 or 1 like strcmp, for dotted versions such as "0.2.4" or "v0.10.1" (non-digits ignored).
+ int compare_versions(const std::string& a, const std::string& b);
+ 
++// A release tag the updater accepts: v?<1-6 digits>.<1-6 digits>.<1-6 digits> (TD-21). The
++// version ends up in a file name and a command line, so nothing else is let through.
++bool valid_release_tag(std::string_view tag);
++
++// The parts of GitHub's "latest release" JSON the updater uses.
++struct ReleaseInfo {
++    std::string version;            // without the "v"
++    std::string installer_url;      // https://github.com/... WSMac-Setup-<version>.exe; empty when absent
++    std::string installer_sha256;   // lowercase hex from the asset's "sha256:" digest; empty when absent
++    uint64_t installer_size = 0;
++};
++// nullopt with error set for unreadable JSON or an invalid tag; never throws (TD-19, TD-38).
++std::optional<ReleaseInfo> parse_release(std::string_view json, std::string& error);
++
+ struct UpdateState {
+     std::string current;
+     std::string latest;          // newest release version, without a leading "v"
+diff --git a/src/wsm-runtime/src/updater.cpp b/src/wsm-runtime/src/updater.cpp
+index 2161f4b..9f13354 100644
+--- a/src/wsm-runtime/src/updater.cpp
++++ b/src/wsm-runtime/src/updater.cpp
+@@ -6,6 +6,9 @@
+ #include <winhttp.h>
+ #include <bcrypt.h>
+ 
++#include <nlohmann/json.hpp>
++
++#include <cctype>
+ #include <chrono>
+ #include <cstdio>
+ #include <filesystem>
+@@ -103,20 +106,6 @@ bool https_get(const std::wstring& url, std::string* body, const std::wstring& f
+     return ok;
+ }
+ 
+-std::string json_string_after(const std::string& json, const std::string& key, size_t from = 0, size_t* at = nullptr) {
+-    const std::string k = "\"" + key + "\"";
+-    size_t p = json.find(k, from);
+-    if (p == std::string::npos) return {};
+-    p = json.find(':', p + k.size());
+-    if (p == std::string::npos) return {};
+-    p = json.find('"', p);
+-    if (p == std::string::npos) return {};
+-    const size_t e = json.find('"', p + 1);
+-    if (e == std::string::npos) return {};
+-    if (at) *at = p;
+-    return json.substr(p + 1, e - p - 1);
+-}
+-
+ bool sha256_file(const fs::path& file, std::string& hex) {
+     BCRYPT_ALG_HANDLE alg = nullptr;
+     BCRYPT_HASH_HANDLE hash = nullptr;
+@@ -275,38 +264,75 @@ void Updater::check_now() {
+     if (!got) {
+         next.error = error;
+     } else {
+-        std::string tag = json_string_after(body, "tag_name");
+-        while (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag.erase(0, 1);
+-        next.latest = tag;
+-        next.error.clear();
+-        // The Windows installer asset: WSM-Setup-<version>.exe.
+         next.installer_url.clear(); next.installer_size = 0; next.installer_sha256.clear();
+-        for (size_t from = 0;;) {
+-            size_t at = 0;
+-            const std::string url = json_string_after(body, "browser_download_url", from, &at);
+-            if (url.empty()) break;
+-            from = at + 1;
+-            const std::string name = url.substr(url.find_last_of('/') + 1);
+-            if (name.rfind("WSMac-Setup-", 0) != 0 || name.size() < 5 || name.substr(name.size() - 4) != ".exe") continue;
+-            if (url.rfind("https://github.com/", 0) != 0) continue;
+-            next.installer_url = url;
+-            // Fields of the same asset come before browser_download_url.
+-            const size_t asset_start = body.rfind("\"url\"", at);
+-            const size_t size_at = body.rfind("\"size\":", at);
+-            if (size_at != std::string::npos && (asset_start == std::string::npos || size_at > asset_start))
+-                next.installer_size = std::strtoull(body.c_str() + size_at + 7, nullptr, 10);
+-            size_t digest_at = 0;
+-            const std::string digest = json_string_after(body, "digest", asset_start == std::string::npos ? 0 : asset_start, &digest_at);
+-            if (digest_at < at && digest.rfind("sha256:", 0) == 0) next.installer_sha256 = digest.substr(7);
+-            break;
++        next.available = false;
++        if (const auto release = parse_release(body, error)) {
++            next.latest = release->version;
++            next.installer_url = release->installer_url;
++            next.installer_size = release->installer_size;
++            next.installer_sha256 = release->installer_sha256;
++            next.error.clear();
++            next.available = compare_versions(release->version, next.current) > 0 && !release->installer_url.empty();
++            if (next.available) next.winget = detect_winget();
++        } else {
++            next.error = error;
+         }
+-        next.available = !tag.empty() && compare_versions(tag, next.current) > 0 && !next.installer_url.empty();
+-        if (next.available) next.winget = detect_winget();
+     }
+     std::lock_guard<std::mutex> l(mu_);
+     st_ = next;
+ }
+ 
++bool valid_release_tag(std::string_view tag) {
++    size_t i = tag.size() > 0 && tag[0] == 'v' ? 1 : 0;
++    for (int group = 0; group < 3; ++group) {
++        if (group > 0) {
++            if (i >= tag.size() || tag[i] != '.') return false;
++            ++i;
++        }
++        const size_t start = i;
++        while (i < tag.size() && std::isdigit(static_cast<unsigned char>(tag[i]))) ++i;
++        if (i == start || i - start > 6) return false;
++    }
++    return i == tag.size();
++}
++
++std::optional<ReleaseInfo> parse_release(std::string_view feed, std::string& error) {
++    using nlohmann::json;
++    const json j = json::parse(feed, nullptr, false);
++    if (j.is_discarded() || !j.is_object()) { error = "The update feed couldn't be read."; return std::nullopt; }
++    const auto tag = j.find("tag_name");
++    if (tag == j.end() || !tag->is_string() || !valid_release_tag(tag->get<std::string>())) {
++        error = "The update feed returned an invalid version.";
++        return std::nullopt;
++    }
++    ReleaseInfo r;
++    r.version = tag->get<std::string>();
++    if (r.version[0] == 'v') r.version.erase(0, 1);
++    // The Windows installer of exactly this version, downloaded from github.com only.
++    const std::string wanted = "WSMac-Setup-" + r.version + ".exe";
++    const auto assets = j.find("assets");
++    if (assets == j.end() || !assets->is_array()) return r;
++    const auto text = [](const json& a, const char* key) {
++        const auto v = a.find(key);
++        return v != a.end() && v->is_string() ? v->get<std::string>() : std::string();
++    };
++    for (const auto& a : *assets) {
++        if (!a.is_object() || text(a, "name") != wanted) continue;
++        const std::string url = text(a, "browser_download_url");
++        if (url.rfind("https://github.com/", 0) != 0) continue;
++        r.installer_url = url;
++        if (const auto size = a.find("size"); size != a.end() && size->is_number_unsigned()) r.installer_size = size->get<uint64_t>();
++        const std::string digest = text(a, "digest");
++        if (digest.size() == 7 + 64 && digest.rfind("sha256:", 0) == 0 &&
++            digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos) {
++            r.installer_sha256 = digest.substr(7);
++            for (char& c : r.installer_sha256) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++        }
++        break;
++    }
++    return r;
++}
++
+ void Updater::tick(bool runtime_stopped) {
+     UpdateState s = state();
+     if (s.checking || s.installing) return;
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index 8321941..18422bd 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -880,7 +880,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         return resp;
+     }, kDefault, true, false});
+ 
+-    r.add({"POST", "/api/update/install", serial_job(ctx, fixed_kind("update-install"), [&ctx](const HttpRequest& req, const json& j) {
++    // No update known: answer before anything is shut down or a job starts (TD-21).
++    r.add({"POST", "/api/update/install", [&ctx, install = serial_job(ctx, fixed_kind("update-install"), [&ctx](const HttpRequest& req, const json& j) {
+         HttpResponse resp;
+         // The installer replaces WSM's programs only while macOS is stopped: shut it down
+         // the same way Settings > Shut down does, then hand over to the installer.
+@@ -893,7 +894,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         if (upd_err.empty() && ctx.updater.install(upd_err)) resp = http_response(200, "OK", "{\"ok\":true}");
+         else resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(upd_err) + "\"}");
+         return resp;
+-    }), kDefault, true, false});
++    })](const HttpRequest& req, const json& j) {
++        if (!ctx.updater.state().available) return wsm::http::json_response(409, {{"ok", false}, {"error", "WSMac is up to date."}});
++        return install(req, j);
++    }, kDefault, true, false});
+ 
+     r.add({"POST", "/api/vm/compact", [&ctx](const HttpRequest& req, const json& j) {
+         HttpResponse resp;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index b37d113..9c06715 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -114,6 +114,10 @@ add_executable(wsmac_clipboard_tests wsmac_clipboard_tests.cpp)
+ target_link_libraries(wsmac_clipboard_tests PRIVATE wsm-services)
+ add_test(NAME wsmac_clipboard_tests COMMAND wsmac_clipboard_tests)
+ 
++add_executable(wsmac_updater_tests wsmac_updater_tests.cpp)
++target_link_libraries(wsmac_updater_tests PRIVATE wsm-appman)
++add_test(NAME wsmac_updater_tests COMMAND wsmac_updater_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_updater_tests.cpp b/tests/wsmac_updater_tests.cpp
+new file mode 100644
+index 0000000..d4f684d
+--- /dev/null
++++ b/tests/wsmac_updater_tests.cpp
+@@ -0,0 +1,61 @@
++// Updater (TD-21, TD-38, TD-19): release tags and the feed parsed from fixtures; GitHub is
++// never contacted.
++#include "wsm/updater.hpp"
++
++#include <iostream>
++#include <string>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++namespace {
++std::string feed(const std::string& tag, const std::string& asset_name, const std::string& digest) {
++    return R"({"tag_name":")" + tag + R"(","assets":[{"url":"https://api.github.com/x","name":"notes.txt","size":3,
++        "browser_download_url":"https://github.com/xzZero/WSMac/releases/download/v0.2.0/notes.txt"},
++        {"name":")" + asset_name + R"(","size":12345,"digest":")" + digest + R"(",
++        "browser_download_url":"https://github.com/xzZero/WSMac/releases/download/v0.2.0/)" + asset_name + R"("}]})";
++}
++} // namespace
++
++int main() {
++    using wsm::runtime::parse_release;
++    using wsm::runtime::valid_release_tag;
++    const std::string hex64(64, 'a');
++    CHECK(valid_release_tag("v0.2.0") && valid_release_tag("10.20.300") && valid_release_tag("v123456.0.1"));
++    CHECK(!valid_release_tag("1.2.3 & calc") && !valid_release_tag("v1.2") && !valid_release_tag("..\\x"));
++    CHECK(!valid_release_tag("1.2.3.4") && !valid_release_tag("") && !valid_release_tag("v1.2.3-rc1"));
++    CHECK(!valid_release_tag("1234567.0.0") && !valid_release_tag("V1.2.3") && !valid_release_tag("1..3"));
++
++    std::string error;
++    auto r = parse_release(feed("v0.2.0", "WSMac-Setup-0.2.0.exe", "sha256:" + hex64), error);
++    CHECK(r && r->version == "0.2.0" && r->installer_size == 12345 && r->installer_sha256 == hex64);
++    CHECK(r->installer_url == "https://github.com/xzZero/WSMac/releases/download/v0.2.0/WSMac-Setup-0.2.0.exe");
++    for (const char* bad : {"1.2.3 & calc", "v1.2", "..\\\\x", "1.2.3.4"}) {
++        error.clear();
++        CHECK(!parse_release(feed(bad, "WSMac-Setup-0.2.0.exe", ""), error) && error == "The update feed returned an invalid version.");
++    }
++    r = parse_release(feed("v0.2.0", "WSM-Setup-0.2.0.exe", ""), error);
++    CHECK(r && r->installer_url.empty());                                        // WSM's installer: ignored
++    r = parse_release(feed("v0.2.0", "WSMac-Setup-0.1.9.exe", ""), error);
++    CHECK(r && r->installer_url.empty());                                        // another version's installer
++    r = parse_release(feed("v0.2.0", "WSMac-Setup-0.2.0.exe", "sha256:" + std::string(63, 'a')), error);
++    CHECK(r && !r->installer_url.empty() && r->installer_sha256.empty());        // short digest ignored
++    r = parse_release(feed("v0.2.0", "WSMac-Setup-0.2.0.exe", "sha256:" + std::string(64, 'g')), error);
++    CHECK(r && r->installer_sha256.empty());                                     // not hex
++    const std::string elsewhere = R"({"tag_name":"v0.2.0","assets":[{"name":"WSMac-Setup-0.2.0.exe","size":1,
++        "browser_download_url":"https://evil.example/WSMac-Setup-0.2.0.exe"}]})";
++    r = parse_release(elsewhere, error);
++    CHECK(r && r->installer_url.empty());                                        // only github.com downloads
++    error.clear();
++    CHECK(!parse_release("{not json", error) && !error.empty());                // malformed: no throw
++    CHECK(!parse_release(R"({"tag_name":7})", error));
++    CHECK(!parse_release(R"([1,2])", error));
++    r = parse_release(R"({"tag_name":"v0.2.0","assets":"none"})", error);
++    CHECK(r && r->installer_url.empty());
++    std::cout << "wsmac_updater_tests passed\n";
++    return 0;
++}
+diff --git a/tests/wsmac_wsmd_routes_tests.cpp b/tests/wsmac_wsmd_routes_tests.cpp
+index c102764..02e92d7 100644
+--- a/tests/wsmac_wsmd_routes_tests.cpp
++++ b/tests/wsmac_wsmd_routes_tests.cpp
+@@ -140,6 +140,9 @@ static int run(const std::filesystem::path& root_path) {
+     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":true})")).status == 200);
+     CHECK(!std::filesystem::exists(clip_off));
+     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":"no"})")).status == 400);
++    // R1 (TD-21): no update known, so nothing is shut down and no job starts.
++    auto upd = router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}"));
++    CHECK(upd.status == 409 && nlohmann::json::parse(upd.body).at("error") == "WSMac is up to date.");
+     auto cancel = router.dispatch(req("POST", "/api/setup/cancel", with(H, json_ct), "{}"));               // C2, idle
+     CHECK(cancel.status == 409 && nlohmann::json::parse(cancel.body).at("error") == "Setup isn't running.");
+     // C3: long routes answer 202 with a job; the result is polled while other calls go on.
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Tue, 8 Dec 2026 00:08:02 +0100
+Subject: [PATCH] fix(updater): verify, pin and lock the installer before it
+ runs (latent)
+
+The updater stays disabled. When enabled, an installer is used only with
+a published SHA-256 digest and a URL under kReleaseDownloadPrefix; it is
+downloaded into a new private %TEMP%\WSMac-Update-<random> folder, then
+hashed, Authenticode-checked against kUpdatePublisher and launched while
+a handle denies writes to it. kUpdatePublisher is an empty placeholder,
+so every install fails closed until code signing is decided. The
+installing check-and-set is atomic; GetModuleFileNameW has no MAX_PATH
+limit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-core/include/wsm/product.hpp    |   5 +
+ src/wsm-runtime/include/wsm/updater.hpp |  17 +++
+ src/wsm-runtime/src/updater.cpp         | 182 ++++++++++++++++++------
+ tests/wsmac_updater_tests.cpp           |  56 ++++++++
+ 4 files changed, 217 insertions(+), 43 deletions(-)
+
+diff --git a/src/wsm-core/include/wsm/product.hpp b/src/wsm-core/include/wsm/product.hpp
+index c459d99..9628965 100644
+--- a/src/wsm-core/include/wsm/product.hpp
++++ b/src/wsm-core/include/wsm/product.hpp
+@@ -40,5 +40,10 @@ inline constexpr const wchar_t* kCliExe = L"wsmacdbg.exe";
+ inline constexpr const wchar_t* kUpdateRepo = L"/repos/xzZero/WSMac/releases/latest";
+ inline constexpr const char* kWingetId = "xzZero.WSMac";
+ inline constexpr bool kUpdaterEnabled = false;  // P0: updates are disabled, no network call is made.
++// Installers are downloaded only from here (review item 3).
++inline constexpr const char* kReleaseDownloadPrefix = "https://github.com/xzZero/WSMac/releases/download/";
++// The Authenticode signer (certificate subject name) an installer must carry. Not decided yet:
++// while empty, no update installs (the check fails closed). Set it with code signing (P8).
++inline constexpr const wchar_t* kUpdatePublisher = L"";
+ 
+ } // namespace wsm::product
+diff --git a/src/wsm-runtime/include/wsm/updater.hpp b/src/wsm-runtime/include/wsm/updater.hpp
+index b670783..601c68e 100644
+--- a/src/wsm-runtime/include/wsm/updater.hpp
++++ b/src/wsm-runtime/include/wsm/updater.hpp
+@@ -13,6 +13,7 @@
+ // WSM Manager is opened again afterwards.
+ #include <atomic>
+ #include <cstdint>
++#include <filesystem>
+ #include <mutex>
+ #include <optional>
+ #include <string>
+@@ -38,6 +39,19 @@ struct ReleaseInfo {
+ // nullopt with error set for unreadable JSON or an invalid tag; never throws (TD-19, TD-38).
+ std::optional<ReleaseInfo> parse_release(std::string_view json, std::string& error);
+ 
++// An installer is used only with a download URL under kReleaseDownloadPrefix and a published
++// SHA-256 digest (review item 3).
++bool update_can_install(const ReleaseInfo& release);
++// %TEMP%\WSMac-Update-<random>, created with a protected DACL for this account only; empty with
++// error set on failure.
++std::filesystem::path make_private_update_dir(std::string& error);
++// SHA-256 of the whole file behind an open handle (read from offset 0), lowercase hex.
++bool sha256_handle(void* file, std::string& hex);
++// Authenticode check of the file behind an open handle (WinVerifyTrust, no network): valid,
++// and signed by `publisher` (certificate subject name). An empty publisher always fails.
++// `signer`, when given, receives the signer's name even when it is not the publisher.
++bool verify_installer_signature(void* file, const std::wstring& publisher, std::wstring* signer, std::string& error);
++
+ struct UpdateState {
+     std::string current;
+     std::string latest;          // newest release version, without a leading "v"
+@@ -78,6 +92,9 @@ private:
+     UpdateState st_;
+     std::thread worker_;
+     std::atomic<bool> busy_{false};
++    // The verified installer, open without write or delete sharing until wsmacd exits, so the
++    // file that was hashed and checked is the one that runs.
++    void* installer_lock_ = nullptr;
+ };
+ 
+ } // namespace wsm::runtime
+diff --git a/src/wsm-runtime/src/updater.cpp b/src/wsm-runtime/src/updater.cpp
+index 21c2d44..4a689f6 100644
+--- a/src/wsm-runtime/src/updater.cpp
++++ b/src/wsm-runtime/src/updater.cpp
+@@ -3,9 +3,16 @@
+ #include "wsm/product.hpp"
+ #include "wsm/version.hpp"
+ 
++#include "wsm/ssh_private_key.hpp"
++
+ #include <windows.h>
+ #include <winhttp.h>
+ #include <bcrypt.h>
++#include <softpub.h>
++#include <wintrust.h>
++
++#pragma comment(lib, "wintrust.lib")
++#pragma comment(lib, "crypt32.lib")
+ 
+ #include <nlohmann/json.hpp>
+ 
+@@ -107,29 +114,6 @@ bool https_get(const std::wstring& url, std::string* body, const std::wstring& f
+     return ok;
+ }
+ 
+-bool sha256_file(const fs::path& file, std::string& hex) {
+-    BCRYPT_ALG_HANDLE alg = nullptr;
+-    BCRYPT_HASH_HANDLE hash = nullptr;
+-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
+-    bool ok = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
+-    std::ifstream in(file, std::ios::binary);
+-    std::vector<char> buf(1 << 20);
+-    while (ok && in) {
+-        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+-        const auto n = in.gcount();
+-        if (n > 0) ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(buf.data()), static_cast<ULONG>(n), 0) == 0;
+-    }
+-    unsigned char digest[32] = {};
+-    ok = ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
+-    if (hash) BCryptDestroyHash(hash);
+-    BCryptCloseAlgorithmProvider(alg, 0);
+-    if (!ok) return false;
+-    char h[65] = {};
+-    for (int i = 0; i < 32; ++i) snprintf(h + i * 2, 3, "%02x", digest[i]);
+-    hex = h;
+-    return true;
+-}
+-
+ int run_capture(const std::wstring& cmdline, std::string& out, DWORD timeout_ms) {
+     // Not inheritable: the child gets only its output pipe, through its handle list (review item 9).
+     HANDLE rd = nullptr, wr = nullptr;
+@@ -211,6 +195,7 @@ Updater::Updater(std::string wsm_root) : root_(std::move(wsm_root)) {
+ 
+ Updater::~Updater() {
+     if (worker_.joinable()) worker_.join();
++    if (installer_lock_) CloseHandle(static_cast<HANDLE>(installer_lock_));
+ }
+ 
+ UpdateState Updater::state() const {
+@@ -268,7 +253,10 @@ void Updater::check_now() {
+     } else {
+         next.installer_url.clear(); next.installer_size = 0; next.installer_sha256.clear();
+         next.available = false;
+-        if (const auto release = parse_release(body, error)) {
++        if (const auto release = parse_release(body, error); release && !release->installer_url.empty() && !update_can_install(*release)) {
++            next.latest = release->version;
++            next.error = "The update has no published checksum, so it can't be installed automatically.";
++        } else if (release) {
+             next.latest = release->version;
+             next.installer_url = release->installer_url;
+             next.installer_size = release->installer_size;
+@@ -321,7 +309,7 @@ std::optional<ReleaseInfo> parse_release(std::string_view feed, std::string& err
+     for (const auto& a : *assets) {
+         if (!a.is_object() || text(a, "name") != wanted) continue;
+         const std::string url = text(a, "browser_download_url");
+-        if (url.rfind("https://github.com/", 0) != 0) continue;
++        if (url.rfind(wsm::product::kReleaseDownloadPrefix, 0) != 0) continue;   // WSMac's own release assets only
+         r.installer_url = url;
+         if (const auto size = a.find("size"); size != a.end() && size->is_number_unsigned()) r.installer_size = size->get<uint64_t>();
+         const std::string digest = text(a, "digest");
+@@ -335,6 +323,93 @@ std::optional<ReleaseInfo> parse_release(std::string_view feed, std::string& err
+     return r;
+ }
+ 
++bool update_can_install(const ReleaseInfo& release) {
++    return release.installer_url.rfind(wsm::product::kReleaseDownloadPrefix, 0) == 0 && release.installer_sha256.size() == 64;
++}
++
++fs::path make_private_update_dir(std::string& error) {
++    unsigned char random[16] = {};
++    if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
++        error = "WSMac couldn't create a folder for the update.";
++        return {};
++    }
++    wchar_t name[40] = {};
++    for (int i = 0; i < 16; ++i) swprintf(name + i * 2, 3, L"%02x", random[i]);
++    wchar_t tmp[MAX_PATH + 1] = {};
++    const DWORD n = GetTempPathW(MAX_PATH + 1, tmp);
++    const fs::path dir = fs::path(std::wstring(tmp, n)) / (std::wstring(L"WSMac-Update-") + name);
++    // A new folder (never an existing one someone prepared), then this account only.
++    if (!n || !CreateDirectoryW(dir.c_str(), nullptr) || !restrict_to_current_account(dir, true)) {
++        std::error_code ec;
++        fs::remove(dir, ec);
++        error = "WSMac couldn't create a private folder for the update.";
++        return {};
++    }
++    return dir;
++}
++
++bool sha256_handle(void* file, std::string& hex) {
++    HANDLE h = static_cast<HANDLE>(file);
++    LARGE_INTEGER zero{};
++    if (!SetFilePointerEx(h, zero, nullptr, FILE_BEGIN)) return false;
++    BCRYPT_ALG_HANDLE alg = nullptr;
++    BCRYPT_HASH_HANDLE hash = nullptr;
++    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
++    bool ok = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
++    std::vector<unsigned char> buf(1 << 20);
++    for (DWORD got = 0; ok;) {
++        if (!ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) { ok = false; break; }
++        if (got == 0) break;
++        ok = BCryptHashData(hash, buf.data(), got, 0) == 0;
++    }
++    unsigned char digest[32] = {};
++    ok = ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
++    if (hash) BCryptDestroyHash(hash);
++    BCryptCloseAlgorithmProvider(alg, 0);
++    if (!ok) return false;
++    char text[65] = {};
++    for (int i = 0; i < 32; ++i) snprintf(text + i * 2, 3, "%02x", digest[i]);
++    hex = text;
++    return true;
++}
++
++bool verify_installer_signature(void* file, const std::wstring& publisher, std::wstring* signer, std::string& error) {
++    HANDLE h = static_cast<HANDLE>(file);
++    std::wstring path(32768, L'\0');
++    path.resize(GetFinalPathNameByHandleW(h, path.data(), static_cast<DWORD>(path.size()), 0));
++    WINTRUST_FILE_INFO info{};
++    info.cbStruct = sizeof(info);
++    info.pcwszFilePath = path.c_str();
++    info.hFile = h;
++    WINTRUST_DATA data{};
++    data.cbStruct = sizeof(data);
++    data.dwUIChoice = WTD_UI_NONE;
++    data.fdwRevocationChecks = WTD_REVOKE_NONE;
++    data.dwUnionChoice = WTD_CHOICE_FILE;
++    data.pFile = &info;
++    data.dwStateAction = WTD_STATEACTION_VERIFY;
++    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;   // never goes to the network
++    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
++    const LONG rc = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
++    std::wstring name;
++    if (rc == ERROR_SUCCESS) {
++        CRYPT_PROVIDER_DATA* provider = WTHelperProvDataFromStateData(data.hWVTStateData);
++        CRYPT_PROVIDER_SGNR* sgnr = provider ? WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0) : nullptr;
++        if (sgnr && sgnr->csCertChain > 0 && sgnr->pasCertChain && sgnr->pasCertChain[0].pCert) {
++            wchar_t text[512] = {};
++            CertGetNameStringW(sgnr->pasCertChain[0].pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, text, 512);
++            name = text;
++        }
++    }
++    data.dwStateAction = WTD_STATEACTION_CLOSE;
++    WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &action, &data);
++    if (signer) *signer = name;
++    if (publisher.empty()) { error = "WSMac's update publisher is not set in this build, so no update can be installed."; return false; }
++    if (rc != ERROR_SUCCESS || name.empty()) { error = "The downloaded update isn't validly signed."; return false; }
++    if (name != publisher) { error = "The downloaded update isn't signed by WSMac's publisher."; return false; }
++    return true;
++}
++
+ void Updater::tick(bool runtime_stopped) {
+     UpdateState s = state();
+     if (s.checking || s.installing) return;
+@@ -347,12 +422,22 @@ void Updater::tick(bool runtime_stopped) {
+ 
+ bool Updater::install(std::string& error) {
+     if (!wsm::product::kUpdaterEnabled) { error = kUpdatesDisabled; return false; }
+-    UpdateState s = state();
+-    if (!s.available) { error = "WSMac is up to date."; return false; }
+-    if (s.installing) { error = "The update is already being installed."; return false; }
+-    { std::lock_guard<std::mutex> l(mu_); st_.installing = true; st_.error.clear(); }
+-    wchar_t exe[MAX_PATH] = {};
+-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
++    UpdateState s;
++    {
++        // Check and claim together: two requests never both install.
++        std::lock_guard<std::mutex> l(mu_);
++        if (!st_.available) { error = "WSMac is up to date."; return false; }
++        if (st_.installing) { error = "The update is already being installed."; return false; }
++        st_.installing = true;
++        st_.error.clear();
++        s = st_;
++    }
++    std::wstring exe(MAX_PATH, L'\0');
++    for (;;) {
++        const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
++        if (n < exe.size()) { exe.resize(n); break; }
++        exe.resize(exe.size() * 2);
++    }
+     const fs::path bin = fs::path(exe).parent_path();
+     const std::wstring manager = (bin / wsm::product::kManagerExe).wstring();
+     std::wstring cmd;
+@@ -361,21 +446,32 @@ bool Updater::install(std::string& error) {
+               L" -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+               L" --override \"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1\" & start \"\" \"" + manager + L"\"";
+     } else {
+-        wchar_t tmp[MAX_PATH] = {};
+-        GetTempPathW(MAX_PATH, tmp);
+-        const fs::path dir = fs::path(tmp) / L"WSMac-Update";
+-        std::error_code ec;
+-        fs::create_directories(dir, ec);
+-        const fs::path setup = dir / (L"WSMac-Setup-" + widen(s.latest) + L".exe");
+         std::string dl_error;
+-        bool ok = https_get(widen(s.installer_url), nullptr, setup.wstring(), 1ull << 31, dl_error);
+-        if (ok && s.installer_size && fs::file_size(setup, ec) != s.installer_size) { ok = false; dl_error = "The downloaded update is incomplete."; }
+-        if (ok && !s.installer_sha256.empty()) {
+-            std::string hex;
+-            if (!sha256_file(setup, hex) || hex != s.installer_sha256) { ok = false; dl_error = "The downloaded update didn't match its published checksum."; }
++        std::error_code ec;
++        ReleaseInfo release{s.latest, s.installer_url, s.installer_sha256, s.installer_size};
++        const fs::path dir = update_can_install(release) ? make_private_update_dir(dl_error) : fs::path();
++        if (dir.empty() && dl_error.empty()) dl_error = "The update has no published checksum or comes from an unexpected address.";
++        const fs::path setup = dir.empty() ? fs::path() : dir / (L"WSMac-Setup-" + widen(s.latest) + L".exe");
++        bool ok = !dir.empty() && https_get(widen(s.installer_url), nullptr, setup.wstring(), 1ull << 31, dl_error);
++        // From here on the file is used only through this handle, which nobody may write or
++        // replace while it is open: hashed, signature-checked and launched as the same file.
++        HANDLE file = ok ? CreateFileW(setup.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr) : INVALID_HANDLE_VALUE;
++        if (ok && file == INVALID_HANDLE_VALUE) { ok = false; dl_error = "The downloaded update couldn't be opened."; }
++        LARGE_INTEGER size{};
++        if (ok && s.installer_size && (!GetFileSizeEx(file, &size) || static_cast<uint64_t>(size.QuadPart) != s.installer_size)) {
++            ok = false; dl_error = "The downloaded update is incomplete.";
++        }
++        std::string hex;
++        if (ok && (!sha256_handle(file, hex) || hex != s.installer_sha256)) { ok = false; dl_error = "The downloaded update didn't match its published checksum."; }
++        if (ok && !verify_installer_signature(file, wsm::product::kUpdatePublisher, nullptr, dl_error)) ok = false;
++        if (ok) {
++            if (installer_lock_) CloseHandle(static_cast<HANDLE>(installer_lock_));
++            installer_lock_ = file;
++        } else if (file != INVALID_HANDLE_VALUE) {
++            CloseHandle(file);
+         }
+         if (!ok) {
+-            fs::remove(setup, ec);
++            if (!dir.empty()) fs::remove_all(dir, ec);
+             std::lock_guard<std::mutex> l(mu_);
+             st_.installing = false; st_.error = dl_error; error = dl_error;
+             return false;
+diff --git a/tests/wsmac_updater_tests.cpp b/tests/wsmac_updater_tests.cpp
+index d4f684d..c254704 100644
+--- a/tests/wsmac_updater_tests.cpp
++++ b/tests/wsmac_updater_tests.cpp
+@@ -2,6 +2,12 @@
+ // never contacted.
+ #include "wsm/updater.hpp"
+ 
++#include <windows.h>
++#include <aclapi.h>
++
++#include <filesystem>
++#include <fstream>
++
+ #include <iostream>
+ #include <string>
+ 
+@@ -56,6 +62,56 @@ int main() {
+     CHECK(!parse_release(R"([1,2])", error));
+     r = parse_release(R"({"tag_name":"v0.2.0","assets":"none"})", error);
+     CHECK(r && r->installer_url.empty());
++
++    // Review item 3 (latent: the updater stays disabled).
++    // Downloads only from WSMac's own release assets.
++    const std::string other_repo = R"({"tag_name":"v0.2.0","assets":[{"name":"WSMac-Setup-0.2.0.exe","size":1,
++        "browser_download_url":"https://github.com/someone/WSMac/releases/download/v0.2.0/WSMac-Setup-0.2.0.exe"}]})";
++    r = parse_release(other_repo, error);
++    CHECK(r && r->installer_url.empty());
++    CHECK(wsm::runtime::update_can_install(*parse_release(feed("v0.2.0", "WSMac-Setup-0.2.0.exe", "sha256:" + hex64), error)));
++    CHECK(!wsm::runtime::update_can_install(*parse_release(feed("v0.2.0", "WSMac-Setup-0.2.0.exe", ""), error)));   // digest required
++    // A private download folder: this account only, no inherited permissions.
++    const auto dir = wsm::runtime::make_private_update_dir(error);
++    CHECK(!dir.empty() && std::filesystem::is_directory(dir));
++    {
++        PSECURITY_DESCRIPTOR sd = nullptr;
++        PACL dacl = nullptr;
++        CHECK(GetNamedSecurityInfoW(dir.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd) == ERROR_SUCCESS);
++        SECURITY_DESCRIPTOR_CONTROL control = 0;
++        DWORD revision = 0;
++        CHECK(GetSecurityDescriptorControl(sd, &control, &revision) && (control & SE_DACL_PROTECTED));
++        CHECK(dacl && dacl->AceCount == 1);
++        LocalFree(sd);
++    }
++    CHECK(wsm::runtime::make_private_update_dir(error) != dir);                  // random each time
++    // Authenticode, pinned to a publisher; an unset publisher fails closed.
++    const auto unsigned_file = dir / "WSMac-Setup-0.2.0.exe";
++    { std::ofstream(unsigned_file, std::ios::binary) << "MZ not really"; }
++    HANDLE h = CreateFileW(unsigned_file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
++    CHECK(h != INVALID_HANDLE_VALUE);
++    std::wstring signer;
++    error.clear();
++    CHECK(!wsm::runtime::verify_installer_signature(h, L"", &signer, error) && error.find("publisher") != std::string::npos);
++    CHECK(!wsm::runtime::verify_installer_signature(h, L"Anyone", &signer, error));    // not signed
++    std::string hex;
++    CHECK(wsm::runtime::sha256_handle(h, hex) && hex.size() == 64);
++    HANDLE writer = CreateFileW(unsigned_file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++    CHECK(writer == INVALID_HANDLE_VALUE);                                       // the open handle denies writers
++    CloseHandle(h);
++    const auto cmake = std::filesystem::path(L"H:\\Tools\\CMake\\bin\\cmake.exe");   // an Authenticode-signed file, if present
++    HANDLE s = CreateFileW(cmake.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
++    if (s != INVALID_HANDLE_VALUE) {
++        signer.clear();
++        const bool any = wsm::runtime::verify_installer_signature(s, L"no such publisher", &signer, error);
++        CHECK(!any && !signer.empty());                                           // signed, but not by the pinned publisher
++        CHECK(wsm::runtime::verify_installer_signature(s, signer, nullptr, error));
++        CloseHandle(s);
++    } else {
++        std::cout << "note: no signed sample file; the positive signature check was not exercised\n";
++    }
++    std::error_code ec;
++    std::filesystem::remove_all(dir, ec);
+     std::cout << "wsmac_updater_tests passed\n";
+     return 0;
+ }
+-- 
+2.32.0.windows.2
+

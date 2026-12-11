@@ -35,11 +35,21 @@ int wmain(int argc, wchar_t** argv) {
         while ((n = std::fread(buf, 1, sizeof(buf), stdin)) > 0) log.append(buf, n);
     }
     log += "--end--\n";
-    // WSMAC_FAKE_SSH_PROBE_HANDLE: a handle value of the parent's; logs whether it was inherited.
+    // WSMAC_FAKE_SSH_PROBE_HANDLE: a handle value of the parent's, of the event named WSMAC_FAKE_SSH_PROBE_NAME;
+    // logs whether it was inherited. The value alone is not enough: this process may own another
+    // handle with the same value, so it must also be the same object. It is checked as valid before
+    // OpenEventW, which could otherwise return that very value.
     if (const char* probe = std::getenv("WSMAC_FAKE_SSH_PROBE_HANDLE")) {
-        DWORD flags = 0;
         const auto h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::strtoull(probe, nullptr, 10)));
-        log += GetHandleInformation(h, &flags) ? "probe:open\n" : "probe:closed\n";
+        DWORD flags = 0;
+        const bool valid = GetHandleInformation(h, &flags) != FALSE;
+        const wchar_t* name = _wgetenv(L"WSMAC_FAKE_SSH_PROBE_NAME");
+        HANDLE mine = valid && name ? OpenEventW(SYNCHRONIZE, FALSE, name) : nullptr;
+        // CompareObjectHandles (Windows 10 1607+) is only in umbrella import libraries, so look it up.
+        using Compare = BOOL(WINAPI*)(HANDLE, HANDLE);
+        const auto same = reinterpret_cast<Compare>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles"));
+        log += same && mine && same(h, mine) ? "probe:open\n" : "probe:closed\n";
+        if (mine) CloseHandle(mine);
     }
     if (const wchar_t* path = _wgetenv(L"WSMAC_FAKE_SSH_LOG")) {
         if (FILE* f = _wfopen(path, L"ab")) {

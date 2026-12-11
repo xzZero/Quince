@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Thu, 10 Dec 2026 09:26:12 +0100
+Subject: [PATCH] webdav: never serve WSM's own folders or Windows autostart
+ folders
+
+The share gives the macOS guest every fixed and removable drive,
+read-write, including C:. That includes WSM itself:
+
+- runtime\config\guest\password and the guest SSH key (readable);
+- %LOCALAPPDATA%\WSM\root.txt, which picks WSM's data root;
+- bin\wsmd.exe, WsmManager.exe and the UI, which the host runs next;
+- the Startup and Start menu folders and PowerShell profile folders,
+  whose files Windows starts by itself.
+
+So anything running in macOS could read the guest's credentials or put
+code on the host that runs at the next start or logon.
+
+The server now refuses (403) any request whose target resolves, through
+junctions, symlinks and 8.3 names (GetFinalPathNameByHandleW), into one
+of these folders. DELETE, MOVE, COPY and a replaced destination are also
+refused when a protected folder lies below the target, and a COPY source
+must hold no reparse point, because a recursive copy follows them. An
+unresolvable path is refused.
+
+This is a reduced port of WSMac 1cc62c9 and 635b2e4. It closes the
+direct ways from the guest to WSM's secrets and binaries. WSMac also
+changed the share itself (TD-06): by default one dedicated folder,
+read-write, and whole drives only when the user adds them, C: read-only
+by default (b135a68, 2319d93, 0b540c5); and it does its I/O through the
+handle it checked (7dc2373), so a junction swapped in after the check
+cannot redirect it. Those are larger changes and are not part of this
+patch.
+---
+ src/wsm-runtime/include/wsm/webdav_server.hpp |  10 ++
+ src/wsm-runtime/src/webdav_server.cpp         | 112 +++++++++++++++++-
+ src/wsm-runtime/src/wsmd.cpp                  |  22 ++++
+ 3 files changed, 141 insertions(+), 3 deletions(-)
+
+diff --git a/src/wsm-runtime/include/wsm/webdav_server.hpp b/src/wsm-runtime/include/wsm/webdav_server.hpp
+index 6523843..761c19e 100644
+--- a/src/wsm-runtime/include/wsm/webdav_server.hpp
++++ b/src/wsm-runtime/include/wsm/webdav_server.hpp
+@@ -8,8 +8,11 @@
+ // and .DS_Store files are accepted and dropped, so they never litter the Windows drives.
+ #include <atomic>
+ #include <cstdint>
++#include <filesystem>
++#include <mutex>
+ #include <string>
+ #include <thread>
++#include <vector>
+ 
+ namespace wsm::runtime {
+ 
+@@ -22,12 +25,17 @@ public:
+     void stop();
+     void set_enabled(bool on) { enabled_.store(on); }   // off: every request gets 403
+     bool enabled() const { return enabled_.load(); }
++    // Paths never served, for reads or writes, whatever the drive: WSM's own folders and the
++    // folders whose files Windows starts by itself. Compared on final paths on every request,
++    // so a junction, symlink or 8.3 name cannot reach them either.
++    void set_protected_paths(std::vector<std::filesystem::path> paths);
+     // What macOS mounts.
+     std::string guest_url() const { return "http://10.0.2.2:" + std::to_string(port_) + "/" + token_ + "/"; }
+ 
+ private:
+     void accept_loop();
+     void serve(uintptr_t sock);
++    std::vector<std::filesystem::path> protected_paths() const;
+ 
+     uint16_t port_;
+     std::string token_;
+@@ -35,6 +43,8 @@ private:
+     std::atomic<bool> running_{false}, enabled_{true};
+     std::atomic<int> clients_{0};
+     std::thread acceptor_;
++    mutable std::mutex protected_mu_;
++    std::vector<std::filesystem::path> protected_;
+ };
+ 
+ } // namespace wsm::runtime
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 9a41706..03ed657 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -14,6 +14,7 @@
+ #include <fstream>
+ #include <map>
+ #include <mutex>
++#include <optional>
+ #include <sstream>
+ #include <vector>
+ 
+@@ -286,8 +287,102 @@ bool dest_target(const Request& r, const std::string& token, Target& t) {
+     return map_path(d.substr(pre.size()), t);
+ }
+ 
++// "\\?\C:\x\" -> "C:\x"; empty for a UNC path or a volume without a drive letter.
++std::wstring strip_final_prefix(std::wstring p) {
++    if (p.rfind(L"\\\\?\\UNC\\", 0) == 0) return {};
++    if (p.rfind(L"\\\\?\\", 0) == 0) p.erase(0, 4);
++    if (p.size() < 3 || p[1] != L':' || p[2] != L'\\') return {};
++    while (p.size() > 3 && p.back() == L'\\') p.pop_back();
++    return p;
++}
++
++// Case-insensitive, as NTFS compares names.
++bool same_or_under(const std::wstring& path, const std::wstring& base) {
++    if (base.empty() || path.size() < base.size()) return false;
++    if (CompareStringOrdinal(path.data(), static_cast<int>(base.size()), base.data(), static_cast<int>(base.size()), TRUE) != CSTR_EQUAL)
++        return false;
++    return path.size() == base.size() || base.back() == L'\\' || path[base.size()] == L'\\';
++}
++
++// The path as Windows resolves it ("C:\Users\x"): the deepest existing ancestor through
++// junctions, symlinks and 8.3 names, plus the names that do not exist yet without trailing dots
++// and spaces (Win32 drops them when it creates a name). nullopt for UNC paths, volumes without
++// a drive letter, and any error other than "not found".
++std::optional<std::wstring> final_path(const fs::path& path) {
++    std::vector<std::wstring> missing;
++    fs::path cur = path;
++    for (;;) {
++        HANDLE h = CreateFileW(cur.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
++        if (h != INVALID_HANDLE_VALUE) {
++            std::wstring buf(32768, L'\0');
++            const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()),
++                                                      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
++            CloseHandle(h);
++            if (!n || n >= buf.size()) return std::nullopt;
++            buf.resize(n);
++            std::wstring f = strip_final_prefix(buf);
++            if (f.empty()) return std::nullopt;
++            for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
++                if (f.back() != L'\\') f += L'\\';
++                f += *it;
++            }
++            return f;
++        }
++        const DWORD err = GetLastError();
++        if ((err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) || !cur.has_relative_path()) return std::nullopt;
++        std::wstring name = cur.filename().wstring();
++        while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.pop_back();
++        if (name.empty()) return std::nullopt;
++        missing.push_back(name);
++        cur = cur.parent_path();
++    }
++}
++
++// False when path resolves into a protected path, or cannot be resolved. whole_tree (DELETE,
++// MOVE, COPY, a replaced destination): no protected path may lie below it either.
++bool path_allowed(const fs::path& path, bool whole_tree, const std::vector<fs::path>& guarded) {
++    const auto f = final_path(path);
++    if (!f) return false;
++    for (const auto& p : guarded) {
++        if (p.native().rfind(L"\\\\", 0) == 0) continue;   // a network folder is never on a local drive
++        const auto e = final_path(p);
++        if (!e) {
++            if (GetDriveTypeW(p.root_path().c_str()) == DRIVE_NO_ROOT_DIR) continue;   // drive not there
++            return false;   // cannot tell where it is: deny rather than guess
++        }
++        if (same_or_under(*f, *e)) return false;
++        if (whole_tree && same_or_under(*e, *f)) return false;
++    }
++    return true;
++}
++
++// Any reparse point (junction, symlink, mount point) at or below dir; true when unsure. A
++// recursive copy follows them, so a COPY source must have none.
++bool has_reparse_point(const fs::path& dir) {
++    const DWORD self = GetFileAttributesW(dir.c_str());
++    if (self == INVALID_FILE_ATTRIBUTES || (self & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
++    if (!(self & FILE_ATTRIBUTE_DIRECTORY)) return false;
++    std::error_code ec;
++    for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
++        const DWORD a = GetFileAttributesW(it->path().c_str());
++        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
++    }
++    return static_cast<bool>(ec);
++}
++
+ } // namespace
+ 
++void WebDavServer::set_protected_paths(std::vector<fs::path> paths) {
++    std::lock_guard<std::mutex> lk(protected_mu_);
++    protected_ = std::move(paths);
++}
++
++std::vector<fs::path> WebDavServer::protected_paths() const {
++    std::lock_guard<std::mutex> lk(protected_mu_);
++    return protected_;
++}
++
+ WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
+ WebDavServer::~WebDavServer() { stop(); }
+ 
+@@ -429,10 +524,20 @@ void WebDavServer::serve(uintptr_t sock) {
+             continue;
+         }
+ 
+-        const bool exists = t.root || fs::exists(t.path, ec);
++        // WSM's own files (the macOS password, the SSH key, the binaries) and the folders whose
++        // files Windows starts by itself are never served: a write there would run code on Windows.
++        const std::vector<fs::path> guarded = protected_paths();
++        const bool tree = r.method == "DELETE" || r.method == "MOVE" || r.method == "COPY";
++        const bool denied = !t.root && r.method != "OPTIONS" &&
++                            (!path_allowed(t.path, tree, guarded) || (r.method == "COPY" && has_reparse_point(t.path)));
++
++        const bool exists = !denied && (t.root || fs::exists(t.path, ec));
+         const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
+ 
+-        if (r.method == "OPTIONS") {
++        if (denied) {
++            drain();
++            out = response(403, "Forbidden");
++        } else if (r.method == "OPTIONS") {
+             drain();
+             out = response(200, "OK", {}, {}, "Allow: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK\r\n");
+         } else if (r.method == "PROPFIND") {
+@@ -567,7 +672,8 @@ void WebDavServer::serve(uintptr_t sock) {
+             drain();
+             Target d;
+             bool overwrite = lower(r.header("overwrite")) != "f";
+-            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, d) || d.root || d.segs.size() < 2) {
++            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, d) || d.root || d.segs.size() < 2 ||
++                !path_allowed(d.path, true, guarded)) {
+                 out = response(403, "Forbidden");
+             } else if (t.litter || d.litter) {
+                 out = response(201, "Created");
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 80ddac8..9c9ca55 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -697,6 +697,28 @@ int main() {
+         }
+     }
+     wsm::runtime::WebDavServer share(17422, share_token);
++    {
++        // Never shared, whatever the drive: WSM's folders (the macOS password and SSH key, the
++        // runtime disk, the binaries and UI) and the folders whose files Windows starts.
++        const std::filesystem::path root(wsm_root);
++        std::wstring self(32768, L'\0');
++        self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
++        std::vector<std::filesystem::path> guarded = {
++            root, root / "runtime" / "reims-ctl" / "vms", root / "runtime" / "reims-ctl" / "installers",
++            wsm::runtime::runtime_storage_path(root), std::filesystem::path(self).parent_path(), std::filesystem::path(ui_dir)};
++        for (const auto& id : {FOLDERID_LocalAppData, FOLDERID_Startup, FOLDERID_CommonStartup, FOLDERID_Programs,
++                               FOLDERID_CommonPrograms, FOLDERID_Documents}) {
++            PWSTR p = nullptr;
++            if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) {
++                const std::filesystem::path folder(p);
++                if (id == FOLDERID_LocalAppData) guarded.push_back(folder / "WSM");
++                else if (id == FOLDERID_Documents) { guarded.push_back(folder / "WindowsPowerShell"); guarded.push_back(folder / "PowerShell"); }
++                else guarded.push_back(folder);
++            }
++            CoTaskMemFree(p);
++        }
++        share.set_protected_paths(std::move(guarded));
++    }
+     const std::string share_off_file = wsm_root + "\\runtime\\config\\share-off";
+     {
+         std::string serr;
+-- 
+2.32.0.windows.2
+

@@ -1441,7 +1441,15 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string text;
         if (!read_wsmacconfig(path, text)) return fail(500, "WSMac can't read " + path_utf8(path) + ".");
         const auto dot = key.find('.');
+        // L-603: Windows keeps Win+letter (Win+V, ...) unless Capture is on, so the switch to mac-style
+        // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
+        bool capture_turned_on = false;
+        if (key == "keyboard.preset" && value == "mac-style") {
+            const auto before = parse_wsmac_config(text).keyboard;
+            capture_turned_on = !before.mac_style && !before.capture_system_keys;
+        }
         text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
+        if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
         // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
         const bool keyboard = key.rfind("keyboard.", 0) == 0;
         const auto next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
@@ -1450,7 +1458,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
         if (key == "input.scrollDirection" && ctx.apply_scroll) ctx.apply_scroll(value == "natural");   // B-6, at once
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"}});
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"},
+                                                  {"capture_turned_on", capture_turned_on}});
     }, kDefault, true, false});
 
     // B-5: manual port rules ([ports] rules). Every change holds port_rules_mutex(), so it never
@@ -2359,7 +2368,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});
     }, kDefault, true, false});
 
-    // P4 M4.1: the Command Line Tools and Homebrew. Installing them accepts Apple's licence, so the
+    // P4 M4.1: the Command Line Tools and MacPorts (L-405). Installing them accepts Apple's licence, so the
     // request must say so; only wsmac --devtools --accept-license sends it.
     r.add({"POST", "/api/devtools/install", [&ctx](const HttpRequest& req, const json& j) {
         if (!j.is_object() || !j.contains("accept_license") || !j["accept_license"].is_boolean() || !j["accept_license"].get<bool>())
@@ -2374,7 +2383,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto cfg = load_wsmac_config(wsmac_config_path());
             std::string in;
             try {
-                in = devtools_stdin(script, kBrewPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy)), true);
+                in = devtools_stdin(script, kPortPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy)), true);
             } catch (const std::invalid_argument& e) {
                 return {{"ok", false}, {"error", std::string("The proxy setting can't be sent to macOS: ") + e.what()}};
             }
@@ -2383,18 +2392,20 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 keep_devtools_line(lines, l);
                 if (l.rfind("STAGE ", 0) == 0) c.progress(0, l.substr(6));
             };
-            constexpr DWORD kHour = 60 * 60 * 1000;   // the CLT download is about 1 GB, Homebrew about 150 MB
             int rc = -1;
-            if (ctx.guest_script) rc = ctx.guest_script(in, kHour, on_line);
-            else if (ctx.streamer.watching()) rc = run_guest_script(guest_ssh_for_root(ctx.root), in, kHour, on_line);
+            if (ctx.guest_script) rc = ctx.guest_script(in, kDevtoolsTimeoutMs, on_line);
+            else if (ctx.streamer.watching()) rc = run_guest_script(guest_ssh_for_root(ctx.root), in, kDevtoolsTimeoutMs, on_line);
             if (rc == -1) return {{"ok", false}, {"error", "Start macOS first."}};
+            if (rc == kGuestScriptTimedOut)   // L-405: ssh is cut, but softwareupdate in macOS goes on
+                return {{"ok", false}, {"error", "The developer tools install took longer than 3 hours, so WSMac stopped waiting. "
+                                                 "softwareupdate may still be running in macOS: run wsmac --devtools --accept-license again later."}};
             const auto r = devtools_result(rc, lines);
             if (!r.ok) return {{"ok", false}, {"error", r.error}};
             std::error_code ec;
             const auto dir = ctx.runtime.current().config_dir();
             std::filesystem::create_directories(dir, ec);
             std::ofstream(dir / "devtools", std::ios::binary | std::ios::trunc) << r.line << "\n";
-            return {{"ok", true}, {"clt", r.clt}, {"brew", r.brew}};
+            return {{"ok", true}, {"clt", r.clt}, {"port", r.port}};
         }, true);
         if (id == 0) return busy_response();
         return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});

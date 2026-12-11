@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 19:07:23 +0100
+Subject: [PATCH] fix(security): VNC and WSMac QMP sockets in a short per-user
+ socket dir (TD-13, TD-20)
+
+VNC moves from TCP 127.0.0.1:5925 to a unix socket in
+%LOCALAPPDATA%\WSMac\s\<root id>, with the input and capture QMP
+sockets. Setup refuses a data folder whose reims-ctl qmp.sock path does
+not fit AF_UNIX. kVncPort and kVncDisplay are removed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-core/include/wsm/paths.hpp            | 24 ++++++++---
+ src/wsm-core/include/wsm/product.hpp          |  2 -
+ src/wsm-core/include/wsm/qmp_unix.hpp         |  2 +-
+ src/wsm-manager/setup.js                      |  8 +++-
+ src/wsm-runtime/include/wsm/provisioner.hpp   |  1 +
+ .../include/wsm/runtime_sockets.hpp           | 43 +++++++++++++++++++
+ .../include/wsm/ssh_private_key.hpp           |  5 +--
+ .../include/wsm/window_streamer.hpp           |  2 -
+ src/wsm-runtime/src/provisioner.cpp           | 15 ++++---
+ src/wsm-runtime/src/runtime_host.cpp          | 20 ++++-----
+ src/wsm-runtime/src/window_streamer.cpp       | 27 ++++++------
+ src/wsm-runtime/src/wsmd_routes.cpp           |  1 +
+ tests/CMakeLists.txt                          |  4 ++
+ tests/wsmac_runtime_sockets_tests.cpp         | 39 +++++++++++++++++
+ 14 files changed, 148 insertions(+), 45 deletions(-)
+ create mode 100644 src/wsm-runtime/include/wsm/runtime_sockets.hpp
+ create mode 100644 tests/wsmac_runtime_sockets_tests.cpp
+
+diff --git a/src/wsm-core/include/wsm/paths.hpp b/src/wsm-core/include/wsm/paths.hpp
+index 6053cc2..fa7a3db 100644
+--- a/src/wsm-core/include/wsm/paths.hpp
++++ b/src/wsm-core/include/wsm/paths.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include <windows.h>
+ #include <shlobj.h>
++#include <cstdint>
+ #include <filesystem>
+ #include <fstream>
+ #include <string>
+@@ -10,12 +11,17 @@
+ 
+ namespace wsm::core {
+ 
+-// Portable, machine-agnostic WSM path resolver.
+-// Priority:
+-//   1. %WSMAC_ROOT% environment variable (if set)
+-//   2. %LOCALAPPDATA%\WSMac\root.txt (user-selected storage folder in WSMac Manager)
+-//   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
+-//   4. %LOCALAPPDATA%\WSMac (universal default on any Windows 10/11 PC)
++// Stable FNV-1a 64 identity of a data root, so per-install files outside the root (the SSH key
++// copy, the socket directory) never collide between installs.
++inline uint64_t root_id(const std::string& root) {
++    std::filesystem::path p = std::filesystem::path(root).lexically_normal();
++    // "X\." normalises to "X\": drop the trailing separator so both name one root (not "H:\").
++    if (!p.has_filename() && p.has_relative_path()) p = p.parent_path();
++    uint64_t h = 14695981039346656037ull;
++    for (unsigned char c : p.string()) { h ^= c; h *= 1099511628211ull; }
++    return h;
++}
++
+ // %LOCALAPPDATA% (the environment wins over the shell folder so tests can redirect it).
+ inline bool local_app_data(char (&out)[MAX_PATH]) {
+     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", out, MAX_PATH);
+@@ -23,6 +29,12 @@ inline bool local_app_data(char (&out)[MAX_PATH]) {
+     return SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, out));
+ }
+ 
++// Portable, machine-agnostic WSM path resolver.
++// Priority:
++//   1. %WSMAC_ROOT% environment variable (if set)
++//   2. %LOCALAPPDATA%\WSMac\root.txt (user-selected storage folder in WSMac Manager)
++//   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
++//   4. %LOCALAPPDATA%\WSMac (universal default on any Windows 10/11 PC)
+ inline std::string resolve_wsm_root() {
+     namespace fs = std::filesystem;
+ 
+diff --git a/src/wsm-core/include/wsm/product.hpp b/src/wsm-core/include/wsm/product.hpp
+index 3eb9e4c..c459d99 100644
+--- a/src/wsm-core/include/wsm/product.hpp
++++ b/src/wsm-core/include/wsm/product.hpp
+@@ -7,8 +7,6 @@ namespace wsm::product {
+ 
+ inline constexpr uint16_t kApiPort = 17521;
+ inline constexpr uint16_t kWebDavPort = 17522;
+-inline constexpr int kVncDisplay = 25;                    // QEMU "-vnc 127.0.0.1:25" = TCP 5925
+-inline constexpr uint16_t kVncPort = 5900 + kVncDisplay;
+ inline constexpr int kSshDefaultPort = 2322;
+ inline constexpr int kSshRangeFirst = 53222;
+ inline constexpr int kSshRangeLast = 53321;
+diff --git a/src/wsm-core/include/wsm/qmp_unix.hpp b/src/wsm-core/include/wsm/qmp_unix.hpp
+index 28ee5d0..2d61f61 100644
+--- a/src/wsm-core/include/wsm/qmp_unix.hpp
++++ b/src/wsm-core/include/wsm/qmp_unix.hpp
+@@ -39,7 +39,7 @@ private:
+ // One QMP connection kept open for many commands (QmpUnixClient pays a connect, the greeting
+ // and qmp_capabilities on every command, which put that handshake into every keystroke and
+ // every frame). QEMU serves one client per QMP socket, so a session needs a socket of its own
+-// (RuntimeHost gives the runtime wsm-in.sock and wsm-cap.sock); when that socket isn't there
++// (RuntimeHost gives the runtime in.sock and cap.sock in runtime_socket_dir); when that socket isn't there
+ // it falls back to a per-command QmpUnixClient on the shared one. Thread-safe.
+ class QmpSession {
+ public:
+diff --git a/src/wsm-manager/setup.js b/src/wsm-manager/setup.js
+index dbdbf9a..599e005 100644
+--- a/src/wsm-manager/setup.js
++++ b/src/wsm-manager/setup.js
+@@ -114,6 +114,7 @@ const VIEWS = {
+     const reuse = e.reuse_installer;
+     const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < (e.disk_needed_bytes || 40e9);
+     const whpxUnavailable = e.whpx_ready === false;
++    const pathTooLong = e.socket_path_ok === false;
+     const DRIVE_KIND = { nvme: "NVMe SSD (fast)", ssd: "SSD (fast)", hdd: "Hard disk (slow)", usb: "USB drive (slow)" };
+     pane.innerHTML = `
+       <h2>Ready when you are</h2>
+@@ -173,7 +174,12 @@ const VIEWS = {
+       warning.textContent = `There isn't enough free space on ${e.drive || "this drive"}: setup needs about ${gb(e.disk_needed_bytes || 40e9)} and ${gb(e.free_bytes || 0)} is free. Free some space or choose another storage location.`;
+       pane.appendChild(warning);
+     }
+-    foot(["Install", () => { S.accepted = true; startInstall(); }, true, lowSpace || whpxUnavailable],
++    if (pathTooLong) {
++      const warning = document.createElement("div"); warning.className = "err";
++      warning.textContent = "The WSMac data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
++      pane.appendChild(warning);
++    }
++    foot(["Install", () => { S.accepted = true; startInstall(); }, true, lowSpace || whpxUnavailable || pathTooLong],
+          ...(whpxUnavailable ? [["Check again", async () => { S.env = null; await go("review"); }]] : []),
+          ["Back", () => go("runtime")]);
+   },
+diff --git a/src/wsm-runtime/include/wsm/provisioner.hpp b/src/wsm-runtime/include/wsm/provisioner.hpp
+index ba30542..06f8048 100644
+--- a/src/wsm-runtime/include/wsm/provisioner.hpp
++++ b/src/wsm-runtime/include/wsm/provisioner.hpp
+@@ -45,6 +45,7 @@ struct ProvPlan {
+     std::string fast_drive, fast_drive_kind;  // a faster drive with room for setup, if the chosen one is slow
+     uint64_t fast_drive_free = 0;
+     int minutes = 45;
++    bool socket_path_ok = true;              // reims-ctl's qmp.sock path fits AF_UNIX (data folder not too long)
+ };
+ 
+ class Provisioner {
+diff --git a/src/wsm-runtime/include/wsm/runtime_sockets.hpp b/src/wsm-runtime/include/wsm/runtime_sockets.hpp
+new file mode 100644
+index 0000000..791afec
+--- /dev/null
++++ b/src/wsm-runtime/include/wsm/runtime_sockets.hpp
+@@ -0,0 +1,43 @@
++#pragma once
++// The runtime's unix sockets for WSMac's own use (TD-13, TD-20): VNC frames and two QMP
++// connections. They live in a short per-user directory, so the path fits AF_UNIX's 108 bytes
++// for any data root, and VNC is no longer a TCP port other local programs can reach.
++#include "wsm/paths.hpp"
++#include "wsm/product.hpp"
++#include "wsm/qemu_extra_args.hpp"
++
++#include <windows.h>
++
++#include <cstdio>
++#include <filesystem>
++#include <string>
++
++namespace wsm::runtime {
++
++// %LOCALAPPDATA%\WSMac\s\<first 8 hex of root_id(root)>, created on call. Empty when
++// %LOCALAPPDATA% is unknown.
++inline std::string runtime_socket_dir(const std::string& root) {
++    char local[MAX_PATH]{};
++    if (!wsm::core::local_app_data(local)) return {};
++    char id[17]{};
++    std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(wsm::core::root_id(root)));
++    const std::filesystem::path dir = std::filesystem::path(local) / wsm::product::kDataDirName / "s" / std::string(id, 8);
++    std::error_code ec;
++    std::filesystem::create_directories(dir, ec);
++    return dir.string();
++}
++
++// AF_UNIX's sun_path holds 108 bytes including the terminating NUL; path is UTF-8.
++inline bool unix_socket_path_fits(const std::string& path) { return path.size() <= 107; }
++
++// WSMac's QEMU options for the runtime: frames pushed over VNC, zero writes stored as nothing,
++// a 32 MiB qcow2 L2 cache, and two QMP sockets of its own (input and frame capture).
++inline std::string wsmac_qemu_extra_args(const std::string& socket_dir) {
++    const std::string d = qemu_option_path(socket_dir);
++    return "-vnc " + qemu_extra_arg("unix:" + d + "/vnc.sock,display=gfx") +
++           " -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M" +
++           " -qmp " + qemu_extra_arg("unix:" + d + "/in.sock,server=on,wait=off") +
++           " -qmp " + qemu_extra_arg("unix:" + d + "/cap.sock,server=on,wait=off");
++}
++
++} // namespace wsm::runtime
+diff --git a/src/wsm-runtime/include/wsm/ssh_private_key.hpp b/src/wsm-runtime/include/wsm/ssh_private_key.hpp
+index f90104a..eb0e86e 100644
+--- a/src/wsm-runtime/include/wsm/ssh_private_key.hpp
++++ b/src/wsm-runtime/include/wsm/ssh_private_key.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include <windows.h>
++#include "wsm/paths.hpp"
+ #include "wsm/product.hpp"
+ #include <aclapi.h>
+ #include <cstdint>
+@@ -73,9 +74,7 @@ inline std::string ssh_private_key_path_impl(const std::string& root, bool force
+     const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", local, MAX_PATH);
+     if (!n || n >= MAX_PATH) return {};
+     // Stable FNV-1a identity, rather than the same filename for unrelated WSM roots.
+-    uint64_t h = 14695981039346656037ull;
+-    for (unsigned char c : fs::path(root).lexically_normal().string()) { h ^= c; h *= 1099511628211ull; }
+-    std::ostringstream id; id << std::hex << std::setw(16) << std::setfill('0') << h;
++    std::ostringstream id; id << std::hex << std::setw(16) << std::setfill('0') << wsm::core::root_id(root);
+     const fs::path dir = fs::path(local) / wsm::product::kDataDirName / "ssh" / id.str();
+     fs::create_directories(dir, ec);
+     if (ec || !restrict_to_current_account(dir, true)) return {};
+diff --git a/src/wsm-runtime/include/wsm/window_streamer.hpp b/src/wsm-runtime/include/wsm/window_streamer.hpp
+index 481e288..ee12f1f 100644
+--- a/src/wsm-runtime/include/wsm/window_streamer.hpp
++++ b/src/wsm-runtime/include/wsm/window_streamer.hpp
+@@ -84,8 +84,6 @@ public:
+     uint64_t frames_presented() const noexcept { return frames_.load(); }
+ 
+     static constexpr uint64_t kIdBase = 1ull << 40;
+-    // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:25
+-    static constexpr uint16_t kVncPort = wsm::product::kVncPort;
+     bool vnc_live() const noexcept { return vnc_live_.load(); }
+ 
+ private:
+diff --git a/src/wsm-runtime/src/provisioner.cpp b/src/wsm-runtime/src/provisioner.cpp
+index a313613..3af4b52 100644
+--- a/src/wsm-runtime/src/provisioner.cpp
++++ b/src/wsm-runtime/src/provisioner.cpp
+@@ -9,6 +9,7 @@
+ #include "wsm/ssh_private_key.hpp"
+ #include "wsm/setup_memory.hpp"
+ #include "wsm/qemu_extra_args.hpp"
++#include "wsm/runtime_sockets.hpp"
+ #include "wsm/guest_app_path.hpp"
+ #include "wsm/runtime_storage.hpp"
+ #include "wsm/recovery_script.hpp"
+@@ -155,6 +156,7 @@ std::string Provisioner::to_json() const {
+ 
+ ProvPlan Provisioner::plan() const {
+     ProvPlan p;
++    p.socket_path_ok = unix_socket_path_fits(vm_dir_ + "\\qmp.sock");
+     const auto whpx = wsm::core::probe_whpx(true);
+     // An arm64 PC's hypervisor runs no x86-64 guest: macOS runs emulated there, without WHPX.
+     p.emulated = wsm::core::runtime_emulated();
+@@ -534,7 +536,7 @@ bool Provisioner::step_create_runtime() {
+ void Provisioner::apply_install_io_profile() {
+     if (fs::exists(root_ + "\\runtime\\config\\runtime-ready.json") || vm_running()) return;
+     const std::string toml = read_all(vm_dir_ + "\\vm.toml");
+-    if (toml.find("wsmpayload") != std::string::npos || toml.find("wsm-cap.sock") != std::string::npos) return;
++    if (toml.find("wsmpayload") != std::string::npos || toml.find("cap.sock") != std::string::npos) return;
+     if (toml.find("cache.no-flush=on") != std::string::npos) return;
+     reims("set " + vm_ + " --extra-args \"-set drive.disk.l2-cache-size=32M -set drive.disk.cache.no-flush=on\"");
+ }
+@@ -1193,11 +1195,8 @@ bool Provisioner::step_first_boot_setup() {
+     // 32 MiB qcow2 L2 cache, detect-zeroes, and dedicated input/capture QMP sockets) so apps
+     // launch with low latency the instant setup finishes without requiring an extra restart.
+     {
+-        std::string d = vm_dir_;
+-        for (auto& c : d) if (c == '\\') c = '/';
+-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:" + std::to_string(wsm::product::kVncDisplay) + ",display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
+-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
++        const std::string sockets = runtime_socket_dir(root_);
++        if (!sockets.empty()) reims("set " + vm_ + " --extra-args \"" + wsmac_qemu_extra_args(sockets) + "\"");
+     }
+     std::error_code ec;
+     fs::remove_all(dir, ec);   // holds the password in clear text
+@@ -1510,6 +1509,10 @@ void Provisioner::run() {
+     set(ProvState::Preparing, 1, "Checking this PC");
+     if (!ssh_tools_available()) { fail(ssh_tools_missing_message()); return; }
+     if (!fs::exists(reims_ctl_)) { fail("WSMac's runtime components are missing. Reinstall WSMac."); return; }
++    if (!unix_socket_path_fits(vm_dir_ + "\\qmp.sock")) {
++        fail("The WSMac data folder path is too long for the runtime's control socket. Choose a shorter folder.");
++        return;
++    }
+     slow_ = wsm::core::runtime_emulated() ? 4 : 1;
+     if (slow_ > 1)
+         log(std::string("runtime emulated by QEMU's TCG (") + (wsm::core::host_is_arm64() ? "arm64 PC" : "REIMS_ACCEL=tcg") +
+diff --git a/src/wsm-runtime/src/runtime_host.cpp b/src/wsm-runtime/src/runtime_host.cpp
+index 94fa058..4a3cb5a 100644
+--- a/src/wsm-runtime/src/runtime_host.cpp
++++ b/src/wsm-runtime/src/runtime_host.cpp
+@@ -3,6 +3,7 @@
+ #include "wsm/reims_runner.hpp"
+ #include "wsm/qmp_unix.hpp"
+ #include "wsm/qemu_extra_args.hpp"
++#include "wsm/runtime_sockets.hpp"
+ #include "wsm/process_identity.hpp"
+ #include "wsm/vm_health.hpp"
+ #include "wsm/ssh_port.hpp"
+@@ -199,18 +200,13 @@ void RuntimeHost::apply_profile() {
+     if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
+         all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos)
+         reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+-    // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
+-    // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
+-    // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,
+-    // held open for input and frame capture (QEMU serves one client per QMP socket).
+-    std::string d = vm_dir_;
+-    for (auto& c : d) if (c == '\\') c = '/';
+-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
+-        all.find("l2-cache-size=32M") == std::string::npos) {
+-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:" + std::to_string(wsm::product::kVncDisplay) + ",display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
+-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+-    }
++    // WSMac's QEMU options (wsmac_qemu_extra_args), checked against vm.toml itself (setup
++    // replaces the extra args, so a marker file could claim options that are gone). A runtime
++    // set up before the socket directory existed still has VNC on TCP and is moved here.
++    const std::string sockets = runtime_socket_dir(root_);
++    if (!sockets.empty() && (all.find("unix:" + qemu_option_path(sockets) + "/cap.sock") == std::string::npos ||
++                             all.find("l2-cache-size=32M") == std::string::npos))
++        reims("set " + vm_ + " --extra-args \"" + wsmac_qemu_extra_args(sockets) + "\"");
+     std::string v = profile_state();
+     if (v.empty() || v == "0") {
+         v = "1";
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index b644f43..40108f8 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -11,9 +11,11 @@
+ #include "wsm/window_focus.hpp"
+ #include "wsm/ssh_port.hpp"
+ #include "wsm/host_probe.hpp"
++#include "wsm/runtime_sockets.hpp"
+ 
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
++#include <afunix.h>
+ #include <windows.h>
+ #include <tlhelp32.h>
+ #include <shlobj.h>
+@@ -1233,35 +1235,36 @@ uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]
+ 
+ } // namespace
+ 
+-// Frames from QEMU's VNC server on 127.0.0.1 (the runtime is started with -vnc). QEMU tracks
+-// which parts of the screen changed and sends only those, so a blinking caret costs a few
+-// hundred bytes instead of a 6 MB screen capture. Pixels land straight in fb_ (BGRX).
++// Frames from QEMU's VNC server on a unix socket in the per-user socket directory (the runtime
++// is started with -vnc unix:, see wsmac_qemu_extra_args). QEMU tracks which parts of the
++// screen changed and sends only those, so a blinking caret costs a few hundred bytes instead
++// of a 6 MB screen capture. Pixels land straight in fb_ (BGRX).
+ void WindowStreamer::vnc_loop() {
+     WSADATA wsa{};
+     WSAStartup(MAKEWORD(2, 2), &wsa);
++    const std::string vnc_path = runtime_socket_dir(root_) + "\\vnc.sock";
+     while (running_.load()) {
+         if (!watching_.load()) { vnc_live_.store(false); Sleep(500); continue; }
+         // The streamer also launches SSH children with handle inheritance enabled. Keep the
+         // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
+-        SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
++        SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0,
+                               WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(kVncPort);
+-        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+-        if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
++        SOCKADDR_UN a{}; a.sun_family = AF_UNIX;
++        const bool fits = vnc_path.size() < sizeof(a.sun_path);
++        if (fits) std::memcpy(a.sun_path, vnc_path.c_str(), vnc_path.size() + 1);
++        if (s == INVALID_SOCKET || !fits || connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+             if (s != INVALID_SOCKET) closesocket(s);
+             vnc_live_.store(false);
+             for (int i = 0; i < 30 && running_.load(); ++i) Sleep(100);
+             continue;
+         }
+-        BOOL nd = TRUE;
+-        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nd), sizeof(nd));
+         int rcv = 8 << 20;
+         setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcv), sizeof(rcv));
+         vnc_sock_ = static_cast<uintptr_t>(s);
+ 
+         bool ok = true;
+         uint8_t b[64];
+-        // Handshake: RFB 3.8, no authentication (the server listens on localhost only).
++        // Handshake: RFB 3.8, no authentication (the socket is in the user's own profile).
+         ok = ok && sock_read(s, b, 12) && std::memcmp(b, "RFB ", 4) == 0 && sock_write(s, "RFB 003.008\n", 12);
+         uint8_t ntypes = 0;
+         ok = ok && sock_read(s, &ntypes, 1) && ntypes > 0 && sock_read(s, b, ntypes);
+@@ -1671,7 +1674,7 @@ void WindowStreamer::input_loop() {
+     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+     // Its own QMP connection, kept open: every key and click paid a connect and handshake.
+     const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsmac-default";
+-    wsm::core::QmpSession qmp(vmd + "\\wsm-in.sock", vmd + "\\qmp.sock");
++    wsm::core::QmpSession qmp(runtime_socket_dir(root_) + "\\in.sock", vmd + "\\qmp.sock");
+     std::set<std::string> held_keys;
+     InputCadence cadence;
+     HANDLE input_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+@@ -1924,7 +1927,7 @@ void WindowStreamer::dump_loop() {
+     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+     // Its own QMP connection, kept open (a new one per screendump cost a handshake per frame).
+     const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsmac-default";
+-    wsm::core::QmpSession qmp(vmd + "\\wsm-cap.sock", vmd + "\\qmp.sock");
++    wsm::core::QmpSession qmp(runtime_socket_dir(root_) + "\\cap.sock", vmd + "\\qmp.sock");
+     std::vector<uint8_t> px;
+     while (running_.load()) {
+         {
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index 97b0579..afdc7d3 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -441,6 +441,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+           << ",\"fast_drive_kind\":\"" << p.fast_drive_kind << "\""
+           << ",\"fast_drive_free\":" << p.fast_drive_free
+           << ",\"storage_path\":\"" << json_escape_str(std::string(reinterpret_cast<const char*>(storage_utf8.data()), storage_utf8.size())) << "\""
++          << ",\"socket_path_ok\":" << (p.socket_path_ok ? "true" : "false")
+           << ",\"minutes\":" << p.minutes << "}";
+         resp = http_response(200, "OK", o.str());
+         return resp;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 184a5da..dfa9d17 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -98,6 +98,10 @@ add_executable(wsmac_ssh_tests wsmac_ssh_tests.cpp)
+ target_link_libraries(wsmac_ssh_tests PRIVATE wsm-appman)
+ add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
+ 
++add_executable(wsmac_runtime_sockets_tests wsmac_runtime_sockets_tests.cpp)
++target_link_libraries(wsmac_runtime_sockets_tests PRIVATE wsm-appman)
++add_test(NAME wsmac_runtime_sockets_tests COMMAND wsmac_runtime_sockets_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_runtime_sockets_tests.cpp b/tests/wsmac_runtime_sockets_tests.cpp
+new file mode 100644
+index 0000000..ce37510
+--- /dev/null
++++ b/tests/wsmac_runtime_sockets_tests.cpp
+@@ -0,0 +1,39 @@
++// Short per-user socket directory and VNC on a unix socket (TD-13, TD-20).
++#include "wsm/runtime_sockets.hpp"
++
++#include <filesystem>
++#include <iostream>
++#include <string>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++namespace fs = std::filesystem;
++using namespace wsm::runtime;
++
++int main() {
++    constexpr auto npos = std::string::npos;
++    // Keep the socket directory out of the real profile: local_app_data() prefers the environment.
++    const auto base = fs::temp_directory_path() / ("wsmac-sock-tests-" + std::to_string(GetCurrentProcessId()));
++    SetEnvironmentVariableA("LOCALAPPDATA", base.string().c_str());
++    CHECK(unix_socket_path_fits(std::string(107, 'a')) && !unix_socket_path_fits(std::string(108, 'a')));
++    std::string wide = "C:\\";
++    for (int i = 0; i < 53; ++i) wide += "\xC3\xAB";   // 56 characters, 109 UTF-8 bytes
++    CHECK(!unix_socket_path_fits(wide));                // bytes, not characters
++    const auto d = runtime_socket_dir("H:\\data\\WSMac");
++    CHECK(!d.empty());
++    CHECK(d == runtime_socket_dir("H:\\data\\WSMac\\.") && d != runtime_socket_dir("H:\\other"));
++    CHECK(unix_socket_path_fits(d + "\\vnc.sock") && fs::is_directory(d));
++    const auto a = wsmac_qemu_extra_args(d);
++    CHECK(a.find("-vnc 'unix:") != npos && a.find("/vnc.sock,display=gfx'") != npos);
++    CHECK(a.find("127.0.0.1:") == npos && a.find("/cap.sock,server=on,wait=off") != npos);
++    CHECK(a.find("/in.sock,server=on,wait=off") != npos && a.find('\\') == npos);
++    std::error_code ec;
++    fs::remove_all(base, ec);
++    std::cout << "wsmac_runtime_sockets_tests passed\n";
++    return 0;
++}
+-- 
+2.32.0.windows.2
+

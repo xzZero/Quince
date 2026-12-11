@@ -66,7 +66,7 @@ constexpr const char* kUsage =
     "                      --allow-unsupported installs a listed version not supported yet (testing);\n"
     "                      --devtools then installs the developer tools (see below)\n"
     "  --devtools --accept-license\n"
-    "                      Install the Xcode Command Line Tools and Homebrew in macOS; this accepts\n"
+    "                      Install the Xcode Command Line Tools and MacPorts in macOS; this accepts\n"
     "                      Apple's Command Line Tools licence\n"
     "  --xcode-install <Xcode.xip> --accept-license\n"
     "                      Install Xcode from Apple's .xip and its iOS platform; this accepts\n"
@@ -409,14 +409,14 @@ int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std
     }
     const Heartbeat keep_awake(token, port);
     std::string last;
-    const auto j = wsm::api::run_job("/api/devtools/install", json{{"accept_license", true}}, token, 2 * 60 * 60 * 1000, port,
+    const auto j = wsm::api::run_job("/api/devtools/install", json{{"accept_license", true}}, token, kDevtoolsWaitMs, port,
                                      [&](const json& st) {
                                          const std::string stage = st.value("stage", std::string());
                                          if (!stage.empty() && stage != last) { out << stage << std::endl; last = stage; }
                                      });
     if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
     if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("the developer tools install failed")) << "\n"; return 1; }
-    out << "Command Line Tools " << j->value("clt", std::string("?")) << " and Homebrew " << j->value("brew", std::string("?"))
+    out << "Command Line Tools " << j->value("clt", std::string("?")) << " and MacPorts " << j->value("port", std::string("?"))
         << " are installed.\n";
     return 0;
 }

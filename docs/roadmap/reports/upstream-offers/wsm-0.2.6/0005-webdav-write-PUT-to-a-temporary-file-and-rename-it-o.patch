@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Thu, 10 Dec 2026 09:26:35 +0100
+Subject: [PATCH] webdav: write PUT to a temporary file and rename it over the
+ target
+
+PUT opened the target with std::ios::trunc before reading the body. An
+upload cut off by a network drop, a sleeping guest or a cancelled copy
+in Finder left the user's file truncated or partly written: the old
+content was gone. A failed write was also reported only as 403 after
+the file had already been emptied.
+
+PUT now writes <name>.wsm-put-<16 hex>.tmp next to the target and
+renames it over the target with MoveFileExW(MOVEFILE_REPLACE_EXISTING |
+MOVEFILE_WRITE_THROUGH) only after the whole body arrived and was
+written. A cut-off or failed upload deletes the temporary file and
+leaves the old file as it was. PROPFIND hides the temporary names.
+
+Ported from WSMac 2319d93 (TD-22).
+---
+ src/wsm-runtime/src/webdav_server.cpp | 31 +++++++++++++++++++++++----
+ 1 file changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 9a41706..3aed570 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -238,6 +238,19 @@ std::vector<std::string> drives() {
+     return d;
+ }
+ 
++// PUT writes "<name>.wsm-put-<16 hex>.tmp" first; a listing never shows one.
++bool is_put_temp(const std::string& name) {
++    return name.find(".wsm-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
++}
++
++// Unique within this process (one share server per PC), so two uploads never share a name.
++std::wstring put_temp_suffix() {
++    static std::atomic<uint64_t> counter{0};
++    wchar_t b[17];
++    swprintf(b, 17, L"%016llx", static_cast<unsigned long long>((GetTickCount64() << 20) ^ ++counter));
++    return b;
++}
++
+ std::string mime_of(const fs::path& p) {
+     std::string e = lower(narrow(p.extension().wstring()));
+     static const std::map<std::string, std::string> m = {
+@@ -470,7 +483,7 @@ void WebDavServer::serve(uintptr_t sock) {
+                             std::wstring wn = it->path().filename().wstring();
+                             if (is_windows_system(wn)) continue;
+                             std::string n = narrow(wn);
+-                            if (is_mac_litter(n)) continue;
++                            if (is_mac_litter(n) || is_put_temp(n)) continue;
+                             std::error_code e2;
+                             bool d = it->is_directory(e2);
+                             if (e2) continue;
+@@ -542,14 +555,24 @@ void WebDavServer::serve(uintptr_t sock) {
+             } else if (!fs::is_directory(t.path.parent_path(), ec)) {
+                 drain(); out = response(409, "Conflict");
+             } else {
++                // Into a temporary file next to the target, then renamed over it: a cancelled or
++                // failed upload leaves the old file as it was.
+                 const bool existed = exists;
+-                std::ofstream f(t.path, std::ios::binary | std::ios::trunc);
++                const fs::path tmp = fs::path(t.path.wstring() + L".wsm-put-" + put_temp_suffix() + L".tmp");
++                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                 auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
+                 bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
+                 bool wrote = static_cast<bool>(f);
+                 f.close();
+-                if (!got) break;
+-                out = !wrote ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
++                wrote = wrote && !f.fail();
++                std::error_code rm;
++                if (!got) { fs::remove(tmp, rm); break; }
++                if (!wrote || !MoveFileExW(tmp.c_str(), t.path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
++                    fs::remove(tmp, rm);
++                    out = response(403, "Forbidden");
++                } else {
++                    out = existed ? response(204, "No Content") : response(201, "Created");
++                }
+             }
+         } else if (r.method == "DELETE") {
+             drain();
+-- 
+2.32.0.windows.2
+

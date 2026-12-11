@@ -40,7 +40,8 @@ std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::pat
     const std::pair<std::string*, const char*> parts[] = {{&f.setup, "wsmac-guest-setup.sh"}, {&f.wsmacpath, "wsmacpath.sh"},
                                                           {&f.interop, "wsmac-interop.sh"}, {&f.boot, "wsmac-boot.sh"},
                                                           {&f.plist, "com.wsmac.boot.plist"},
-                                                          {&f.git_credential, "git-credential-wsmac.sh"}};
+                                                          {&f.git_credential, "git-credential-wsmac.sh"},
+                                                          {&f.sim, "wsmac-sim.sh"}};
     for (const auto& [text, name] : parts) {
         auto t = read_text(agent_dir / name);
         if (!t) return std::nullopt;
@@ -77,6 +78,7 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
            "\nWSMAC_PROXY_PAC=" + guest_shell_quote(proxy.pac_url) + "\n";
     out += "WSMAC_GIT_CREDENTIALS=" + guest_shell_quote(git_credentials ? "true" : "false") + "\n";
     out += payload_function("wsmac_payload_wsmacpath", files.wsmacpath);
+    out += payload_function("wsmac_payload_sim", files.sim);
     out += payload_function("wsmac_payload_interop", files.interop);
     out += payload_function("wsmac_payload_boot", files.boot);
     out += payload_function("wsmac_payload_plist", files.plist);
@@ -121,7 +123,7 @@ int run_guest_script(const GuestSsh& g, const std::string& stdin_text, DWORD tim
     });
     // The timeout kills ssh, which ends the read below.
     std::thread watchdog([process, timeout_ms] {
-        if (WaitForSingleObject(process, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(process, 255);
+        if (WaitForSingleObject(process, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(process, kGuestScriptTimedOut);
     });
     GuestLines lines(on_line);
     char buf[4096];

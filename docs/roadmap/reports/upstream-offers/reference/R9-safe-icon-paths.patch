@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 19:53:22 +0100
+Subject: [PATCH] fix(security): build app icon paths only from safe bundle ids
+
+The guest reports CFBundleIdentifier; /api/apps/remove, icon_png_cached,
+the app installer, the streamer and wsmacdbg put it into file paths.
+valid_bundle_id() now allows only 1-255 of [A-Za-z0-9.-] without '..',
+and app_icon_file() keeps every icon path inside runtime\apps\icons
+(empty for any other id: no icon, nothing removed).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/app_registry.hpp | 15 +++++++++++
+ src/wsm-runtime/src/app_installer.cpp        |  6 ++---
+ src/wsm-runtime/src/window_streamer.cpp      |  3 ++-
+ src/wsm-runtime/src/wsm_cli.cpp              | 12 ++++-----
+ src/wsm-runtime/src/wsmd_routes.cpp          | 11 +++++----
+ tests/CMakeLists.txt                         |  4 +++
+ tests/wsmac_bundle_id_tests.cpp              | 26 ++++++++++++++++++++
+ 7 files changed, 62 insertions(+), 15 deletions(-)
+ create mode 100644 tests/wsmac_bundle_id_tests.cpp
+
+diff --git a/src/wsm-runtime/include/wsm/app_registry.hpp b/src/wsm-runtime/include/wsm/app_registry.hpp
+index 6dafef2..5d80e6f 100644
+--- a/src/wsm-runtime/include/wsm/app_registry.hpp
++++ b/src/wsm-runtime/include/wsm/app_registry.hpp
+@@ -2,6 +2,7 @@
+ #include "wsm/paths.hpp"
+ #include <cstdint>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace wsm::runtime {
+@@ -25,6 +26,20 @@ struct AppBundleInfo {
+     bool requires_arm64_translation = false;
+ };
+ 
++// A bundle id the guest reported, safe to put in a Windows file name: 1 to 255 characters of
++// [A-Za-z0-9.-] (reverse DNS) and no "..". Anything else never becomes a path.
++inline bool valid_bundle_id(std::string_view id) {
++    if (id.empty() || id.size() > 255 || id.find("..") != std::string_view::npos) return false;
++    for (char c : id)
++        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
++    return true;
++}
++
++// <root>\runtime\apps\icons\<id><ext>; empty when id is not a valid_bundle_id.
++inline std::string app_icon_file(const std::string& root, const std::string& id, const char* ext) {
++    return valid_bundle_id(id) ? root + "\\runtime\\apps\\icons\\" + id + ext : std::string();
++}
++
+ // Parses Mach-O thin (MH_MAGIC_64) and fat (FAT_MAGIC / FAT_CIGAM) headers
+ BinaryArch inspect_macho_architecture(const std::string& file_path);
+ std::string arch_to_string(BinaryArch a);
+diff --git a/src/wsm-runtime/src/app_installer.cpp b/src/wsm-runtime/src/app_installer.cpp
+index 2cde26d..f4da1dd 100644
+--- a/src/wsm-runtime/src/app_installer.cpp
++++ b/src/wsm-runtime/src/app_installer.cpp
+@@ -321,10 +321,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
+     set(85, "Adding to Start menu and Desktop");
+     std::vector<std::string> ids, names;
+     for (auto& a : found) {
+-        std::string png = root_ + "\\runtime\\apps\\icons\\" + a.id + ".png";
+-        std::string ico = root_ + "\\runtime\\apps\\icons\\" + a.id + ".ico";
++        const std::string png = app_icon_file(root_, a.id, ".png"), ico = app_icon_file(root_, a.id, ".ico");
+         fs::create_directories(root_ + "\\runtime\\apps\\icons", ec);
+-        if (streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
++        // No icon for a bundle id that is not safe as a file name (empty paths).
++        if (!png.empty() && streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
+ 
+         AppBundleInfo info;
+         info.id = a.id;
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 8501cb8..497a6f0 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -12,6 +12,7 @@
+ #include "wsm/ssh_port.hpp"
+ #include "wsm/host_probe.hpp"
+ #include "wsm/runtime_sockets.hpp"
++#include "wsm/app_registry.hpp"
+ 
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+@@ -1153,7 +1154,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
+     compositor_.create_or_update_window(d, g.owner);
+     if (!g.created) {
+         g.created = true;
+-        std::string bundle = g.bundle, owner = g.owner, icon = root_ + "\\runtime\\apps\\icons\\" + g.bundle + ".ico";
++        std::string bundle = g.bundle, owner = g.owner, icon = app_icon_file(root_, g.bundle, ".ico");
+         uint64_t id = d.window_id;
+         // The HWND is created asynchronously on the compositor thread.
+         // Relaunching or pinning the taskbar button opens the app as its Start menu shortcut does.
+diff --git a/src/wsm-runtime/src/wsm_cli.cpp b/src/wsm-runtime/src/wsm_cli.cpp
+index 8bd7b87..2a4f00f 100644
+--- a/src/wsm-runtime/src/wsm_cli.cpp
++++ b/src/wsm-runtime/src/wsm_cli.cpp
+@@ -110,8 +110,8 @@ int main(int argc, char** argv) {
+         reg.load();
+         for (const auto& a : reg.list()) {
+             wsm::runtime::remove_app_shortcuts(a.name, a.id);
+-            std::string ico = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + a.id + ".ico";
+-            if (!std::filesystem::exists(ico) && !a.icon_path.empty()) wsm::runtime::convert_icns_to_ico(a.icon_path, ico);
++            std::string ico = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), a.id, ".ico");
++            if (!ico.empty() && !std::filesystem::exists(ico) && !a.icon_path.empty()) wsm::runtime::convert_icns_to_ico(a.icon_path, ico);
+             std::string lnk;
+             bool ok = wsm::runtime::create_app_start_menu_shortcut(a.name, a.id, ico, lnk);
+             std::cout << (ok ? "linked  " : "FAILED  ") << a.name << "  " << lnk << "\n";
+@@ -200,8 +200,8 @@ int main(int argc, char** argv) {
+             std::cerr << "Import failed: " << err << "\n";
+             return 1;
+         }
+-        std::string ico_out = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + info.id + ".ico";
+-        if (!info.icon_path.empty()) {
++        std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
++        if (!info.icon_path.empty() && !ico_out.empty()) {
+             wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
+         }
+         std::string lnk_path;
+@@ -222,8 +222,8 @@ int main(int argc, char** argv) {
+             std::cerr << "Open failed: " << err << "\n";
+             return 1;
+         }
+-        std::string ico_out = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + info.id + ".ico";
+-        if (!info.icon_path.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
++        std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
++        if (!info.icon_path.empty() && !ico_out.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
+         std::string lnk;
+         wsm::runtime::create_app_start_menu_shortcut(info.name, info.id, ico_out, lnk);
+         std::cout << "Registered & ready to launch: " << info.name << " (" << info.id << ")\n";
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index 30d62ba..9ced8c9 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -131,7 +131,8 @@ std::string pick_storage_folder() {
+ 
+ // The app's icon as PNG: the PNG payload stored inside the .ico written at import time.
+ std::string icon_png_cached(const std::string& root, const wsm::runtime::AppBundleInfo& info) {
+-    std::string ico = root + "\\runtime\\apps\\icons\\" + info.id + ".ico";
++    const std::string ico = wsm::runtime::app_icon_file(root, info.id, ".ico");
++    if (ico.empty()) return {};
+     if (!std::filesystem::exists(ico) && !info.icon_path.empty())
+         wsm::runtime::convert_icns_to_ico(info.icon_path, ico);
+     std::ifstream f(ico, std::ios::binary);
+@@ -946,8 +947,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         bool registered;
+         { std::lock_guard<std::mutex> lock(ctx.apps_mu); registered = ctx.apps.register_app(app_path, info, imp_err); }
+         if (registered) {
+-            std::string ico_out = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + info.id + ".ico";
+-            if (!info.icon_path.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
++            std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
++            if (!info.icon_path.empty() && !ico_out.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
+             std::string lnk;
+             wsm::runtime::create_app_start_menu_shortcut(info.name, info.id, ico_out, lnk);
+             resp = http_response(200, "OK", "{\"ok\":true,\"id\":\"" + json_escape_str(info.id) + "\",\"name\":\"" + json_escape_str(info.name) + "\"}");
+@@ -1048,8 +1049,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+                 }).detach();
+             }
+             std::error_code rec;
+-            std::filesystem::remove(ctx.root + "\\runtime\\apps\\icons\\" + gone.id + ".ico", rec);
+-            std::filesystem::remove(ctx.root + "\\runtime\\apps\\icons\\" + gone.id + ".png", rec);
++            if (const auto ico = wsm::runtime::app_icon_file(ctx.root, gone.id, ".ico"); !ico.empty()) std::filesystem::remove(ico, rec);
++            if (const auto png = wsm::runtime::app_icon_file(ctx.root, gone.id, ".png"); !png.empty()) std::filesystem::remove(png, rec);
+         }
+         bool removed;
+         { std::lock_guard<std::mutex> lock(ctx.apps_mu); removed = ctx.apps.remove_app(app_id); }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 9363449..ab0da69 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -106,6 +106,10 @@ add_executable(wsmac_setup_payload_tests wsmac_setup_payload_tests.cpp)
+ target_link_libraries(wsmac_setup_payload_tests PRIVATE wsm-appman)
+ add_test(NAME wsmac_setup_payload_tests COMMAND wsmac_setup_payload_tests)
+ 
++add_executable(wsmac_bundle_id_tests wsmac_bundle_id_tests.cpp)
++target_link_libraries(wsmac_bundle_id_tests PRIVATE wsm-appman)
++add_test(NAME wsmac_bundle_id_tests COMMAND wsmac_bundle_id_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_bundle_id_tests.cpp b/tests/wsmac_bundle_id_tests.cpp
+new file mode 100644
+index 0000000..c8f6732
+--- /dev/null
++++ b/tests/wsmac_bundle_id_tests.cpp
+@@ -0,0 +1,26 @@
++// App icon paths built from a CFBundleIdentifier the guest controls (review item 13).
++#include "wsm/app_registry.hpp"
++
++#include <iostream>
++#include <string>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++int main() {
++    using wsm::runtime::app_icon_file;
++    using wsm::runtime::valid_bundle_id;
++    CHECK(valid_bundle_id("com.apple.TextEdit") && valid_bundle_id("org.mozilla.firefox") && valid_bundle_id("a-b.C9"));
++    CHECK(!valid_bundle_id("") && !valid_bundle_id(std::string(256, 'a')) && valid_bundle_id(std::string(255, 'a')));
++    CHECK(!valid_bundle_id("..") && !valid_bundle_id("com..x") && !valid_bundle_id("..\\..\\Startup\\x"));
++    CHECK(!valid_bundle_id("a/b") && !valid_bundle_id("a\\b") && !valid_bundle_id("C:x") && !valid_bundle_id("a b"));
++    CHECK(!valid_bundle_id("com.x_y") && !valid_bundle_id("caf\xC3\xA9"));
++    CHECK(app_icon_file("H:\\WSMac", "com.apple.TextEdit", ".ico") == "H:\\WSMac\\runtime\\apps\\icons\\com.apple.TextEdit.ico");
++    CHECK(app_icon_file("H:\\WSMac", "..\\..\\x", ".png").empty());
++    std::cout << "wsmac_bundle_id_tests passed\n";
++    return 0;
++}
+-- 
+2.32.0.windows.2
+

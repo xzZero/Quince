@@ -195,6 +195,13 @@ try {
     Check 'uninstall deletes exactly {app}\cache\webview2' (
         $entries.Count -eq 1 -and $entries[0] -ceq 'Type: filesandordirs; Name: "{app}\cache\webview2"')
 
+    # release-local.ps1 configures with the checked -Version as WSM_VERSION_LABEL, so wsmac --version,
+    # wsmacd, /api/health and the Manager show the installer's version (e.g. 0.1.0-beta.1).
+    $rl = Get-Content -LiteralPath (Join-Path $packaging 'release-local.ps1') -Raw
+    $configure = [regex]::Match($rl, "(?ms)^Step 'Configure'\r?\n(.*?)^Step ").Groups[1].Value
+    Check 'release-local.ps1 configures with -DWSM_VERSION_LABEL=$v' ($configure -match 'Exec ''configure'' \{ cmake [^\r\n]*"-DWSM_VERSION_LABEL=\$v"')
+    Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
+
     # release-local.ps1's QEMU source (owner 2026-12-10): the manifest's provenance picks exactly one.
     # A local pin takes -QemuDir only, a runner pin -QemuArtifact only; the folder passes qemu-gate.ps1
     # before staging. A copy of packaging\ holds the test manifest; a no-op .cmd stands in for llvm-strip.

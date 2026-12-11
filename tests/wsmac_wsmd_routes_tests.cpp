@@ -2,6 +2,8 @@
 // Origin checks, JSON-only bodies and the UI file sandbox, on real objects that are constructed
 // on a temp root and never started.
 #include "wsm/api_router.hpp"
+#include "wsm/devtools.hpp"
+#include "wsm/guest_setup.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_host.hpp"
@@ -823,8 +825,18 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         auto ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");
         CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
         CHECK(applied.size() == 1 && applied.back().mac_style);
+        // L-603: the switch to mac-style turns Capture on in the same write, and says so.
+        CHECK(nlohmann::json::parse(ok.body).value("capture_turned_on", false) == true);
+        CHECK(applied.back().capture_system_keys);
+        CHECK(get().at("values").at("keyboard.captureSystemKeys") == true);
+        // The user can turn it off again; a later write keeps that (only the switch turns it on).
+        CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":false})").status == 200);
+        CHECK(applied.size() == 2 && !applied.back().capture_system_keys);
+        ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");   // already mac-style: not a switch
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).value("capture_turned_on", false) == false);
+        CHECK(applied.size() == 3 && !applied.back().capture_system_keys);
         CHECK(post(R"({"key":"keyboard.translateShortcuts","value":true})").status == 200);
-        CHECK(applied.size() == 2 && applied.back().mac_style && applied.back().translate_shortcuts);
+        CHECK(applied.size() == 4 && applied.back().mac_style && applied.back().translate_shortcuts && !applied.back().capture_system_keys);
         CHECK(post(R"({"key":"keyboard.capsLock","value":"escape"})").status == 200);
         g = get();
         CHECK(g.at("values").at("keyboard.preset") == "mac-style" && g.at("values").at("keyboard.capsLock") == "escape");
@@ -845,9 +857,13 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
             std::ifstream in(profile / ".wsmacconfig", std::ios::binary);   // closed before the next write
             text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
-        CHECK(text == "# mine\n[keyboard]\npreset = mac-style\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
+        CHECK(text == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
         // Other keys do not touch the keyboard.
         CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
+        // Back to windows-style: Capture stays as it is (L-603, kept simple).
+        CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":true})").status == 200);
+        CHECK(post(R"({"key":"keyboard.preset","value":"windows-style"})").status == 200);
+        CHECK(get().at("values").at("keyboard.captureSystemKeys") == true && applied.back().capture_system_keys);
         ctx.apply_keyboard = nullptr;
     }
     {   // B-6: [input] scrollDirection from Settings > Keyboard, applied at once (no macOS restart).
@@ -1007,25 +1023,40 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         auto off = wait_job(install(R"({"accept_license":true})"));   // the guest is not connected here
         CHECK(off.at("kind") == "devtools" && off.at("result").at("error") == "Start macOS first.");
         std::string seen;
-        ctx.guest_script = [&](const std::string& in, DWORD, const std::function<void(const std::string&)>& on_line) {
+        DWORD limit = 0;
+        ctx.guest_script = [&](const std::string& in, DWORD timeout_ms, const std::function<void(const std::string&)>& on_line) {
             seen = in;
-            on_line("STAGE Installing Homebrew.");
-            on_line("DEVTOOLS clt=26.1.0 brew=7.0.20");
+            limit = timeout_ms;
+            on_line("STAGE Installing MacPorts.");
+            on_line("DEVTOOLS clt=26.1.0 port=2.12.7");
             return 0;
         };
         auto done = wait_job(install(R"({"accept_license":true})"));
-        CHECK(done.at("result") == nlohmann::json({{"ok", true}, {"clt", "26.1.0"}, {"brew", "7.0.20"}}));
-        CHECK(seen.rfind("WSMAC_ACCEPT_LICENSE='yes'\n", 0) == 0 && seen.find("WSMAC_BREW_TEAM_ID='927JGANW46'\n") != std::string::npos);
+        CHECK(done.at("result") == nlohmann::json({{"ok", true}, {"clt", "26.1.0"}, {"port", "2.12.7"}}));
+        // L-405: the CLT install alone took 69 min on a SATA HDD; the job allows 3 hours.
+        CHECK(limit == wsm::runtime::kDevtoolsTimeoutMs && wsm::runtime::kDevtoolsTimeoutMs == 3u * 60 * 60 * 1000);
+        CHECK(seen.rfind("WSMAC_ACCEPT_LICENSE='yes'\n", 0) == 0 && seen.find("WSMAC_PORT_TEAM_ID='QTA3A3B7F3'\n") != std::string::npos);
+        CHECK(seen.find("WSMAC_PORT_PKG_URL_26='https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg'\n") !=
+              std::string::npos);
         CHECK(seen.find("echo devtools-script\n") != std::string::npos);
         std::ifstream marker(runtime.current().config_dir() / "devtools");
         std::string line;
-        CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 brew=7.0.20");
+        CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 port=2.12.7");
         ctx.guest_script = [&](const std::string&, DWORD, const std::function<void(const std::string&)>& on_line) {
-            on_line("ERROR Homebrew's installer has the wrong SHA-256 (00).");
+            on_line("ERROR MacPorts' installer has the wrong SHA-256 (00).");
             return 4;
         };
         auto bad = wait_job(install(R"({"accept_license":true})"));
-        CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "Homebrew's installer has the wrong SHA-256 (00).");
+        CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "MacPorts' installer has the wrong SHA-256 (00).");
+        ctx.guest_script = [&](const std::string&, DWORD, const std::function<void(const std::string&)>& on_line) {
+            on_line("STAGE Installing Command Line Tools for Xcode-16.2.");
+            return wsm::runtime::kGuestScriptTimedOut;
+        };
+        auto late = wait_job(install(R"({"accept_license":true})"));   // L-405: the limit cut ssh
+        const std::string late_error = late.at("result").at("error");
+        CHECK(late.at("result").at("ok") == false && late_error.find("3 hours") != std::string::npos &&
+              late_error.find("softwareupdate may still be running") != std::string::npos &&
+              late_error.find("wsmac --devtools --accept-license again later") != std::string::npos);
         ctx.guest_script = nullptr;
     }
     {   // P4 X1: the Manager's drop-in (no accept_license) keeps WSM's silent Xcode licence (Q-P4-2);

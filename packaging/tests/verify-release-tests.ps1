@@ -26,7 +26,7 @@ try {
             ("[assembly: System.Reflection.AssemblyInformationalVersion(""$version"")]`n" +
              "public static class P { public static void Main() { System.IO.File.WriteAllText(@""$ranMarker"", ""ran""); } }")
     }
-    $wsmacGood = Join-Path $tmp 'wsmac-good.exe'; New-FakeWsmac $wsmacGood $cmake
+    $wsmacGood = Join-Path $tmp 'wsmac-good.exe'; New-FakeWsmac $wsmacGood $good
     $wsmacBad = Join-Path $tmp 'wsmac-bad.exe'; New-FakeWsmac $wsmacBad '9.9.9'
 
     # The real manifest, with the stripped pin and the files pinned to the fake QEMU below.
@@ -197,6 +197,11 @@ try {
 
     Expect 'tag not matching CMakeLists.txt fails' (New-Release 'tagv' -v '9.9.9') @('version') -tag 'v9.9.9'
     Expect 'wsmac.exe ProductVersion mismatch fails' (New-Release 'wver' -wsmac $wsmacBad) @('version')
+    # The build carries the full tag version (WSM_VERSION_LABEL); the bare CMake number is a build without it.
+    $wsmacNum = Join-Path $tmp 'wsmac-num.exe'; New-FakeWsmac $wsmacNum $cmake
+    Expect 'wsmac.exe ProductVersion without the tag suffix fails' (New-Release 'wnum' -wsmac $wsmacNum) @('version')
+    $wsmacOther = Join-Path $tmp 'wsmac-other.exe'; New-FakeWsmac $wsmacOther "$cmake-alpha.98"
+    Expect 'wsmac.exe ProductVersion of another pre-release fails' (New-Release 'wother' -wsmac $wsmacOther) @('version')
     $noVer = Join-Path $tmp 'wsmac-nover.exe'; New-FakeWsmac $noVer ''
     Expect 'wsmac.exe without ProductVersion fails' (New-Release 'wnover' -wsmac $noVer) @('version')
     if (Test-Path -LiteralPath $ranMarker) { Write-Host 'FAIL verify-release.ps1 ran the downloaded wsmac.exe'; $failures++ }

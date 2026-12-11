@@ -10,3 +10,6 @@ packaging/patches/*.patch -text -whitespace
 
 # Vendored third-party sources stay byte-exact (json.hpp is hash-pinned in CMakeLists.txt).
 vendor/** -text -whitespace
+
+# Upstream offer patches stay byte-exact so git am applies them as written.
+docs/roadmap/reports/upstream-offers/**/*.patch -text -whitespace

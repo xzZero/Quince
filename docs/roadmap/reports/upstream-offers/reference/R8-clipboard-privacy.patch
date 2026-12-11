@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:09:07 +0100
+Subject: [PATCH] fix(privacy): keep password-manager copies off the Mac
+ clipboard; clipboard toggle (TD-35)
+
+Content marked ExcludeClipboardContentFromMonitorProcessing, or with
+CanIncludeInClipboardHistory or CanUploadToCloudClipboard set to 0, is
+not sent to macOS. The bridge skips its own writes by clipboard sequence
+number instead of a flag, and writes Mac text from its own thread
+(WM_APP+7). Settings and /api/settings/clipboard turn sharing off
+(runtime\config\clipboard-off).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-manager/app.js                    |  18 +++-
+ src/wsm-manager/index.html                |   4 +
+ src/wsm-runtime/src/wsmd.cpp              |   3 +-
+ src/wsm-runtime/src/wsmd_routes.cpp       |  19 ++++
+ src/wsm-services/include/wsm/services.hpp |  15 +++
+ src/wsm-services/src/services.cpp         | 116 +++++++++++++++-------
+ tests/CMakeLists.txt                      |   4 +
+ tests/wsmac_clipboard_tests.cpp           |  39 ++++++++
+ tests/wsmac_wsmd_routes_tests.cpp         |   9 ++
+ 9 files changed, 190 insertions(+), 37 deletions(-)
+ create mode 100644 tests/wsmac_clipboard_tests.cpp
+
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index 125da05..451dcd3 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -489,7 +489,7 @@ function setSettings(open) {
+   $("settings").setAttribute("aria-hidden", String(!open));
+   $("scrim").hidden = !open;
+   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
+-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); refreshShareDrives(); }
++  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshClipboard(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); refreshShareDrives(); }
+   else {
+     $("runtime-password").value = ""; $("runtime-password").type = "password";
+     $("show-runtime-password").textContent = "Show";
+@@ -720,6 +720,22 @@ $("auto-start-toggle").onclick = async () => {
+   } catch { toast("Couldn't change startup settings.", "bad"); }
+   finally { b.disabled = false; }
+ };
++async function refreshClipboard() {
++  try {
++    const r = await api("/api/settings/clipboard");
++    const b = $("clipboard-toggle"); b.setAttribute("aria-pressed", String(!!r.enabled)); b.textContent = r.enabled ? "On" : "Off";
++  } catch { toast("Couldn't read the clipboard setting.", "bad"); }
++}
++$("clipboard-toggle").onclick = async () => {
++  const b = $("clipboard-toggle"); const enabled = b.getAttribute("aria-pressed") !== "true";
++  b.disabled = true;
++  try {
++    const r = await api("/api/settings/clipboard", { method: "POST", json: { enabled } });
++    if (!r.ok) toast("Couldn't change the clipboard setting.", "bad");
++    await refreshClipboard();
++  } catch { toast("Couldn't change the clipboard setting.", "bad"); }
++  finally { b.disabled = false; }
++};
+ async function refreshUsbDevices() {
+   const list = $("usb-devices");
+   list.textContent = "Looking for Apple USB devices…";
+diff --git a/src/wsm-manager/index.html b/src/wsm-manager/index.html
+index 44a94cf..7bcb4ae 100644
+--- a/src/wsm-manager/index.html
++++ b/src/wsm-manager/index.html
+@@ -83,6 +83,10 @@
+             <div><div class="row-title">Start with Windows</div><div class="row-sub">Start WSMac and its runtime automatically when you sign in.</div></div>
+             <button class="btn" id="auto-start-toggle" type="button" aria-pressed="false">Off</button>
+           </div>
++          <div class="row">
++            <div><div class="row-title">Share the clipboard with Mac apps</div><div class="row-sub">Copy in Windows, paste in Mac apps, and back. Passwords copied from a password manager stay on Windows.</div></div>
++            <button class="btn" id="clipboard-toggle" type="button" aria-pressed="true">On</button>
++          </div>
+           <div class="row">
+             <div><div class="row-title">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear. Auto matches Windows' display scaling.</div></div>
+             <select id="ui-scale-select" aria-label="Mac app size">
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 884f96a..9316c0f 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -260,7 +260,8 @@ int main() {
+     // GetDpiForSystem() always reports 96 (100 %).
+     apply_ui_scale();
+ 
+-    // Shared clipboard: Windows <-> the Mac apps (text).
++    // Shared clipboard: Windows <-> the Mac apps (text), unless turned off in Settings (TD-35).
++    clipboard.set_enabled(!std::filesystem::exists(std::filesystem::path(wsm_root) / "runtime" / "config" / "clipboard-off"));
+     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
+     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
+ 
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index f2efa4d..8321941 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -734,6 +734,25 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         return resp;
+     }), kDefault, true, false});
+ 
++    // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
++    const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";
++    r.add({"GET", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
++        return wsm::http::json_response(200, {{"enabled", !std::filesystem::exists(clipboard_off)}});
++    }, kDefault, false, false});
++
++    r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
++        const bool enabled = j.at("enabled").get<bool>();
++        std::error_code ec;
++        if (enabled) std::filesystem::remove(clipboard_off, ec);
++        else {
++            std::filesystem::create_directories(clipboard_off.parent_path(), ec);
++            std::ofstream(clipboard_off) << "off\n";
++        }
++        const bool ok = std::filesystem::exists(clipboard_off) != enabled;
++        if (ok) ctx.clipboard.set_enabled(enabled);
++        return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
++    }, kDefault, true, false});
++
+     r.add({"GET", "/api/settings/auto-start", [&ctx](const HttpRequest& req, const json& j) {
+         HttpResponse resp;
+         resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(ctx.auto_start_file) ? "true" : "false") + "}");
+diff --git a/src/wsm-services/include/wsm/services.hpp b/src/wsm-services/include/wsm/services.hpp
+index 7ea0160..2150fbc 100644
+--- a/src/wsm-services/include/wsm/services.hpp
++++ b/src/wsm-services/include/wsm/services.hpp
+@@ -1,12 +1,22 @@
+ #pragma once
++#include <windows.h>
++
+ #include <cstdint>
+ #include <functional>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+ namespace wsm::services {
+ 
++// Clipboard content an app marked as private (TD-35): password managers and Windows' own
++// password reveal set ExcludeClipboardContentFromMonitorProcessing, or set
++// CanIncludeInClipboardHistory / CanUploadToCloudClipboard to 0. Such content never goes to
++// macOS. The DWORDs are nullopt when the format is absent.
++bool clipboard_content_private(bool exclude_monitor_format_present, std::optional<DWORD> can_include_in_history,
++                               std::optional<DWORD> can_upload_to_cloud);
++
+ // Bidirectional Windows Clipboard Bridge
+ class ClipboardBridge {
+ public:
+@@ -17,8 +27,13 @@ public:
+ 
+     bool start(TextCallback on_host_clipboard_change);
+     void stop();
++    // Puts text on Windows' clipboard from the monitor thread (it owns the clipboard window).
++    // False when sharing is off or the bridge isn't running.
+     bool set_host_text(const std::string& utf8_text);
+     std::string get_host_text() const;
++    // Off: nothing is forwarded in either direction (Settings, runtime\config\clipboard-off).
++    void set_enabled(bool on);
++    bool enabled() const;
+ 
+ private:
+     struct Impl;
+diff --git a/src/wsm-services/src/services.cpp b/src/wsm-services/src/services.cpp
+index 14c20ce..51cf4f4 100644
+--- a/src/wsm-services/src/services.cpp
++++ b/src/wsm-services/src/services.cpp
+@@ -29,8 +29,29 @@ std::wstring utf8_to_wide(const std::string& s) {
+     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
+     return out;
+ }
++
++// set_host_text's request to the monitor thread; lParam owns a heap std::wstring.
++constexpr UINT kSetHostText = WM_APP + 7;
++
++// The DWORD stored under a clipboard format; nullopt when absent. The clipboard must be open.
++std::optional<DWORD> clipboard_dword(UINT format) {
++    if (!format || !IsClipboardFormatAvailable(format)) return std::nullopt;
++    HANDLE h = GetClipboardData(format);
++    if (!h || GlobalSize(h) < sizeof(DWORD)) return std::nullopt;
++    const auto* p = static_cast<const DWORD*>(GlobalLock(h));
++    if (!p) return std::nullopt;
++    const DWORD value = *p;
++    GlobalUnlock(h);
++    return value;
++}
+ } // namespace
+ 
++bool clipboard_content_private(bool exclude_monitor_format_present, std::optional<DWORD> can_include_in_history,
++                               std::optional<DWORD> can_upload_to_cloud) {
++    return exclude_monitor_format_present || (can_include_in_history && *can_include_in_history == 0) ||
++           (can_upload_to_cloud && *can_upload_to_cloud == 0);
++}
++
+ // ============================================================================
+ // ClipboardBridge
+ // ============================================================================
+@@ -49,30 +70,61 @@ static bool open_clipboard_retry(HWND hwnd) {
+ struct ClipboardBridge::Impl {
+     TextCallback on_change;
+     std::atomic<bool> running{false};
+-    std::atomic<bool> suppress_next{false};
++    std::atomic<bool> enabled{true};
++    // Clipboard sequence number right after our own write: that update is not sent back.
++    std::atomic<DWORD> own_sequence{0};
+     HWND hwnd = nullptr;
+     std::thread thread;
++    const UINT fmt_exclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
++    const UINT fmt_history = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
++    const UINT fmt_cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
++
++    // On the monitor thread, which owns hwnd.
++    void write(const std::wstring& w) {
++        if (!open_clipboard_retry(hwnd)) return;
++        EmptyClipboard();
++        const size_t bytes = (w.size() + 1) * sizeof(wchar_t);
++        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
++        void* dst = mem ? GlobalLock(mem) : nullptr;
++        if (dst) {
++            std::memcpy(dst, w.c_str(), bytes);
++            GlobalUnlock(mem);
++            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
++        } else if (mem) {
++            GlobalFree(mem);
++        }
++        CloseClipboard();
++        own_sequence.store(GetClipboardSequenceNumber());
++    }
+ 
+     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
++        if (msg == kSetHostText) {
++            auto* text = reinterpret_cast<std::wstring*>(lParam);
++            if (self && self->enabled.load()) self->write(*text);
++            delete text;
++            return 0;
++        }
+         if (self && msg == WM_CLIPBOARDUPDATE) {
+-            if (self->suppress_next.exchange(false)) return 0;
+-            if (self->on_change) {
+-                if (open_clipboard_retry(hwnd)) {
+-                    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+-                    if (hData) {
+-                        auto* psz = static_cast<const wchar_t*>(GlobalLock(hData));
+-                        if (psz) {
+-                            std::string text = wide_to_utf8(psz);
+-                            GlobalUnlock(hData);
+-                            CloseClipboard();
+-                            self->on_change(text);
+-                            return 0;
+-                        }
+-                    }
+-                    CloseClipboard();
++            if (GetClipboardSequenceNumber() == self->own_sequence.load()) return 0;   // our own write
++            if (!self->enabled.load() || !self->on_change) return 0;
++            if (!open_clipboard_retry(hwnd)) return 0;
++            if (clipboard_content_private(IsClipboardFormatAvailable(self->fmt_exclude) != 0, clipboard_dword(self->fmt_history),
++                                          clipboard_dword(self->fmt_cloud))) {
++                CloseClipboard();   // a password manager's copy: stays on Windows
++                return 0;
++            }
++            std::string text;
++            bool have = false;
++            if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
++                if (auto* psz = static_cast<const wchar_t*>(GlobalLock(hData))) {
++                    text = wide_to_utf8(psz);
++                    have = true;
++                    GlobalUnlock(hData);
+                 }
+             }
++            CloseClipboard();
++            if (have) self->on_change(text);
+             return 0;
+         }
+         return DefWindowProcW(hwnd, msg, wParam, lParam);
+@@ -109,12 +161,15 @@ bool ClipboardBridge::start(TextCallback on_host_clipboard_change) {
+             TranslateMessage(&msg);
+             DispatchMessageW(&msg);
+         }
++        impl_->running.store(false);
++        // Texts still queued after WM_QUIT: free them, never write them.
++        while (PeekMessageW(&msg, impl_->hwnd, kSetHostText, kSetHostText, PM_REMOVE))
++            delete reinterpret_cast<std::wstring*>(msg.lParam);
+         if (impl_->hwnd) {
+             RemoveClipboardFormatListener(impl_->hwnd);
+             DestroyWindow(impl_->hwnd);
+             impl_->hwnd = nullptr;
+         }
+-        impl_->running.store(false);
+     });
+ 
+     while (!ready.load()) Sleep(1);
+@@ -127,27 +182,15 @@ void ClipboardBridge::stop() {
+     if (impl_->thread.joinable()) impl_->thread.join();
+ }
+ 
++// The monitor thread writes it (it owns the clipboard window); the copy is freed there, or
++// here when it cannot be posted.
+ bool ClipboardBridge::set_host_text(const std::string& utf8_text) {
+-    std::wstring w = utf8_to_wide(utf8_text);
+-    if (!open_clipboard_retry(impl_->hwnd)) return false;
+-    EmptyClipboard();
+-    size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+-    if (!hMem) {
+-        CloseClipboard();
++    if (!impl_->enabled.load() || !impl_->running.load() || !impl_->hwnd) return false;
++    auto* copy = new std::wstring(utf8_to_wide(utf8_text));
++    if (!PostMessageW(impl_->hwnd, kSetHostText, 0, reinterpret_cast<LPARAM>(copy))) {
++        delete copy;
+         return false;
+     }
+-    void* dst = GlobalLock(hMem);
+-    std::memcpy(dst, w.c_str(), bytes);
+-    GlobalUnlock(hMem);
+-    impl_->suppress_next.store(true);
+-    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+-        impl_->suppress_next.store(false);
+-        GlobalFree(hMem);
+-        CloseClipboard();
+-        return false;
+-    }
+-    CloseClipboard();
+     return true;
+ }
+ 
+@@ -166,4 +209,7 @@ std::string ClipboardBridge::get_host_text() const {
+     return res;
+ }
+ 
++void ClipboardBridge::set_enabled(bool on) { impl_->enabled.store(on); }
++bool ClipboardBridge::enabled() const { return impl_->enabled.load(); }
++
+ } // namespace wsm::services
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index ab0da69..b37d113 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -110,6 +110,10 @@ add_executable(wsmac_bundle_id_tests wsmac_bundle_id_tests.cpp)
+ target_link_libraries(wsmac_bundle_id_tests PRIVATE wsm-appman)
+ add_test(NAME wsmac_bundle_id_tests COMMAND wsmac_bundle_id_tests)
+ 
++add_executable(wsmac_clipboard_tests wsmac_clipboard_tests.cpp)
++target_link_libraries(wsmac_clipboard_tests PRIVATE wsm-services)
++add_test(NAME wsmac_clipboard_tests COMMAND wsmac_clipboard_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_clipboard_tests.cpp b/tests/wsmac_clipboard_tests.cpp
+new file mode 100644
+index 0000000..a1567b8
+--- /dev/null
++++ b/tests/wsmac_clipboard_tests.cpp
+@@ -0,0 +1,39 @@
++// Clipboard privacy (TD-35): copies a password manager marks as private never reach macOS.
++#include "wsm/services.hpp"
++
++#include <windows.h>
++
++#include <iostream>
++#include <optional>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++int main() {
++    using wsm::services::clipboard_content_private;
++    const std::optional<DWORD> none;
++    // ExcludeClipboardContentFromMonitorProcessing present: private, whatever else is set.
++    CHECK(clipboard_content_private(true, none, none));
++    CHECK(clipboard_content_private(true, 1, 1));
++    // CanIncludeInClipboardHistory or CanUploadToCloudClipboard set to 0: private.
++    CHECK(clipboard_content_private(false, 0, none));
++    CHECK(clipboard_content_private(false, none, 0));
++    CHECK(clipboard_content_private(false, 1, 0));
++    CHECK(clipboard_content_private(false, 0, 1));
++    // Otherwise ordinary content.
++    CHECK(!clipboard_content_private(false, 1, 1));
++    CHECK(!clipboard_content_private(false, none, none));
++    CHECK(!clipboard_content_private(false, 1, none));
++
++    // A bridge that is off forwards nothing and writes nothing.
++    wsm::services::ClipboardBridge bridge;
++    CHECK(bridge.enabled());
++    bridge.set_enabled(false);
++    CHECK(!bridge.enabled() && !bridge.set_host_text("not while off"));
++    std::cout << "wsmac_clipboard_tests passed\n";
++    return 0;
++}
+diff --git a/tests/wsmac_wsmd_routes_tests.cpp b/tests/wsmac_wsmd_routes_tests.cpp
+index ba5c9ab..c102764 100644
+--- a/tests/wsmac_wsmd_routes_tests.cpp
++++ b/tests/wsmac_wsmd_routes_tests.cpp
+@@ -131,6 +131,15 @@ static int run(const std::filesystem::path& root_path) {
+     CHECK(bad_share(R"({"shares":[{"path":"C:\\no such folder 7f3a","mode":"ro"}]})"));                  // missing
+     CHECK(bad_share(R"({"shares":"C:\\"})"));
+     CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);                            // unchanged
++    // E6 (TD-35): the clipboard toggle, kept as runtime\config\clipboard-off.
++    const auto clip_off = root_path / "runtime" / "config" / "clipboard-off";
++    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == true);
++    CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":false})")).status == 200);
++    CHECK(std::filesystem::exists(clip_off));
++    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == false);
++    CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":true})")).status == 200);
++    CHECK(!std::filesystem::exists(clip_off));
++    CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":"no"})")).status == 400);
+     auto cancel = router.dispatch(req("POST", "/api/setup/cancel", with(H, json_ct), "{}"));               // C2, idle
+     CHECK(cancel.status == 409 && nlohmann::json::parse(cancel.body).at("error") == "Setup isn't running.");
+     // C3: long routes answer 202 with a job; the result is polled while other calls go on.
+-- 
+2.32.0.windows.2
+

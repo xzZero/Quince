@@ -111,8 +111,9 @@ Step 'Obtain pinned WebView2 SDK'
 PS51 'fetch-webview2.ps1' (Join-Path $src 'scripts\fetch-webview2.ps1') @('-Destination', (Join-Path $src 'third_party\webview2'))
 
 # Deviation: WSM_TEST_BASH names this PC's bash (the runner finds C:\Program Files\Git).
+# Deviation: WSM_VERSION_LABEL is the checked -Version, so the binaries show the installer's version.
 Step 'Configure'
-Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_TEST_BASH=$Bash" }
+Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_TEST_BASH=$Bash" "-DWSM_VERSION_LABEL=$v" }
 
 # Deviation: -Jobs (half the cores by default) keeps the PC usable.
 Step 'Build native targets'

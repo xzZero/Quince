@@ -1095,7 +1095,7 @@ async function saveConfig(key, value) {
   let r; try { r = await api("/api/settings/wsmacconfig", { method: "POST", json: { key, value } }); } catch { r = null; }
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || "Couldn't save the setting." };
   if (r.applies === "restart") noteRestart();
-  return { ok: true };
+  return { ok: true, capture_turned_on: r.capture_turned_on === true };
 }
 for (const [id, key] of Object.entries(CFG_TOGGLES))
   bindSwitch(id, refreshWsmacConfig, (on) => saveConfig(key, on), "Couldn't save the setting.");
@@ -1148,6 +1148,7 @@ function refreshKeyboard(r) {
 async function saveKeyboard(key, value) {
   const r = await saveConfig(key, value);
   if (!r.ok) toast(r.error, "bad");
+  else if (r.capture_turned_on) toast("Send Windows shortcuts to macOS was turned on for the Mac layout.");   // L-603
   await refreshWsmacConfig();   // the refused value goes back to the file's; the "Sends" text follows
 }
 $("kb-preset").onchange = () => saveKeyboard("keyboard.preset", $("kb-preset").value);

@@ -153,13 +153,39 @@ static int run() {
     // L3: ssh.exe inherits its three std handles only, not other inheritable handles of wsmac.
     {
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE stray = CreateEventW(&sa, TRUE, FALSE, nullptr);
+        const std::string name = "Local\\wsmac-session-probe-" + std::to_string(GetCurrentProcessId());
+        HANDLE stray = CreateEventA(&sa, TRUE, FALSE, name.c_str());
+        CHECK(stray != nullptr);
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_NAME", name.c_str());
         _putenv_s("WSMAC_FAKE_SSH_PROBE_HANDLE", std::to_string(reinterpret_cast<uintptr_t>(stray)).c_str());
         fs::remove(kLog, ec);
         CHECK(session(g, "x", kId, "", "0") == 0);
         _putenv_s("WSMAC_FAKE_SSH_PROBE_HANDLE", "");
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_NAME", "");
         CloseHandle(stray);
         CHECK(read_log().find("probe:closed\n") != std::string::npos);
+    }
+    {   // The probe itself: a child that does inherit the event says "probe:open".
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        const std::string name = "Local\\wsmac-session-probe2-" + std::to_string(GetCurrentProcessId());
+        HANDLE ev = CreateEventA(&sa, TRUE, FALSE, name.c_str());
+        CHECK(ev != nullptr);
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_NAME", name.c_str());
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_HANDLE", std::to_string(reinterpret_cast<uintptr_t>(ev)).c_str());
+        fs::remove(kLog, ec);
+        std::string cmd = std::string("\"") + WSMAC_FAKE_SSH + "\" -n probe";
+        STARTUPINFOA si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        const bool started = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        if (started) {
+            WaitForSingleObject(pi.hProcess, 30000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_HANDLE", "");
+        _putenv_s("WSMAC_FAKE_SSH_PROBE_NAME", "");
+        CloseHandle(ev);
+        CHECK(started && read_log().find("probe:open\n") != std::string::npos);
     }
 
     // 255 with an unreachable guest: the probe (ssh -n ... true) also fails, and the CLI says why.

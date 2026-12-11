@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Thu, 10 Dec 2026 09:23:15 +0100
+Subject: [PATCH] wsmd: never throw from url_decode on an invalid escape
+
+GET /api/apps/icon?id=%zz made std::stoi throw std::invalid_argument.
+The request loop has no exception handler, so the exception ended
+wsmd, and with it the streamer and the QEMU supervision. Any local
+process or web page that can reach 127.0.0.1:17421 could do this.
+
+Decode only two valid hex digits; keep any other '%' as it is.
+
+Ported from WSMac 901ea1e (TD-02).
+---
+ src/wsm-runtime/src/wsmd.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 80ddac8..9733087 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -185,10 +185,21 @@ std::string http_response(int code, const std::string& status, const std::string
+     return oss.str();
+ }
+ 
++int hex_digit(char c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++// Never throws: the request loop has no exception handler, so std::stoi on "%zz" (for example
++// GET /api/apps/icon?id=%zz) used to terminate wsmd. An invalid escape is kept as it is.
+ std::string url_decode(const std::string& s) {
+     std::string out;
+     for (size_t i = 0; i < s.size(); ++i) {
+-        if (s[i] == '%' && i + 2 < s.size()) { out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2; }
++        const int hi = s[i] == '%' && i + 2 < s.size() ? hex_digit(s[i + 1]) : -1;
++        const int lo = hi >= 0 ? hex_digit(s[i + 2]) : -1;
++        if (lo >= 0) { out.push_back(static_cast<char>(hi * 16 + lo)); i += 2; }
+         else if (s[i] == '+') out.push_back(' ');
+         else out.push_back(s[i]);
+     }
+-- 
+2.32.0.windows.2
+

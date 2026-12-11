@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.25)
-project(WSMac VERSION 0.1.0 LANGUAGES C CXX)
+project(WSMac VERSION 0.2.0 LANGUAGES C CXX)
+
+# The full release version shown by wsmac --version, wsmacd, /api/health and the Manager, and the
+# ProductVersion text of wsmac.exe. packaging\release-local.ps1 sets it to the tag version (e.g.
+# 0.1.0-beta.1); file versions stay numeric (PROJECT_VERSION). It lands unescaped in C++, JSON and
+# .rc strings, hence the character check.
+set(WSM_VERSION_LABEL "${PROJECT_VERSION}" CACHE STRING "Release version: ${PROJECT_VERSION} or ${PROJECT_VERSION}-<suffix>")
+string(FIND "${WSM_VERSION_LABEL}" "${PROJECT_VERSION}-" _wsm_label_pos)
+if(NOT WSM_VERSION_LABEL MATCHES "^[0-9A-Za-z][0-9A-Za-z._-]*$" OR
+   NOT (WSM_VERSION_LABEL STREQUAL PROJECT_VERSION OR _wsm_label_pos EQUAL 0))
+    message(FATAL_ERROR "WSM_VERSION_LABEL '${WSM_VERSION_LABEL}' must be ${PROJECT_VERSION} or ${PROJECT_VERSION}-<suffix> of [0-9A-Za-z._-]")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

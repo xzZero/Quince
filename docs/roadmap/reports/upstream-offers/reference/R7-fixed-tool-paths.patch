@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:04:46 +0100
+Subject: [PATCH] fix(security): resolve ssh, tar and 7-Zip only from fixed
+ locations (TD-33)
+
+ssh, scp and ssh-keygen come only from System32\OpenSSH and Program
+Files\OpenSSH; PATH is no longer searched. tar.exe comes from the system
+directory (system_tool), 7z.exe from Program Files\7-Zip, 64-bit first
+(seven_zip_exe).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/ssh_tools.hpp | 32 ++++++++++++++---------
+ src/wsm-runtime/src/app_installer.cpp     |  3 ++-
+ src/wsm-runtime/src/app_registry.cpp      | 11 +++++---
+ src/wsm-runtime/src/window_streamer.cpp   |  2 +-
+ tests/wsmac_ssh_tests.cpp                 | 15 +++++++++++
+ 5 files changed, 45 insertions(+), 18 deletions(-)
+
+diff --git a/src/wsm-runtime/include/wsm/ssh_tools.hpp b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+index 6031e24..03325db 100644
+--- a/src/wsm-runtime/include/wsm/ssh_tools.hpp
++++ b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+@@ -16,6 +16,8 @@ inline std::filesystem::path find_ssh_tool(const std::string& name, const std::v
+     }
+     return {};
+ }
++// Only fixed locations (TD-33): PATH is never searched, so a folder early in PATH cannot put
++// its own ssh.exe between WSMac and the guest.
+ inline std::vector<std::filesystem::path> ssh_tool_directories() {
+     std::vector<std::filesystem::path> directories;
+     wchar_t system[32768]{};
+@@ -23,19 +25,25 @@ inline std::vector<std::filesystem::path> ssh_tool_directories() {
+     for (auto variable : {L"ProgramW6432", L"ProgramFiles"}) {
+         if (const auto value = _wgetenv(variable); value && *value) directories.emplace_back(std::filesystem::path(value) / "OpenSSH");
+     }
+-    if (const auto value = _wgetenv(L"PATH")) {
+-        const std::wstring path(value);
+-        for (size_t start = 0; start < path.size();) {
+-            const auto end = path.find(L';', start);
+-            auto part = path.substr(start, end == std::wstring::npos ? path.size() - start : end - start);
+-            if (part.size() >= 2 && part.front() == L'"' && part.back() == L'"') part = part.substr(1, part.size() - 2);
+-            if (!part.empty()) directories.emplace_back(part);
+-            if (end == std::wstring::npos) break;
+-            start = end + 1;
+-        }
+-    }
+     return directories;
+ }
++// <system32>\<exe>, for Windows' own tools (tar.exe).
++inline std::wstring system_tool(const wchar_t* exe) {
++    wchar_t system[32768]{};
++    const UINT n = GetSystemDirectoryW(system, 32768);
++    return (std::filesystem::path(std::wstring(system, n)) / exe).wstring();
++}
++// 7-Zip's 7z.exe from its install folder (64-bit Program Files first); empty when absent.
++inline std::filesystem::path seven_zip_exe() {
++    for (auto variable : {L"ProgramW6432", L"ProgramFiles"}) {
++        const auto value = _wgetenv(variable);
++        if (!value || !*value) continue;
++        const auto exe = std::filesystem::path(value) / "7-Zip" / "7z.exe";
++        std::error_code ec;
++        if (std::filesystem::is_regular_file(exe, ec)) return exe;
++    }
++    return {};
++}
+ inline std::string ssh_tool_command(const std::string& name) {
+     const auto file = find_ssh_tool(name, ssh_tool_directories());
+     const auto utf8 = file.u8string();
+@@ -64,6 +72,6 @@ inline void forget_guest_host_key(const std::string& root) {
+     std::filesystem::remove(guest_known_hosts(root), ec);
+ }
+ inline const char* ssh_tools_missing_message() {
+-    return "OpenSSH tools (ssh, scp and ssh-keygen) were not found. WSMac checks Windows System32/OpenSSH, Program Files/OpenSSH and PATH. Install Windows' OpenSSH Client or add a complete OpenSSH installation to PATH, then try again. Your macOS disk is kept.";
++    return "OpenSSH tools (ssh, scp and ssh-keygen) were not found. WSMac looks in Windows System32\\OpenSSH and Program Files\\OpenSSH. Install Windows' OpenSSH Client (Settings > System > Optional features), then try again. Your macOS disk is kept.";
+ }
+ }
+diff --git a/src/wsm-runtime/src/app_installer.cpp b/src/wsm-runtime/src/app_installer.cpp
+index f4da1dd..441138a 100644
+--- a/src/wsm-runtime/src/app_installer.cpp
++++ b/src/wsm-runtime/src/app_installer.cpp
+@@ -1,6 +1,7 @@
+ #include "wsm/app_installer.hpp"
+ #include "wsm/guest_app_path.hpp"
+ #include "wsm/shell_integration.hpp"
++#include "wsm/ssh_tools.hpp"
+ 
+ #include <windows.h>
+ 
+@@ -264,7 +265,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
+     if (fs::is_directory(source, ec)) {
+         // tar runs with the wide command line, so the source folder may have any name.
+         const std::wstring pack = staging_dir + L"\\wsm-pack-" + std::to_wstring(GetTickCount64()) + L".tar";
+-        std::wstring cmd = L"C:\\Windows\\System32\\tar.exe -cf \"" + pack + L"\" -C \"" +
++        std::wstring cmd = L"\"" + system_tool(L"tar.exe") + L"\" -cf \"" + pack + L"\" -C \"" +
+                            source.parent_path().wstring() + L"\" \"" + source.filename().wstring() + L"\"";
+         if (run_hidden_w(cmd, 10 * 60 * 1000) != 0) { fail("The app folder couldn't be packed for copying."); return; }
+         tmp_pack = narrow_utf8(pack);
+diff --git a/src/wsm-runtime/src/app_registry.cpp b/src/wsm-runtime/src/app_registry.cpp
+index 059ec6d..c8b69a7 100644
+--- a/src/wsm-runtime/src/app_registry.cpp
++++ b/src/wsm-runtime/src/app_registry.cpp
+@@ -1,5 +1,6 @@
+ #include "wsm/paths.hpp"
+ #include "wsm/app_registry.hpp"
++#include "wsm/ssh_tools.hpp"
+ 
+ #include <windows.h>
+ 
+@@ -271,12 +272,14 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out,
+     auto run_7z = [](const std::string& archive, const fs::path& out_dir) -> int {
+         std::error_code ec;
+         fs::create_directories(out_dir, ec);
+-        // Use CreateProcessA directly (never std::system / cmd.exe quote mangling!)
+-        std::string cmd = "\"C:\\Program Files\\7-Zip\\7z.exe\" x -y -o\"" + out_dir.string() + "\" \"" + archive + "\"";
++        // Only 7-Zip's own install folder (TD-33); CreateProcess directly, never cmd.exe quoting.
++        const fs::path seven = seven_zip_exe();
++        if (seven.empty()) return 99;
++        std::string cmd = "\"" + seven.string() + "\" x -y -o\"" + out_dir.string() + "\" \"" + archive + "\"";
+         STARTUPINFOA si{};
+         si.cb = sizeof(si);
+         PROCESS_INFORMATION pi{};
+-        if (!CreateProcessA("C:\\Program Files\\7-Zip\\7z.exe", cmd.data(),
++        if (!CreateProcessA(seven.string().c_str(), cmd.data(),
+                             nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+             return 99;
+         }
+@@ -359,7 +362,7 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out,
+             // even though all regular files and Info.plist/Mach-O binaries extracted cleanly.
+             int rc = run_7z(path, extract_dir);
+             if (rc == 99) {
+-                err = "7-Zip executable not found at C:\\Program Files\\7-Zip\\7z.exe";
++                err = "7-Zip wasn't found in Program Files\\7-Zip (64-bit or 32-bit). Install 7-Zip, then try again.";
+                 return false;
+             }
+             if (rc >= 2 && fs::is_empty(extract_dir, ec)) {
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 79ef774..5a00066 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -592,7 +592,7 @@ void WindowStreamer::fetch_system_icons() {
+     fs::create_directories(dir, ec);
+     const std::string tar = dir + "\\system-icons.tar";
+     if (!copy_from_guest("Library/Caches/WSM/system-icons.tar", tar)) return;
+-    std::wstring cmd = L"C:\\Windows\\System32\\tar.exe -xf \"" + fs::path(tar).wstring() + L"\" -C \"" + fs::path(dir).wstring() + L"\"";
++    std::wstring cmd = L"\"" + system_tool(L"tar.exe") + L"\" -xf \"" + fs::path(tar).wstring() + L"\" -C \"" + fs::path(dir).wstring() + L"\"";
+     STARTUPINFOW si{}; si.cb = sizeof(si);
+     PROCESS_INFORMATION pi{};
+     if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+diff --git a/tests/wsmac_ssh_tests.cpp b/tests/wsmac_ssh_tests.cpp
+index 41db33c..90a34ed 100644
+--- a/tests/wsmac_ssh_tests.cpp
++++ b/tests/wsmac_ssh_tests.cpp
+@@ -45,6 +45,21 @@ static int run(const fs::path& base) {
+         if (std::wstring(argv[i]).rfind(L"UserKnownHostsFile=", 0) == 0) known = argv[i];
+     LocalFree(argv);
+     CHECK(known == L"UserKnownHostsFile=\"" + guest_known_hosts(spaced).wstring() + L"\"");
++
++    // E5 (TD-33): tools come from fixed system locations, never from PATH.
++    const fs::path evil = base / "evil";
++    fs::create_directories(evil);
++    { std::ofstream(evil / "ssh.exe") << ""; }
++    SetEnvironmentVariableW(L"PATH", evil.c_str());
++    _wputenv_s(L"PATH", evil.c_str());   // ssh_tool_directories reads the CRT copy
++    for (const auto& d : ssh_tool_directories()) CHECK(d != evil);
++    CHECK(find_ssh_tool("ssh", ssh_tool_directories()).parent_path() != evil);
++    std::wstring tar = system_tool(L"tar.exe");
++    for (auto& c : tar) c = static_cast<wchar_t>(towlower(c));
++    CHECK(tar.find(L"\\system32\\tar.exe") != std::wstring::npos);
++    const auto seven = seven_zip_exe();
++    CHECK(seven.empty() || (seven.filename() == "7z.exe" && fs::exists(seven)));
++    CHECK(std::string(ssh_tools_missing_message()).find("PATH") == std::string::npos);
+     return 0;
+ }
+ 
+-- 
+2.32.0.windows.2
+

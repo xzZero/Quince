@@ -1,5 +1,5 @@
 #pragma once
-// WSMac's guest helpers (P2 C2): wsmac-guest-setup.sh with its payloads (wsmacpath, the interop
+// WSMac's guest helpers (P2 C2): wsmac-guest-setup.sh with its payloads (wsmacpath, wsmac-sim, the interop
 // shim, the boot hook and its LaunchDaemon) goes to "ssh ... /bin/sh -s" on stdin, together with
 // the share table and the interop token. Nothing secret is in a command line or a file copy.
 #include "wsm/guest_ssh.hpp"
@@ -25,6 +25,7 @@ struct GuestSetupFiles {
     std::string boot;        // wsmac-boot.sh
     std::string plist;       // com.wsmac.boot.plist
     std::string git_credential;   // git-credential-wsmac.sh (P4 E3)
+    std::string sim;              // wsmac-sim.sh (P7-A)
 };
 
 // Reads the files from the agent folder (<root>\src\wsm-guest\agent); nullopt if one is missing.
@@ -89,7 +90,9 @@ private:
 };
 
 // The same, for a script whose output matters (P4 devtools): each stdout line (CR removed) goes to
-// on_line as it arrives (cut at kMaxGuestLine), on the calling thread. Same exit codes as run_guest_setup.
+// on_line as it arrives (cut at kMaxGuestLine), on the calling thread. Same exit codes as run_guest_setup,
+// except kGuestScriptTimedOut when timeout_ms ran out and ssh was killed.
+inline constexpr int kGuestScriptTimedOut = 258;   // above 255, so no ssh or remote exit code
 int run_guest_script(const GuestSsh& g, const std::string& stdin_text, DWORD timeout_ms,
                      const std::function<void(const std::string&)>& on_line);
 

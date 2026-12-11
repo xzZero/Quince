@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Thu, 10 Dec 2026 09:26:47 +0100
+Subject: [PATCH] webdav: refuse device names and names Win32 would change
+
+map_path refused '.', '..' and the characters Windows forbids, but not:
+
+- device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, also with an
+  extension such as nul.txt or com1.log): Win32 opens the device, not a
+  file, in any folder. A PUT to ~/Windows/C/x/COM1 from the guest
+  writes to the host's serial port; a GET of CON or a COM port can
+  block the connection's thread.
+- names with trailing dots or spaces ('a.', 'b ', '...'): Win32 drops
+  them, so the request reaches a different file than the one named.
+  That also defeats name checks made on the path as sent.
+
+Such names now get 404 like any other invalid path. macOS can still
+show such files if they exist on Windows (PROPFIND lists them), but
+cannot open, write or create them through the share.
+
+Ported from WSMac 635b2e4.
+---
+ src/wsm-runtime/src/webdav_server.cpp | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 9a41706..8a9f706 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -202,6 +202,20 @@ struct Target {
+     std::vector<std::string> segs;
+ };
+ 
++// A path segment that Win32 keeps as it is: not empty once trailing dots and spaces are dropped
++// ("...", ". ."), and not a device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
++// extension, which Win32 maps to the device whatever the folder).
++bool safe_path_segment(std::string segment) {
++    while (!segment.empty() && (segment.back() == '.' || segment.back() == ' ')) segment.pop_back();
++    if (segment.empty()) return false;
++    std::string base = segment.substr(0, segment.find('.'));
++    while (!base.empty() && base.back() == ' ') base.pop_back();
++    for (char& c : base) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return false;
++    if (base.size() == 4 && (base.rfind("COM", 0) == 0 || base.rfind("LPT", 0) == 0) && base[3] >= '1' && base[3] <= '9') return false;
++    return true;
++}
++
+ bool map_path(const std::string& rel, Target& t) {
+     std::vector<std::string> segs;
+     std::string cur;
+@@ -210,7 +224,7 @@ bool map_path(const std::string& rel, Target& t) {
+         else cur.push_back(c);
+     }
+     for (auto& s : segs) {
+-        if (s == "." || s == "..") return false;
++        if (s == "." || s == ".." || !safe_path_segment(s)) return false;
+         for (unsigned char c : s) if (c < 0x20 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
+     }
+     t.segs = segs;
+-- 
+2.32.0.windows.2
+

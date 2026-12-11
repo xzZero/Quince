@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Thu, 10 Dec 2026 09:24:26 +0100
+Subject: [PATCH] wsmd: refuse the guest, foreign Host headers and foreign
+ origins
+
+The API on 127.0.0.1:17421 had no access check and answered every
+request with Access-Control-Allow-Origin: *. Three ways in:
+
+- Any web page: a text/plain POST needs no CORS preflight, so a page
+  could start or stop the VM, accept Apple's licence, send keys and
+  clicks, or install a Windows path into macOS, and with ACAO * it could
+  read the answers (/api/apps, /api/system, /api/share, /api/vm/cmdline).
+- DNS rebinding: a page whose host name resolves to 127.0.0.1 is
+  same-origin for the browser, so CORS does not apply at all.
+- The macOS guest: QEMU's user network maps 10.0.2.2 to the host's
+  127.0.0.1, so any program in macOS reaches the whole API.
+
+Before any route runs, wsmd now refuses (403):
+- a connection whose client socket belongs to a qemu-system process
+  (the guest, through slirp); an owner it cannot look up also counts;
+- a Host header other than 127.0.0.1 or localhost (with or without
+  :17421): this stops DNS rebinding;
+- an Origin header other than http://127.0.0.1:17421 (the Manager's
+  own page): browsers send Origin on cross-origin requests and on POST.
+Responses no longer carry the Access-Control-Allow-* headers.
+
+WsmManager, wsmlaunch and the Manager's pages are unchanged: they send
+Host: 127.0.0.1 and same-origin requests. A page loaded from another
+origin (file://) can no longer use the API.
+
+This is a reduced port of WSMac's fix (73bfbb0, 1cc62c9, 936adba,
+a7c0c4b). WSMac also requires a per-install bearer token, kept with
+DPAPI, which the Manager injects into its WebView; that blocks other
+local processes too, and is the complete fix.
+---
+ src/wsm-runtime/src/wsmd.cpp | 92 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 88 insertions(+), 4 deletions(-)
+
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index 80ddac8..4a5df1a 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -29,6 +29,7 @@
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <windows.h>
++#include <iphlpapi.h>
+ #include <winioctl.h>
+ #include <intrin.h>
+ #include <cstring>
+@@ -45,6 +46,7 @@
+ #include <fstream>
+ #include <iostream>
+ #include <mutex>
++#include <optional>
+ #include <set>
+ #include <sstream>
+ #include <string>
+@@ -52,6 +54,7 @@
+ #include <vector>
+ 
+ #pragma comment(lib, "ws2_32.lib")
++#pragma comment(lib, "iphlpapi.lib")
+ #pragma comment(lib, "shell32.lib")
+ #pragma comment(lib, "comdlg32.lib")
+ 
+@@ -164,6 +167,81 @@ std::string pick_storage_folder() {
+     dialog.join(); return result;
+ }
+ 
++// The value of a request header (name compared case-insensitively), or nullopt if absent.
++std::optional<std::string> request_header(const std::string& req, const std::string& name) {
++    const std::string head = req.substr(0, req.find("\r\n\r\n"));
++    size_t pos = head.find("\r\n");   // skip the request line
++    while (pos != std::string::npos) {
++        const size_t start = pos + 2;
++        pos = head.find("\r\n", start);
++        const std::string line = head.substr(start, pos == std::string::npos ? std::string::npos : pos - start);
++        if (line.size() <= name.size() || line[name.size()] != ':' ||
++            _strnicmp(line.c_str(), name.c_str(), name.size()) != 0) continue;
++        size_t b = name.size() + 1, e = line.size();
++        while (b < e && (line[b] == ' ' || line[b] == '\t')) ++b;
++        while (e > b && (line[e - 1] == ' ' || line[e - 1] == '\t')) --e;
++        return line.substr(b, e - b);
++    }
++    return std::nullopt;
++}
++
++// True when the client end of this loopback connection belongs to QEMU: the macOS guest
++// reaches the host's 127.0.0.1 as 10.0.2.2 through QEMU's user-mode network (slirp), so its
++// requests arrive from 127.0.0.1 like a local client's. An owner that cannot be found or
++// queried counts as the guest (fail closed).
++bool peer_is_guest(uint16_t peer_port, uint16_t api_port) {
++    std::vector<unsigned char> buf;
++    DWORD size = 0;
++    bool ok = false;
++    for (int attempt = 0; attempt < 4 && !ok; ++attempt) {   // the table can grow between calls
++        const DWORD rc = GetExtendedTcpTable(buf.empty() ? nullptr : buf.data(), &size, FALSE, AF_INET,
++                                             TCP_TABLE_OWNER_PID_ALL, 0);
++        if (rc == NO_ERROR) ok = true;
++        else if (rc == ERROR_INSUFFICIENT_BUFFER) { buf.resize(size + 4096); size = static_cast<DWORD>(buf.size()); }
++        else break;
++    }
++    if (!ok || buf.empty()) return true;
++    const auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buf.data());
++    DWORD owner = 0;
++    for (DWORD i = 0; i < table->dwNumEntries && !owner; ++i) {
++        const auto& row = table->table[i];
++        if (row.dwState != MIB_TCP_STATE_LISTEN &&
++            ntohs(static_cast<u_short>(row.dwLocalPort)) == peer_port &&
++            ntohs(static_cast<u_short>(row.dwRemotePort)) == api_port &&
++            (ntohl(row.dwLocalAddr) >> 24) == 127 && (ntohl(row.dwRemoteAddr) >> 24) == 127)
++            owner = row.dwOwningPid;
++    }
++    if (!owner) return true;
++    if (owner == GetCurrentProcessId()) return false;
++    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner);
++    if (!process) return true;
++    std::wstring image(32768, L'\0');
++    DWORD length = static_cast<DWORD>(image.size());
++    const bool named = QueryFullProcessImageNameW(process, 0, image.data(), &length) != 0;
++    CloseHandle(process);
++    if (!named) return true;
++    image.resize(length);
++    const std::wstring name = std::filesystem::path(image).filename().wstring();
++    return _wcsnicmp(name.c_str(), L"qemu-system", 11) == 0;
++}
++
++// Why a request must be refused before any route runs, or nullptr to serve it.
++// - The guest (any QEMU-owned connection) never reaches the host API.
++// - Host must name this loopback listener, so a DNS-rebinding page (Host: evil.example) fails.
++// - A browser request from any other origin fails. Together with no Access-Control-Allow-Origin
++//   header, a web page can neither send state-changing requests nor read the answers.
++const char* api_refusal(const std::string& req, uint16_t peer_port, uint16_t api_port) {
++    if (peer_is_guest(peer_port, api_port)) return "forbidden_guest";
++    std::string host = request_header(req, "Host").value_or("");
++    for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++    const std::string port = ":" + std::to_string(api_port);
++    if (host != "127.0.0.1" && host != "127.0.0.1" + port && host != "localhost" && host != "localhost" + port)
++        return "forbidden_host";
++    const auto origin = request_header(req, "Origin");
++    if (origin && *origin != "http://127.0.0.1" + port) return "forbidden_origin";
++    return nullptr;
++}
++
+ std::atomic<bool> g_running{true};
+ 
+ BOOL WINAPI console_ctrl_handler(DWORD) {
+@@ -176,9 +254,6 @@ std::string http_response(int code, const std::string& status, const std::string
+     std::ostringstream oss;
+     oss << "HTTP/1.1 " << code << " " << status << "\r\n"
+         << "Content-Type: " << content_type << "\r\n"
+-        << "Access-Control-Allow-Origin: *\r\n"
+-        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
+-        << "Access-Control-Allow-Headers: Content-Type\r\n"
+         << "Content-Length: " << body.size() << "\r\n"
+         << "Connection: close\r\n\r\n"
+         << body;
+@@ -1042,7 +1117,9 @@ int main() {
+         timeval tv{0, 250000};
+         if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
+ 
+-        SOCKET client = accept(listen_sock, nullptr, nullptr);
++        sockaddr_in peer{};
++        int peer_len = sizeof(peer);
++        SOCKET client = accept(listen_sock, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+         if (client == INVALID_SOCKET) continue;
+ 
+         std::string req = read_full_http_request(client);
+@@ -1050,6 +1127,13 @@ int main() {
+             closesocket(client);
+             continue;
+         }
++        if (const char* refusal = api_refusal(req, ntohs(peer.sin_port), 17421)) {
++            std::cerr << "[wsmd] refused a request: " << refusal << "\n";
++            const std::string denied = http_response(403, "Forbidden", std::string("{\"error\":\"") + refusal + "\"}");
++            send(client, denied.c_str(), static_cast<int>(denied.size()), 0);
++            closesocket(client);
++            continue;
++        }
+         std::istringstream iss(req);
+         std::string method, path, query;
+         iss >> method >> path;
+-- 
+2.32.0.windows.2
+

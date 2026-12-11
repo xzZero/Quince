@@ -22,7 +22,7 @@ param(
     [string]$InstallDir = 'H:\WSMac-installed',
     [string]$StoreDir = 'H:\WSMac-installed-store',
     [string]$OutDir,
-    [string]$Dist = 'H:\Coding\WSMac\dist\WSMac-0.1.0-win64'
+    [string]$Dist = 'H:\Coding\WSMac\dist\WSMac-0.2.0-win64'
 )
 $ErrorActionPreference = 'Stop'
 if (-not $OutDir) { $OutDir = "H:\WSMac-installer-t2\$Version" }

@@ -116,8 +116,7 @@ function Get-ReleaseNoticeFiles {
       'LICENSES/third-party/GPL-2.0.txt', 'LICENSES/third-party/GPL-3.0.txt',
       'LICENSES/third-party/LGPL-3.0.txt', 'LICENSES/third-party/QEMU-COPYING.txt',
       'LICENSES/third-party/QEMU-LICENSE.txt', 'LICENSES/third-party/reims-vgpu-NOTICE.txt',
-      'LICENSES/third-party/metal2vulkan-NOTICE.txt', 'LICENSES/third-party/maclator-LICENSE.txt',
-      'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/WebView2-LICENSE.txt',
+      'LICENSES/third-party/metal2vulkan-NOTICE.txt', 'LICENSES/third-party/WebView2-LICENSE.txt',
       'LICENSES/third-party/WebView2-NOTICE.txt', 'LICENSES/third-party/LGPL-2.1.txt',
       'LICENSES/third-party/MPL-2.0.txt')
     # The licence texts of the DLLs and firmware beside QEMU (packaging\source-map.txt, L-802):

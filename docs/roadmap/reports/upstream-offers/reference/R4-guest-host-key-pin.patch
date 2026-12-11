@@ -1,0 +1,296 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 00:15:21 +0100
+Subject: [PATCH] fix(security): pin the guest SSH host key (TD-12)
+
+Every ssh and scp call to the guest (provisioner, window streamer,
+runtime password) now uses ssh_trust_options(root):
+StrictHostKeyChecking=accept-new, UserKnownHostsFile=
+<root>\runtime\config\guest\known_hosts and HostKeyAlias=wsmac-guest
+(product::kGuestHostKeyAlias, the names the P2 CLI uses). The first
+connection pins the key; a changed key is refused. Setup forgets the
+pinned key just before reims-ctl creates a new disk, and nowhere else.
+No StrictHostKeyChecking=no remains in src/.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/ssh_tools.hpp | 16 ++++++++
+ src/wsm-runtime/src/provisioner.cpp       | 11 +++---
+ src/wsm-runtime/src/runtime_password.cpp  |  2 +-
+ src/wsm-runtime/src/window_streamer.cpp   |  4 +-
+ tests/CMakeLists.txt                      |  4 ++
+ tests/wsmac_ssh_tests.cpp                 | 45 +++++++++++++++++++++++
+ 6 files changed, 74 insertions(+), 8 deletions(-)
+ create mode 100644 tests/wsmac_ssh_tests.cpp
+
+diff --git a/src/wsm-runtime/include/wsm/ssh_tools.hpp b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+index d97e4cc..d188e52 100644
+--- a/src/wsm-runtime/include/wsm/ssh_tools.hpp
++++ b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+@@ -1,4 +1,6 @@
+ #pragma once
++#include "wsm/product.hpp"
++
+ #include <windows.h>
+ #include <filesystem>
+ #include <string>
+@@ -44,6 +46,20 @@ inline bool ssh_tools_available() {
+     for (auto name : {"ssh", "scp", "ssh-keygen"}) if (find_ssh_tool(name, directories).empty()) return false;
+     return true;
+ }
++// The guest's SSH host key, pinned on first use (TD-12). The alias keeps one entry for every SSH
++// port the runtime uses; the P2 CLI uses the same alias and file.
++inline std::filesystem::path guest_known_hosts(const std::string& root) {
++    return std::filesystem::path(root) / "runtime" / "config" / "guest" / "known_hosts";
++}
++inline std::string ssh_trust_options(const std::string& root) {
++    return std::string(" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"") + guest_known_hosts(root).string() +
++           "\" -o HostKeyAlias=" + wsm::product::kGuestHostKeyAlias;
++}
++// A new disk has a new host key: called only before setup creates the runtime.
++inline void forget_guest_host_key(const std::string& root) {
++    std::error_code ec;
++    std::filesystem::remove(guest_known_hosts(root), ec);
++}
+ inline const char* ssh_tools_missing_message() {
+     return "OpenSSH tools (ssh, scp and ssh-keygen) were not found. WSMac checks Windows System32/OpenSSH, Program Files/OpenSSH and PATH. Install Windows' OpenSSH Client or add a complete OpenSSH installation to PATH, then try again. Your macOS disk is kept.";
+ }
+diff --git a/src/wsm-runtime/src/provisioner.cpp b/src/wsm-runtime/src/provisioner.cpp
+index 077d37a..a313613 100644
+--- a/src/wsm-runtime/src/provisioner.cpp
++++ b/src/wsm-runtime/src/provisioner.cpp
+@@ -509,6 +509,7 @@ bool Provisioner::step_create_runtime() {
+     SYSTEM_INFO si{}; GetSystemInfo(&si);
+     const int setup_cpus = si.dwNumberOfProcessors >= 16 ? 8 : si.dwNumberOfProcessors >= 12 ? 6 : 4;
+     const int ssh_port = pick_free_ssh_port(kDefaultSshPort);
++    forget_guest_host_key(root_);   // the new disk gets a new host key (TD-12)
+     int rc = reims("create wsmac-default" + source + " --memory " + memory_arg + " --cpus " + std::to_string(setup_cpus) +
+                    " --ssh-port " + std::to_string(ssh_port > 0 ? ssh_port : kDefaultSshPort) + " --network false --audio false", &create_output);
+     if (rc != 0) {
+@@ -1072,7 +1073,7 @@ bool Provisioner::skip_setup_assistant_via_ssh() const {
+         "launchctl kickstart -k system/com.apple.loginwindow 2>/dev/null || pkill -x loginwindow\n"
+         "exit 0\n";
+     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+-        " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+         " wsm@127.0.0.1 \"printf %s " + guest_command_base64(script) + " | base64 -D | sudo -n /bin/sh\"";
+     return run_quiet(cmd, 30000) == 0;
+@@ -1082,7 +1083,7 @@ bool Provisioner::request_guest_restart() const {
+     const std::string key = ssh_private_key_path(root_);
+     if (key.empty()) return false;
+     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+-        " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+         " wsm@127.0.0.1 \"sudo -n /sbin/shutdown -r now\"";
+     return run_quiet(cmd, 15000) == 0;
+@@ -1092,7 +1093,7 @@ bool Provisioner::ssh_ok(uint32_t timeout_ms, bool require_desktop) const {
+     const std::string key = ssh_private_key_path(root_);
+     if (key.empty()) return false;
+     std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+-                      " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++                      " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+                       " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+                       // sshd answers before anyone is signed in: ready means WSM's account owns the
+                       // desktop (auto-login got past any first-run screen) and sudo needs no password.
+@@ -1108,7 +1109,7 @@ bool Provisioner::ssh_signin_status(uint32_t timeout_ms, std::string& summary) c
+     const std::string key = ssh_private_key_path(root_);
+     if (key.empty()) return false;
+     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+-        " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+         " wsm@127.0.0.1 \"sudo -n true && echo console=$(stat -f %Su /dev/console) "
+         "finder=$(pgrep -x Finder | wc -l | tr -d ' ') "
+@@ -1245,7 +1246,7 @@ bool Provisioner::wait_for_first_sign_in() {
+         const std::string key = ssh_private_key_path(root_);
+         if (key.empty()) return false;
+         const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+-            " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++            " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+             " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+             " wsm@127.0.0.1 \"V=$(defaults read /System/Library/CoreServices/SystemVersion ProductVersion 2>/dev/null); "
+             "B=$(defaults read /System/Library/CoreServices/SystemVersion ProductBuildVersion 2>/dev/null); "
+diff --git a/src/wsm-runtime/src/runtime_password.cpp b/src/wsm-runtime/src/runtime_password.cpp
+index 20ce171..8f22bae 100644
+--- a/src/wsm-runtime/src/runtime_password.cpp
++++ b/src/wsm-runtime/src/runtime_password.cpp
+@@ -38,7 +38,7 @@ int run_guest_script(const std::string& root, const std::string& script) {
+     std::string key = ssh_private_key_path(root);
+     if (key.empty()) { CloseHandle(read_pipe); CloseHandle(write_pipe); CloseHandle(nul); return -1; }
+     std::string cmd = ssh_tool_command("ssh") + " -T -i \"" + key +
+-        "\" -p " + std::to_string(runtime_ssh_port(root)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL"
++        "\" -p " + std::to_string(runtime_ssh_port(root)) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root) + ""
+         " -o LogLevel=ERROR -o ConnectTimeout=8 wsm@127.0.0.1 /bin/sh -s";
+     STARTUPINFOA si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+     si.wShowWindow = SW_HIDE; si.hStdInput = read_pipe; si.hStdOutput = nul; si.hStdError = nul;
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 5ad797e..b644f43 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -259,7 +259,7 @@ WindowStreamer::~WindowStreamer() { stop(); }
+ 
+ std::string WindowStreamer::ssh_base() const {
+     return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
+-           " -p " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
++           " -p " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
+            " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 wsm@127.0.0.1 ";
+ }
+ 
+@@ -311,7 +311,7 @@ int WindowStreamer::guest_exec(const std::string& command, std::string* out, uin
+ int WindowStreamer::scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const {
+     std::string cmd = ssh_tool_command("scp") + " -q -i " +
+                       quote_arg(ssh_private_key_path(root_)) +
+-                      " -P " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL"
++                      " -P " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + ""
+                       " -o LogLevel=ERROR -o ConnectTimeout=10 " + quote_arg(from) + " " + quote_arg(to);
+     Proc p;
+     if (!spawn(cmd, p)) return -1;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 930c699..184a5da 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -94,6 +94,10 @@ add_executable(wsmac_webdav_tests wsmac_webdav_tests.cpp)
+ target_link_libraries(wsmac_webdav_tests PRIVATE wsm-appman)
+ add_test(NAME wsmac_webdav_tests COMMAND wsmac_webdav_tests)
+ 
++add_executable(wsmac_ssh_tests wsmac_ssh_tests.cpp)
++target_link_libraries(wsmac_ssh_tests PRIVATE wsm-appman)
++add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_ssh_tests.cpp b/tests/wsmac_ssh_tests.cpp
+new file mode 100644
+index 0000000..822cf67
+--- /dev/null
++++ b/tests/wsmac_ssh_tests.cpp
+@@ -0,0 +1,45 @@
++// SSH to the guest: pinned host key (TD-12).
++#include "wsm/ssh_tools.hpp"
++
++#include <windows.h>
++
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++#include <string>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++namespace fs = std::filesystem;
++using namespace wsm::runtime;
++
++static int run(const fs::path& base) {
++    const std::string root = base.string();
++    constexpr auto npos = std::string::npos;
++    CHECK(guest_known_hosts(root) == base / "runtime" / "config" / "guest" / "known_hosts");
++    const auto o = ssh_trust_options(root);
++    CHECK(o.find("StrictHostKeyChecking=accept-new") != npos && o.find("HostKeyAlias=wsmac-guest") != npos);
++    CHECK(o.find("UserKnownHostsFile=\"" + guest_known_hosts(root).string() + "\"") != npos);
++    CHECK(o.find("=no") == npos && o.find("NUL") == npos);
++    fs::create_directories(guest_known_hosts(root).parent_path());
++    { std::ofstream(guest_known_hosts(root)) << "wsmac-guest ssh-ed25519 AAAA\n"; }
++    forget_guest_host_key(root);
++    CHECK(!fs::exists(guest_known_hosts(root)));
++    forget_guest_host_key(root);   // nothing to forget: no error
++    return 0;
++}
++
++int main() {
++    const auto base = fs::temp_directory_path() / ("wsmac-ssh-tests-" + std::to_string(GetCurrentProcessId()));
++    std::error_code ec;
++    fs::remove_all(base, ec);
++    const int rc = run(base);
++    fs::remove_all(base, ec);
++    if (rc == 0) std::cout << "wsmac_ssh_tests passed\n";
++    return rc;
++}
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 19:22:06 +0100
+Subject: [PATCH] fix(security): keep the known_hosts pin working for a root
+ with spaces
+
+OpenSSH splits an -o value at spaces, so UserKnownHostsFile pointed at
+two wrong files and the host-key pin did nothing. The quotes now reach
+ssh inside the argument.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/ssh_tools.hpp |  7 +++++--
+ tests/wsmac_ssh_tests.cpp                 | 16 +++++++++++++++-
+ 2 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/src/wsm-runtime/include/wsm/ssh_tools.hpp b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+index d188e52..6031e24 100644
+--- a/src/wsm-runtime/include/wsm/ssh_tools.hpp
++++ b/src/wsm-runtime/include/wsm/ssh_tools.hpp
+@@ -51,9 +51,12 @@ inline bool ssh_tools_available() {
+ inline std::filesystem::path guest_known_hosts(const std::string& root) {
+     return std::filesystem::path(root) / "runtime" / "config" / "guest" / "known_hosts";
+ }
++// OpenSSH reads an -o value like a config line and splits it at spaces, so the quotes must be
++// inside the argument: argv gets UserKnownHostsFile="<path>" (the \" survive CreateProcess's
++// argument parsing as literal quotes; a Windows path never ends in a backslash here).
+ inline std::string ssh_trust_options(const std::string& root) {
+-    return std::string(" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"") + guest_known_hosts(root).string() +
+-           "\" -o HostKeyAlias=" + wsm::product::kGuestHostKeyAlias;
++    return std::string(" -o StrictHostKeyChecking=accept-new -o \"UserKnownHostsFile=\\\"") + guest_known_hosts(root).string() +
++           "\\\"\" -o HostKeyAlias=" + wsm::product::kGuestHostKeyAlias;
+ }
+ // A new disk has a new host key: called only before setup creates the runtime.
+ inline void forget_guest_host_key(const std::string& root) {
+diff --git a/tests/wsmac_ssh_tests.cpp b/tests/wsmac_ssh_tests.cpp
+index 822cf67..41db33c 100644
+--- a/tests/wsmac_ssh_tests.cpp
++++ b/tests/wsmac_ssh_tests.cpp
+@@ -2,6 +2,7 @@
+ #include "wsm/ssh_tools.hpp"
+ 
+ #include <windows.h>
++#include <shellapi.h>
+ 
+ #include <filesystem>
+ #include <fstream>
+@@ -24,13 +25,26 @@ static int run(const fs::path& base) {
+     CHECK(guest_known_hosts(root) == base / "runtime" / "config" / "guest" / "known_hosts");
+     const auto o = ssh_trust_options(root);
+     CHECK(o.find("StrictHostKeyChecking=accept-new") != npos && o.find("HostKeyAlias=wsmac-guest") != npos);
+-    CHECK(o.find("UserKnownHostsFile=\"" + guest_known_hosts(root).string() + "\"") != npos);
++    CHECK(o.find("-o \"UserKnownHostsFile=\\\"" + guest_known_hosts(root).string() + "\\\"\"") != npos);
+     CHECK(o.find("=no") == npos && o.find("NUL") == npos);
+     fs::create_directories(guest_known_hosts(root).parent_path());
+     { std::ofstream(guest_known_hosts(root)) << "wsmac-guest ssh-ed25519 AAAA\n"; }
+     forget_guest_host_key(root);
+     CHECK(!fs::exists(guest_known_hosts(root)));
+     forget_guest_host_key(root);   // nothing to forget: no error
++
++    // OpenSSH splits an -o value at spaces unless the value itself holds the quotes, so the
++    // argv element must be UserKnownHostsFile="<path>" with literal quotes (review item 3).
++    const std::string spaced = (base / "with space").string();
++    const std::wstring line = L"ssh.exe" + fs::path(ssh_trust_options(spaced)).wstring();
++    int argc = 0;
++    LPWSTR* argv = CommandLineToArgvW(line.c_str(), &argc);
++    CHECK(argv != nullptr);
++    std::wstring known;
++    for (int i = 0; i < argc; ++i)
++        if (std::wstring(argv[i]).rfind(L"UserKnownHostsFile=", 0) == 0) known = argv[i];
++    LocalFree(argv);
++    CHECK(known == L"UserKnownHostsFile=\"" + guest_known_hosts(spaced).wstring() + L"\"");
+     return 0;
+ }
+ 
+-- 
+2.32.0.windows.2
+

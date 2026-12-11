@@ -214,9 +214,10 @@ try {
         if (-not (Test-Path -LiteralPath $wsmac -PathType Leaf)) { return 'no bin\wsmac.exe in the package' }
         # Read from the version resource (src/wsmac-cli/wsmac-version.rc.in), never by running the
         # downloaded file: it may be the replaced binary this script exists to catch (A2-7 L3).
+        # ProductVersion is the full tag version (WSM_VERSION_LABEL, set by release-local.ps1).
         $pv = (Get-Item -LiteralPath $wsmac).VersionInfo.ProductVersion
         if (-not $pv) { 'bin\wsmac.exe has no ProductVersion' }
-        elseif ($v -ne $pv -and -not $v.StartsWith("$pv-")) { "bin\wsmac.exe ProductVersion is $pv, the tag is $v" }
+        elseif ($v -cne $pv) { "bin\wsmac.exe ProductVersion is $pv, the tag is $v" }
     }
 
     Step 'notices: licences and third-party notices, including every QEMU DLL and firmware licence text, are in the package' {

@@ -1,0 +1,2987 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:01:56 +0100
+Subject: [PATCH] feat(share): one shared folder by default, whole drives only
+ by choice
+
+Owner's policy of 2026-12-07. No drive is shared by default; one folder
+is, H:\WSMac-share read-write (or <data root drive>\WSMac-share
+without H:), created by wsmacd. Shares are a list of folders or drive
+roots with off/ro/rw (runtime\config\shares), changed with
+GET/POST /api/shares, /api/shares/add-folder and Settings; read-write on
+a whole drive asks first. An old per-drive config keeps only drives the
+user turned on; C: is never turned on automatically.
+
+macOS sees each share at ~/Windows/<name> and /Volumes/<name>. The H5
+exclusions and the junction confinement apply per share. The served
+list is WebDavServer::shares() (std::vector<Share>), and
+share_guest_path() maps a Windows path into a share or returns "".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-manager/app.js                        |  67 +++++++---
+ src/wsm-manager/index.html                    |   4 +-
+ src/wsm-runtime/include/wsm/share_policy.hpp  |  57 ++++++---
+ src/wsm-runtime/include/wsm/webdav_server.hpp |  21 +--
+ .../include/wsm/window_streamer.hpp           |  14 +-
+ src/wsm-runtime/src/share_policy.cpp          | 120 +++++++++++++++---
+ src/wsm-runtime/src/webdav_server.cpp         |  38 +++---
+ src/wsm-runtime/src/window_streamer.cpp       |  39 +++---
+ src/wsm-runtime/src/wsmd.cpp                  |  18 ++-
+ src/wsm-runtime/src/wsmd_routes.cpp           |  87 +++++++++----
+ tests/wsmac_webdav_tests.cpp                  |  61 +++++++--
+ tests/wsmac_wsmd_routes_tests.cpp             |  42 +++---
+ 12 files changed, 394 insertions(+), 174 deletions(-)
+
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index 4075992..125da05 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -643,36 +643,65 @@ $("idle-shutdown-toggle").onclick = async () => {
+   refreshIdleShutdown();
+ };
+ 
+-// One row per drive: what Mac apps may do with it (TD-06). C: holds Windows itself.
++// Shared folders and drives (TD-06): by default one folder, read-write; a whole drive only
++// when the user adds it here. Each share is ~/Windows/<name> in macOS.
+ const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
++const WHOLE_DRIVE_RW = "macOS will be able to change any file on this drive, including programs.";
++let shareList = [];
++async function saveShares(list) {
++  try {
++    const s = await api("/api/shares", { method: "POST", json: { shares: list.map(({ path, mode }) => ({ path, mode })) } });
++    if (!s.ok) toast(s.error || "Couldn't change the shared folders.", "bad");
++  } catch { toast("Couldn't change the shared folders.", "bad"); }
++  refreshShareDrives();
++}
+ async function refreshShareDrives() {
+   let r;
+-  try { r = await api("/api/share/drives"); } catch { return; }
+-  if (!r.ok || !Array.isArray(r.drives)) return;
+-  $("share-drives").replaceChildren(...r.drives.map((d) => {
++  try { r = await api("/api/shares"); } catch { return; }
++  if (!r.ok || !Array.isArray(r.shares)) return;
++  shareList = r.shares;
++  const rows = r.shares.map((d, i) => {
+     const row = document.createElement("div"); row.className = "row";
+     const text = document.createElement("div");
+-    const title = document.createElement("div"); title.className = "row-title"; title.textContent = `Drive ${d.letter}:`;
+-    text.append(title);
+-    if (d.letter === "C") {
+-      const sub = document.createElement("div"); sub.className = "row-sub";
+-      sub.textContent = "Gives Mac apps access to Windows system files.";
+-      text.append(sub);
+-    }
++    const title = document.createElement("div"); title.className = "row-title";
++    title.textContent = d.drive ? `Drive ${d.path.slice(0, 2)}` : d.path;
++    const sub = document.createElement("div"); sub.className = "row-sub";
++    sub.textContent = d.name ? `In macOS: Windows/${d.name}` : "Not available now";
++    if (d.drive && d.path.toUpperCase().startsWith("C:")) sub.textContent += ". Gives Mac apps access to Windows system files.";
++    text.append(title, sub);
+     const sel = document.createElement("select"); sel.className = "drive-access";
+-    sel.setAttribute("aria-label", `Drive ${d.letter}: in macOS`);
+-    for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.access));
++    sel.setAttribute("aria-label", `${title.textContent} in macOS`);
++    for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.mode));
+     sel.onchange = async () => {
++      if (sel.value === "rw" && d.drive && !confirm(WHOLE_DRIVE_RW)) { sel.value = d.mode; return; }
+       sel.disabled = true;
+-      try {
+-        const s = await api("/api/share/drives", { method: "POST", json: { drives: [{ letter: d.letter, access: sel.value }] } });
+-        if (!s.ok) toast("Couldn't change the drive setting.", "bad");
+-      } catch { toast("Couldn't change the drive setting.", "bad"); }
+-      refreshShareDrives();
++      // Off removes the share from the list.
++      const next = shareList.map((x, k) => (k === i ? { ...x, mode: sel.value } : x)).filter((x) => x.mode !== "off");
++      await saveShares(next);
+     };
+     row.append(text, sel);
+     return row;
+-  }));
++  });
++  const add = document.createElement("div"); add.className = "row";
++  const addFolder = document.createElement("button"); addFolder.className = "btn"; addFolder.textContent = "Add folder…";
++  addFolder.onclick = async () => {
++    addFolder.disabled = true;
++    const res = await apiJob("/api/shares/add-folder");
++    if (res && res.error) toast(res.error, "bad");
++    refreshShareDrives();
++  };
++  const driveSel = document.createElement("select"); driveSel.className = "drive-access";
++  driveSel.setAttribute("aria-label", "Share a whole drive");
++  driveSel.add(new Option("Share a whole drive…", "", true, true));
++  for (const letter of r.drives || [])
++    if (!r.shares.some((x) => x.drive && x.path.toUpperCase().startsWith(letter + ":"))) driveSel.add(new Option(`Drive ${letter}:`, letter));
++  driveSel.onchange = async () => {
++    if (!driveSel.value) return;
++    driveSel.disabled = true;
++    await saveShares([...shareList, { path: `${driveSel.value}:\\`, mode: "ro" }]);   // read only until changed
++  };
++  add.append(addFolder, driveSel);
++  $("share-drives").replaceChildren(...rows, add);
+ }
+ 
+ async function refreshAutoStart() {
+diff --git a/src/wsm-manager/index.html b/src/wsm-manager/index.html
+index 1a87061..44a94cf 100644
+--- a/src/wsm-manager/index.html
++++ b/src/wsm-manager/index.html
+@@ -174,8 +174,8 @@
+         <div class="group-card">
+           <div class="row">
+             <div>
+-              <div class="row-title">Windows drives in macOS</div>
+-              <div class="row-sub">Your drives are in Finder under Windows, with your Desktop, Documents and Downloads in the sidebar. Drag files from File Explorer onto a Mac app to open them.</div>
++              <div class="row-title">Windows folders in macOS</div>
++              <div class="row-sub">Shared folders are in Finder under Windows. Drag files from File Explorer onto a Mac app to open them; files outside a shared folder are copied into macOS.</div>
+             </div>
+             <button class="btn" id="open-shared">Show in Finder</button>
+           </div>
+diff --git a/src/wsm-runtime/include/wsm/share_policy.hpp b/src/wsm-runtime/include/wsm/share_policy.hpp
+index 72e24d2..1e00be0 100644
+--- a/src/wsm-runtime/include/wsm/share_policy.hpp
++++ b/src/wsm-runtime/include/wsm/share_policy.hpp
+@@ -1,9 +1,11 @@
+ #pragma once
+-// Which Windows drives macOS sees, and how (TD-06). C: is off unless the user opts in, because it
+-// holds Windows itself; every other drive is read-only until the user allows writing.
+-// Choices live in <root>\runtime\config\shared-drives, one line per drive: "<A-Z> off|ro|rw".
++// What macOS sees of Windows, and how (TD-06; owner's policy of 2026-12-07). By default one
++// dedicated folder is shared read-write (default_share_folder) and no whole drive: C: or any
++// other drive root is shared only when the user adds it. Each share is a folder or a drive
++// root with a mode, and appears in macOS as ~/Windows/<name> (and /Volumes/<name>).
++// The list lives in <root>\runtime\config\shares, one line per share: "off|ro|rw<TAB><path>"
++// (UTF-8).
+ #include <filesystem>
+-#include <map>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -12,24 +14,41 @@ namespace wsm::runtime {
+ 
+ enum class DriveAccess { Off, ReadOnly, ReadWrite };
+ 
+-struct SharedDrive {
+-    char letter;                  // 'A'..'Z'
+-    std::filesystem::path root;   // normally "<letter>:\"
++// A share as the user chose it.
++struct ShareEntry {
++    std::filesystem::path path;   // a folder or a drive root ("C:\")
+     DriveAccess access;
+ };
+ 
+-// Invalid lines are ignored; a missing file is no choices.
+-std::map<char, DriveAccess> load_share_choices(const std::filesystem::path& file);
+-bool save_share_choices(const std::filesystem::path& file, const std::map<char, DriveAccess>& choices, std::string& err);
++// A share as macOS sees it: ~/Windows/<name>. Drive roots are named by their letter ("C"),
++// folders by their own name, made unique with "-2", "-3"...
++struct Share {
++    std::string name;             // UTF-8, one path segment
++    std::filesystem::path root;
++    DriveAccess access;
++};
++
++// H:\WSMac-share when H: is a local drive, otherwise WSMac-share at the root of the data
++// root's drive.
++std::filesystem::path default_share_folder(const std::filesystem::path& root);
++// The saved list. Without one: the default folder (rw) plus the drives the user explicitly
++// chose in the old per-drive settings (runtime\config\shared-drives; "off" ones dropped).
++std::vector<ShareEntry> load_shares(const std::filesystem::path& root);
++bool save_shares(const std::filesystem::path& root, const std::vector<ShareEntry>& entries, std::string& err);
++
++// An absolute local path with a drive letter (no UNC, no relative path).
++bool valid_share_path(const std::filesystem::path& path);
++bool is_drive_root(const std::filesystem::path& path);
++// The shares macOS sees: off entries and missing folders left out, names unique.
++std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries);
++// "$HOME/Windows/<name>/<rest>" for a Windows path inside a share (compared without case);
++// "" for a path outside every share.
++std::string share_guest_path(const std::vector<Share>& shares, const std::filesystem::path& windows_path);
+ 
+-// The user's choice for a drive, or the default (C off, others read-only).
+-DriveAccess drive_access(const std::map<char, DriveAccess>& choices, char letter);
+-// The shared drives (Off ones left out) among the present letters.
+-std::vector<SharedDrive> effective_share(const std::map<char, DriveAccess>& choices, const std::vector<char>& present);
+ // Fixed and removable drives on this PC, A..Z.
+ std::vector<char> present_drive_letters();
+ 
+-// Never served, whatever the drive choices (H5): the WSMac root, the runtime folders and their
++// Never served, whatever the shares (H5): the WSMac root, the runtime folders and their
+ // storage target, the install's bin and ui folders, %USERPROFILE%\.wsmacconfig,
+ // %LOCALAPPDATA%\WSMac and both Startup folders.
+ std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::path& root, const std::filesystem::path& bin_dir,
+@@ -45,10 +64,10 @@ std::optional<std::wstring> share_final_path(const std::filesystem::path& path);
+ // destination a COPY or MOVE replaces). CopySource: Tree, and no reparse point below it,
+ // because a recursive copy follows them.
+ enum class ShareUse { Entry, Tree, CopySource };
+-// True when path resolves under drive_root (a junction or symlink may not leave the drive) and
+-// under no protected path; for Tree and CopySource, no protected path may lie under it either.
+-// Names are compared case-insensitively on final paths.
+-bool share_path_allowed(const std::filesystem::path& path, const std::filesystem::path& drive_root, ShareUse use,
++// True when path resolves under share_root (a junction or symlink may not leave the share)
++// and under no protected path; for Tree and CopySource, no protected path may lie under it
++// either. Names are compared case-insensitively on final paths.
++bool share_path_allowed(const std::filesystem::path& path, const std::filesystem::path& share_root, ShareUse use,
+                         const std::vector<std::filesystem::path>& protected_paths);
+ 
+ // "off" | "ro" | "rw"; parse_drive_access returns false for anything else.
+diff --git a/src/wsm-runtime/include/wsm/webdav_server.hpp b/src/wsm-runtime/include/wsm/webdav_server.hpp
+index 33f2a8f..e24a929 100644
+--- a/src/wsm-runtime/include/wsm/webdav_server.hpp
++++ b/src/wsm-runtime/include/wsm/webdav_server.hpp
+@@ -1,12 +1,12 @@
+ #pragma once
+-// WebDavServer — the Windows drives, shared with the macOS runtime (like WSL's /mnt/c).
++// WebDavServer — Windows folders and drives, shared with the macOS runtime.
+ //
+ // A small WebDAV (class 1+2) server on 127.0.0.1. Inside the runtime QEMU's user network reaches
+ // the host's loopback at 10.0.2.2, and macOS mounts the share with its own mount_webdav at
+-// ~/Windows: ~/Windows/C is C:\, ~/Windows/D is D:\ ... Every request must carry a random token
+-// as the first path segment; nothing else on the PC can guess it. macOS's AppleDouble ("._*")
+-// and .DS_Store files are accepted and dropped, so they never litter the Windows drives.
+-// Which drives are shared, read-only or read-write, comes from set_policy (TD-06).
++// ~/Windows: ~/Windows/<name> is each share (WSMac-share by default; C for C:\ if the user
++// added it). Every request must carry a random token as the first path segment; nothing else
++// on the PC can guess it. macOS's AppleDouble ("._*") and .DS_Store files are accepted and
++// dropped, so they never litter Windows. The shares and their modes come from set_policy (TD-06).
+ #include "wsm/share_policy.hpp"
+ 
+ #include <atomic>
+@@ -28,21 +28,22 @@ public:
+     void stop();
+     void set_enabled(bool on) { enabled_.store(on); }   // off: every request gets 403
+     bool enabled() const { return enabled_.load(); }
+-    // Asked on every request, so a drive plugged in later appears at once. Without a policy
+-    // no drive is shared.
+-    void set_policy(std::function<std::vector<SharedDrive>()> provider);
++    // Asked on every request, so a change in Settings or a drive plugged in later applies at
++    // once. Without a policy nothing is shared.
++    void set_policy(std::function<std::vector<Share>()> provider);
+     // Paths never served, for reads or writes, whatever the policy (share_protected_paths).
+     // They are resolved on every request (share_path_allowed), so later junctions count.
+     void set_protected_paths(std::vector<std::filesystem::path> paths);
+     // The bound port (after start(); port 0 asks for an ephemeral one).
+     uint16_t port() const { return port_; }
++    // The shares served now (the policy's answer): what ~/Windows/<name> maps to.
++    std::vector<Share> shares() const;
+     // What macOS mounts.
+     std::string guest_url() const { return "http://10.0.2.2:" + std::to_string(port_) + "/" + token_ + "/"; }
+ 
+ private:
+     void accept_loop();
+     void serve(uintptr_t sock);
+-    std::vector<SharedDrive> shared_drives() const;
+     std::vector<std::filesystem::path> protected_paths() const;
+ 
+     uint16_t port_;
+@@ -52,7 +53,7 @@ private:
+     std::atomic<int> clients_{0};
+     std::thread acceptor_;
+     mutable std::mutex policy_mu_;
+-    std::function<std::vector<SharedDrive>()> policy_;
++    std::function<std::vector<Share>()> policy_;
+     std::vector<std::filesystem::path> protected_;
+ };
+ 
+diff --git a/src/wsm-runtime/include/wsm/window_streamer.hpp b/src/wsm-runtime/include/wsm/window_streamer.hpp
+index e326cf2..97fc5c4 100644
+--- a/src/wsm-runtime/include/wsm/window_streamer.hpp
++++ b/src/wsm-runtime/include/wsm/window_streamer.hpp
+@@ -14,6 +14,7 @@
+ #include "wsm/compositor.hpp"
+ #include "wsm/product.hpp"
+ #include "wsm/protocol.hpp"
++#include "wsm/share_policy.hpp"
+ 
+ #include <atomic>
+ #include <condition_variable>
+@@ -64,9 +65,14 @@ public:
+     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
+     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+     void set_guest_clipboard(const std::string& text);
+-    // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
+-    // comes up, unmounted when switched off. Safe to call any time.
++    // The Windows shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
++    // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
+     void set_share(const std::string& url, bool on);
++    // The shares now served, to map a Windows path to its path in macOS (share_guest_path).
++    void set_share_list(std::function<std::vector<Share>()> shares) {
++        std::lock_guard<std::mutex> lk(share_mu_);
++        share_list_ = std::move(shares);
++    }
+     void mount_share();
+     // Reconnects the window watcher now (after the runtime resumes).
+     void kick();
+@@ -256,9 +262,11 @@ private:
+     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
+     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
+     std::function<void(const std::string&)> on_guest_clipboard_;
+-    std::mutex share_mu_;
++    mutable std::mutex share_mu_;
+     std::string share_url_;
+     bool share_on_ = false;
++    std::function<std::vector<Share>()> share_list_;
++    std::string guest_path_of_windows(const std::wstring& path) const;   // "" outside every share
+     std::mutex clip_mu_;
+     std::string last_clip_;
+     std::mutex sh_mu_;
+diff --git a/src/wsm-runtime/src/share_policy.cpp b/src/wsm-runtime/src/share_policy.cpp
+index f6aa6ca..204881a 100644
+--- a/src/wsm-runtime/src/share_policy.cpp
++++ b/src/wsm-runtime/src/share_policy.cpp
+@@ -5,6 +5,8 @@
+ #include <windows.h>
+ #include <shlobj.h>
+ 
++#include <algorithm>
++#include <cctype>
+ #include <fstream>
+ #include <sstream>
+ 
+@@ -27,47 +29,123 @@ bool parse_drive_access(const std::string& name, DriveAccess& out) {
+     return true;
+ }
+ 
+-std::map<char, DriveAccess> load_share_choices(const std::filesystem::path& file) {
+-    std::map<char, DriveAccess> choices;
+-    std::ifstream in(file);
+-    for (std::string line; std::getline(in, line);) {
++namespace {
++
++namespace fs = std::filesystem;
++
++std::string utf8_of(const fs::path& p) {
++    const auto u = p.u8string();
++    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
++}
++
++fs::path path_of_utf8(const std::string& s) {
++    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
++}
++
++bool equal_no_case(const std::wstring& a, const std::wstring& b) {
++    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
++}
++
++fs::path shares_file(const fs::path& root) { return root / "runtime" / "config" / "shares"; }
++
++} // namespace
++
++fs::path default_share_folder(const fs::path& root) {
++    const UINT h = GetDriveTypeW(L"H:\\");
++    if (h == DRIVE_FIXED || h == DRIVE_REMOVABLE) return fs::path(L"H:\\WSMac-share");
++    return root.root_path() / "WSMac-share";
++}
++
++std::vector<ShareEntry> load_shares(const fs::path& root) {
++    std::vector<ShareEntry> out;
++    if (std::ifstream in(shares_file(root), std::ios::binary); in) {
++        for (std::string line; std::getline(in, line);) {
++            if (!line.empty() && line.back() == '\r') line.pop_back();
++            const size_t tab = line.find('\t');
++            DriveAccess a;
++            if (tab == std::string::npos || !parse_drive_access(line.substr(0, tab), a)) continue;
++            const fs::path p = path_of_utf8(line.substr(tab + 1));
++            if (valid_share_path(p)) out.push_back({p, a});
++        }
++        return out;
++    }
++    // First start with this policy: the shared folder, plus what the user had explicitly turned
++    // on drive by drive. The old default (every drive but C: read-only) is not carried over.
++    out.push_back({default_share_folder(root), DriveAccess::ReadWrite});
++    std::ifstream old(root / "runtime" / "config" / "shared-drives");
++    for (std::string line; std::getline(old, line);) {
+         if (!line.empty() && line.back() == '\r') line.pop_back();
+         std::istringstream ls(line);
+         std::string letter, access, rest;
+         DriveAccess a;
+         if (!(ls >> letter >> access) || (ls >> rest) || letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z' ||
+-            !parse_drive_access(access, a))
++            !parse_drive_access(access, a) || a == DriveAccess::Off)
+             continue;
+-        choices[letter[0]] = a;
++        out.push_back({fs::path(letter + ":\\"), a});
+     }
+-    return choices;
++    return out;
+ }
+ 
+-bool save_share_choices(const std::filesystem::path& file, const std::map<char, DriveAccess>& choices, std::string& err) {
++bool save_shares(const fs::path& root, const std::vector<ShareEntry>& entries, std::string& err) {
++    const fs::path file = shares_file(root);
+     std::error_code ec;
+-    std::filesystem::create_directories(file.parent_path(), ec);
+-    std::ofstream out(file, std::ios::trunc);
+-    for (const auto& [letter, access] : choices) out << letter << ' ' << drive_access_name(access) << '\n';
++    fs::create_directories(file.parent_path(), ec);
++    std::ofstream out(file, std::ios::binary | std::ios::trunc);
++    for (const auto& e : entries) out << drive_access_name(e.access) << '\t' << utf8_of(e.path) << '\n';
+     out.close();
+-    if (!out) { err = "Couldn't save the drive settings."; return false; }
++    if (!out) { err = "Couldn't save the shared folders."; return false; }
+     return true;
+ }
+ 
+-DriveAccess drive_access(const std::map<char, DriveAccess>& choices, char letter) {
+-    const auto it = choices.find(letter);
+-    if (it != choices.end()) return it->second;
+-    return letter == 'C' ? DriveAccess::Off : DriveAccess::ReadOnly;
++bool valid_share_path(const fs::path& path) {
++    const std::wstring name = path.root_name().wstring();
++    return name.size() == 2 && name[1] == L':' && ((name[0] >= L'A' && name[0] <= L'Z') || (name[0] >= L'a' && name[0] <= L'z')) &&
++           path.has_root_directory();
+ }
+ 
+-std::vector<SharedDrive> effective_share(const std::map<char, DriveAccess>& choices, const std::vector<char>& present) {
+-    std::vector<SharedDrive> out;
+-    for (char letter : present) {
+-        const DriveAccess a = drive_access(choices, letter);
+-        if (a != DriveAccess::Off) out.push_back({letter, std::filesystem::path(std::string(1, letter) + ":\\"), a});
++bool is_drive_root(const fs::path& path) {
++    return valid_share_path(path) && !path.lexically_normal().has_relative_path();
++}
++
++std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries) {
++    std::vector<Share> out;
++    for (const auto& e : entries) {
++        std::error_code ec;
++        if (e.access == DriveAccess::Off || !valid_share_path(e.path) || !fs::is_directory(e.path, ec)) continue;
++        fs::path root = e.path.lexically_normal();
++        if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();   // "X\" -> "X"
++        const std::string base = is_drive_root(root)
++            ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(utf8_of(root.root_name())[0]))))
++            : utf8_of(root.filename());
++        std::string name = base;
++        for (int n = 2;; ++n) {
++            const bool taken = std::any_of(out.begin(), out.end(), [&](const Share& s) {
++                return equal_no_case(path_of_utf8(s.name).wstring(), path_of_utf8(name).wstring());
++            });
++            if (!taken) break;
++            name = base + "-" + std::to_string(n);
++        }
++        out.push_back({name, root, e.access});
+     }
+     return out;
+ }
+ 
++std::string share_guest_path(const std::vector<Share>& shares, const fs::path& windows_path) {
++    const std::wstring p = windows_path.lexically_normal().wstring();
++    for (const auto& s : shares) {
++        std::wstring r = s.root.lexically_normal().wstring();
++        while (r.size() > 3 && r.back() == L'\\') r.pop_back();
++        if (p.size() < r.size() || !equal_no_case(p.substr(0, r.size()), r)) continue;
++        if (p.size() > r.size() && r.back() != L'\\' && p[r.size()] != L'\\') continue;   // "C:\share2" is not in "C:\share"
++        std::wstring rest = p.substr(r.size());
++        while (!rest.empty() && rest.front() == L'\\') rest.erase(0, 1);
++        while (!rest.empty() && rest.back() == L'\\') rest.pop_back();
++        for (auto& c : rest) if (c == L'\\') c = L'/';
++        return "$HOME/Windows/" + s.name + (rest.empty() ? "" : "/" + utf8_of(fs::path(rest)));
++    }
++    return {};
++}
++
+ std::vector<char> present_drive_letters() {
+     std::vector<char> letters;
+     const DWORD mask = GetLogicalDrives();
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 66da410..1a76890 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -200,14 +200,14 @@ struct Target {
+     bool root = false;            // the list of drives
+     bool litter = false;          // a macOS AppleDouble/.DS_Store name: accepted, never stored
+     fs::path path;                // otherwise the Windows path
+-    fs::path drive_root;          // the shared drive's root, which path must stay under
++    fs::path share_root;          // the share's root, which path must stay under
+     std::vector<std::string> segs;
+-    DriveAccess access = DriveAccess::Off;   // of the drive the path is on
++    DriveAccess access = DriveAccess::Off;   // of the share the path is in
+     bool writable() const { return !root && access == DriveAccess::ReadWrite; }
+ };
+ 
+-// Only shared drives map; an unknown or Off letter is not found (TD-06).
+-bool map_path(const std::string& rel, const std::vector<SharedDrive>& drives, Target& t) {
++// Only shares map, by name without case; an unknown or Off share is not found (TD-06).
++bool map_path(const std::string& rel, const std::vector<Share>& shares, Target& t) {
+     std::vector<std::string> segs;
+     std::string cur;
+     for (char c : rel + "/") {
+@@ -220,12 +220,14 @@ bool map_path(const std::string& rel, const std::vector<SharedDrive>& drives, Ta
+     }
+     t.segs = segs;
+     if (segs.empty()) { t.root = true; return true; }
+-    if (segs[0].size() != 1 || !std::isalpha(static_cast<unsigned char>(segs[0][0]))) return false;
+-    const char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(segs[0][0])));
+-    const auto drive = std::find_if(drives.begin(), drives.end(), [&](const SharedDrive& d) { return d.letter == letter; });
+-    if (drive == drives.end() || drive->access == DriveAccess::Off) return false;
++    const std::wstring wanted = widen(segs[0]);
++    const auto drive = std::find_if(shares.begin(), shares.end(), [&](const Share& d) {
++        const std::wstring name = widen(d.name);
++        return CompareStringOrdinal(name.data(), static_cast<int>(name.size()), wanted.data(), static_cast<int>(wanted.size()), TRUE) == CSTR_EQUAL;
++    });
++    if (drive == shares.end() || drive->access == DriveAccess::Off) return false;
+     t.access = drive->access;
+-    t.drive_root = drive->root;
++    t.share_root = drive->root;
+     fs::path p = drive->root;
+     for (size_t i = 1; i < segs.size(); ++i) p /= widen(segs[i]);
+     t.path = p;
+@@ -282,7 +284,7 @@ std::string prop_entry(const std::string& href, const std::string& name, bool di
+ std::map<std::string, std::string>& litter_store() { static std::map<std::string, std::string> m; return m; }
+ std::mutex& litter_mu() { static std::mutex m; return m; }
+ 
+-bool dest_target(const Request& r, const std::string& token, const std::vector<SharedDrive>& drives, Target& t) {
++bool dest_target(const Request& r, const std::string& token, const std::vector<Share>& drives, Target& t) {
+     std::string d = r.header("destination");
+     size_t scheme = d.find("://");
+     if (scheme != std::string::npos) {
+@@ -300,14 +302,14 @@ bool dest_target(const Request& r, const std::string& token, const std::vector<S
+ WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
+ WebDavServer::~WebDavServer() { stop(); }
+ 
+-void WebDavServer::set_policy(std::function<std::vector<SharedDrive>()> provider) {
++void WebDavServer::set_policy(std::function<std::vector<Share>()> provider) {
+     std::lock_guard<std::mutex> lk(policy_mu_);
+     policy_ = std::move(provider);
+ }
+ 
+-std::vector<SharedDrive> WebDavServer::shared_drives() const {
++std::vector<Share> WebDavServer::shares() const {
+     std::lock_guard<std::mutex> lk(policy_mu_);
+-    return policy_ ? policy_() : std::vector<SharedDrive>{};
++    return policy_ ? policy_() : std::vector<Share>{};
+ }
+ 
+ void WebDavServer::set_protected_paths(std::vector<std::filesystem::path> paths) {
+@@ -402,7 +404,7 @@ void WebDavServer::serve(uintptr_t sock) {
+         if (q != std::string::npos) path.erase(q);
+         path = url_decode(path);
+         Target t;
+-        const std::vector<SharedDrive> shared = shared_drives();
++        const std::vector<Share> shared = shares();
+         bool ok_path = path.rfind(pre, 0) == 0 && (path.size() == pre.size() || path[pre.size()] == '/') &&
+                        map_path(path.substr(pre.size()), shared, t);
+         std::string out;
+@@ -468,7 +470,7 @@ void WebDavServer::serve(uintptr_t sock) {
+         const ShareUse use = r.method == "DELETE" || r.method == "MOVE" ? ShareUse::Tree
+                            : r.method == "COPY"                         ? ShareUse::CopySource
+                                                                         : ShareUse::Entry;
+-        const bool denied = !t.root && r.method != "OPTIONS" && !share_path_allowed(t.path, t.drive_root, use, guarded);
++        const bool denied = !t.root && r.method != "OPTIONS" && !share_path_allowed(t.path, t.share_root, use, guarded);
+ 
+         const bool exists = !denied && (t.root || fs::exists(t.path, ec));
+         const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
+@@ -492,10 +494,10 @@ void WebDavServer::serve(uintptr_t sock) {
+                     if (children)
+                         for (const auto& d : shared) {
+                             if (d.access == DriveAccess::Off) continue;
+-                            const std::string letter(1, d.letter);
++                            const std::string letter = url_encode_segment(d.name);
+                             ULARGE_INTEGER fr{}, tot{};
+                             GetDiskFreeSpaceExW(d.root.wstring().c_str(), &fr, &tot, nullptr);
+-                            body += prop_entry(pre + "/" + letter + "/", letter, true, 0, std::time(nullptr), fr.QuadPart,
++                            body += prop_entry(pre + "/" + letter + "/", d.name, true, 0, std::time(nullptr), fr.QuadPart,
+                                                tot.QuadPart - fr.QuadPart, true);
+                         }
+                 } else {
+@@ -631,7 +633,7 @@ void WebDavServer::serve(uintptr_t sock) {
+             } else if (t.litter || d.litter) {
+                 out = response(201, "Created");
+             } else if (!d.writable() || (r.method == "MOVE" && !t.writable()) ||
+-                       !share_path_allowed(d.path, d.drive_root, ShareUse::Tree, guarded)) {
++                       !share_path_allowed(d.path, d.share_root, ShareUse::Tree, guarded)) {
+                 out = response(403, "Forbidden");
+             } else if (!exists) {
+                 out = response(404, "Not Found");
+diff --git a/src/wsm-runtime/src/window_streamer.cpp b/src/wsm-runtime/src/window_streamer.cpp
+index 497a6f0..79ef774 100644
+--- a/src/wsm-runtime/src/window_streamer.cpp
++++ b/src/wsm-runtime/src/window_streamer.cpp
+@@ -463,17 +463,6 @@ std::string utf8_of(const std::wstring& w) {
+     return s;
+ }
+ 
+-// C:\Users\x\file.txt -> $HOME/Windows/C/Users/x/file.txt (as the WebDAV share mounts it).
+-// Empty for paths the share doesn't cover (\\server\share, \\?\ forms).
+-std::string guest_path_of_windows(const std::wstring& path) {
+-    if (path.size() < 3 || path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return {};
+-    const wchar_t drive = static_cast<wchar_t>(towupper(path[0]));
+-    if (drive < L'A' || drive > L'Z') return {};
+-    std::wstring rest = path.substr(3);
+-    for (auto& c : rest) if (c == L'\\') c = L'/';
+-    while (!rest.empty() && rest.back() == L'/') rest.pop_back();
+-    return "$HOME/Windows/" + std::string(1, static_cast<char>(drive)) + (rest.empty() ? "" : "/" + utf8_of(rest));
+-}
+ 
+ // A double-quoted zsh word that keeps $HOME live and everything else literal.
+ std::string dq_home(const std::string& p) {
+@@ -487,15 +476,23 @@ std::string dq_home(const std::string& p) {
+     return o + "\"";
+ }
+ 
+-std::string known_folder_guest(REFKNOWNFOLDERID id) {
++std::wstring known_folder(REFKNOWNFOLDERID id) {
+     PWSTR p = nullptr;
+-    std::string out;
+-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) out = guest_path_of_windows(p);
++    std::wstring out;
++    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) out = p;
+     CoTaskMemFree(p);
+     return out;
+ }
+ } // namespace
+ 
++// C:\Users\x\file.txt -> $HOME/Windows/<share>/... when a share covers it (as the WebDAV share
++// mounts it); "" otherwise.
++std::string WindowStreamer::guest_path_of_windows(const std::wstring& path) const {
++    std::function<std::vector<Share>()> list;
++    { std::lock_guard<std::mutex> lk(share_mu_); list = share_list_; }
++    return list ? share_guest_path(list(), std::filesystem::path(path)) : std::string();
++}
++
+ void WindowStreamer::reveal_windows_drives() {
+     mount_share();
+     quick("mkdir -p ~/Windows; open ~/Windows", nullptr, 15000);
+@@ -555,10 +552,13 @@ void WindowStreamer::mount_share() {
+         // Your Windows Desktop, Documents and Downloads next to the Mac ones: links in the home
+         // folder and in Finder's sidebar, and Save dialogs start in Windows Documents once, so
+         // a document saved from a Mac app is simply in Documents on Windows.
+-        const std::string desk = known_folder_guest(FOLDERID_Desktop);
+-        const std::string docs = known_folder_guest(FOLDERID_Documents);
+-        const std::string down = known_folder_guest(FOLDERID_Downloads);
+-        std::string cmd = "mount | grep -q \" on $HOME/Windows \" || exit 0; ";
++        const std::string desk = guest_path_of_windows(known_folder(FOLDERID_Desktop));
++        const std::string docs = guest_path_of_windows(known_folder(FOLDERID_Documents));
++        const std::string down = guest_path_of_windows(known_folder(FOLDERID_Downloads));
++        std::string cmd = "mount | grep -q \" on $HOME/Windows \" || exit 0; "
++            // Each share also at /Volumes/<name>; never over an existing volume.
++            "for d in \"$HOME\"/Windows/*/; do n=$(basename \"$d\"); [ -e \"/Volumes/$n\" ] || "
++            "sudo -n ln -s \"$HOME/Windows/$n\" \"/Volumes/$n\" 2>/dev/null; done; ";
+         const std::pair<const char*, std::string> links[] = {{"Windows Desktop", desk}, {"Windows Documents", docs}, {"Windows Downloads", down}};
+         for (const auto& [name, target] : links) {
+             if (target.empty()) continue;
+@@ -571,7 +571,8 @@ void WindowStreamer::mount_share() {
+                "mkdir -p ~/Library/Caches/WSM && touch ~/Library/Caches/WSM/.finder-sidebar; fi; true";
+         quick(cmd, nullptr, 30000);
+     } else
+-        quick("mount | grep -q \" on $HOME/Windows \" && umount ~/Windows; true", nullptr, 30000);
++        quick("for l in /Volumes/*; do [ -L \"$l\" ] && case \"$(readlink \"$l\")\" in \"$HOME/Windows/\"*) sudo -n rm -f \"$l\";; esac; done; "
++              "mount | grep -q \" on $HOME/Windows \" && umount ~/Windows; true", nullptr, 30000);
+ }
+ 
+ // Icons for the "System Apps" folder (Finder, Calculator, ...), rendered inside macOS once and
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index a9698d6..884f96a 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -288,9 +288,18 @@ int main() {
+     }
+     wsm::runtime::WebDavServer share(wsm::product::kWebDavPort, share_token);
+     const std::string share_off_file = wsm_root + "\\runtime\\config\\share-off";
+-    // Drive by drive: C off, others read-only, unless the user chose otherwise in Settings (TD-06).
+-    share.set_policy([choices_file = std::filesystem::path(wsm_root) / "runtime" / "config" / "shared-drives"] {
+-        return wsm::runtime::effective_share(wsm::runtime::load_share_choices(choices_file), wsm::runtime::present_drive_letters());
++    // The shares the user chose in Settings; by default only the shared folder, never a whole
++    // drive (TD-06, owner's policy of 2026-12-07). The default folder is made when it is shared.
++    {
++        const std::filesystem::path data_root(wsm_root);
++        const auto folder = wsm::runtime::default_share_folder(data_root);
++        for (const auto& e : wsm::runtime::load_shares(data_root)) {
++            std::error_code fec;
++            if (e.path == folder && e.access != wsm::runtime::DriveAccess::Off) std::filesystem::create_directories(folder, fec);
++        }
++    }
++    share.set_policy([data_root = std::filesystem::path(wsm_root)] {
++        return wsm::runtime::effective_shares(wsm::runtime::load_shares(data_root));
+     });
+     {
+         // H5: tokens, the runtime, WSMac's own binaries and autostart folders, never shared.
+@@ -303,8 +312,9 @@ int main() {
+         std::string serr;
+         bool on = !std::filesystem::exists(share_off_file);
+         share.set_enabled(on);
++        streamer.set_share_list([&share] { return share.shares(); });
+         if (share.start(serr)) streamer.set_share(share.guest_url(), on);
+-        else std::fprintf(stderr, "[wsmd] Windows drives not shared: %s\n", serr.c_str());
++        else std::fprintf(stderr, "[wsmd] Windows folders not shared: %s\n", serr.c_str());
+     }
+ 
+     const std::string auto_start_file = wsm_root + "\\runtime\\config\\auto-start";
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index 9ced8c9..f2efa4d 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -295,12 +295,32 @@ std::optional<std::string> qcode_field(const json& j) {
+     return q;
+ }
+ 
++// The shares as the API shows them (TD-06, owner's policy of 2026-12-07):
++// {"ok":true,"shares":[{"path","mode","name","drive"}],"default":<path>,"drives":["C",...]}.
++// "name" is the share's folder in macOS (~/Windows/<name>), "" when it isn't served now.
++HttpResponse shares_reply(const WsmdContext& ctx) {
++    const std::filesystem::path root(ctx.root);
++    const auto entries = load_shares(root);
++    const auto served = effective_shares(entries);
++    const auto u8 = [](const std::filesystem::path& p) {
++        const auto s = p.u8string();
++        return std::string(reinterpret_cast<const char*>(s.data()), s.size());
++    };
++    json list = json::array();
++    for (const auto& e : entries) {
++        std::string name;
++        for (const auto& s : served)
++            if (s.root == e.path.lexically_normal() || s.root / "" == e.path.lexically_normal()) name = s.name;
++        list.push_back({{"path", u8(e.path)}, {"mode", drive_access_name(e.access)}, {"name", name}, {"drive", is_drive_root(e.path)}});
++    }
++    json drives = json::array();
++    for (char letter : present_drive_letters()) drives.push_back(std::string(1, letter));
++    return wsm::http::json_response(200, {{"ok", true}, {"shares", list}, {"default", u8(default_share_folder(root))}, {"drives", drives}});
++}
++
+ // Long operations run as jobs (TD-04): the request answers 202 {"ok":true,"job":<id>} at once,
+ // and the job's result is the JSON body the route used to return. A job of the same kind that
+ // is still running is joined instead of started twice.
+-std::filesystem::path share_choices_file(const WsmdContext& ctx) {
+-    return std::filesystem::path(ctx.root) / "runtime" / "config" / "shared-drives";
+-}
+ 
+ using JobKind = std::function<std::string(const json&)>;
+ 
+@@ -579,36 +599,47 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         return resp;
+     }, kDefault, true, false});
+ 
+-    // Per-drive access for macOS (TD-06): {"drives":[{"letter":"C","access":"off|ro|rw"},...]}.
+-    const auto drives_reply = [&ctx] {
+-        const auto choices = load_share_choices(share_choices_file(ctx));
+-        json drives = json::array();
+-        for (char letter : present_drive_letters())
+-            drives.push_back({{"letter", std::string(1, letter)}, {"access", drive_access_name(drive_access(choices, letter))}});
+-        return wsm::http::json_response(200, {{"ok", true}, {"drives", drives}});
+-    };
+-    r.add({"GET", "/api/share/drives", [drives_reply](const HttpRequest& req, const json& j) {
+-        return drives_reply();
+-    }, kDefault, false, false});
+-
+-    r.add({"POST", "/api/share/drives", [&ctx, drives_reply](const HttpRequest& req, const json& j) {
+-        auto choices = load_share_choices(share_choices_file(ctx));
+-        const auto list = j.find("drives");
+-        if (list == j.end() || !list->is_array()) return wsm::http::json_response(400, {{"ok", false}, {"error", "Expected a drives list."}});
+-        for (const auto& d : *list) {
+-            const std::string letter = d.is_object() && d.contains("letter") && d["letter"].is_string() ? d["letter"].get<std::string>() : "";
+-            const std::string access = d.is_object() && d.contains("access") && d["access"].is_string() ? d["access"].get<std::string>() : "";
++    // Shared folders and drives (TD-06, owner's policy of 2026-12-07). POST replaces the list:
++    // {"shares":[{"path":"H:\\WSMac-share","mode":"rw"},{"path":"C:\\","mode":"ro"}]}. Each path is
++    // an existing local folder or drive root; a whole drive is only ever shared this way.
++    r.add({"GET", "/api/shares", [&ctx](const HttpRequest& req, const json& j) { return shares_reply(ctx); }, kDefault, false, false});
++
++    r.add({"POST", "/api/shares", [&ctx](const HttpRequest& req, const json& j) {
++        const auto bad = [](const char* why) { return wsm::http::json_response(400, {{"ok", false}, {"error", why}}); };
++        const auto list = j.find("shares");
++        if (list == j.end() || !list->is_array() || list->size() > 32) return bad("Expected a list of shares.");
++        std::vector<ShareEntry> entries;
++        for (const auto& s : *list) {
+             DriveAccess a;
+-            if (letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z' || !parse_drive_access(access, a))
+-                return wsm::http::json_response(400, {{"ok", false}, {"error", "Invalid drive setting."}});
+-            choices[letter[0]] = a;
++            if (!s.is_object() || !s.contains("path") || !s["path"].is_string() || !s.contains("mode") || !s["mode"].is_string() ||
++                !parse_drive_access(s["mode"].get<std::string>(), a))
++                return bad("Invalid share.");
++            const std::string text = s["path"].get<std::string>();
++            const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
++            std::error_code ec;
++            if (!valid_share_path(p) || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder or drive on this PC.");
++            entries.push_back({p, a});
+         }
+         std::string err;
+-        if (!save_share_choices(share_choices_file(ctx), choices, err))
+-            return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
+-        return drives_reply();
++        if (!save_shares(std::filesystem::path(ctx.root), entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
++        return shares_reply(ctx);
+     }, kDefault, true, false});
+ 
++    // Adds a folder the user picks (read-write; a drive root read-only until they change it).
++    r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx](const HttpRequest& req, const json& j) {
++        const auto picked = pick_storage_folder();
++        if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
++        const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
++        const std::filesystem::path root(ctx.root);
++        auto entries = load_shares(root);
++        if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
++            entries.push_back({p, is_drive_root(p) ? DriveAccess::ReadOnly : DriveAccess::ReadWrite});
++        std::string err;
++        if (!valid_share_path(p) || !save_shares(root, entries, err))
++            return wsm::http::json_response(200, {{"ok", false}, {"error", err.empty() ? "Choose a folder on this PC." : err}});
++        return shares_reply(ctx);
++    }), kDefault, true, false});
++
+     r.add({"POST", "/api/share", [&ctx](const HttpRequest& req, const json& j) {
+         HttpResponse resp;
+         // Body {"enabled":bool}: the Windows drives in Mac apps.
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+index 37947ca..94e047c 100644
+--- a/tests/wsmac_webdav_tests.cpp
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -96,8 +96,12 @@ int main() {
+     { std::ofstream(tmpB / "keep.txt") << "keep"; }
+ 
+     wsm::runtime::WebDavServer server(0, "t");
++    const fs::path tmpS = base / "WSMac-share";
++    fs::create_directories(tmpS);
++    { std::ofstream(tmpS / "in share.txt") << "shared"; }
+     server.set_policy([&] {
+-        return std::vector<wsm::runtime::SharedDrive>{{'T', tmpA, DriveAccess::ReadWrite}, {'R', tmpB, DriveAccess::ReadOnly}};
++        return std::vector<wsm::runtime::Share>{{"T", tmpA, DriveAccess::ReadWrite}, {"R", tmpB, DriveAccess::ReadOnly},
++                                                {"WSMac-share", tmpS, DriveAccess::ReadWrite}};
+     });
+     std::string err;
+     CHECK(server.start(err));
+@@ -115,6 +119,9 @@ int main() {
+     CHECK(status(req("PROPPATCH", "/t/R/keep.txt")) == 403);
+     CHECK(status(req("GET", "/t/R/keep.txt")) == 200);                                   // reads still work
+     CHECK(status(req("PROPFIND", "/t/C/", "Depth: 0")) == 404);                          // not shared
++    CHECK(status(req("GET", "/t/WSMac-share/in%20share.txt")) == 200);                    // a folder share by name
++    CHECK(status(req("GET", "/t/wsmac-SHARE/in%20share.txt")) == 200);
++    CHECK(status(req("GET", "/t/WSMac/in%20share.txt")) == 404);                         // outside every share
+     const auto root = req("PROPFIND", "/t/", "Depth: 1");
+     CHECK(status(root) == 207 && root.find("/t/T/") != std::string::npos && root.find("/t/R/") != std::string::npos &&
+           root.find("/t/C/") == std::string::npos);
+@@ -169,12 +176,45 @@ int main() {
+     CHECK(status(req("COPY", "/t/T/tree", "Destination: /t/T/tree2")) == 403 && !fs::exists(tmpA / "tree2"));
+     server.stop();
+ 
+-    auto eff = wsm::runtime::effective_share({}, {'C', 'D'});
+-    CHECK(eff.size() == 1 && eff[0].letter == 'D' && eff[0].access == DriveAccess::ReadOnly);   // C off by default
+-    CHECK(eff[0].root == fs::path("D:\\"));
+-    CHECK(wsm::runtime::effective_share({{'C', DriveAccess::ReadWrite}}, {'C'})[0].access == DriveAccess::ReadWrite);
+-    CHECK(wsm::runtime::effective_share({}, {'D', 'E'})[1].access == DriveAccess::ReadOnly);  // a late drive is read-only
+-    CHECK(wsm::runtime::effective_share({{'D', DriveAccess::Off}}, {'D'}).empty());
++    // Owner's share policy (2026-12-07): no whole drive by default, one shared folder (rw).
++    using wsm::runtime::ShareEntry;
++    const fs::path data_root = base / "root";
++    const fs::path expected_default = GetDriveTypeW(L"H:\\") == DRIVE_FIXED || GetDriveTypeW(L"H:\\") == DRIVE_REMOVABLE
++        ? fs::path(L"H:\\WSMac-share") : data_root.root_path() / "WSMac-share";
++    CHECK(wsm::runtime::default_share_folder(data_root) == expected_default);
++    const auto defaults = wsm::runtime::load_shares(data_root);
++    CHECK(defaults.size() == 1 && defaults[0].path == expected_default && defaults[0].access == DriveAccess::ReadWrite);
++    // Old per-drive choices: explicit ones are kept, C: only when the user had turned it on.
++    fs::create_directories(data_root / "runtime" / "config");
++    { std::ofstream(data_root / "runtime" / "config" / "shared-drives") << "D off\nE ro\nZ maybe\n"; }
++    const auto migrated = wsm::runtime::load_shares(data_root);
++    CHECK(migrated.size() == 2 && migrated[1].path == fs::path("E:\\") && migrated[1].access == DriveAccess::ReadOnly);
++    { std::ofstream(data_root / "runtime" / "config" / "shared-drives") << "C rw\n"; }
++    const auto kept_c = wsm::runtime::load_shares(data_root);
++    CHECK(kept_c.size() == 2 && kept_c[1].path == fs::path("C:\\") && kept_c[1].access == DriveAccess::ReadWrite);
++    // Saved list: wins over the old file, any folder name survives the round trip.
++    const fs::path odd = base / L"Zo\u00eb's share";
++    CHECK(wsm::runtime::save_shares(data_root, {{odd, DriveAccess::ReadWrite}, {"C:\\", DriveAccess::ReadOnly}}, err));
++    const auto saved = wsm::runtime::load_shares(data_root);
++    CHECK(saved.size() == 2 && saved[0].path == odd && saved[1].access == DriveAccess::ReadOnly);
++    CHECK(wsm::runtime::save_shares(data_root, {}, err) && wsm::runtime::load_shares(data_root).empty());   // none at all
++    // The shares macOS sees: drive roots by letter, folders by name, names unique, off and
++    // missing folders left out. C: appears only by explicit opt-in.
++    fs::create_directories(base / "a" / "Same");
++    fs::create_directories(base / "b" / "Same");
++    const auto eff = wsm::runtime::effective_shares({{"C:\\", DriveAccess::ReadWrite}, {base / "a" / "Same", DriveAccess::ReadOnly},
++                                                     {base / "b" / "Same", DriveAccess::ReadWrite}, {tmpS, DriveAccess::Off},
++                                                     {base / "missing", DriveAccess::ReadWrite}});
++    CHECK(eff.size() == 3 && eff[0].name == "C" && eff[0].root == fs::path("C:\\") && eff[0].access == DriveAccess::ReadWrite);
++    CHECK(eff[1].name == "Same" && eff[2].name == "Same-2" && eff[2].access == DriveAccess::ReadWrite);
++    CHECK(wsm::runtime::is_drive_root("C:\\") && !wsm::runtime::is_drive_root(tmpS));
++    // Windows path to the guest's path, only inside a share.
++    const std::vector<wsm::runtime::Share> guest_shares{{"WSMac-share", tmpS, DriveAccess::ReadWrite}};
++    CHECK(wsm::runtime::share_guest_path(guest_shares, tmpS / "a b" / "c.txt") == "$HOME/Windows/WSMac-share/a b/c.txt");
++    CHECK(wsm::runtime::share_guest_path(guest_shares, tmpS) == "$HOME/Windows/WSMac-share");
++    CHECK(wsm::runtime::share_guest_path(guest_shares, fs::path(tmpS.wstring() + L"2") / "x").empty());   // prefix trick
++    CHECK(wsm::runtime::share_guest_path(guest_shares, base / "elsewhere.txt").empty());
++    CHECK(wsm::runtime::share_guest_path(guest_shares, fs::path(base.wstring() + L"\\WSMAC-SHARE\\x")) == "$HOME/Windows/WSMac-share/x");
+     const auto guarded = wsm::runtime::share_protected_paths(base / "root", base / "bin", base / "ui");
+     auto guards = [&](auto pred) { return std::any_of(guarded.begin(), guarded.end(), pred); };
+     CHECK(guards([&](const fs::path& p) { return p == base / "root"; }) && guards([&](const fs::path& p) { return p == base / "bin"; }) &&
+@@ -183,13 +223,6 @@ int main() {
+     CHECK(guards([](const fs::path& p) { return p.filename() == ".wsmacconfig"; }));
+     CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"Startup") == 0; }));
+ 
+-    const fs::path choices = base / "shared-drives";
+-    CHECK(wsm::runtime::save_share_choices(choices, {{'C', DriveAccess::ReadWrite}, {'D', DriveAccess::Off}}, err));
+-    { std::ofstream(choices, std::ios::app) << "Z maybe\nlowercase rw\n"; }
+-    const auto loaded = wsm::runtime::load_share_choices(choices);
+-    CHECK(loaded.size() == 2 && loaded.at('C') == DriveAccess::ReadWrite && loaded.at('D') == DriveAccess::Off);
+-    CHECK(wsm::runtime::load_share_choices(base / "missing").empty());
+-
+     fs::remove_all(base);
+     std::cout << "wsmac_webdav_tests passed\n";
+     return 0;
+diff --git a/tests/wsmac_wsmd_routes_tests.cpp b/tests/wsmac_wsmd_routes_tests.cpp
+index c45174f..ba5c9ab 100644
+--- a/tests/wsmac_wsmd_routes_tests.cpp
++++ b/tests/wsmac_wsmd_routes_tests.cpp
+@@ -106,23 +106,31 @@ static int run(const std::filesystem::path& root_path) {
+     CHECK(router.dispatch(req("POST", "/api/stream/key", with(H, json_ct), R"({"qcode":"A; rm"})")).status == 400);
+     CHECK(router.dispatch(req("POST", "/api/stream/dump", with(H, json_ct), R"({"window_id":-1})")).status == 400);
+     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
+-    // E1: per-drive share choices.
+-    auto drives = router.dispatch(req("GET", "/api/share/drives", H));
+-    CHECK(drives.status == 200);
+-    bool c_off = false;
+-    const auto drive_list = nlohmann::json::parse(drives.body);
+-    for (const auto& d : drive_list.at("drives"))
+-        if (d.at("letter") == "C") c_off = d.at("access") == "off";
+-    CHECK(c_off);                                                                                           // default
+-    auto saved = router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"Q","access":"rw"}]})"));
+-    CHECK(saved.status == 200 && nlohmann::json::parse(saved.body).contains("drives"));
+-    {
+-        std::ifstream f(root_path / "runtime" / "config" / "shared-drives");
+-        std::string line;
+-        CHECK(std::getline(f, line) && line == "Q rw");
+-    }
+-    CHECK(router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"Q","access":"maybe"}]})")).status == 400);
+-    CHECK(router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"QQ","access":"ro"}]})")).status == 400);
++    // Share policy (owner, 2026-12-07): one shared folder by default, no whole drive, C: only by opt-in.
++    auto shares = router.dispatch(req("GET", "/api/shares", H));
++    CHECK(shares.status == 200);
++    const auto share_list = nlohmann::json::parse(shares.body);
++    CHECK(share_list.at("shares").size() == 1 && share_list.at("shares")[0].at("mode") == "rw" &&
++          share_list.at("shares")[0].at("path") == share_list.at("default") && share_list.at("shares")[0].at("drive") == false);
++    CHECK(share_list.at("drives").is_array());
++    std::filesystem::create_directories(root_path / "shared here");
++    const auto here = (root_path / "shared here").u8string();
++    const nlohmann::json opt_in = {{"shares", {{{"path", std::string(here.begin(), here.end())}, {"mode", "rw"}},
++                                               {{"path", "C:\\"}, {"mode", "ro"}}}}};
++    auto saved = router.dispatch(req("POST", "/api/shares", with(H, json_ct), opt_in.dump()));
++    CHECK(saved.status == 200);
++    const auto saved_list = nlohmann::json::parse(saved.body).at("shares");
++    CHECK(saved_list.size() == 2 && saved_list[1].at("path") == "C:\\" && saved_list[1].at("mode") == "ro" &&
++          saved_list[1].at("drive") == true && saved_list[0].at("name") == "shared here");
++    const auto bad_share = [&](const std::string& body) {
++        return router.dispatch(req("POST", "/api/shares", with(H, json_ct), body)).status == 400;
++    };
++    CHECK(bad_share(R"({"shares":[{"path":"relative\\dir","mode":"rw"}]})"));
++    CHECK(bad_share(R"({"shares":[{"path":"\\\\server\\share","mode":"ro"}]})"));                       // UNC
++    CHECK(bad_share(R"({"shares":[{"path":"C:\\","mode":"maybe"}]})"));
++    CHECK(bad_share(R"({"shares":[{"path":"C:\\no such folder 7f3a","mode":"ro"}]})"));                  // missing
++    CHECK(bad_share(R"({"shares":"C:\\"})"));
++    CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);                            // unchanged
+     auto cancel = router.dispatch(req("POST", "/api/setup/cancel", with(H, json_ct), "{}"));               // C2, idle
+     CHECK(cancel.status == 409 && nlohmann::json::parse(cancel.body).at("error") == "Setup isn't running.");
+     // C3: long routes answer 202 with a job; the result is polled while other calls go on.
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 00:10:17 +0100
+Subject: [PATCH] feat(share)!: drive allowlist, read-only by default, C:
+ opt-in; atomic PUT (TD-06, TD-22)
+
+- share_policy: per-drive choices in runtime\config\shared-drives
+  ("<A-Z> off|ro|rw"). Default: C off, every other drive read-only.
+- WebDavServer asks its policy on every request. An unknown or Off
+  letter is 404 and is left out of the root PROPFIND. Writes on a
+  read-only drive (PUT, DELETE, MKCOL, PROPPATCH, LOCK on a new name,
+  MOVE source or destination, COPY destination) are 403. port()
+  reports the bound port, so tests can use port 0.
+- PUT writes <name>.wsmac-put-<16 hex>.tmp and renames it over the
+  target (MoveFileExW, write-through). A cut-off upload deletes the
+  temporary file and leaves the old file unchanged. PROPFIND hides
+  the temporary names.
+- GET/POST /api/share/drives; Settings > Files shows one row per drive
+  with Off / Read only / Read and write.
+
+BREAKING CHANGE: macOS no longer sees C: and cannot write to other
+drives until the user allows it in Settings.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-manager/app.js                        |  34 +++-
+ src/wsm-manager/index.html                    |   1 +
+ src/wsm-manager/styles.css                    |   2 +-
+ src/wsm-runtime/CMakeLists.txt                |   1 +
+ src/wsm-runtime/include/wsm/share_policy.hpp  |  35 +++++
+ src/wsm-runtime/include/wsm/webdav_server.hpp |  14 ++
+ src/wsm-runtime/src/share_policy.cpp          |  80 ++++++++++
+ src/wsm-runtime/src/webdav_server.cpp         | 104 +++++++++----
+ src/wsm-runtime/src/wsmd.cpp                  |   4 +
+ src/wsm-runtime/src/wsmd_routes.cpp           |  35 +++++
+ tests/CMakeLists.txt                          |   4 +
+ tests/wsmac_webdav_tests.cpp                  | 147 ++++++++++++++++++
+ tests/wsmac_wsmd_routes_tests.cpp             |  17 ++
+ 13 files changed, 446 insertions(+), 32 deletions(-)
+ create mode 100644 src/wsm-runtime/include/wsm/share_policy.hpp
+ create mode 100644 src/wsm-runtime/src/share_policy.cpp
+ create mode 100644 tests/wsmac_webdav_tests.cpp
+
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index 86314b1..4075992 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -489,7 +489,7 @@ function setSettings(open) {
+   $("settings").setAttribute("aria-hidden", String(!open));
+   $("scrim").hidden = !open;
+   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
+-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); }
++  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); refreshShareDrives(); }
+   else {
+     $("runtime-password").value = ""; $("runtime-password").type = "password";
+     $("show-runtime-password").textContent = "Show";
+@@ -643,6 +643,38 @@ $("idle-shutdown-toggle").onclick = async () => {
+   refreshIdleShutdown();
+ };
+ 
++// One row per drive: what Mac apps may do with it (TD-06). C: holds Windows itself.
++const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
++async function refreshShareDrives() {
++  let r;
++  try { r = await api("/api/share/drives"); } catch { return; }
++  if (!r.ok || !Array.isArray(r.drives)) return;
++  $("share-drives").replaceChildren(...r.drives.map((d) => {
++    const row = document.createElement("div"); row.className = "row";
++    const text = document.createElement("div");
++    const title = document.createElement("div"); title.className = "row-title"; title.textContent = `Drive ${d.letter}:`;
++    text.append(title);
++    if (d.letter === "C") {
++      const sub = document.createElement("div"); sub.className = "row-sub";
++      sub.textContent = "Gives Mac apps access to Windows system files.";
++      text.append(sub);
++    }
++    const sel = document.createElement("select"); sel.className = "drive-access";
++    sel.setAttribute("aria-label", `Drive ${d.letter}: in macOS`);
++    for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.access));
++    sel.onchange = async () => {
++      sel.disabled = true;
++      try {
++        const s = await api("/api/share/drives", { method: "POST", json: { drives: [{ letter: d.letter, access: sel.value }] } });
++        if (!s.ok) toast("Couldn't change the drive setting.", "bad");
++      } catch { toast("Couldn't change the drive setting.", "bad"); }
++      refreshShareDrives();
++    };
++    row.append(text, sel);
++    return row;
++  }));
++}
++
+ async function refreshAutoStart() {
+   try {
+     const r = await api("/api/settings/auto-start");
+diff --git a/src/wsm-manager/index.html b/src/wsm-manager/index.html
+index 3c08259..1a87061 100644
+--- a/src/wsm-manager/index.html
++++ b/src/wsm-manager/index.html
+@@ -179,6 +179,7 @@
+             </div>
+             <button class="btn" id="open-shared">Show in Finder</button>
+           </div>
++          <div id="share-drives"></div>
+         </div>
+       </section>
+ 
+diff --git a/src/wsm-manager/styles.css b/src/wsm-manager/styles.css
+index 0917a2b..1a3ef31 100644
+--- a/src/wsm-manager/styles.css
++++ b/src/wsm-manager/styles.css
+@@ -534,7 +534,7 @@ body.dropping .drop-card { transform: none; }
+   font: inherit; color: var(--ink); background: var(--glass-strong); border: 1px solid var(--line);
+   border-radius: 8px; padding: 5px 8px; min-width: 6.5em;
+ }
+-#ui-scale-select {
++#ui-scale-select, .drive-access {
+   font: inherit; color: var(--ink); background: var(--glass-strong); border: 1px solid var(--line);
+   border-radius: 8px; padding: 5px 8px; min-width: 6.5em;
+ }
+diff --git a/src/wsm-runtime/CMakeLists.txt b/src/wsm-runtime/CMakeLists.txt
+index c074896..51ab257 100644
+--- a/src/wsm-runtime/CMakeLists.txt
++++ b/src/wsm-runtime/CMakeLists.txt
+@@ -18,6 +18,7 @@ add_library(wsm-appman STATIC
+     src/wsmd_routes.cpp
+     src/reims_runner.cpp
+     src/job_runner.cpp
++    src/share_policy.cpp
+ )
+ target_include_directories(wsm-appman PUBLIC
+     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+diff --git a/src/wsm-runtime/include/wsm/share_policy.hpp b/src/wsm-runtime/include/wsm/share_policy.hpp
+new file mode 100644
+index 0000000..5deea04
+--- /dev/null
++++ b/src/wsm-runtime/include/wsm/share_policy.hpp
+@@ -0,0 +1,35 @@
++#pragma once
++// Which Windows drives macOS sees, and how (TD-06). C: is off unless the user opts in, because it
++// holds Windows itself; every other drive is read-only until the user allows writing.
++// Choices live in <root>\runtime\config\shared-drives, one line per drive: "<A-Z> off|ro|rw".
++#include <filesystem>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace wsm::runtime {
++
++enum class DriveAccess { Off, ReadOnly, ReadWrite };
++
++struct SharedDrive {
++    char letter;                  // 'A'..'Z'
++    std::filesystem::path root;   // normally "<letter>:\"
++    DriveAccess access;
++};
++
++// Invalid lines are ignored; a missing file is no choices.
++std::map<char, DriveAccess> load_share_choices(const std::filesystem::path& file);
++bool save_share_choices(const std::filesystem::path& file, const std::map<char, DriveAccess>& choices, std::string& err);
++
++// The user's choice for a drive, or the default (C off, others read-only).
++DriveAccess drive_access(const std::map<char, DriveAccess>& choices, char letter);
++// The shared drives (Off ones left out) among the present letters.
++std::vector<SharedDrive> effective_share(const std::map<char, DriveAccess>& choices, const std::vector<char>& present);
++// Fixed and removable drives on this PC, A..Z.
++std::vector<char> present_drive_letters();
++
++// "off" | "ro" | "rw"; parse_drive_access returns false for anything else.
++const char* drive_access_name(DriveAccess a);
++bool parse_drive_access(const std::string& name, DriveAccess& out);
++
++} // namespace wsm::runtime
+diff --git a/src/wsm-runtime/include/wsm/webdav_server.hpp b/src/wsm-runtime/include/wsm/webdav_server.hpp
+index 6523843..0532be6 100644
+--- a/src/wsm-runtime/include/wsm/webdav_server.hpp
++++ b/src/wsm-runtime/include/wsm/webdav_server.hpp
+@@ -6,10 +6,16 @@
+ // ~/Windows: ~/Windows/C is C:\, ~/Windows/D is D:\ ... Every request must carry a random token
+ // as the first path segment; nothing else on the PC can guess it. macOS's AppleDouble ("._*")
+ // and .DS_Store files are accepted and dropped, so they never litter the Windows drives.
++// Which drives are shared, read-only or read-write, comes from set_policy (TD-06).
++#include "wsm/share_policy.hpp"
++
+ #include <atomic>
+ #include <cstdint>
++#include <functional>
++#include <mutex>
+ #include <string>
+ #include <thread>
++#include <vector>
+ 
+ namespace wsm::runtime {
+ 
+@@ -22,12 +28,18 @@ public:
+     void stop();
+     void set_enabled(bool on) { enabled_.store(on); }   // off: every request gets 403
+     bool enabled() const { return enabled_.load(); }
++    // Asked on every request, so a drive plugged in later appears at once. Without a policy
++    // no drive is shared.
++    void set_policy(std::function<std::vector<SharedDrive>()> provider);
++    // The bound port (after start(); port 0 asks for an ephemeral one).
++    uint16_t port() const { return port_; }
+     // What macOS mounts.
+     std::string guest_url() const { return "http://10.0.2.2:" + std::to_string(port_) + "/" + token_ + "/"; }
+ 
+ private:
+     void accept_loop();
+     void serve(uintptr_t sock);
++    std::vector<SharedDrive> shared_drives() const;
+ 
+     uint16_t port_;
+     std::string token_;
+@@ -35,6 +47,8 @@ private:
+     std::atomic<bool> running_{false}, enabled_{true};
+     std::atomic<int> clients_{0};
+     std::thread acceptor_;
++    mutable std::mutex policy_mu_;
++    std::function<std::vector<SharedDrive>()> policy_;
+ };
+ 
+ } // namespace wsm::runtime
+diff --git a/src/wsm-runtime/src/share_policy.cpp b/src/wsm-runtime/src/share_policy.cpp
+new file mode 100644
+index 0000000..cf7f7d4
+--- /dev/null
++++ b/src/wsm-runtime/src/share_policy.cpp
+@@ -0,0 +1,80 @@
++#include "wsm/share_policy.hpp"
++
++#include <windows.h>
++
++#include <fstream>
++#include <sstream>
++
++namespace wsm::runtime {
++
++const char* drive_access_name(DriveAccess a) {
++    switch (a) {
++        case DriveAccess::Off: return "off";
++        case DriveAccess::ReadOnly: return "ro";
++        case DriveAccess::ReadWrite: return "rw";
++    }
++    return "off";
++}
++
++bool parse_drive_access(const std::string& name, DriveAccess& out) {
++    if (name == "off") out = DriveAccess::Off;
++    else if (name == "ro") out = DriveAccess::ReadOnly;
++    else if (name == "rw") out = DriveAccess::ReadWrite;
++    else return false;
++    return true;
++}
++
++std::map<char, DriveAccess> load_share_choices(const std::filesystem::path& file) {
++    std::map<char, DriveAccess> choices;
++    std::ifstream in(file);
++    for (std::string line; std::getline(in, line);) {
++        if (!line.empty() && line.back() == '\r') line.pop_back();
++        std::istringstream ls(line);
++        std::string letter, access, rest;
++        DriveAccess a;
++        if (!(ls >> letter >> access) || (ls >> rest) || letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z' ||
++            !parse_drive_access(access, a))
++            continue;
++        choices[letter[0]] = a;
++    }
++    return choices;
++}
++
++bool save_share_choices(const std::filesystem::path& file, const std::map<char, DriveAccess>& choices, std::string& err) {
++    std::error_code ec;
++    std::filesystem::create_directories(file.parent_path(), ec);
++    std::ofstream out(file, std::ios::trunc);
++    for (const auto& [letter, access] : choices) out << letter << ' ' << drive_access_name(access) << '\n';
++    out.close();
++    if (!out) { err = "Couldn't save the drive settings."; return false; }
++    return true;
++}
++
++DriveAccess drive_access(const std::map<char, DriveAccess>& choices, char letter) {
++    const auto it = choices.find(letter);
++    if (it != choices.end()) return it->second;
++    return letter == 'C' ? DriveAccess::Off : DriveAccess::ReadOnly;
++}
++
++std::vector<SharedDrive> effective_share(const std::map<char, DriveAccess>& choices, const std::vector<char>& present) {
++    std::vector<SharedDrive> out;
++    for (char letter : present) {
++        const DriveAccess a = drive_access(choices, letter);
++        if (a != DriveAccess::Off) out.push_back({letter, std::filesystem::path(std::string(1, letter) + ":\\"), a});
++    }
++    return out;
++}
++
++std::vector<char> present_drive_letters() {
++    std::vector<char> letters;
++    const DWORD mask = GetLogicalDrives();
++    for (int i = 0; i < 26; ++i) {
++        if (!(mask & (1u << i))) continue;
++        const wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
++        const UINT type = GetDriveTypeW(root);
++        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) letters.push_back(static_cast<char>('A' + i));
++    }
++    return letters;
++}
++
++} // namespace wsm::runtime
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 58474ba..bb6bbfd 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -14,6 +14,7 @@
+ #include <fstream>
+ #include <map>
+ #include <mutex>
++#include <random>
+ #include <sstream>
+ #include <vector>
+ 
+@@ -200,9 +201,12 @@ struct Target {
+     bool litter = false;          // a macOS AppleDouble/.DS_Store name: accepted, never stored
+     fs::path path;                // otherwise the Windows path
+     std::vector<std::string> segs;
++    DriveAccess access = DriveAccess::Off;   // of the drive the path is on
++    bool writable() const { return !root && access == DriveAccess::ReadWrite; }
+ };
+ 
+-bool map_path(const std::string& rel, Target& t) {
++// Only shared drives map; an unknown or Off letter is not found (TD-06).
++bool map_path(const std::string& rel, const std::vector<SharedDrive>& drives, Target& t) {
+     std::vector<std::string> segs;
+     std::string cur;
+     for (char c : rel + "/") {
+@@ -216,26 +220,29 @@ bool map_path(const std::string& rel, Target& t) {
+     t.segs = segs;
+     if (segs.empty()) { t.root = true; return true; }
+     if (segs[0].size() != 1 || !std::isalpha(static_cast<unsigned char>(segs[0][0]))) return false;
+-    std::wstring p = widen(std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(segs[0][0])))) + ":\\");
+-    for (size_t i = 1; i < segs.size(); ++i) {
+-        p += widen(segs[i]);
+-        if (i + 1 < segs.size()) p += L"\\";
+-    }
+-    t.path = fs::path(p);
++    const char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(segs[0][0])));
++    const auto drive = std::find_if(drives.begin(), drives.end(), [&](const SharedDrive& d) { return d.letter == letter; });
++    if (drive == drives.end() || drive->access == DriveAccess::Off) return false;
++    t.access = drive->access;
++    fs::path p = drive->root;
++    for (size_t i = 1; i < segs.size(); ++i) p /= widen(segs[i]);
++    t.path = p;
+     t.litter = segs.size() > 1 && is_mac_litter(segs.back());
+     return true;
+ }
+ 
+-std::vector<std::string> drives() {
+-    std::vector<std::string> d;
+-    DWORD mask = GetLogicalDrives();
+-    for (int i = 0; i < 26; ++i) {
+-        if (!(mask & (1u << i))) continue;
+-        wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
+-        UINT type = GetDriveTypeW(root);
+-        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) d.push_back(std::string(1, static_cast<char>('A' + i)));
+-    }
+-    return d;
++// PUT writes "<name>.wsmac-put-<16 hex>.tmp" first (TD-22); a listing never shows one.
++bool is_put_temp(const std::string& name) {
++    return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
++}
++
++std::wstring random_hex16() {
++    static std::mutex mu;
++    static std::mt19937_64 gen{(static_cast<uint64_t>(std::random_device{}()) << 32) ^ std::random_device{}()};
++    std::lock_guard<std::mutex> lk(mu);
++    wchar_t b[17];
++    swprintf(b, 17, L"%016llx", static_cast<unsigned long long>(gen()));
++    return b;
+ }
+ 
+ std::string mime_of(const fs::path& p) {
+@@ -273,7 +280,7 @@ std::string prop_entry(const std::string& href, const std::string& name, bool di
+ std::map<std::string, std::string>& litter_store() { static std::map<std::string, std::string> m; return m; }
+ std::mutex& litter_mu() { static std::mutex m; return m; }
+ 
+-bool dest_target(const Request& r, const std::string& token, Target& t) {
++bool dest_target(const Request& r, const std::string& token, const std::vector<SharedDrive>& drives, Target& t) {
+     std::string d = r.header("destination");
+     size_t scheme = d.find("://");
+     if (scheme != std::string::npos) {
+@@ -283,7 +290,7 @@ bool dest_target(const Request& r, const std::string& token, Target& t) {
+     d = url_decode(d);
+     const std::string pre = "/" + token;
+     if (d.rfind(pre, 0) != 0) return false;
+-    return map_path(d.substr(pre.size()), t);
++    return map_path(d.substr(pre.size()), drives, t);
+ }
+ 
+ } // namespace
+@@ -291,6 +298,16 @@ bool dest_target(const Request& r, const std::string& token, Target& t) {
+ WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
+ WebDavServer::~WebDavServer() { stop(); }
+ 
++void WebDavServer::set_policy(std::function<std::vector<SharedDrive>()> provider) {
++    std::lock_guard<std::mutex> lk(policy_mu_);
++    policy_ = std::move(provider);
++}
++
++std::vector<SharedDrive> WebDavServer::shared_drives() const {
++    std::lock_guard<std::mutex> lk(policy_mu_);
++    return policy_ ? policy_() : std::vector<SharedDrive>{};
++}
++
+ bool WebDavServer::start(std::string& err) {
+     if (running_.load()) return true;
+     WSADATA w{};
+@@ -308,6 +325,9 @@ bool WebDavServer::start(std::string& err) {
+         closesocket(s);
+         return false;
+     }
++    sockaddr_in bound{};
++    int bound_len = sizeof(bound);
++    if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) port_ = ntohs(bound.sin_port);
+     listen_ = static_cast<uintptr_t>(s);
+     running_.store(true);
+     acceptor_ = std::thread(&WebDavServer::accept_loop, this);
+@@ -370,8 +390,9 @@ void WebDavServer::serve(uintptr_t sock) {
+         if (q != std::string::npos) path.erase(q);
+         path = url_decode(path);
+         Target t;
++        const std::vector<SharedDrive> shared = shared_drives();
+         bool ok_path = path.rfind(pre, 0) == 0 && (path.size() == pre.size() || path[pre.size()] == '/') &&
+-                       map_path(path.substr(pre.size()), t);
++                       map_path(path.substr(pre.size()), shared, t);
+         std::string out;
+ 
+         if (!enabled_.load() || !ok_path) {
+@@ -417,7 +438,7 @@ void WebDavServer::serve(uintptr_t sock) {
+                     out = response(200, "OK", r.method == "GET" ? it->second : std::string(), "application/octet-stream");
+                 else if (r.method == "MOVE" || r.method == "COPY") {
+                     Target d;
+-                    if (dest_target(r, token_, d) && d.litter) {
++                    if (dest_target(r, token_, shared, d) && d.litter) {
+                         std::string v = it->second;
+                         if (r.method == "MOVE") store.erase(it);
+                         store[lower(narrow(d.path.wstring()))] = std::move(v);
+@@ -446,10 +467,12 @@ void WebDavServer::serve(uintptr_t sock) {
+                 if (t.root) {
+                     body += prop_entry(pre + "/", "Windows", true, 0, std::time(nullptr));
+                     if (children)
+-                        for (auto& d : drives()) {
++                        for (const auto& d : shared) {
++                            if (d.access == DriveAccess::Off) continue;
++                            const std::string letter(1, d.letter);
+                             ULARGE_INTEGER fr{}, tot{};
+-                            GetDiskFreeSpaceExW(widen(d + ":\\").c_str(), &fr, &tot, nullptr);
+-                            body += prop_entry(pre + "/" + d + "/", d, true, 0, std::time(nullptr), fr.QuadPart,
++                            GetDiskFreeSpaceExW(d.root.wstring().c_str(), &fr, &tot, nullptr);
++                            body += prop_entry(pre + "/" + letter + "/", letter, true, 0, std::time(nullptr), fr.QuadPart,
+                                                tot.QuadPart - fr.QuadPart, true);
+                         }
+                 } else {
+@@ -470,7 +493,7 @@ void WebDavServer::serve(uintptr_t sock) {
+                             std::wstring wn = it->path().filename().wstring();
+                             if (is_windows_system(wn)) continue;
+                             std::string n = narrow(wn);
+-                            if (is_mac_litter(n)) continue;
++                            if (is_mac_litter(n) || is_put_temp(n)) continue;
+                             std::error_code e2;
+                             bool d = it->is_directory(e2);
+                             if (e2) continue;
+@@ -539,27 +562,40 @@ void WebDavServer::serve(uintptr_t sock) {
+                 if (!(chunked ? c.read_chunked([](const char*, size_t) { return true; })
+                               : c.read_body(clen, [](const char*, size_t) { return true; }))) break;
+                 out = response(201, "Created");
++            } else if (!t.writable()) {
++                drain(); out = response(403, "Forbidden");
+             } else if (!fs::is_directory(t.path.parent_path(), ec)) {
+                 drain(); out = response(409, "Conflict");
+             } else {
++                // Into a temporary file next to the target, then renamed over it: a cancelled or
++                // failed upload leaves the old file as it was (TD-22).
+                 const bool existed = exists;
+-                std::ofstream f(t.path, std::ios::binary | std::ios::trunc);
++                const fs::path tmp = fs::path(t.path.wstring() + L".wsmac-put-" + random_hex16() + L".tmp");
++                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                 auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
+                 bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
+                 bool wrote = static_cast<bool>(f);
+                 f.close();
+-                if (!got) break;
+-                out = !wrote ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
++                wrote = wrote && !f.fail();
++                std::error_code rm;
++                if (!got) { fs::remove(tmp, rm); break; }
++                if (!wrote || !MoveFileExW(tmp.c_str(), t.path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
++                    fs::remove(tmp, rm);
++                    out = response(403, "Forbidden");
++                } else {
++                    out = existed ? response(204, "No Content") : response(201, "Created");
++                }
+             }
+         } else if (r.method == "DELETE") {
+             drain();
+             if (t.root || t.segs.size() < 2) out = response(403, "Forbidden");
+             else if (t.litter) out = response(204, "No Content");
++            else if (!t.writable()) out = response(403, "Forbidden");
+             else if (!exists) out = response(404, "Not Found");
+             else { fs::remove_all(t.path, ec); out = ec ? response(403, "Forbidden") : response(204, "No Content"); }
+         } else if (r.method == "MKCOL") {
+             drain();
+-            if (t.root || t.segs.size() < 2 || t.litter) out = response(403, "Forbidden");
++            if (t.root || t.segs.size() < 2 || t.litter || !t.writable()) out = response(403, "Forbidden");
+             else if (exists) out = response(405, "Method Not Allowed");
+             else if (!fs::is_directory(t.path.parent_path(), ec)) out = response(409, "Conflict");
+             else out = fs::create_directory(t.path, ec) ? response(201, "Created") : response(403, "Forbidden");
+@@ -567,10 +603,12 @@ void WebDavServer::serve(uintptr_t sock) {
+             drain();
+             Target d;
+             bool overwrite = lower(r.header("overwrite")) != "f";
+-            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, d) || d.root || d.segs.size() < 2) {
++            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, shared, d) || d.root || d.segs.size() < 2) {
+                 out = response(403, "Forbidden");
+             } else if (t.litter || d.litter) {
+                 out = response(201, "Created");
++            } else if (!d.writable() || (r.method == "MOVE" && !t.writable())) {
++                out = response(403, "Forbidden");
+             } else if (!exists) {
+                 out = response(404, "Not Found");
+             } else {
+@@ -585,11 +623,17 @@ void WebDavServer::serve(uintptr_t sock) {
+                     out = ec ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
+                 }
+             }
++        } else if (r.method == "PROPPATCH" && !t.root && !t.writable()) {
++            drain();
++            out = response(403, "Forbidden");
+         } else if (r.method == "PROPPATCH") {
+             drain();
+             std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>" +
+                                xml_escape(href) + "</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
+             out = response(207, "Multi-Status", body, "application/xml; charset=utf-8");
++        } else if (r.method == "LOCK" && !exists && !t.root && !t.writable()) {
++            drain();
++            out = response(403, "Forbidden");   // LOCK on a new name would create it
+         } else if (r.method == "LOCK") {
+             drain();
+             // Locks are advisory only (one user, one Mac); macOS needs class 2 to mount read-write.
+diff --git a/src/wsm-runtime/src/wsmd.cpp b/src/wsm-runtime/src/wsmd.cpp
+index ecabf53..09c990d 100644
+--- a/src/wsm-runtime/src/wsmd.cpp
++++ b/src/wsm-runtime/src/wsmd.cpp
+@@ -282,6 +282,10 @@ int main() {
+     }
+     wsm::runtime::WebDavServer share(wsm::product::kWebDavPort, share_token);
+     const std::string share_off_file = wsm_root + "\\runtime\\config\\share-off";
++    // Drive by drive: C off, others read-only, unless the user chose otherwise in Settings (TD-06).
++    share.set_policy([choices_file = std::filesystem::path(wsm_root) / "runtime" / "config" / "shared-drives"] {
++        return wsm::runtime::effective_share(wsm::runtime::load_share_choices(choices_file), wsm::runtime::present_drive_letters());
++    });
+     {
+         std::string serr;
+         bool on = !std::filesystem::exists(share_off_file);
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index 4a4f749..97b0579 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -14,6 +14,7 @@
+ #include "wsm/shell_integration.hpp"
+ #include "wsm/usb_passthrough.hpp"
+ #include "wsm/version.hpp"
++#include "wsm/share_policy.hpp"
+ #include "wsm/vm_guest_detect.hpp"
+ 
+ #include <winsock2.h>
+@@ -296,6 +297,10 @@ std::optional<std::string> qcode_field(const json& j) {
+ // Long operations run as jobs (TD-04): the request answers 202 {"ok":true,"job":<id>} at once,
+ // and the job's result is the JSON body the route used to return. A job of the same kind that
+ // is still running is joined instead of started twice.
++std::filesystem::path share_choices_file(const WsmdContext& ctx) {
++    return std::filesystem::path(ctx.root) / "runtime" / "config" / "shared-drives";
++}
++
+ using JobKind = std::function<std::string(const json&)>;
+ 
+ JobKind fixed_kind(const char* kind) {
+@@ -572,6 +577,36 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         return resp;
+     }, kDefault, true, false});
+ 
++    // Per-drive access for macOS (TD-06): {"drives":[{"letter":"C","access":"off|ro|rw"},...]}.
++    const auto drives_reply = [&ctx] {
++        const auto choices = load_share_choices(share_choices_file(ctx));
++        json drives = json::array();
++        for (char letter : present_drive_letters())
++            drives.push_back({{"letter", std::string(1, letter)}, {"access", drive_access_name(drive_access(choices, letter))}});
++        return wsm::http::json_response(200, {{"ok", true}, {"drives", drives}});
++    };
++    r.add({"GET", "/api/share/drives", [drives_reply](const HttpRequest& req, const json& j) {
++        return drives_reply();
++    }, kDefault, false, false});
++
++    r.add({"POST", "/api/share/drives", [&ctx, drives_reply](const HttpRequest& req, const json& j) {
++        auto choices = load_share_choices(share_choices_file(ctx));
++        const auto list = j.find("drives");
++        if (list == j.end() || !list->is_array()) return wsm::http::json_response(400, {{"ok", false}, {"error", "Expected a drives list."}});
++        for (const auto& d : *list) {
++            const std::string letter = d.is_object() && d.contains("letter") && d["letter"].is_string() ? d["letter"].get<std::string>() : "";
++            const std::string access = d.is_object() && d.contains("access") && d["access"].is_string() ? d["access"].get<std::string>() : "";
++            DriveAccess a;
++            if (letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z' || !parse_drive_access(access, a))
++                return wsm::http::json_response(400, {{"ok", false}, {"error", "Invalid drive setting."}});
++            choices[letter[0]] = a;
++        }
++        std::string err;
++        if (!save_share_choices(share_choices_file(ctx), choices, err))
++            return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
++        return drives_reply();
++    }, kDefault, true, false});
++
+     r.add({"POST", "/api/share", [&ctx](const HttpRequest& req, const json& j) {
+         HttpResponse resp;
+         // Body {"enabled":bool}: the Windows drives in Mac apps.
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index ba1be5b..76e5e71 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -90,6 +90,10 @@ add_executable(wsmac_lifecycle_tests wsmac_lifecycle_tests.cpp)
+ target_link_libraries(wsmac_lifecycle_tests PRIVATE wsm-core)
+ add_test(NAME wsmac_lifecycle_tests COMMAND wsmac_lifecycle_tests)
+ 
++add_executable(wsmac_webdav_tests wsmac_webdav_tests.cpp)
++target_link_libraries(wsmac_webdav_tests PRIVATE wsm-appman)
++add_test(NAME wsmac_webdav_tests COMMAND wsmac_webdav_tests)
++
+ # CI runs every wsmac_* test by regex, so a test file that is not registered would be skipped
+ # without a failure. Every tests/wsmac_<name>_tests.cpp must be a registered test (L-101).
+ file(GLOB _wsmac_test_sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp")
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+new file mode 100644
+index 0000000..fce5a45
+--- /dev/null
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -0,0 +1,147 @@
++// WebDAV share policy (TD-06) and atomic PUT (TD-22).
++#include "wsm/share_policy.hpp"
++#include "wsm/webdav_server.hpp"
++
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <windows.h>
++
++#include <filesystem>
++#include <fstream>
++#include <iostream>
++#include <iterator>
++#include <string>
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
++        return 1; \
++    } \
++} while (0)
++
++namespace fs = std::filesystem;
++using wsm::runtime::DriveAccess;
++
++namespace {
++
++uint16_t g_port = 0;
++
++SOCKET connect_server() {
++    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
++    sockaddr_in a{};
++    a.sin_family = AF_INET;
++    a.sin_port = htons(g_port);
++    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
++    connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a));
++    DWORD to = 5000;
++    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
++    return s;
++}
++
++// One request on its own connection; returns the whole response.
++std::string req(const std::string& method, const std::string& path, const std::string& extra = {},
++                const std::string& body = {}) {
++    SOCKET s = connect_server();
++    std::string r = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n" + extra +
++                    (extra.empty() ? "" : "\r\n") + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
++    send(s, r.data(), static_cast<int>(r.size()), 0);
++    std::string out;
++    char buf[4096];
++    for (int k; (k = recv(s, buf, sizeof(buf), 0)) > 0;) out.append(buf, static_cast<size_t>(k));
++    closesocket(s);
++    return out;
++}
++
++std::string put(const std::string& path, const std::string& body) { return req("PUT", path, {}, body); }
++
++int status(const std::string& response) {
++    return response.size() > 12 ? std::atoi(response.substr(9, 3).c_str()) : 0;
++}
++
++// Announces content_length bytes, sends fewer, then disconnects (a cancelled copy).
++void put_truncated(const std::string& path, size_t content_length, const std::string& sent) {
++    SOCKET s = connect_server();
++    std::string r = "PUT " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: " + std::to_string(content_length) +
++                    "\r\n\r\n" + sent;
++    send(s, r.data(), static_cast<int>(r.size()), 0);
++    shutdown(s, SD_BOTH);
++    closesocket(s);
++    Sleep(500);   // let the server see the disconnect and clean up
++}
++
++std::string slurp(const fs::path& p) {
++    std::ifstream f(p, std::ios::binary);
++    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
++}
++
++int count_matching(const fs::path& dir, const std::string& needle) {
++    int n = 0;
++    for (const auto& e : fs::directory_iterator(dir))
++        if (e.path().filename().string().find(needle) != std::string::npos) ++n;
++    return n;
++}
++
++} // namespace
++
++int main() {
++    WSADATA w{};
++    WSAStartup(MAKEWORD(2, 2), &w);
++    const fs::path base = fs::temp_directory_path() / ("wsmac-webdav-" + std::to_string(GetCurrentProcessId()));
++    const fs::path tmpA = base / "A", tmpB = base / "B";
++    fs::remove_all(base);
++    fs::create_directories(tmpA);
++    fs::create_directories(tmpB);
++    { std::ofstream(tmpB / "keep.txt") << "keep"; }
++
++    wsm::runtime::WebDavServer server(0, "t");
++    server.set_policy([&] {
++        return std::vector<wsm::runtime::SharedDrive>{{'T', tmpA, DriveAccess::ReadWrite}, {'R', tmpB, DriveAccess::ReadOnly}};
++    });
++    std::string err;
++    CHECK(server.start(err));
++    g_port = server.port();
++    CHECK(g_port != 0);
++
++    CHECK(status(put("/t/T/new.txt", "hello")) == 201 && slurp(tmpA / "new.txt") == "hello");
++    CHECK(status(put("/t/R/x.txt", "x")) == 403 && !fs::exists(tmpB / "x.txt"));
++    CHECK(status(req("DELETE", "/t/R/keep.txt")) == 403 && fs::exists(tmpB / "keep.txt"));
++    CHECK(status(req("MOVE", "/t/T/new.txt", "Destination: /t/R/moved.txt")) == 403 && fs::exists(tmpA / "new.txt"));
++    CHECK(status(req("COPY", "/t/T/new.txt", "Destination: /t/R/copied.txt")) == 403);
++    CHECK(status(req("MOVE", "/t/R/keep.txt", "Destination: /t/T/keep.txt")) == 403);   // source read-only
++    CHECK(status(req("MKCOL", "/t/R/dir")) == 403);
++    CHECK(status(req("LOCK", "/t/R/locked.txt")) == 403 && !fs::exists(tmpB / "locked.txt"));
++    CHECK(status(req("PROPPATCH", "/t/R/keep.txt")) == 403);
++    CHECK(status(req("GET", "/t/R/keep.txt")) == 200);                                   // reads still work
++    CHECK(status(req("PROPFIND", "/t/C/", "Depth: 0")) == 404);                          // not shared
++    const auto root = req("PROPFIND", "/t/", "Depth: 1");
++    CHECK(status(root) == 207 && root.find("/t/T/") != std::string::npos && root.find("/t/R/") != std::string::npos &&
++          root.find("/t/C/") == std::string::npos);
++
++    { std::ofstream(tmpA / "doc.txt") << "original"; }
++    put_truncated("/t/T/doc.txt", 100, "partial");
++    CHECK(slurp(tmpA / "doc.txt") == "original");   // temp+rename
++    CHECK(count_matching(tmpA, ".wsmac-put-") == 0);
++    CHECK(status(put("/t/T/doc.txt", "replaced")) == 204 && slurp(tmpA / "doc.txt") == "replaced");
++    { std::ofstream(tmpA / "doc.txt.wsmac-put-0123456789abcdef.tmp") << "left over"; }
++    const auto listing = req("PROPFIND", "/t/T/", "Depth: 1");
++    CHECK(listing.find("doc.txt<") != std::string::npos && listing.find(".wsmac-put-") == std::string::npos);
++    server.stop();
++
++    auto eff = wsm::runtime::effective_share({}, {'C', 'D'});
++    CHECK(eff.size() == 1 && eff[0].letter == 'D' && eff[0].access == DriveAccess::ReadOnly);   // C off by default
++    CHECK(eff[0].root == fs::path("D:\\"));
++    CHECK(wsm::runtime::effective_share({{'C', DriveAccess::ReadWrite}}, {'C'})[0].access == DriveAccess::ReadWrite);
++    CHECK(wsm::runtime::effective_share({}, {'D', 'E'})[1].access == DriveAccess::ReadOnly);  // a late drive is read-only
++    CHECK(wsm::runtime::effective_share({{'D', DriveAccess::Off}}, {'D'}).empty());
++
++    const fs::path choices = base / "shared-drives";
++    CHECK(wsm::runtime::save_share_choices(choices, {{'C', DriveAccess::ReadWrite}, {'D', DriveAccess::Off}}, err));
++    { std::ofstream(choices, std::ios::app) << "Z maybe\nlowercase rw\n"; }
++    const auto loaded = wsm::runtime::load_share_choices(choices);
++    CHECK(loaded.size() == 2 && loaded.at('C') == DriveAccess::ReadWrite && loaded.at('D') == DriveAccess::Off);
++    CHECK(wsm::runtime::load_share_choices(base / "missing").empty());
++
++    fs::remove_all(base);
++    std::cout << "wsmac_webdav_tests passed\n";
++    return 0;
++}
+diff --git a/tests/wsmac_wsmd_routes_tests.cpp b/tests/wsmac_wsmd_routes_tests.cpp
+index 6b2f1ca..2f4c73e 100644
+--- a/tests/wsmac_wsmd_routes_tests.cpp
++++ b/tests/wsmac_wsmd_routes_tests.cpp
+@@ -106,6 +106,23 @@ static int run(const std::filesystem::path& root_path) {
+     CHECK(router.dispatch(req("POST", "/api/stream/key", with(H, json_ct), R"({"qcode":"A; rm"})")).status == 400);
+     CHECK(router.dispatch(req("POST", "/api/stream/dump", with(H, json_ct), R"({"window_id":-1})")).status == 400);
+     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
++    // E1: per-drive share choices.
++    auto drives = router.dispatch(req("GET", "/api/share/drives", H));
++    CHECK(drives.status == 200);
++    bool c_off = false;
++    const auto drive_list = nlohmann::json::parse(drives.body);
++    for (const auto& d : drive_list.at("drives"))
++        if (d.at("letter") == "C") c_off = d.at("access") == "off";
++    CHECK(c_off);                                                                                           // default
++    auto saved = router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"Q","access":"rw"}]})"));
++    CHECK(saved.status == 200 && nlohmann::json::parse(saved.body).contains("drives"));
++    {
++        std::ifstream f(root_path / "runtime" / "config" / "shared-drives");
++        std::string line;
++        CHECK(std::getline(f, line) && line == "Q rw");
++    }
++    CHECK(router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"Q","access":"maybe"}]})")).status == 400);
++    CHECK(router.dispatch(req("POST", "/api/share/drives", with(H, json_ct), R"({"drives":[{"letter":"QQ","access":"ro"}]})")).status == 400);
+     auto cancel = router.dispatch(req("POST", "/api/setup/cancel", with(H, json_ct), "{}"));               // C2, idle
+     CHECK(cancel.status == 409 && nlohmann::json::parse(cancel.body).at("error") == "Setup isn't running.");
+     // C3: long routes answer 202 with a job; the result is polled while other calls go on.
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:40:18 +0100
+Subject: [PATCH] fix(share): refuse Win32-altered and device names; deny
+ unresolvable protected paths
+
+map_path refuses segments that are empty once trailing dots and spaces
+go ("...") and device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or
+without an extension). A protected path that cannot be resolved for any
+reason but not-found now denies the request, except network paths and
+drives that are not present, which no local share can reach. DELETE,
+MOVE and COPY already refuse share roots; tests now cover it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/share_policy.hpp |  6 ++++++
+ src/wsm-runtime/src/share_policy.cpp         | 21 +++++++++++++++++++-
+ src/wsm-runtime/src/webdav_server.cpp        |  2 +-
+ tests/wsmac_webdav_tests.cpp                 | 19 ++++++++++++++++++
+ 4 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/src/wsm-runtime/include/wsm/share_policy.hpp b/src/wsm-runtime/include/wsm/share_policy.hpp
+index 1e00be0..4089d4e 100644
+--- a/src/wsm-runtime/include/wsm/share_policy.hpp
++++ b/src/wsm-runtime/include/wsm/share_policy.hpp
+@@ -8,6 +8,7 @@
+ #include <filesystem>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace wsm::runtime {
+@@ -45,6 +46,11 @@ std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries);
+ // "" for a path outside every share.
+ std::string share_guest_path(const std::vector<Share>& shares, const std::filesystem::path& windows_path);
+ 
++// A path segment from the guest that Win32 keeps as it is: not empty once trailing dots and
++// spaces are dropped ("...", ". ."), and not a device name (CON, PRN, AUX, NUL, COM1-9,
++// LPT1-9, with or without an extension).
++bool safe_path_segment(std::string_view segment);
++
+ // Fixed and removable drives on this PC, A..Z.
+ std::vector<char> present_drive_letters();
+ 
+diff --git a/src/wsm-runtime/src/share_policy.cpp b/src/wsm-runtime/src/share_policy.cpp
+index 84ed476..28914c0 100644
+--- a/src/wsm-runtime/src/share_policy.cpp
++++ b/src/wsm-runtime/src/share_policy.cpp
+@@ -130,6 +130,18 @@ std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries) {
+     return out;
+ }
+ 
++bool safe_path_segment(std::string_view segment) {
++    while (!segment.empty() && (segment.back() == '.' || segment.back() == ' ')) segment.remove_suffix(1);
++    if (segment.empty()) return false;
++    // Win32 maps a device name to the device whatever the extension ("nul.txt", "aux .log").
++    std::string base(segment.substr(0, segment.find('.')));
++    while (!base.empty() && base.back() == ' ') base.pop_back();
++    for (char& c : base) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return false;
++    if (base.size() == 4 && (base.rfind("COM", 0) == 0 || base.rfind("LPT", 0) == 0) && base[3] >= '1' && base[3] <= '9') return false;
++    return true;
++}
++
+ std::string share_guest_path(const std::vector<Share>& shares, const fs::path& windows_path) {
+     const std::wstring p = windows_path.lexically_normal().wstring();
+     for (const auto& s : shares) {
+@@ -240,8 +252,15 @@ bool share_path_allowed(const std::filesystem::path& path, const std::filesystem
+     const auto r = share_final_path(drive_root);
+     if (!f || !r || !same_or_under(*f, *r)) return false;   // a junction or symlink left the drive
+     for (const auto& p : protected_paths) {
++        // A network path (a redirected Startup folder) is never inside a local share; skip it
++        // without touching the network.
++        if (p.native().rfind(L"\\\\", 0) == 0) continue;
+         const auto e = share_final_path(p);
+-        if (!e) continue;   // not resolvable: not reachable through a drive either
++        if (!e) {
++            // On a drive that is not there (an unplugged runtime storage drive): no share reaches it.
++            if (GetDriveTypeW(p.root_path().c_str()) == DRIVE_NO_ROOT_DIR) continue;
++            return false;   // cannot tell where it is: deny rather than guess
++        }
+         if (same_or_under(*f, *e)) return false;
+         if (use != ShareUse::Entry && same_or_under(*e, *f)) return false;
+     }
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 1a76890..c93cf0c 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -215,7 +215,7 @@ bool map_path(const std::string& rel, const std::vector<Share>& shares, Target&
+         else cur.push_back(c);
+     }
+     for (auto& s : segs) {
+-        if (s == "." || s == "..") return false;
++        if (s == "." || s == ".." || !safe_path_segment(s)) return false;
+         for (unsigned char c : s) if (c < 0x20 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
+     }
+     t.segs = segs;
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+index 94e047c..38cb7e8 100644
+--- a/tests/wsmac_webdav_tests.cpp
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -122,6 +122,19 @@ int main() {
+     CHECK(status(req("GET", "/t/WSMac-share/in%20share.txt")) == 200);                    // a folder share by name
+     CHECK(status(req("GET", "/t/wsmac-SHARE/in%20share.txt")) == 200);
+     CHECK(status(req("GET", "/t/WSMac/in%20share.txt")) == 404);                         // outside every share
++    // Review item 5: names Win32 would change or treat as devices never map.
++    CHECK(status(req("GET", "/t/T/...")) == 404 && status(req("GET", "/t/T/.%20.")) == 404);
++    CHECK(status(put("/t/T/CON", "x")) == 404 && status(put("/t/T/nul.txt", "x")) == 404);
++    CHECK(status(req("GET", "/t/T/Com1.log")) == 404 && status(req("GET", "/t/T/lpt9")) == 404);
++    CHECK(status(req("GET", "/t/T/aux%20.txt")) == 404);
++    CHECK(status(put("/t/T/console.txt", "x")) == 201);                                  // only exact device names
++    // ...and DELETE, MOVE and COPY never act on a share root.
++    CHECK(status(req("DELETE", "/t/T/")) == 403 && fs::exists(tmpA / "console.txt"));
++    CHECK(status(req("MOVE", "/t/T/", "Destination: /t/T/moved/")) == 403);
++    CHECK(status(req("COPY", "/t/T/", "Destination: /t/T/copied/")) == 403);
++    CHECK(status(req("MOVE", "/t/T/console.txt", "Destination: /t/R/")) == 403 && fs::exists(tmpA / "console.txt"));
++    CHECK(wsm::runtime::safe_path_segment("a b.txt") && !wsm::runtime::safe_path_segment(". .") &&
++          !wsm::runtime::safe_path_segment("PRN.tar.gz") && wsm::runtime::safe_path_segment("PRNX"));
+     const auto root = req("PROPFIND", "/t/", "Depth: 1");
+     CHECK(status(root) == 207 && root.find("/t/T/") != std::string::npos && root.find("/t/R/") != std::string::npos &&
+           root.find("/t/C/") == std::string::npos);
+@@ -155,6 +168,12 @@ int main() {
+     CHECK(status(req("COPY", "/t/T/data", "Destination: /t/T/data3")) == 403 && !fs::exists(tmpA / "data3"));
+     CHECK(status(req("MOVE", "/t/T/doc.txt", "Destination: /t/T/data/protected-root/doc.txt")) == 403);
+     CHECK(status(req("GET", "/t/T/doc.txt")) == 200);                                       // the rest still works
++    // Review item 6: a protected path that cannot be resolved (here an invalid name) denies.
++    server.set_protected_paths({prot, tmpA / ".wsmacconfig", tmpA / "bad<name"});
++    CHECK(status(req("GET", "/t/T/doc.txt")) == 403);
++    server.set_protected_paths({prot, tmpA / ".wsmacconfig", fs::path(L"\\\\no-such-server\\share\\x")});
++    CHECK(status(req("GET", "/t/T/doc.txt")) == 200);                                       // UNC: no share reaches it
++    server.set_protected_paths({prot, tmpA / ".wsmacconfig"});
+     wchar_t short_buf[MAX_PATH]{};
+     const DWORD short_len = GetShortPathNameW(prot.c_str(), short_buf, MAX_PATH);
+     const std::wstring short_name = fs::path(std::wstring(short_buf, short_len)).filename().wstring();
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 21:02:04 +0100
+Subject: [PATCH] fix(share): added folders start read-only where macOS could
+ change programs
+
+A folder added in Settings is read-only when it is on the Windows drive,
+in the user folder or a whole drive (default_share_access), and turning
+read-write on there asks first, as for drives (warn_write). The Start
+menu program folders, Documents\WindowsPowerShell and
+Documents\PowerShell are protected, and no .lnk on the user or public
+Desktop is read or written; neither Desktop is deleted or moved whole.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-manager/app.js                       |  3 +-
+ src/wsm-runtime/include/wsm/share_policy.hpp |  5 +++
+ src/wsm-runtime/src/share_policy.cpp         | 33 ++++++++++++++++++
+ src/wsm-runtime/src/wsmd_routes.cpp          |  7 ++--
+ tests/wsmac_webdav_tests.cpp                 | 35 ++++++++++++++++++++
+ 5 files changed, 79 insertions(+), 4 deletions(-)
+
+diff --git a/src/wsm-manager/app.js b/src/wsm-manager/app.js
+index 451dcd3..e963266 100644
+--- a/src/wsm-manager/app.js
++++ b/src/wsm-manager/app.js
+@@ -647,6 +647,7 @@ $("idle-shutdown-toggle").onclick = async () => {
+ // when the user adds it here. Each share is ~/Windows/<name> in macOS.
+ const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
+ const WHOLE_DRIVE_RW = "macOS will be able to change any file on this drive, including programs.";
++const SENSITIVE_FOLDER_RW = "This folder is on the Windows drive or in your user folder. macOS will be able to change any file in it, including programs and settings.";
+ let shareList = [];
+ async function saveShares(list) {
+   try {
+@@ -673,7 +674,7 @@ async function refreshShareDrives() {
+     sel.setAttribute("aria-label", `${title.textContent} in macOS`);
+     for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.mode));
+     sel.onchange = async () => {
+-      if (sel.value === "rw" && d.drive && !confirm(WHOLE_DRIVE_RW)) { sel.value = d.mode; return; }
++      if (sel.value === "rw" && d.warn_write && !confirm(d.drive ? WHOLE_DRIVE_RW : SENSITIVE_FOLDER_RW)) { sel.value = d.mode; return; }
+       sel.disabled = true;
+       // Off removes the share from the list.
+       const next = shareList.map((x, k) => (k === i ? { ...x, mode: sel.value } : x)).filter((x) => x.mode !== "off");
+diff --git a/src/wsm-runtime/include/wsm/share_policy.hpp b/src/wsm-runtime/include/wsm/share_policy.hpp
+index 4089d4e..f115da7 100644
+--- a/src/wsm-runtime/include/wsm/share_policy.hpp
++++ b/src/wsm-runtime/include/wsm/share_policy.hpp
+@@ -40,6 +40,11 @@ bool save_shares(const std::filesystem::path& root, const std::vector<ShareEntry
+ // An absolute local path with a drive letter (no UNC, no relative path).
+ bool valid_share_path(const std::filesystem::path& path);
+ bool is_drive_root(const std::filesystem::path& path);
++// A whole drive, a folder on the Windows drive, or one in the user folder: read-write there
++// lets macOS change programs or settings, so Settings asks first.
++bool share_needs_write_warning(const std::filesystem::path& path);
++// The mode of a share the user just added: read-only where share_needs_write_warning, else read-write.
++DriveAccess default_share_access(const std::filesystem::path& path);
+ // The shares macOS sees: off entries and missing folders left out, names unique.
+ std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries);
+ // "$HOME/Windows/<name>/<rest>" for a Windows path inside a share (compared without case);
+diff --git a/src/wsm-runtime/src/share_policy.cpp b/src/wsm-runtime/src/share_policy.cpp
+index 28914c0..96471ba 100644
+--- a/src/wsm-runtime/src/share_policy.cpp
++++ b/src/wsm-runtime/src/share_policy.cpp
+@@ -264,9 +264,35 @@ bool share_path_allowed(const std::filesystem::path& path, const std::filesystem
+         if (same_or_under(*f, *e)) return false;
+         if (use != ShareUse::Entry && same_or_under(*e, *f)) return false;
+     }
++    // Shortcuts on the Desktops start programs: no .lnk there is read or written, and neither
++    // Desktop is deleted or moved as a whole (review item 4).
++    for (const auto& id : {FOLDERID_Desktop, FOLDERID_PublicDesktop}) {
++        const auto desktop_path = known_folder(id);
++        if (desktop_path.empty()) continue;
++        const auto desktop = share_final_path(desktop_path);
++        if (!desktop) return false;
++        if (use != ShareUse::Entry && same_or_under(*desktop, *f)) return false;
++        const fs::path final_path(*f);
++        if (equal_no_case(final_path.parent_path().wstring(), *desktop) && equal_no_case(final_path.extension().wstring(), L".lnk"))
++            return false;
++    }
+     return use != ShareUse::CopySource || !tree_has_reparse_point(path);
+ }
+ 
++bool share_needs_write_warning(const fs::path& path) {
++    if (is_drive_root(path)) return true;
++    wchar_t windir[MAX_PATH]{};
++    const fs::path normal = path.lexically_normal();
++    if (GetWindowsDirectoryW(windir, MAX_PATH) && equal_no_case(normal.root_name().wstring(), fs::path(windir).root_name().wstring()))
++        return true;   // the Windows drive
++    const auto profile = known_folder(FOLDERID_Profile);
++    return !profile.empty() && same_or_under(normal.wstring(), profile.lexically_normal().wstring());
++}
++
++DriveAccess default_share_access(const fs::path& path) {
++    return share_needs_write_warning(path) ? DriveAccess::ReadOnly : DriveAccess::ReadWrite;
++}
++
+ std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::path& root, const std::filesystem::path& bin_dir,
+                                                          const std::filesystem::path& ui_dir) {
+     // The runtime folders may be junctions to the storage target; their final paths cover it.
+@@ -276,6 +302,13 @@ std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::
+     if (auto p = known_folder(FOLDERID_LocalAppData); !p.empty()) out.push_back(p / wsm::product::kDataDirName);
+     if (auto p = known_folder(FOLDERID_Startup); !p.empty()) out.push_back(p);
+     if (auto p = known_folder(FOLDERID_CommonStartup); !p.empty()) out.push_back(p);
++    // Start menu programs (their shortcuts start programs) and PowerShell's profile scripts.
++    if (auto p = known_folder(FOLDERID_Programs); !p.empty()) out.push_back(p);
++    if (auto p = known_folder(FOLDERID_CommonPrograms); !p.empty()) out.push_back(p);
++    if (auto p = known_folder(FOLDERID_Documents); !p.empty()) {
++        out.push_back(p / "WindowsPowerShell");
++        out.push_back(p / "PowerShell");
++    }
+     return out;
+ }
+ 
+diff --git a/src/wsm-runtime/src/wsmd_routes.cpp b/src/wsm-runtime/src/wsmd_routes.cpp
+index f054ce6..f1d098c 100644
+--- a/src/wsm-runtime/src/wsmd_routes.cpp
++++ b/src/wsm-runtime/src/wsmd_routes.cpp
+@@ -311,7 +311,7 @@ HttpResponse shares_reply(const WsmdContext& ctx) {
+         std::string name;
+         for (const auto& s : served)
+             if (s.root == e.path.lexically_normal() || s.root / "" == e.path.lexically_normal()) name = s.name;
+-        list.push_back({{"path", u8(e.path)}, {"mode", drive_access_name(e.access)}, {"name", name}, {"drive", is_drive_root(e.path)}});
++        list.push_back({{"path", u8(e.path)}, {"mode", drive_access_name(e.access)}, {"name", name}, {"drive", is_drive_root(e.path)}, {"warn_write", share_needs_write_warning(e.path)}});
+     }
+     json drives = json::array();
+     for (char letter : present_drive_letters()) drives.push_back(std::string(1, letter));
+@@ -626,7 +626,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         return shares_reply(ctx);
+     }, kDefault, true, false});
+ 
+-    // Adds a folder the user picks (read-write; a drive root read-only until they change it).
++    // Adds a folder the user picks: read-write, but read-only on the Windows drive, in the user
++    // folder or as a whole drive until they change it (default_share_access).
+     r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx](const HttpRequest& req, const json& j) {
+         const auto picked = pick_storage_folder();
+         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
+@@ -634,7 +635,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+         const std::filesystem::path root(ctx.root);
+         auto entries = load_shares(root);
+         if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
+-            entries.push_back({p, is_drive_root(p) ? DriveAccess::ReadOnly : DriveAccess::ReadWrite});
++            entries.push_back({p, default_share_access(p)});
+         std::string err;
+         if (!valid_share_path(p) || !save_shares(root, entries, err))
+             return wsm::http::json_response(200, {{"ok", false}, {"error", err.empty() ? "Choose a folder on this PC." : err}});
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+index 03fee53..bbf4ecd 100644
+--- a/tests/wsmac_webdav_tests.cpp
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -5,6 +5,7 @@
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <windows.h>
++#include <shlobj.h>
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -248,6 +249,40 @@ int main() {
+     CHECK(guards([&](const fs::path& p) { return p == base / "root" / "runtime" / "reims-ctl" / "vms"; }));   // junction target
+     CHECK(guards([](const fs::path& p) { return p.filename() == ".wsmacconfig"; }));
+     CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"Startup") == 0; }));
++    // Review item 4: Start menu programs and PowerShell profiles are protected too...
++    CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"Programs") == 0; }));
++    CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"WindowsPowerShell") == 0; }));
++    CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"PowerShell") == 0; }));
++    // ...and so are shortcuts on the Desktop (reads and writes), and the Desktop as a whole tree.
++    {
++        PWSTR desk = nullptr;
++        CHECK(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)));
++        const fs::path desktop = desk;
++        CoTaskMemFree(desk);
++        using wsm::runtime::ShareUse;
++        CHECK(!wsm::runtime::share_path_allowed(desktop / "App.LNK", desktop.root_path(), ShareUse::Entry, {}));
++        CHECK(wsm::runtime::share_path_allowed(desktop / "notes-7f3a.txt", desktop.root_path(), ShareUse::Entry, {}));
++        CHECK(!wsm::runtime::share_path_allowed(desktop, desktop.root_path(), ShareUse::Tree, {}));
++        CHECK(!wsm::runtime::share_path_allowed(desktop.parent_path(), desktop.root_path(), ShareUse::Tree, {}));
++    }
++    // A folder added in Settings starts read-only on the Windows drive or in the user folder.
++    {
++        wchar_t windir[MAX_PATH]{};
++        GetWindowsDirectoryW(windir, MAX_PATH);
++        const fs::path system_root = fs::path(windir).root_path();
++        CHECK(wsm::runtime::default_share_access(system_root / "Data") == DriveAccess::ReadOnly);
++        CHECK(wsm::runtime::default_share_access(system_root) == DriveAccess::ReadOnly);
++        CHECK(wsm::runtime::default_share_access(base) == DriveAccess::ReadOnly);   // temp is in the profile
++        CHECK(wsm::runtime::share_needs_write_warning(system_root / "Data") && wsm::runtime::share_needs_write_warning(base));
++        for (char letter : wsm::runtime::present_drive_letters()) {
++            const fs::path other = fs::path(std::wstring(1, static_cast<wchar_t>(letter)) + L":\\") / "Shared";
++            if (other.root_path() == system_root) continue;
++            CHECK(wsm::runtime::default_share_access(other) == DriveAccess::ReadWrite);   // another drive's folder
++            CHECK(!wsm::runtime::share_needs_write_warning(other));
++            CHECK(wsm::runtime::share_needs_write_warning(other.root_path()));            // its whole drive
++            break;
++        }
++    }
+ 
+     fs::remove_all(base);
+     std::cout << "wsmac_webdav_tests passed\n";
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Mon, 7 Dec 2026 20:54:35 +0100
+Subject: [PATCH] fix(share): cap macOS's in-memory AppleDouble files at 64 MiB
+
+The store grew to 20000 files of up to 1 MiB each, about 20 GB. It now
+keeps at most 64 MiB and 20000 files and drops the oldest first, instead
+of refusing new files once full.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/src/webdav_server.cpp | 66 ++++++++++++++++++++++-----
+ tests/wsmac_webdav_tests.cpp          |  7 +++
+ 2 files changed, 61 insertions(+), 12 deletions(-)
+
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index c93cf0c..9f782bf 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -12,6 +12,7 @@
+ #include <ctime>
+ #include <filesystem>
+ #include <fstream>
++#include <deque>
+ #include <map>
+ #include <mutex>
+ #include <random>
+@@ -280,8 +281,49 @@ std::string prop_entry(const std::string& href, const std::string& name, bool di
+     return o.str();
+ }
+ 
+-// AppleDouble / Finder files, by lower-case Windows path (one server per process).
+-std::map<std::string, std::string>& litter_store() { static std::map<std::string, std::string> m; return m; }
++// AppleDouble / Finder files, by lower-case Windows path (one server per process). Bounded:
++// at most 64 MiB and 20000 files; the oldest are dropped first (macOS rewrites them as needed).
++class LitterStore {
++public:
++    const std::string* find(const std::string& key) const {
++        const auto it = files_.find(key);
++        return it == files_.end() ? nullptr : &it->second.second;
++    }
++    void put(const std::string& key, std::string data) {
++        erase(key);
++        bytes_ += data.size();
++        files_[key] = {++generation_, std::move(data)};
++        order_.emplace_back(key, generation_);
++        while ((bytes_ > kMaxBytes || files_.size() > kMaxFiles) && !order_.empty()) {
++            const auto [old, gen] = order_.front();
++            order_.pop_front();
++            const auto it = files_.find(old);
++            if (it != files_.end() && it->second.first == gen) erase(old);   // else replaced or gone since
++        }
++        if (order_.size() > 2 * files_.size() + 1024) {   // drop stale order entries
++            std::deque<std::pair<std::string, uint64_t>> live;
++            for (auto& e : order_) {
++                const auto it = files_.find(e.first);
++                if (it != files_.end() && it->second.first == e.second) live.push_back(std::move(e));
++            }
++            order_.swap(live);
++        }
++    }
++    void erase(const std::string& key) {
++        const auto it = files_.find(key);
++        if (it == files_.end()) return;
++        bytes_ -= it->second.second.size();
++        files_.erase(it);
++    }
++
++private:
++    static constexpr size_t kMaxBytes = 64u << 20, kMaxFiles = 20000;
++    std::map<std::string, std::pair<uint64_t, std::string>> files_;   // key -> (generation, data)
++    std::deque<std::pair<std::string, uint64_t>> order_;              // oldest first
++    size_t bytes_ = 0;
++    uint64_t generation_ = 0;
++};
++LitterStore& litter_store() { static LitterStore s; return s; }
+ std::mutex& litter_mu() { static std::mutex m; return m; }
+ 
+ bool dest_target(const Request& r, const std::string& token, const std::vector<Share>& drives, Target& t) {
+@@ -427,35 +469,35 @@ void WebDavServer::serve(uintptr_t sock) {
+             const std::string key = lower(narrow(t.path.wstring()));
+             auto& store = litter_store();
+             std::unique_lock<std::mutex> lk(litter_mu());
+-            auto it = store.find(key);
++            const std::string* it = store.find(key);
+             if (r.method == "PUT") {
+                 std::string data;
+                 lk.unlock();
+                 auto keep = [&](const char* p, size_t n) { if (data.size() < (1u << 20)) data.append(p, n); return true; };
+                 if (!(chunked ? c.read_chunked(keep) : c.read_body(clen, keep))) break;
+                 lk.lock();
+-                bool existed = store.count(key) != 0;
+-                if (store.size() < 20000) store[key] = std::move(data);
++                const bool existed = store.find(key) != nullptr;
++                store.put(key, std::move(data));
+                 out = existed ? response(204, "No Content") : response(201, "Created");
+             } else {
+                 drain();
+-                if (r.method == "DELETE") { if (it != store.end()) store.erase(it); out = response(204, "No Content"); }
++                if (r.method == "DELETE") { store.erase(key); out = response(204, "No Content"); }
+                 else if (r.method == "LOCK" || r.method == "UNLOCK" || r.method == "PROPPATCH" || r.method == "OPTIONS")
+                     out = r.method == "UNLOCK" ? response(204, "No Content") : response(200, "OK", {}, {},
+                           r.method == "LOCK" ? "Lock-Token: <opaquelocktoken:wsm-litter>\r\n" : "");
+-                else if (it == store.end()) out = response(404, "Not Found");
++                else if (!it) out = response(404, "Not Found");
+                 else if (r.method == "PROPFIND")
+                     out = response(207, "Multi-Status", "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">" +
+-                                   prop_entry(href, t.segs.back(), false, it->second.size(), std::time(nullptr), 0, 0, false,
++                                   prop_entry(href, t.segs.back(), false, it->size(), std::time(nullptr), 0, 0, false,
+                                               "application/octet-stream") + "</D:multistatus>", "application/xml; charset=utf-8");
+                 else if (r.method == "GET" || r.method == "HEAD")
+-                    out = response(200, "OK", r.method == "GET" ? it->second : std::string(), "application/octet-stream");
++                    out = response(200, "OK", r.method == "GET" ? *it : std::string(), "application/octet-stream");
+                 else if (r.method == "MOVE" || r.method == "COPY") {
+                     Target d;
+                     if (dest_target(r, token_, shared, d) && d.litter) {
+-                        std::string v = it->second;
+-                        if (r.method == "MOVE") store.erase(it);
+-                        store[lower(narrow(d.path.wstring()))] = std::move(v);
++                        std::string v = *it;
++                        if (r.method == "MOVE") store.erase(key);
++                        store.put(lower(narrow(d.path.wstring())), std::move(v));
+                     }
+                     out = response(201, "Created");
+                 } else out = response(405, "Method Not Allowed");
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+index 38cb7e8..03fee53 100644
+--- a/tests/wsmac_webdav_tests.cpp
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -122,6 +122,13 @@ int main() {
+     CHECK(status(req("GET", "/t/WSMac-share/in%20share.txt")) == 200);                    // a folder share by name
+     CHECK(status(req("GET", "/t/wsmac-SHARE/in%20share.txt")) == 200);
+     CHECK(status(req("GET", "/t/WSMac/in%20share.txt")) == 404);                         // outside every share
++    // Review item 10: macOS's AppleDouble files live in memory, at most 64 MiB; the oldest go first.
++    const std::string mib(1 << 20, 'd');
++    for (int i = 0; i < 70; ++i) CHECK(status(put("/t/T/._big-" + std::to_string(i), mib)) == 201);
++    CHECK(status(req("GET", "/t/T/._big-0")) == 404 && status(req("GET", "/t/T/._big-5")) == 404);
++    CHECK(status(req("GET", "/t/T/._big-69")) == 200 && status(req("GET", "/t/T/._big-10")) == 200);
++    CHECK(status(put("/t/T/._big-10", "small")) == 204);                                 // replaced, not evicted twice
++    for (int i = 0; i < 70; ++i) req("DELETE", "/t/T/._big-" + std::to_string(i));
+     // Review item 5: names Win32 would change or treat as devices never map.
+     CHECK(status(req("GET", "/t/T/...")) == 404 && status(req("GET", "/t/T/.%20.")) == 404);
+     CHECK(status(put("/t/T/CON", "x")) == 404 && status(put("/t/T/nul.txt", "x")) == 404);
+-- 
+2.32.0.windows.2
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Son Dinh <1221a4554@gmail.com>
+Date: Tue, 8 Dec 2026 00:08:04 +0100
+Subject: [PATCH] fix(share): WebDAV I/O on verified handles; stable share
+ names; deepest share wins
+
+Review item 1: reads, writes, renames, copies and deletes go through
+handles whose own final path is checked (share_final_allowed,
+handle_final_path), so a folder swapped for a junction after the path
+check cannot redirect them. PUT renames its temp file into the verified
+folder handle (NtSetInformationFile with RootDirectory; the Win32 call
+rejects one); COPY never follows links. A test hook swaps a folder for a
+junction between the check and the I/O.
+
+P2 review L1: share_guest_path maps to the deepest matching share.
+P2 review L2: share names are chosen over the whole list and saved in
+the shares config, so a missing drive never hands its name to another.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wsm-runtime/include/wsm/share_policy.hpp  |  23 +-
+ src/wsm-runtime/include/wsm/webdav_server.hpp |   4 +
+ src/wsm-runtime/src/share_policy.cpp          | 111 ++++++--
+ src/wsm-runtime/src/webdav_server.cpp         | 242 +++++++++++++++---
+ tests/wsmac_webdav_tests.cpp                  |  86 +++++++
+ 5 files changed, 403 insertions(+), 63 deletions(-)
+
+diff --git a/src/wsm-runtime/include/wsm/share_policy.hpp b/src/wsm-runtime/include/wsm/share_policy.hpp
+index f115da7..c084e9a 100644
+--- a/src/wsm-runtime/include/wsm/share_policy.hpp
++++ b/src/wsm-runtime/include/wsm/share_policy.hpp
+@@ -3,8 +3,8 @@
+ // dedicated folder is shared read-write (default_share_folder) and no whole drive: C: or any
+ // other drive root is shared only when the user adds it. Each share is a folder or a drive
+ // root with a mode, and appears in macOS as ~/Windows/<name> (and /Volumes/<name>).
+-// The list lives in <root>\runtime\config\shares, one line per share: "off|ro|rw<TAB><path>"
+-// (UTF-8).
++// The list lives in <root>\runtime\config\shares, one line per share:
++// "off|ro|rw<TAB><path><TAB><name>" (UTF-8; files without the name field still load).
+ #include <filesystem>
+ #include <optional>
+ #include <string>
+@@ -19,6 +19,7 @@ enum class DriveAccess { Off, ReadOnly, ReadWrite };
+ struct ShareEntry {
+     std::filesystem::path path;   // a folder or a drive root ("C:\")
+     DriveAccess access;
++    std::string name = {};        // its name in macOS, kept in the config once chosen ("" = not yet)
+ };
+ 
+ // A share as macOS sees it: ~/Windows/<name>. Drive roots are named by their letter ("C"),
+@@ -45,10 +46,15 @@ bool is_drive_root(const std::filesystem::path& path);
+ bool share_needs_write_warning(const std::filesystem::path& path);
+ // The mode of a share the user just added: read-only where share_needs_write_warning, else read-write.
+ DriveAccess default_share_access(const std::filesystem::path& path);
+-// The shares macOS sees: off entries and missing folders left out, names unique.
++// Gives every entry without a valid, unique name one: the drive letter or the folder's name,
++// with "-2", "-3"... when taken. Names are chosen over the whole list, present or not, and kept
++// once saved, so unplugging a drive never hands its name to another share (P2 review L2).
++void assign_share_names(std::vector<ShareEntry>& entries);
++// The shares macOS sees: off entries and missing folders left out; names from the entries
++// (assign_share_names for any still unnamed).
+ std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries);
+-// "$HOME/Windows/<name>/<rest>" for a Windows path inside a share (compared without case);
+-// "" for a path outside every share.
++// "$HOME/Windows/<name>/<rest>" for a Windows path inside a share (compared without case;
++// with nested shares the deepest one wins); "" for a path outside every share.
+ std::string share_guest_path(const std::vector<Share>& shares, const std::filesystem::path& windows_path);
+ 
+ // A path segment from the guest that Win32 keeps as it is: not empty once trailing dots and
+@@ -80,6 +86,13 @@ enum class ShareUse { Entry, Tree, CopySource };
+ // either. Names are compared case-insensitively on final paths.
+ bool share_path_allowed(const std::filesystem::path& path, const std::filesystem::path& share_root, ShareUse use,
+                         const std::vector<std::filesystem::path>& protected_paths);
++// The same rules for a final path already known, e.g. from an open handle (handle_final_path):
++// the WebDAV server checks the handle it then reads or writes through, so a junction swapped
++// in after a path check cannot redirect the I/O (review item 1). CopySource is treated as Tree.
++bool share_final_allowed(const std::wstring& final_path, const std::filesystem::path& share_root, ShareUse use,
++                         const std::vector<std::filesystem::path>& protected_paths);
++// Where an open handle's file or folder is ("C:\x", no "\\?\"); nullopt for UNC or on error.
++std::optional<std::wstring> handle_final_path(void* handle);
+ 
+ // "off" | "ro" | "rw"; parse_drive_access returns false for anything else.
+ const char* drive_access_name(DriveAccess a);
+diff --git a/src/wsm-runtime/include/wsm/webdav_server.hpp b/src/wsm-runtime/include/wsm/webdav_server.hpp
+index e24a929..314e6ec 100644
+--- a/src/wsm-runtime/include/wsm/webdav_server.hpp
++++ b/src/wsm-runtime/include/wsm/webdav_server.hpp
+@@ -34,6 +34,9 @@ public:
+     // Paths never served, for reads or writes, whatever the policy (share_protected_paths).
+     // They are resolved on every request (share_path_allowed), so later junctions count.
+     void set_protected_paths(std::vector<std::filesystem::path> paths);
++    // Tests only: called after a request's path checks and before its file I/O, to swap a
++    // folder for a junction deterministically (review item 1).
++    void set_test_hook(std::function<void(const std::string& method)> hook) { test_hook_ = std::move(hook); }
+     // The bound port (after start(); port 0 asks for an ephemeral one).
+     uint16_t port() const { return port_; }
+     // The shares served now (the policy's answer): what ~/Windows/<name> maps to.
+@@ -55,6 +58,7 @@ private:
+     mutable std::mutex policy_mu_;
+     std::function<std::vector<Share>()> policy_;
+     std::vector<std::filesystem::path> protected_;
++    std::function<void(const std::string&)> test_hook_;
+ };
+ 
+ } // namespace wsm::runtime
+diff --git a/src/wsm-runtime/src/share_policy.cpp b/src/wsm-runtime/src/share_policy.cpp
+index 96471ba..8ab9b27 100644
+--- a/src/wsm-runtime/src/share_policy.cpp
++++ b/src/wsm-runtime/src/share_policy.cpp
+@@ -64,9 +64,12 @@ std::vector<ShareEntry> load_shares(const fs::path& root) {
+             const size_t tab = line.find('\t');
+             DriveAccess a = DriveAccess::Off;
+             if (tab == std::string::npos || !parse_drive_access(line.substr(0, tab), a)) continue;
+-            const fs::path p = path_of_utf8(line.substr(tab + 1));
+-            if (valid_share_path(p)) out.push_back({p, a});
++            const size_t tab2 = line.find('\t', tab + 1);
++            const fs::path p = path_of_utf8(line.substr(tab + 1, tab2 == std::string::npos ? std::string::npos : tab2 - tab - 1));
++            const std::string name = tab2 == std::string::npos ? std::string() : line.substr(tab2 + 1);
++            if (valid_share_path(p)) out.push_back({p, a, name});
+         }
++        assign_share_names(out);
+         return out;
+     }
+     // First start with this policy: the shared folder, plus what the user had explicitly turned
+@@ -83,15 +86,25 @@ std::vector<ShareEntry> load_shares(const fs::path& root) {
+             continue;
+         out.push_back({fs::path(letter + ":\\"), a});
+     }
++    assign_share_names(out);
+     return out;
+ }
+ 
+-bool save_shares(const fs::path& root, const std::vector<ShareEntry>& entries, std::string& err) {
++bool save_shares(const fs::path& root, const std::vector<ShareEntry>& given, std::string& err) {
++    // A share that was already there keeps the name macOS knows it by.
++    std::vector<ShareEntry> entries = given;
++    const auto before = load_shares(root);
++    for (auto& e : entries) {
++        if (!e.name.empty()) continue;
++        for (const auto& b : before)
++            if (equal_no_case(b.path.lexically_normal().wstring(), e.path.lexically_normal().wstring())) e.name = b.name;
++    }
++    assign_share_names(entries);
+     const fs::path file = shares_file(root);
+     std::error_code ec;
+     fs::create_directories(file.parent_path(), ec);
+     std::ofstream out(file, std::ios::binary | std::ios::trunc);
+-    for (const auto& e : entries) out << drive_access_name(e.access) << '\t' << utf8_of(e.path) << '\n';
++    for (const auto& e : entries) out << drive_access_name(e.access) << '\t' << utf8_of(e.path) << '\t' << e.name << '\n';
+     out.close();
+     if (!out) { err = "Couldn't save the shared folders."; return false; }
+     return true;
+@@ -107,25 +120,48 @@ bool is_drive_root(const fs::path& path) {
+     return valid_share_path(path) && !path.lexically_normal().has_relative_path();
+ }
+ 
+-std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries) {
++namespace {
++fs::path share_root_of(const fs::path& path) {
++    fs::path root = path.lexically_normal();
++    if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();   // "X\" -> "X"
++    return root;
++}
++} // namespace
++
++void assign_share_names(std::vector<ShareEntry>& entries) {
++    std::vector<std::wstring> taken;
++    const auto is_taken = [&](const std::string& name) {
++        const std::wstring w = path_of_utf8(name).wstring();
++        return std::any_of(taken.begin(), taken.end(), [&](const std::wstring& t) { return equal_no_case(t, w); });
++    };
++    // Saved names first, so a new entry never takes one; a broken or duplicate one is renamed.
++    for (auto& e : entries) {
++        if (e.name.empty()) continue;
++        if (!safe_path_segment(e.name) || e.name.find_first_of("/\\:*?\"<>|") != std::string::npos || is_taken(e.name)) e.name.clear();
++        else taken.push_back(path_of_utf8(e.name).wstring());
++    }
++    for (auto& e : entries) {
++        if (!e.name.empty() || !valid_share_path(e.path)) continue;
++        const fs::path root = share_root_of(e.path);
++        std::string base = is_drive_root(root)
++            ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(utf8_of(root.root_name())[0]))))
++            : utf8_of(root.filename());
++        if (!safe_path_segment(base)) base = "Share";
++        std::string name = base;
++        for (int n = 2; is_taken(name); ++n) name = base + "-" + std::to_string(n);
++        e.name = name;
++        taken.push_back(path_of_utf8(name).wstring());
++    }
++}
++
++std::vector<Share> effective_shares(const std::vector<ShareEntry>& given) {
++    std::vector<ShareEntry> entries = given;
++    assign_share_names(entries);   // a no-op for a loaded list
+     std::vector<Share> out;
+     for (const auto& e : entries) {
+         std::error_code ec;
+         if (e.access == DriveAccess::Off || !valid_share_path(e.path) || !fs::is_directory(e.path, ec)) continue;
+-        fs::path root = e.path.lexically_normal();
+-        if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();   // "X\" -> "X"
+-        const std::string base = is_drive_root(root)
+-            ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(utf8_of(root.root_name())[0]))))
+-            : utf8_of(root.filename());
+-        std::string name = base;
+-        for (int n = 2;; ++n) {
+-            const bool taken = std::any_of(out.begin(), out.end(), [&](const Share& s) {
+-                return equal_no_case(path_of_utf8(s.name).wstring(), path_of_utf8(name).wstring());
+-            });
+-            if (!taken) break;
+-            name = base + "-" + std::to_string(n);
+-        }
+-        out.push_back({name, root, e.access});
++        out.push_back({e.name, share_root_of(e.path), e.access});
+     }
+     return out;
+ }
+@@ -144,18 +180,21 @@ bool safe_path_segment(std::string_view segment) {
+ 
+ std::string share_guest_path(const std::vector<Share>& shares, const fs::path& windows_path) {
+     const std::wstring p = windows_path.lexically_normal().wstring();
++    const Share* best = nullptr;
++    std::wstring best_root;
+     for (const auto& s : shares) {
+         std::wstring r = s.root.lexically_normal().wstring();
+         while (r.size() > 3 && r.back() == L'\\') r.pop_back();
+         if (p.size() < r.size() || !equal_no_case(p.substr(0, r.size()), r)) continue;
+         if (p.size() > r.size() && r.back() != L'\\' && p[r.size()] != L'\\') continue;   // "C:\share2" is not in "C:\share"
+-        std::wstring rest = p.substr(r.size());
+-        while (!rest.empty() && rest.front() == L'\\') rest.erase(0, 1);
+-        while (!rest.empty() && rest.back() == L'\\') rest.pop_back();
+-        for (auto& c : rest) if (c == L'\\') c = L'/';
+-        return "$HOME/Windows/" + s.name + (rest.empty() ? "" : "/" + utf8_of(fs::path(rest)));
++        if (!best || r.size() > best_root.size()) { best = &s; best_root = r; }   // nested shares: the deepest wins
+     }
+-    return {};
++    if (!best) return {};
++    std::wstring rest = p.substr(best_root.size());
++    while (!rest.empty() && rest.front() == L'\\') rest.erase(0, 1);
++    while (!rest.empty() && rest.back() == L'\\') rest.pop_back();
++    for (auto& c : rest) if (c == L'\\') c = L'/';
++    return "$HOME/Windows/" + best->name + (rest.empty() ? "" : "/" + utf8_of(fs::path(rest)));
+ }
+ 
+ std::vector<char> present_drive_letters() {
+@@ -246,11 +285,29 @@ std::optional<std::wstring> share_final_path(const std::filesystem::path& path)
+     }
+ }
+ 
++std::optional<std::wstring> handle_final_path(void* handle) {
++    std::wstring buf(32768, L'\0');
++    const DWORD n = GetFinalPathNameByHandleW(static_cast<HANDLE>(handle), buf.data(), static_cast<DWORD>(buf.size()),
++                                              FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
++    if (!n || n >= buf.size()) return std::nullopt;
++    buf.resize(n);
++    std::wstring f = strip_final_prefix(buf);
++    if (f.empty()) return std::nullopt;
++    return f;
++}
++
+ bool share_path_allowed(const std::filesystem::path& path, const std::filesystem::path& drive_root, ShareUse use,
+                         const std::vector<std::filesystem::path>& protected_paths) {
+     const auto f = share_final_path(path);
++    if (!f || !share_final_allowed(*f, drive_root, use == ShareUse::CopySource ? ShareUse::Tree : use, protected_paths)) return false;
++    return use != ShareUse::CopySource || !tree_has_reparse_point(path);
++}
++
++bool share_final_allowed(const std::wstring& final_path, const std::filesystem::path& drive_root, ShareUse use,
++                         const std::vector<std::filesystem::path>& protected_paths) {
++    const std::optional<std::wstring> f = final_path;
+     const auto r = share_final_path(drive_root);
+-    if (!f || !r || !same_or_under(*f, *r)) return false;   // a junction or symlink left the drive
++    if (!r || !same_or_under(*f, *r)) return false;   // a junction or symlink left the share
+     for (const auto& p : protected_paths) {
+         // A network path (a redirected Startup folder) is never inside a local share; skip it
+         // without touching the network.
+@@ -276,7 +333,7 @@ bool share_path_allowed(const std::filesystem::path& path, const std::filesystem
+         if (equal_no_case(final_path.parent_path().wstring(), *desktop) && equal_no_case(final_path.extension().wstring(), L".lnk"))
+             return false;
+     }
+-    return use != ShareUse::CopySource || !tree_has_reparse_point(path);
++    return true;
+ }
+ 
+ bool share_needs_write_warning(const fs::path& path) {
+diff --git a/src/wsm-runtime/src/webdav_server.cpp b/src/wsm-runtime/src/webdav_server.cpp
+index 9f782bf..8734f06 100644
+--- a/src/wsm-runtime/src/webdav_server.cpp
++++ b/src/wsm-runtime/src/webdav_server.cpp
+@@ -241,6 +241,117 @@ bool is_put_temp(const std::string& name) {
+     return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
+ }
+ 
++// ---------------------------------------------------------------- I/O on verified handles
++// A path is checked first (share_path_allowed), but the guest can swap a folder for a junction
++// before the file is opened. So every read and write goes through a handle whose own final
++// path is checked again (share_final_allowed) before it is used (review item 1).
++
++struct Handle {
++    HANDLE h = INVALID_HANDLE_VALUE;
++    Handle() = default;
++    explicit Handle(HANDLE v) : h(v) {}
++    Handle(const Handle&) = delete;
++    Handle& operator=(const Handle&) = delete;
++    ~Handle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
++    bool ok() const { return h != INVALID_HANDLE_VALUE; }
++};
++
++constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
++
++// The object itself (a junction or symlink is opened as the link, not followed).
++HANDLE open_entry(const fs::path& p, DWORD access) {
++    return CreateFileW(p.c_str(), access, kShareAll, nullptr, OPEN_EXISTING,
++                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
++}
++
++bool is_reparse(HANDLE h) {
++    FILE_BASIC_INFO info{};
++    return !GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info)) ||
++           (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
++}
++
++bool handle_allowed(HANDLE h, const fs::path& share_root, ShareUse use, const std::vector<fs::path>& guarded) {
++    const auto f = handle_final_path(h);
++    return f && share_final_allowed(*f, share_root, use, guarded);
++}
++
++// The final path a new entry `leaf` would get next to the open `sibling` (same folder).
++std::optional<std::wstring> sibling_final(HANDLE sibling, const std::wstring& leaf) {
++    const auto f = handle_final_path(sibling);
++    if (!f) return std::nullopt;
++    return fs::path(*f).parent_path().wstring() + L"\\" + leaf;
++}
++
++bool delete_by_handle(HANDLE h) {
++    FILE_DISPOSITION_INFO d{TRUE};
++    return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof(d)) != 0;
++}
++
++// Renames the open entry h to `leaf` inside the open folder `dir`, relative to that folder's
++// handle, so no path is resolved again. SetFileInformationByHandle rejects a RootDirectory
++// (ERROR_INVALID_PARAMETER), so this calls NtSetInformationFile, which takes one.
++bool rename_by_handle(HANDLE h, HANDLE dir, const std::wstring& leaf, bool replace) {
++    struct IoStatus { void* status_or_pointer; ULONG_PTR information; };
++    using SetInformationFile = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
++    static const auto set_information = reinterpret_cast<SetInformationFile>(
++        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
++    constexpr int kFileRenameInformation = 10;
++    if (!set_information || !dir) return false;
++    std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + leaf.size() * sizeof(wchar_t));
++    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());   // same layout as FILE_RENAME_INFORMATION
++    info->ReplaceIfExists = replace ? TRUE : FALSE;
++    info->RootDirectory = dir;
++    info->FileNameLength = static_cast<DWORD>(leaf.size() * sizeof(wchar_t));
++    std::memcpy(info->FileName, leaf.data(), leaf.size() * sizeof(wchar_t));
++    IoStatus io{};
++    return set_information(h, &io, info, static_cast<ULONG>(buf.size()), kFileRenameInformation) >= 0;   // NT_SUCCESS
++}
++
++bool copy_bytes(HANDLE from, HANDLE to) {
++    std::vector<char> buf(1 << 20);
++    for (DWORD got = 0;;) {
++        if (!ReadFile(from, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) return false;
++        if (got == 0) return true;
++        DWORD put = 0;
++        if (!WriteFile(to, buf.data(), got, &put, nullptr) || put != got) return false;
++    }
++}
++
++// COPY without following links: every source entry is opened as itself and refused if it is
++// a reparse point; every source and destination handle is checked before it is used.
++bool copy_verified(const fs::path& src, const fs::path& dst, const fs::path& src_root, const fs::path& dst_root,
++                   const std::vector<fs::path>& guarded) {
++    Handle in(open_entry(src, GENERIC_READ));
++    if (!in.ok() || is_reparse(in.h) || !handle_allowed(in.h, src_root, ShareUse::Entry, guarded)) return false;
++    FILE_BASIC_INFO info{};
++    if (!GetFileInformationByHandleEx(in.h, FileBasicInfo, &info, sizeof(info))) return false;
++    if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
++        if (!CreateDirectoryW(dst.c_str(), nullptr)) return false;
++        Handle out(open_entry(dst, DELETE | FILE_READ_ATTRIBUTES));
++        if (!out.ok()) return false;
++        if (is_reparse(out.h) || !handle_allowed(out.h, dst_root, ShareUse::Entry, guarded)) { delete_by_handle(out.h); return false; }
++        WIN32_FIND_DATAW fd{};
++        HANDLE find = FindFirstFileW((src / L"*").c_str(), &fd);
++        if (find == INVALID_HANDLE_VALUE) return true;
++        bool ok = true;
++        do {
++            const std::wstring n = fd.cFileName;
++            if (n == L"." || n == L"..") continue;
++            ok = copy_verified(src / n, dst / n, src_root, dst_root, guarded);
++        } while (ok && FindNextFileW(find, &fd));
++        FindClose(find);
++        return ok;
++    }
++    Handle out(CreateFileW(dst.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
++                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
++    if (!out.ok()) return false;
++    if (!handle_allowed(out.h, dst_root, ShareUse::Entry, guarded) || !copy_bytes(in.h, out.h)) {
++        delete_by_handle(out.h);
++        return false;
++    }
++    return true;
++}
++
+ std::wstring random_hex16() {
+     static std::mutex mu;
+     static std::mt19937_64 gen{(static_cast<uint64_t>(std::random_device{}()) << 32) ^ std::random_device{}()};
+@@ -513,6 +624,7 @@ void WebDavServer::serve(uintptr_t sock) {
+                            : r.method == "COPY"                         ? ShareUse::CopySource
+                                                                         : ShareUse::Entry;
+         const bool denied = !t.root && r.method != "OPTIONS" && !share_path_allowed(t.path, t.share_root, use, guarded);
++        if (test_hook_ && !denied) test_hook_(r.method);
+ 
+         const bool exists = !denied && (t.root || fs::exists(t.path, ec));
+         const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
+@@ -581,8 +693,19 @@ void WebDavServer::serve(uintptr_t sock) {
+                 out = response(404, "Not Found");
+             } else if (is_dir) {
+                 out = response(200, "OK", "<html><body>WSMac: Windows drives for macOS.</body></html>", "text/html");
++            } else if (Handle file(CreateFileW(t.path.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
++                       !file.ok() || !handle_allowed(file.h, t.share_root, ShareUse::Entry, guarded)) {
++                out = response(file.ok() ? 403 : 404, file.ok() ? "Forbidden" : "Not Found");
+             } else {
+-                uint64_t size = fs::file_size(t.path, ec);
++                LARGE_INTEGER file_size{};
++                GetFileSizeEx(file.h, &file_size);
++                FILETIME written{};
++                GetFileTime(file.h, nullptr, nullptr, &written);
++                ULARGE_INTEGER ticks{};
++                ticks.LowPart = written.dwLowDateTime;
++                ticks.HighPart = written.dwHighDateTime;
++                const std::time_t modified = static_cast<std::time_t>((ticks.QuadPart - 116444736000000000ULL) / 10000000ULL);
++                uint64_t size = static_cast<uint64_t>(file_size.QuadPart);
+                 uint64_t from = 0, to_ = size ? size - 1 : 0;
+                 bool ranged = false;
+                 std::string range = r.header("range");
+@@ -600,22 +723,22 @@ void WebDavServer::serve(uintptr_t sock) {
+                 std::ostringstream hd;
+                 hd << "HTTP/1.1 " << (ranged ? "206 Partial Content" : "200 OK") << "\r\nServer: WSM\r\nAccept-Ranges: bytes\r\n"
+                    << "Content-Type: " << mime_of(t.path) << "\r\nContent-Length: " << len << "\r\n"
+-                   << "Last-Modified: " << http_date(to_time_t(fs::last_write_time(t.path, ec))) << "\r\n";
++                   << "Last-Modified: " << http_date(modified) << "\r\n";
+                 if (ranged) hd << "Content-Range: bytes " << from << "-" << to_ << "/" << size << "\r\n";
+                 hd << "\r\n";
+                 if (!send_all(s, hd.str())) break;
+                 if (r.method == "GET" && len) {
+-                    std::ifstream f(t.path, std::ios::binary);
+-                    f.seekg(static_cast<std::streamoff>(from));
++                    LARGE_INTEGER at{};
++                    at.QuadPart = static_cast<LONGLONG>(from);
++                    SetFilePointerEx(file.h, at, nullptr, FILE_BEGIN);
+                     std::vector<char> b(1 << 20);
+                     uint64_t left = len;
+                     bool okw = true;
+-                    while (left && f && okw) {
+-                        f.read(b.data(), static_cast<std::streamsize>(std::min<uint64_t>(left, b.size())));
+-                        std::streamsize got = f.gcount();
+-                        if (got <= 0) break;
++                    while (left && okw) {
++                        DWORD got = 0;
++                        if (!ReadFile(file.h, b.data(), static_cast<DWORD>(std::min<uint64_t>(left, b.size())), &got, nullptr) || got == 0) break;
+                         okw = send_all(s, b.data(), static_cast<size_t>(got));
+-                        left -= static_cast<uint64_t>(got);
++                        left -= got;
+                     }
+                     if (!okw || left) break;   // the client can't trust this connection any more
+                 }
+@@ -636,22 +759,35 @@ void WebDavServer::serve(uintptr_t sock) {
+             } else {
+                 // Into a temporary file next to the target, then renamed over it: a cancelled or
+                 // failed upload leaves the old file as it was (TD-22).
++                // The temporary file is created, then checked where it really is; the target's
++                // final path is its folder plus the target name. The rename is done on the
++                // handle, within that same folder.
+                 const bool existed = exists;
++                const std::wstring leaf = t.path.filename().wstring();
+                 const fs::path tmp = fs::path(t.path.wstring() + L".wsmac-put-" + random_hex16() + L".tmp");
+-                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+-                auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
+-                bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
+-                bool wrote = static_cast<bool>(f);
+-                f.close();
+-                wrote = wrote && !f.fail();
+-                std::error_code rm;
+-                if (!got) { fs::remove(tmp, rm); break; }
+-                if (!wrote || !MoveFileExW(tmp.c_str(), t.path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+-                    fs::remove(tmp, rm);
+-                    out = response(403, "Forbidden");
+-                } else {
+-                    out = existed ? response(204, "No Content") : response(201, "Created");
+-                }
++                Handle f(CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
++                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
++                const auto target = f.ok() ? sibling_final(f.h, leaf) : std::nullopt;
++                // The rename needs the folder as a handle (a bare name is resolved against the
++                // current directory); it must be the very folder the temporary file is in.
++                Handle dir(CreateFileW(t.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, kShareAll,
++                                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
++                const auto dir_final = dir.ok() ? handle_final_path(dir.h) : std::nullopt;
++                const bool same_dir = dir_final && target && fs::path(*target).parent_path() == fs::path(*dir_final);
++                const bool placed = same_dir && handle_allowed(f.h, t.share_root, ShareUse::Entry, guarded) &&
++                                    share_final_allowed(*target, t.share_root, ShareUse::Entry, guarded);
++                bool wrote = placed;
++                auto write = [&](const char* p, size_t n) {
++                    DWORD put = 0;
++                    wrote = wrote && WriteFile(f.h, p, static_cast<DWORD>(n), &put, nullptr) && put == n;
++                    return true;
++                };
++                const bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
++                const bool renamed = f.ok() && got && wrote && FlushFileBuffers(f.h) && rename_by_handle(f.h, dir.h, leaf, true);
++                if (f.ok() && !renamed) delete_by_handle(f.h);
++                if (!got) break;
++                if (!renamed) out = response(403, "Forbidden");
++                else out = existed ? response(204, "No Content") : response(201, "Created");
+             }
+         } else if (r.method == "DELETE") {
+             drain();
+@@ -659,13 +795,35 @@ void WebDavServer::serve(uintptr_t sock) {
+             else if (t.litter) out = response(204, "No Content");
+             else if (!t.writable()) out = response(403, "Forbidden");
+             else if (!exists) out = response(404, "Not Found");
+-            else { fs::remove_all(t.path, ec); out = ec ? response(403, "Forbidden") : response(204, "No Content"); }
++            else if (Handle entry(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
++                     !entry.ok() || !handle_allowed(entry.h, t.share_root, ShareUse::Tree, guarded)) {
++                out = response(403, "Forbidden");
++            } else {
++                FILE_BASIC_INFO info{};
++                GetFileInformationByHandleEx(entry.h, FileBasicInfo, &info, sizeof(info));
++                bool ok;
++                if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
++                    ok = delete_by_handle(entry.h);   // a file, or a link itself (never what it points to)
++                } else {
++                    // A real folder: remove_all never descends into junctions or symlinks, and
++                    // the guest cannot put a protected folder under it (MOVE of one is refused).
++                    fs::remove_all(t.path, ec);
++                    ok = !ec;
++                }
++                out = ok ? response(204, "No Content") : response(403, "Forbidden");
++            }
+         } else if (r.method == "MKCOL") {
+             drain();
+             if (t.root || t.segs.size() < 2 || t.litter || !t.writable()) out = response(403, "Forbidden");
+             else if (exists) out = response(405, "Method Not Allowed");
+             else if (!fs::is_directory(t.path.parent_path(), ec)) out = response(409, "Conflict");
+-            else out = fs::create_directory(t.path, ec) ? response(201, "Created") : response(403, "Forbidden");
++            else if (!CreateDirectoryW(t.path.c_str(), nullptr)) out = response(403, "Forbidden");
++            else {
++                Handle dir(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
++                const bool ok = dir.ok() && !is_reparse(dir.h) && handle_allowed(dir.h, t.share_root, ShareUse::Entry, guarded);
++                if (dir.ok() && !ok) delete_by_handle(dir.h);
++                out = ok ? response(201, "Created") : response(403, "Forbidden");
++            }
+         } else if (r.method == "MOVE" || r.method == "COPY") {
+             drain();
+             Target d;
+@@ -686,9 +844,22 @@ void WebDavServer::serve(uintptr_t sock) {
+                 } else {
+                     if (dest_existed) fs::remove_all(d.path, ec);
+                     ec.clear();
+-                    if (r.method == "MOVE") fs::rename(t.path, d.path, ec);
+-                    else fs::copy(t.path, d.path, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+-                    out = ec ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
++                    bool ok;
++                    if (r.method == "MOVE") {
++                        // The source as itself and the destination folder, both checked on their
++                        // handles; the rename happens on the source handle, into that folder.
++                        Handle from(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
++                        Handle into(CreateFileW(d.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES,
++                                                kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
++                        const auto into_final = into.ok() ? handle_final_path(into.h) : std::nullopt;
++                        ok = from.ok() && into_final && handle_allowed(from.h, t.share_root, ShareUse::Tree, guarded) &&
++                             share_final_allowed(*into_final + L"\\" + d.path.filename().wstring(), d.share_root, ShareUse::Tree, guarded) &&
++                             rename_by_handle(from.h, into.h, d.path.filename().wstring(), false);
++                    } else {
++                        ok = copy_verified(t.path, d.path, t.share_root, d.share_root, guarded);
++                        if (!ok) fs::remove_all(d.path, ec);   // what was copied before the refusal
++                    }
++                    out = !ok ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
+                 }
+             }
+         } else if (r.method == "PROPPATCH" && !t.root && !t.writable()) {
+@@ -712,9 +883,18 @@ void WebDavServer::serve(uintptr_t sock) {
+                                "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>" +
+                                "<D:timeout>Second-3600</D:timeout><D:locktoken><D:href>" + tok + "</D:href></D:locktoken>" +
+                                "</D:activelock></D:lockdiscovery></D:prop>";
+-            if (!exists && !t.root && !t.litter && t.segs.size() >= 2 && fs::is_directory(t.path.parent_path(), ec))
+-                std::ofstream(t.path, std::ios::binary | std::ios::app);   // LOCK on a new name creates it
+-            out = response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n");
++            bool locked = true;
++            if (!exists && !t.root && !t.litter && t.segs.size() >= 2 && fs::is_directory(t.path.parent_path(), ec)) {
++                // LOCK on a new name creates it.
++                Handle made(CreateFileW(t.path.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
++                                        FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
++                if (made.ok() && !handle_allowed(made.h, t.share_root, ShareUse::Entry, guarded)) {
++                    delete_by_handle(made.h);
++                    locked = false;
++                }
++            }
++            out = locked ? response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n")
++                         : response(403, "Forbidden");
+         } else if (r.method == "UNLOCK") {
+             drain();
+             out = response(204, "No Content");
+diff --git a/tests/wsmac_webdav_tests.cpp b/tests/wsmac_webdav_tests.cpp
+index bbf4ecd..517695f 100644
+--- a/tests/wsmac_webdav_tests.cpp
++++ b/tests/wsmac_webdav_tests.cpp
+@@ -201,6 +201,71 @@ int main() {
+     fs::create_directories(tmpA / "tree");
+     CHECK(junction(tmpA / "tree" / "j", tmpB));                                             // COPY would follow it
+     CHECK(status(req("COPY", "/t/T/tree", "Destination: /t/T/tree2")) == 403 && !fs::exists(tmpA / "tree2"));
++
++    // Review item 1: a folder swapped for a junction after the path check (the test hook runs
++    // between the check and the I/O) never redirects a read, write, move, copy or delete.
++    const fs::path swap = tmpA / "swap";
++    fs::create_directories(swap / "config");
++    { std::ofstream(swap / "config" / "api-token") << "decoy"; }
++    const fs::path parked = tmpA / "swap-parked";
++    auto swap_now = [&](const fs::path& where, const fs::path& target) {
++        server.set_test_hook([&, where, target](const std::string&) {
++            const fs::path w = where, tg = target;   // clearing the hook destroys these captures
++            server.set_test_hook({});
++            std::error_code e;
++            fs::rename(w, parked, e);
++            junction(w, tg);
++        });
++    };
++    auto unswap = [&](const fs::path& where) {
++        server.set_test_hook({});
++        std::error_code e;
++        if (fs::is_directory(parked, e)) {
++            RemoveDirectoryW(where.c_str());   // the junction itself, never its target
++            fs::rename(parked, where, e);
++        }
++    };
++    const std::string secret_body = "secret";
++    swap_now(swap, prot);
++    auto stolen = req("GET", "/t/T/swap/config/api-token");
++    unswap(swap);
++    CHECK(status(stolen) == 403 && stolen.find(secret_body) == std::string::npos);
++    swap_now(swap, prot);
++    CHECK(status(put("/t/T/swap/config/vm.toml", "x")) == 403);
++    unswap(swap);
++    CHECK(!fs::exists(prot / "config" / "vm.toml") && count_matching(prot / "config", ".wsmac-put-") == 0);
++    swap_now(swap, prot);
++    CHECK(status(req("MOVE", "/t/T/doc.txt", "Destination: /t/T/swap/config/doc.txt")) != 201);
++    unswap(swap);
++    CHECK(!fs::exists(prot / "config" / "doc.txt") && fs::exists(tmpA / "doc.txt"));
++    swap_now(swap, prot);
++    CHECK(status(req("LOCK", "/t/T/swap/config/new.lock")) == 403);
++    unswap(swap);
++    CHECK(!fs::exists(prot / "config" / "new.lock"));
++    swap_now(swap, prot);
++    CHECK(status(req("MKCOL", "/t/T/swap/config/newdir")) == 403);
++    unswap(swap);
++    CHECK(!fs::exists(prot / "config" / "newdir"));
++    swap_now(swap, prot);
++    CHECK(status(req("DELETE", "/t/T/swap/config/api-token")) == 403);
++    unswap(swap);
++    CHECK(fs::exists(prot / "config" / "api-token"));
++    fs::create_directories(tmpA / "csrc" / "inner");
++    { std::ofstream(tmpA / "csrc" / "inner" / "a.txt") << "a"; }
++    swap_now(tmpA / "csrc" / "inner", prot);
++    CHECK(status(req("COPY", "/t/T/csrc", "Destination: /t/T/cdst")) != 201);
++    unswap(tmpA / "csrc" / "inner");
++    CHECK(!fs::exists(tmpA / "cdst" / "inner" / "config" / "api-token"));
++    // Without a swap the same requests work.
++    CHECK(status(req("GET", "/t/T/swap/config/api-token")) == 200);
++    CHECK(status(put("/t/T/swap/config/new.txt", "fine")) == 201 && slurp(swap / "config" / "new.txt") == "fine");
++    CHECK(status(put("/t/T/swap/config/new.txt", "again")) == 204 && slurp(swap / "config" / "new.txt") == "again");
++    CHECK(status(req("MOVE", "/t/T/swap/config/new.txt", "Destination: /t/T/moved.txt")) == 201 && slurp(tmpA / "moved.txt") == "again");
++    CHECK(status(req("COPY", "/t/T/csrc", "Destination: /t/T/cdst2")) == 201 && slurp(tmpA / "cdst2" / "inner" / "a.txt") == "a");
++    CHECK(status(req("MKCOL", "/t/T/swap/newdir")) == 201 && fs::is_directory(swap / "newdir"));
++    CHECK(status(req("LOCK", "/t/T/swap/new.lock")) == 200 && fs::exists(swap / "new.lock"));
++    CHECK(status(req("DELETE", "/t/T/moved.txt")) == 204 && !fs::exists(tmpA / "moved.txt"));
++    CHECK(status(req("DELETE", "/t/T/cdst2")) == 204 && !fs::exists(tmpA / "cdst2"));
+     server.stop();
+ 
+     // Owner's share policy (2026-12-07): no whole drive by default, one shared folder (rw).
+@@ -242,6 +307,27 @@ int main() {
+     CHECK(wsm::runtime::share_guest_path(guest_shares, fs::path(tmpS.wstring() + L"2") / "x").empty());   // prefix trick
+     CHECK(wsm::runtime::share_guest_path(guest_shares, base / "elsewhere.txt").empty());
+     CHECK(wsm::runtime::share_guest_path(guest_shares, fs::path(base.wstring() + L"\\WSMAC-SHARE\\x")) == "$HOME/Windows/WSMac-share/x");
++    // P2 review L1: nested shares map to the deepest one, whatever the list order.
++    const std::vector<wsm::runtime::Share> nested{{"C", "C:\\", DriveAccess::ReadOnly}, {"proj", "C:\\proj", DriveAccess::ReadWrite}};
++    CHECK(wsm::runtime::share_guest_path(nested, "C:\\proj\\x") == "$HOME/Windows/proj/x");
++    CHECK(wsm::runtime::share_guest_path(nested, "C:\\PROJ") == "$HOME/Windows/proj");
++    CHECK(wsm::runtime::share_guest_path(nested, "C:\\projects\\y") == "$HOME/Windows/C/projects/y");
++    // P2 review L2: names are chosen over the whole list and kept, so a missing folder never
++    // hands its name to another share.
++    const auto named = wsm::runtime::effective_shares({{base / "gone" / "Same", DriveAccess::ReadWrite},
++                                                       {base / "b" / "Same", DriveAccess::ReadWrite}});
++    CHECK(named.size() == 1 && named[0].name == "Same-2");
++    CHECK(wsm::runtime::save_shares(data_root, {{base / "a" / "Same", DriveAccess::ReadWrite}, {base / "b" / "Same", DriveAccess::ReadOnly}}, err));
++    auto kept = wsm::runtime::load_shares(data_root);
++    CHECK(kept.size() == 2 && kept[0].name == "Same" && kept[1].name == "Same-2");
++    CHECK(wsm::runtime::save_shares(data_root, {{base / "b" / "Same", DriveAccess::ReadOnly}}, err));   // the first one removed
++    kept = wsm::runtime::load_shares(data_root);
++    CHECK(kept.size() == 1 && kept[0].name == "Same-2");                                          // keeps its name
++    CHECK(wsm::runtime::effective_shares(kept)[0].name == "Same-2");
++    { std::ofstream(data_root / "runtime" / "config" / "shares", std::ios::trunc) << "rw\tC:\\\n"; }   // an older file, no names
++    CHECK(wsm::runtime::load_shares(data_root)[0].name == "C");
++    { std::ofstream(data_root / "runtime" / "config" / "shares", std::ios::trunc) << "rw\tC:\\\t..\\evil\n"; }   // a bad saved name
++    CHECK(wsm::runtime::load_shares(data_root)[0].name == "C");
+     const auto guarded = wsm::runtime::share_protected_paths(base / "root", base / "bin", base / "ui");
+     auto guards = [&](auto pred) { return std::any_of(guarded.begin(), guarded.end(), pred); };
+     CHECK(guards([&](const fs::path& p) { return p == base / "root"; }) && guards([&](const fs::path& p) { return p == base / "bin"; }) &&
+-- 
+2.32.0.windows.2
+

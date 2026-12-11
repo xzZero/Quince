@@ -54,6 +54,14 @@ KB-1 and KB-2 are done on the host (T1). KB-3 (T2) and the owner's T3 review are
   `provisioner.cpp` and `qmp_unix.cpp` do not use the mapping.
 - **Settings > Keyboard** (KB-2): a Layout picker, one picker per key with what the key sends
   now, the two switches, and a "Press a key" box with a status line ("macOS gets: Command + C").
+- **mac-style turns Capture on** (L-603, owner decision 2026-12-11). Windows handles Win+letter
+  hotkeys (Win+V, ...) before the window sees them, so in mac-style the Command shortcuts need
+  `captureSystemKeys`. The Settings route, on a switch of `keyboard.preset` from another preset to
+  `mac-style` with Capture off, sets `captureSystemKeys = true` in the same write and answers
+  `capture_turned_on: true`; the page then shows "Send Windows shortcuts to macOS was turned on
+  for the Mac layout." Only the switch does it, so the user can turn Capture off afterwards. Back
+  to `windows-style` leaves Capture as it is (simple and predictable). A hand-edited file with
+  mac-style and Capture off is left as it is.
   The box keeps keys from the page (Ctrl+F, Escape), but Tab leaves it. The page uses the
   existing row, switch, badge and group styles, so Fluent, Orchard, light and dark need no new
   CSS beyond the Orchard nav tile colour. Every control has a label, the result is a polite

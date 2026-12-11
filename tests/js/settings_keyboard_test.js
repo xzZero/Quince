@@ -28,8 +28,12 @@ function world() {
     if (p === "/api/settings/wsmacconfig" && init.method === "POST") {
       s.posts.push(body);
       if (s.refuse) return reply({ ok: false, error: s.refuse }, 400);
+      // L-603: wsmacd turns Capture on with a switch to mac-style.
+      const turnOn = body.key === "keyboard.preset" && body.value === "mac-style" && s.values["keyboard.preset"] !== "mac-style" &&
+        !s.values["keyboard.captureSystemKeys"];
       s.values[body.key] = body.value;
-      return reply({ ok: true, applies: "now" });
+      if (turnOn) s.values["keyboard.captureSystemKeys"] = true;
+      return reply(turnOn ? { ok: true, applies: "now", capture_turned_on: true } : { ok: true, applies: "now" });
     }
     if (p === "/api/settings/wsmacconfig") {
       const applies = {};
@@ -63,6 +67,10 @@ function world() {
   check(s.posts.some((b) => b.key === "keyboard.preset" && b.value === "mac-style"), "preset saved");
   check($("kb-leftCtrl-now").textContent === "Sends Control" && $("kb-leftWin-now").textContent === "Sends Command", "mac-style shown: " + $("kb-leftCtrl-now").textContent);
   check($("restart-banner").hidden === true, "no restart banner: it applies at once");
+  // L-603: the switch to mac-style turned Capture on; the page says so and shows the switch on.
+  check($("toast").textContent === "Send Windows shortcuts to macOS was turned on for the Mac layout." && $("toast").dataset.tone !== "bad",
+    "capture note: " + $("toast").textContent);
+  check($("cfg-kb-capture").getAttribute("aria-checked") === "true", "capture shown on after mac-style");
 
   // An override.
   $("kb-capsLock").value = "escape"; await $("kb-capsLock").onchange(); await settle();
@@ -79,8 +87,9 @@ function world() {
   // The two switches.
   await $("cfg-kb-translate").click(); await settle();
   check(s.posts.some((b) => b.key === "keyboard.translateShortcuts" && b.value === true) && $("cfg-kb-translate").getAttribute("aria-checked") === "true", "translate on");
+  // Capture was turned on by mac-style; the user can still turn it off.
   await $("cfg-kb-capture").click(); await settle();
-  check(s.posts.some((b) => b.key === "keyboard.captureSystemKeys" && b.value === true) && $("cfg-kb-capture").getAttribute("aria-checked") === "true", "capture on");
+  check(s.posts.some((b) => b.key === "keyboard.captureSystemKeys" && b.value === false) && $("cfg-kb-capture").getAttribute("aria-checked") === "false", "capture off");
 
   // The "press a key" test field: what macOS receives, now with mac-style, Caps Lock as Escape, translation on.
   const key = (type, code, extra = {}) => fire($("kb-test"), type, { code, key: extra.key || code, ...extra });

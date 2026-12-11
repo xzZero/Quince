@@ -75,6 +75,7 @@ endif()
 
 add_executable(wsmac_product_tests wsmac_product_tests.cpp)
 target_link_libraries(wsmac_product_tests PRIVATE wsm-appman)
+target_compile_definitions(wsmac_product_tests PRIVATE WSM_TEST_VERSION_LABEL="${WSM_VERSION_LABEL}")
 add_test(NAME wsmac_product_tests COMMAND wsmac_product_tests)
 
 add_test(NAME fork_hygiene_check
@@ -136,10 +137,11 @@ set_tests_properties(reims_pins_check_refuses_bad PROPERTIES PASS_REGULAR_EXPRES
 # Alpha checklist: the downloaded-release checker passes a good fake release and fails each broken one.
 add_test(NAME wsmac_verify_release_tests
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/packaging/tests/verify-release-tests.ps1")
-# A2-7 L3: verify-release.ps1 reads the version from wsmac.exe's ProductVersion, so the build sets it.
+# A2-7 L3: verify-release.ps1 reads the version from wsmac.exe's ProductVersion, so the build sets it:
+# the full release version (WSM_VERSION_LABEL) as text, and project(VERSION) as the numeric file version.
 add_test(NAME wsmac_cli_product_version
     COMMAND powershell -NoProfile -Command
-    "$v = (Get-Item -LiteralPath '$<TARGET_FILE:wsmac>').VersionInfo.ProductVersion; if ($v -ne '${PROJECT_VERSION}') { Write-Host \"ProductVersion '$v', expected '${PROJECT_VERSION}'\"; exit 1 }")
+    "$i = (Get-Item -LiteralPath '$<TARGET_FILE:wsmac>').VersionInfo; $n = '{0}.{1}.{2}' -f $i.FileMajorPart, $i.FileMinorPart, $i.FileBuildPart; if ($i.ProductVersion -ne '${WSM_VERSION_LABEL}' -or $n -ne '${PROJECT_VERSION}' -or $i.FilePrivatePart -ne 0) { Write-Host \"ProductVersion '$($i.ProductVersion)', file version $n.$($i.FilePrivatePart), expected '${WSM_VERSION_LABEL}' and ${PROJECT_VERSION}.0\"; exit 1 }")
 
 # P3 M3.6-F G2: the QEMU ship gate refuses an unpatched or unpinned QEMU.
 add_test(NAME wsmac_qemu_gate_tests
