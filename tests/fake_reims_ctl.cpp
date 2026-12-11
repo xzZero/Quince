@@ -39,6 +39,47 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 800 && GetFileAttributesA((dir + "start-gate").c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(25);
         }
     }
+    // zerofill <mb>: like reims-util's .part (L-120): a non-sparse file of <mb> MB, then one
+    // write-through write at its end, which NTFS zero-fills in the kernel first. A terminate
+    // does not end the process before that write is done (seconds per GB on a slow disk).
+    if (std::strcmp(argv[1], "zerofill") == 0 && argc > 2) {
+        char self[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        char path[MAX_PATH + 64];
+        std::snprintf(path, sizeof(path), "%s.zerofill-%lu.part", self, GetCurrentProcessId());
+        HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr, CREATE_ALWAYS,
+                               FILE_FLAG_WRITE_THROUGH | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return 4;
+        LARGE_INTEGER end{};
+        end.QuadPart = static_cast<LONGLONG>(std::strtoull(argv[2], nullptr, 10)) << 20;
+        static char block[4096] = {1};
+        LARGE_INTEGER last{};
+        last.QuadPart = end.QuadPart - sizeof(block);
+        DWORD n = 0;
+        if (!SetFilePointerEx(f, end, nullptr, FILE_BEGIN) || !SetEndOfFile(f) ||
+            !SetFilePointerEx(f, last, nullptr, FILE_BEGIN) || !WriteFile(f, block, sizeof(block), &n, nullptr)) return 5;
+        CloseHandle(f);
+        return 0;
+    }
+    // download <mb>: a zerofill grandchild (reims-util), prints "pid <n>", then "downloading"
+    // once it is in its write, then sleeps.
+    if (std::strcmp(argv[1], "download") == 0 && argc > 2) {
+        char self[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        char line[MAX_PATH + 64];
+        std::snprintf(line, sizeof(line), "\"%s\" zerofill %s", self, argv[2]);
+        STARTUPINFOA si{}; si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessA(nullptr, line, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 3;
+        std::printf("pid %lu\n", pi.dwProcessId);
+        std::fflush(stdout);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        Sleep(500);
+        std::printf("downloading\n");
+        std::fflush(stdout);
+        Sleep(60000);
+        return 0;
+    }
     // spawn <ms>: a grandchild that sleeps (like QEMU), prints "pid <n>", then sleeps itself.
     // start <ms>: the same grandchild, then exits at once (reims-ctl start leaves QEMU running).
     if ((std::strcmp(argv[1], "spawn") == 0 || std::strcmp(argv[1], "start") == 0) && argc > 2) {

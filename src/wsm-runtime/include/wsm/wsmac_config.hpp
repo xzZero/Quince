@@ -51,6 +51,7 @@ struct WsmacConfig {
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
+    bool scroll_natural = false;               // input.scrollDirection: B-6, windows (false) or natural
     std::vector<std::string> warnings;
 };
 
@@ -207,6 +208,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             const auto bytes = parse_disk_size(value);
             if (bytes && *bytes >= (64ull << 30) && *bytes <= (64ull << 40)) cfg.max_disk_bytes = *bytes;
             else warn("'" + value + "' is not a size from 64G to 64T; default 2T kept");
+        } else if (key == "input.scrollDirection") {
+            if (value == "windows" || value == "natural") cfg.scroll_natural = value == "natural";
+            else warn("'" + value + "' is not windows or natural; default kept");
         } else if (key == "keyboard.preset") {
             if (value == "windows-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not windows-style or mac-style; default kept");
@@ -259,6 +263,7 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"keyboard.capsLock", true},
     {"keyboard.translateShortcuts", true},
     {"keyboard.captureSystemKeys", true},
+    {"input.scrollDirection", true},       // B-6: given to the wheel path when saved
 };
 
 inline const WsmacSettableKey* find_settable_key(std::string_view key) {

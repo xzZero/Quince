@@ -465,7 +465,7 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 const PAGES = [
   { id: "general", title: "General", words: "runtime sleep shut down start with windows startup clipboard idle free memory updates tray", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshUpdate()] },
   { id: "appearance", title: "Appearance", words: "theme dark light accent colour color style fluent orchard mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
-  { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
+  { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test mouse wheel scroll direction natural", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
@@ -1050,7 +1050,7 @@ const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "n
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };
-const CFG_WARNING_PAGES = { network: ["network.", "proxy."], interop: ["interop.", "user."], storage: ["automount."], keyboard: ["keyboard"] };
+const CFG_WARNING_PAGES = { network: ["network.", "proxy."], interop: ["interop.", "user."], storage: ["automount."], keyboard: ["keyboard", "input."] };
 let cfgFile = {};
 function portListError(v) {
   if (!v.trim()) return "";
@@ -1078,6 +1078,7 @@ async function refreshWsmacConfig() {
     err.appendChild(use);
   }
   refreshKeyboard(r);
+  $("scroll-direction").value = r.values["input.scrollDirection"] || "windows";
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
@@ -1151,6 +1152,8 @@ async function saveKeyboard(key, value) {
 }
 $("kb-preset").onchange = () => saveKeyboard("keyboard.preset", $("kb-preset").value);
 for (const k of KB_KEYS) $("kb-" + k).onchange = () => saveKeyboard("keyboard." + k, $("kb-" + k).value);
+// B-6 [input] scrollDirection, on this page as Mouse: wsmacd gives it to the wheel path at once.
+$("scroll-direction").onchange = () => saveKeyboard("input.scrollDirection", $("scroll-direction").value);
 // The held keys, in press order, as macOS gets them: "Control + C", or "Command + C" when Ctrl+C is
 // translated (never with Right Alt down: AltGr is a fake Left Ctrl plus Right Alt).
 function kbDescribe(codes) {

@@ -152,6 +152,22 @@ int main() {
     CHECK(!wsmac_config_value_error("resources.maxDiskSize", "lots").empty());
     CHECK(wsm::runtime::find_settable_key("resources.maxDiskSize")->now);
 
+    // B-6 [input] scrollDirection: windows (the default) or natural; settable, applied at once.
+    CHECK(!wsm::runtime::parse_wsmac_config("").scroll_natural);
+    CHECK(!wsm::runtime::parse_wsmac_config("[input]\nscrollDirection = windows\n").scroll_natural);
+    {
+        const auto nat = wsm::runtime::parse_wsmac_config("[input]\nscrollDirection = natural\n");
+        CHECK(nat.scroll_natural && nat.warnings.empty());
+        const auto bad = wsm::runtime::parse_wsmac_config("[input]\nscrollDirection = reversed\nwheelSpeed = 2\n");
+        CHECK(!bad.scroll_natural && bad.warnings.size() == 2);
+        CHECK(has_warning(bad.warnings, "input.scrollDirection: 'reversed' is not windows or natural"));
+        CHECK(has_warning(bad.warnings, "input.wheelSpeed: unknown key"));
+    }
+    CHECK(wsm::runtime::find_settable_key("input.scrollDirection") && wsm::runtime::find_settable_key("input.scrollDirection")->now);
+    CHECK(wsmac_config_value_error("input.scrollDirection", "natural").empty());
+    CHECK(wsmac_config_value_error("input.scrollDirection", "windows").empty());
+    CHECK(!wsmac_config_value_error("input.scrollDirection", "Natural").empty());
+
     // KB-1 [keyboard]: preset, per-key overrides, translateShortcuts, captureSystemKeys.
     {
         using wsm::runtime::MacKey;

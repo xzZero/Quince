@@ -25,6 +25,8 @@
 
 namespace wsm::runtime {
 
+struct UsbDevice;   // usb_passthrough.hpp
+
 struct WsmdContext {
     const std::string& root;
     const std::string& ui_dir;
@@ -67,10 +69,14 @@ struct WsmdContext {
     std::function<int(const char*, const std::string&, std::string&)> git_credential;
     // KB-1: gives a saved [keyboard] to the key path and the system-key hook at once. Empty = nothing applied (tests).
     std::function<void(const KeyboardMap&)> apply_keyboard;
+    // B-6: gives a saved [input] scrollDirection (true = natural) to the wheel path at once. Empty = nothing applied (tests).
+    std::function<void(bool)> apply_scroll;
     // B-5: one HMP command on the running QEMU (manual port rules). Empty = runtime_hmp(runtime). Tests set it.
     Hmp hmp;
     // B-5: whether a rule's host port is free on Windows. Empty = port_rule_free. Tests set it.
     PortProbe port_probe;
+    // The USB devices the filter offers (false = USB unavailable). Empty = enumerate_usb(root). Tests set it.
+    std::function<bool(std::vector<UsbDevice>&)> usb_devices;
 };
 
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);

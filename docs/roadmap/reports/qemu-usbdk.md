@@ -150,7 +150,9 @@ re-pin it later.
 
 `packaging/qemu-manifest.json` says where its pin came from in `provenance`:
 
-- `"runner"`: `source_runs` lists two or more `qemu-build.yml` runs that built `stripped_sha256`.
+- `"runner"`: `source_runs` lists two or more `qemu-build.yml` runs that built `stripped_sha256`;
+  `runner_pin.patches` lists the patches those runs applied, in the same form as `local_pin.patches`
+  (security review FL1).
 - `"local"`: no `source_runs`; `local_pin` holds `build_host` (no personal data), `patches`
   (each patch of the manifest's `patches`, in the same order, with its SHA-256) and `builds`:
   two or more local builds, each with `name`, `stripped_sha256`, `files_sha256` and
@@ -159,8 +161,10 @@ re-pin it later.
 
 `packaging/qemu-gate.ps1` refuses a runner pin with fewer than two runs, and a local pin with
 fewer than two distinct builds, a build whose `stripped_sha256` or `files_sha256` differs from
-the manifest, a build without a log SHA-256, `source_runs` beside it, or a patch in
-`packaging/patches` whose SHA-256 differs from the one recorded. `files_sha256` is the SHA-256 of
+the manifest, a build without a log SHA-256, or `source_runs` beside it. It refuses any pin whose
+recorded patches (`runner_pin.patches` or `local_pin.patches`) differ from the manifest's `patches`
+in names or order, or name a patch in `packaging/patches` whose SHA-256 differs (FL1). So the runner
+pin `45e34d4a`, whose record lacks the reset-state and UsbDk patches, is refused with today's list. `files_sha256` is the SHA-256 of
 the `sha256sum`-format lines `<sha256>  <path>` (lowercase, `/` paths, sorted by byte order) over
 `files`, so the two builds' staged file lists must match the pinned list. Every other check is
 unchanged: the shipped `qemu-system-x86_64.exe` must match `stripped_sha256` and every staged
@@ -172,6 +176,41 @@ The GPL source bundle needs nothing new: the sources are the same pinned archive
 `Get-BundlePatchFiles` takes every patch in the manifest's `patches`, so both new patches ship in
 it.
 
+### The pinned local build (2026-12-11)
+
+Built at `H:\Coding\qlocal-src\work` by `scripts/build-qemu-reims.sh` (`PARTS=qemu`, 4 jobs,
+idle priority), each build after 30 s without another agent's `cl.exe` or `MSBuild.exe`:
+
+| Build | Stripped `qemu-system-x86_64.exe` | Output files | Log SHA-256 |
+| --- | --- | --- | --- |
+| `build-a` | `2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871` | 229 | `2f1f4706...` |
+| `build-b` | `2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871` | 229 | `0509cf32...` |
+
+All 229 output files of the two builds are bit-identical (`SHA256SUMS` and a full `sha256sum`
+of both folders). `files_sha256` over the 174 pinned files is
+`6745fd31e2f2b4dd007d86a61b44654fce9b5816d12d759492c8e5a853fd8cc9` for both. The binary holds
+`UsbDk backend unavailable` once. Staged as `qemu\current.local01` (220 files), it passes
+`qemu-gate.ps1` with the re-pinned manifest (`-QemuExe`, and `-QemuDir` after
+`build-release.ps1`'s exclusions).
+
+Found on the way:
+
+- A build that reuses another folder's Rust `target` is not clean: the first `build-a` reused
+  the seeded `H:\Coding\whpx-src` target and embedded 105 `whpx-src` paths (stripped
+  `4c7430db...`). It is kept as `build-a-seeded` and not pinned; both pinned builds start
+  without `target` and `qemu-build`.
+- The build host's MSYS2 CLANG64 is not `scripts/msys2-clang64.lock`: 16 of its 101 packages
+  have other versions (clang, lld and libc++ 23.1.6 instead of 23.1.7; jbigkit, lerc, the
+  mingw-w64 CRT). `local_pin.toolchain_not_in_lock` lists them. Against the runner pin
+  `45e34d4a`, `files` changes in 12 entries: five CLANG64 DLLs (libc++, libunwind,
+  libwinpthread, libjbig, libLerc), `qemu-img.exe`, `reims-vgpu-compile.exe`, and the five
+  `share/firmware/*.json`, which name the MSYS2 root (`H:/Tools/msys64/reims-ctl-qemu/...`
+  instead of `D:/a/_temp/msys64/...`). So a runner build will not equal this pin (step 3 below).
+- Seeding `vendor/qemu` with Git for Windows (`core.autocrlf=true`) wrote CRLF sources, and the
+  script's reverse check refuses a tree with all nine patches applied (later patches overlap
+  earlier ones). The pinned builds reset `vendor/qemu` with MSYS2's git and
+  `core.autocrlf=false` before each build.
+
 ### Swapping the local pin for a runner pin
 
 When GitHub Actions is available again:
@@ -180,9 +219,36 @@ When GitHub Actions is available again:
    same `SHA256SUMS`.
 2. If their stripped `qemu-system-x86_64.exe` equals the local `stripped_sha256` and their files
    equal `files`, only the provenance changes: set `"provenance": "runner"`, add the two run ids
-   as `source_runs` and delete `local_pin`.
+   as `source_runs`, move `local_pin.patches` to `runner_pin.patches` and delete `local_pin`.
 3. If they differ (a runner build embeds other source paths), re-pin as before: the runner's
-   `stripped_sha256` and `files`, `"provenance": "runner"`, its `source_runs`, no `local_pin`;
+   `stripped_sha256` and `files`, `"provenance": "runner"`, its `source_runs`, `runner_pin.patches`
+   with the patches it applied, no `local_pin`;
    then the short guest T2 on the runner artifact (WHPX reboots, UsbDk attach) before release.
 4. Update the expected SHA in `qemu-gate-tests.ps1`, run it and `verify-release-tests.ps1`, and
    record the change in `STATUS.md` and `limitation.md` (L-224, L-1104).
+
+## 6. Guest T2 of the local pin (2026-12-11)
+
+Dev dist `H:\Coding\WSMac\dist\WSMac-0.1.0-win64`, lane 1, run at night without the owner (no clicks).
+`qemu\current` was replaced by `qemu\current.local01` (220 files); the runner pin `45e34d4a` is kept as
+`qemu\current.pin45e3`. The running `qemu-system-x86_64.exe` is `2215cb10...` and passes
+`qemu-gate.ps1 -QemuExe`. Evidence: `H:\Coding\alpha-t2\qlocal-t2\` (`SUMMARY.txt`).
+
+| Check | Binaries | Result |
+| --- | --- | --- |
+| WHPX: `wsmac-default` (Tahoe 26.7.3), 3 cold starts and 10 guest reboots (`kern.boottime` changed each time) | alpha.2 RC2 | PASS: `WHPX: Unexpected VP exit code 4` 0, `hr=c0350015` 0 in all three QEMU logs |
+| CH340 `1a86:7523`, TX-RX wired | beta.1 `90a0711` | PASS: `/dev/cu.usbserial-5A0`, a string written at 115200 read back; after detach COM12 is back on `CH341SER_A64` and its Windows loopback works |
+| ESP32-S3 native `303a:1001` | beta.1 | PASS: `/dev/cu.usbmodem5B01`; ioreg shows interfaces 0 (class 2), 1 (class 10) and 2 (class 255, JTAG); after detach COM11 `usbser` and the JTAG interface `WinUSB` |
+| ESP32-S3 CH343 `1a86:55d3` | beta.1 | PASS: `/dev/cu.usbmodem59590745591`; after detach COM8 `CH343SER_A64` |
+| OpenOCD on the S3 JTAG | beta.1 | Not run: the Homebrew installer refuses an Intel Mac ("Homebrew on macOS is only supported on Apple Silicon processors!"), so `open-ocd` could not be installed in the x86_64 guest |
+| Smoke: `sonoma-t` 14.8.9, `sequoia-t` 15.8.3 | alpha.2 RC2 | PASS: boot, `sw_vers`, Metal 3, Calculator drawn in the stream (frame dumps); exit 4 and `hr=c0350015` 0 |
+
+The QEMU log never has `UsbDk backend unavailable`. Each attach logs a few
+`libusb_kernel_driver_active: -12 [NOT_SUPPORTED]` lines (UsbDk has no kernel-driver query); the devices
+work. No "Allow accessory to connect?" click was needed. `0BDA:B851` was never attached and
+`info usbhost` was not run. All PnP entries of the test devices and the Bluetooth/Wi-Fi adapter are as
+before.
+
+End state: `qemu\current` stays the local pin; the dist's `bin`, `ui` and `src\wsm-guest` are the alpha.2
+RC2 files again (SHA-256 identical to before), so the released alpha.2 binaries now run on QEMU `2215cb10`.
+All instances stopped, `wsmac-default` the default, RC2 `wsmacd` running.

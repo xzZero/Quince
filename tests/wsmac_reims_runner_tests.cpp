@@ -1,5 +1,6 @@
 // reims-ctl runner (TD-04): timeout, kill and cancel, against tests/fake_reims_ctl.cpp.
 #include "wsm/cancel_token.hpp"
+#include "wsm/child_processes.hpp"
 #include "wsm/reims_runner.hpp"
 
 #include <windows.h>
@@ -57,6 +58,19 @@ int main(int argc, char** argv) {
     };
     auto tree = run_reims(fake, root, "spawn 60000", 500ms);
     CHECK(tree.timed_out && !alive(tree.output));
+    {   // L-120: after a cancel, no process of reims-ctl's tree is left, also not a reims-util
+        // whose terminate waits for NTFS to zero-fill its .part (in wsmacd's own job, like wsmacd).
+        CHECK(wsm::runtime::initialize_child_processes());
+        CancelToken k;
+        const auto kc = run_reims(fake, root, "download 512", 60s, &k, [&](const std::string& out) {
+            if (out.find("downloading") != std::string::npos) k.cancel(); });
+        const auto at = kc.output.find("pid ");
+        CHECK(kc.cancelled && at != std::string::npos);
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, std::stoul(kc.output.substr(at + 4)));
+        const bool gone = !h || WaitForSingleObject(h, 2000) == WAIT_OBJECT_0;
+        if (h) CloseHandle(h);
+        CHECK(gone);
+    }
     // ...but never the QEMU that `start` leaves running.
     auto qemu = run_reims(fake, root, "start 60000", 5s);
     CHECK(qemu.exit_code == 0 && alive(qemu.output));

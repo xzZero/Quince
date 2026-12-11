@@ -8,6 +8,7 @@
 #include "wsm/runtime_storage.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/usb_passthrough.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
@@ -659,8 +660,37 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         CHECK(text.rfind("# mine\n[interop]\nallow = code\n[automount]\nenabled = false\n", 0) == 0);
         CHECK(!fs::exists(profile / ".wsmacconfig.wsmac-tmp"));
-        // L3: a symlinked .wsmacconfig stays a link; the value lands in its target
         in.close();
+        // Another program (Defender, the search indexer) may hold the file for a moment without
+        // FILE_SHARE_DELETE, which makes the replace fail: a short hold still saves...
+        const auto hold = [&] {
+            return CreateFileW((profile / ".wsmacconfig").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        };
+        {
+            HANDLE h = hold();
+            CHECK(h != INVALID_HANDLE_VALUE);
+            std::thread release([h] { Sleep(150); CloseHandle(h); });
+            const auto held = post(R"({"key":"proxy.mode","value":"auto"})");
+            release.join();
+            CHECK(held.status == 200);
+            CHECK(get().at("values").at("proxy.mode") == "auto");
+            CHECK(!fs::exists(profile / ".wsmacconfig.wsmac-tmp"));
+        }
+        {   // ...a hold past the retries gets today's error, keeps the file and leaves no temp file.
+            std::ifstream was(profile / ".wsmacconfig", std::ios::binary);
+            const std::string before((std::istreambuf_iterator<char>(was)), std::istreambuf_iterator<char>());
+            was.close();
+            HANDLE h = hold();
+            CHECK(h != INVALID_HANDLE_VALUE);
+            const auto held = post(R"({"key":"proxy.mode","value":"manual"})");
+            CloseHandle(h);
+            CHECK(held.status == 500);
+            std::ifstream now(profile / ".wsmacconfig", std::ios::binary);
+            CHECK(std::string(std::istreambuf_iterator<char>(now), {}) == before);
+            CHECK(!fs::exists(profile / ".wsmacconfig.wsmac-tmp"));
+        }
+        // L3: a symlinked .wsmacconfig stays a link; the value lands in its target
         fs::remove(profile / ".wsmacconfig");
         std::ofstream(profile / "real.ini", std::ios::binary) << "[user]\ndefault=a\n";
         std::error_code lec;
@@ -819,6 +849,35 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         // Other keys do not touch the keyboard.
         CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
         ctx.apply_keyboard = nullptr;
+    }
+    {   // B-6: [input] scrollDirection from Settings > Keyboard, applied at once (no macOS restart).
+        const auto profile = root_path / "scrollprofile";
+        fs::create_directories(profile);
+        _putenv_s("USERPROFILE", profile.string().c_str());
+        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "[keyboard]\npreset = mac-style\n";
+        std::vector<bool> applied;
+        ctx.apply_scroll = [&](bool natural) { applied.push_back(natural); };
+        auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), body)); };
+        auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body); };
+        auto g = get();
+        CHECK(g.at("values").at("input.scrollDirection") == "windows" && g.at("applies").at("input.scrollDirection") == "now");
+        auto ok = post(R"({"key":"input.scrollDirection","value":"natural"})");
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
+        CHECK(applied == std::vector<bool>{true});
+        CHECK(get().at("values").at("input.scrollDirection") == "natural");
+        CHECK(post(R"({"key":"input.scrollDirection","value":"windows"})").status == 200);
+        CHECK(applied == (std::vector<bool>{true, false}));
+        CHECK(post(R"({"key":"input.scrollDirection","value":"up"})").status == 400);
+        CHECK(post(R"({"key":"input.scrollDirection","value":true})").status == 400);
+        CHECK(post(R"({"key":"keyboard.translateShortcuts","value":true})").status == 200);   // other keys apply nothing here
+        CHECK(applied.size() == 2);
+        std::string text;
+        {
+            std::ifstream in(profile / ".wsmacconfig", std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        CHECK(text == "[keyboard]\npreset = mac-style\ntranslateShortcuts = true\n[input]\nscrollDirection = windows\n");
+        ctx.apply_scroll = nullptr;
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;
@@ -1094,6 +1153,63 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 202 && quits == 1);
         ctx.request_quit = nullptr;
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
+    }
+    {   // FI2: a USB attach stays pinned to the listed device's port. When QEMU refuses the first
+        // device_add, no second usb-host filtered by vendor and product only is added.
+        ctx.usb_devices = [](std::vector<wsm::runtime::UsbDevice>& out) {
+            out.assign(1, wsm::runtime::UsbDevice{1, 7, 0x12a8, 0x05ac, "apple", "1.4"});
+            return true;
+        };
+        const fs::path vm_dir = runtime.vm_dir();
+        fs::create_directories(vm_dir);
+        std::ofstream(vm_dir / "qemu.pid") << "4242";
+        const std::string sock = runtime.qmp_socket();
+        if (sock.size() >= sizeof(SOCKADDR_UN{}.sun_path)) {
+            std::cout << "temp path too long for AF_UNIX: FI2 check skipped\n";
+        } else {
+            WSADATA wsa{};
+            WSAStartup(MAKEWORD(2, 2), &wsa);
+            SOCKET listener = socket(AF_UNIX, SOCK_STREAM, 0);
+            SOCKADDR_UN address{};
+            address.sun_family = AF_UNIX;
+            std::memcpy(address.sun_path, sock.c_str(), sock.size() + 1);
+            CHECK(listener != INVALID_SOCKET && bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+                  listen(listener, 4) == 0);
+            std::vector<std::string> adds;   // every device_add the route sent
+            std::thread server([&] {   // a QMP stand-in that refuses every device_add
+                for (SOCKET c; (c = accept(listener, nullptr, nullptr)) != INVALID_SOCKET; closesocket(c)) {
+                    DWORD timeout = 3000;
+                    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+                    send(c, "{\"QMP\":{}}\n", 11, 0);
+                    std::string line;
+                    char buf[4096];
+                    for (int n; (n = recv(c, buf, sizeof(buf), 0)) > 0;)
+                        for (int i = 0; i < n; ++i) {
+                            if (buf[i] != '\n') { line.push_back(buf[i]); continue; }
+                            const bool add = line.find("device_add") != std::string::npos;
+                            if (add) adds.push_back(line);
+                            const char* reply = add ? "{\"error\":{\"class\":\"GenericError\",\"desc\":\"no\"}}\n" : "{\"return\":{}}\n";
+                            send(c, reply, static_cast<int>(std::strlen(reply)), 0);
+                            line.clear();
+                        }
+                }
+            });
+            const auto attach = router.dispatch(req("POST", "/api/usb/attach", with(H, json_ct),
+                                                    R"({"bus":1,"address":7,"product":4776,"vendor":1452})"));
+            closesocket(listener);
+            server.join();
+            WSACleanup();
+            std::error_code rm;
+            fs::remove(sock, rm);
+            CHECK(attach.status == 409);
+            CHECK(adds.size() == 1);
+            for (const auto& a : adds) {
+                const auto args = nlohmann::json::parse(a).at("arguments");
+                CHECK(args.value("hostbus", 0) == 1 && args.value("hostport", "") == "1.4");
+            }
+        }
+        fs::remove(vm_dir / "qemu.pid");
+        ctx.usb_devices = nullptr;
     }
     return 0;
 }

@@ -103,6 +103,14 @@ file applies when a Mac app window next gets focus.
 The setup and Recovery steps type with their own fixed key map, so these settings never change
 what setup types (L-18, L-19).
 
+### Mouse
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| `[input] scrollDirection` | Settings > Keyboard ("Mouse", "Scroll direction"), `.wsmacconfig` | `windows` | `windows`: the mouse wheel scrolls Mac apps as it does on Windows (wheel down moves the page down). `natural`: the macOS default direction, the other way round (WSMac before beta.1 B-6). WSMac reverses the wheel on Windows' side, so it applies at once and macOS's own "Natural scrolling" setting is never changed. Shift+wheel (sideways scrolling in macOS) follows the same choice. A tilt wheel does not scroll macOS sideways yet (L-601). Same for every instance. A change from Settings applies at once; a change in the file applies when a Mac app window next gets focus. |
+
+Setup and Recovery never use the mouse wheel, so this setting does not change them.
+
 Settings > Keyboard also has a "Press a key" box that shows what macOS gets for a key or shortcut
 with the current settings. Keys that Windows keeps for itself, such as the Windows key alone, may
 not reach the box.
@@ -148,6 +156,9 @@ allow = code, explorer
 preset = mac-style
 capsLock = escape
 translateShortcuts = true
+
+[input]
+scrollDirection = windows
 ```
 
 ## For developers

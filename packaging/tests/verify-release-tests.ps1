@@ -37,7 +37,13 @@ try {
     $m.stripped_sha256 = & $sha $qemuExe
     $m.files = [pscustomobject]@{ 'share/kvmvapic.bin' = (& $sha $kvmvapic); 'bin/qemu-img.exe' = ('0' * 64) }
     # The fake pin is a runner pin: a real local pin's build records name the real QEMU, not this one.
+    # It was built with the real pin's patches except the WHPX reset-state patch, so a bundle that
+    # carries that patch must fail (security review FL1).
+    $pinPatches = @(if ($m.provenance -eq 'local') { $m.local_pin.patches } else { $m.runner_pin.patches }) |
+        Where-Object { $_.name -ne 'qemu-whpx-win10-reset-state.patch' }
     if ($m.provenance -eq 'local') { $m.provenance = 'runner'; $m.PSObject.Properties.Remove('local_pin'); $m | Add-Member source_runs @('1', '2') }
+    $m | Add-Member -Force runner_pin ([pscustomobject]@{ patches = @($pinPatches) })
+    $m.patches = @($pinPatches | ForEach-Object { $_.name })
     # verify-release.ps1 takes no override (A2-7 L1), so the tests run a copy of the packaging
     # folder whose qemu-manifest.json and release-key-pins.psd1 are the test ones.
     $copyRepo = Join-Path $tmp 'repo'
@@ -175,8 +181,8 @@ try {
     Expect 'diagnostics file fails' (New-Release 'diag' -Package { param($p) Write-File "$p\WSM-diagnostics-20261209.txt" 'k' }) @('secrets')
     Expect 'secret in the source bundle fails' (New-Release 'srckey' -Bundle { param($s) Write-File "$s\patches\..\notes.txt" $token }) @('secrets')
 
-    # qemu-whpx-win10-reset-state.patch is built now (L-224); any patch outside the manifest stands in.
-    Expect 'unbuilt patch in the bundle fails' (New-Release 'reset' -Bundle { param($s) Write-File "$s\patches\qemu-not-built.patch" 'x' }) @('GPL')
+    # The fake pin was built without the reset-state patch (see the manifest above, FL1).
+    Expect 'reset-state patch the pin lacks in the bundle fails' (New-Release 'reset' -Bundle { param($s) Copy-Item -LiteralPath (Join-Path $packaging 'patches\qemu-whpx-win10-reset-state.patch') -Destination "$s\patches\" }) @('GPL')
     Expect 'missing Pascal patch fails' (New-Release 'pascal' -Bundle { param($s) Remove-Item -LiteralPath "$s\patches\metal2vulkan-pascal.patch" }) @('GPL')
     Expect 'missing reims-ctl patch fails' (New-Release 'rctl' -Bundle { param($s) Remove-Item -LiteralPath "$s\patches\reims-ctl-windows-arm64-tcg.patch" }) @('GPL')
     Expect 'SOURCES.txt without a pinned revision fails' (New-Release 'srcs' -Bundle { param($s) Write-File "$s\SOURCES.txt" 'nothing' }) @('GPL')

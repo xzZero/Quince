@@ -255,6 +255,12 @@ int main() {
         streamer.set_keyboard(k);
         compositor.set_capture_system_keys(k.capture_system_keys);
     };
+    // B-6 [input] scrollDirection: read and given at the same times as [keyboard].
+    const auto apply_input_config = [&] {
+        const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+        apply_keyboard(cfg.keyboard);
+        streamer.set_natural_scroll(cfg.scroll_natural);
+    };
     wsm::compositor::InputCallbacks input_cbs{};
     input_cbs.on_key = [&](const wsm::proto::InputKeyEvent& ev) {
         streamer.on_key(ev);
@@ -270,7 +276,7 @@ int main() {
     };
     input_cbs.on_window_action = [&](const wsm::proto::WindowActionEvent& ev) {
         if (ev.action == static_cast<uint32_t>(wsm::proto::WindowActionKind::Focus))
-            apply_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
+            apply_input_config();
         streamer.on_window_action(ev);
     };
 
@@ -310,7 +316,7 @@ int main() {
     // After start(): the compositor makes the process per-monitor DPI-aware, before which
     // GetDpiForSystem() always reports 96 (100 %).
     apply_ui_scale();
-    apply_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
+    apply_input_config();
 
     // Shared clipboard: Windows <-> the Mac apps (text), unless turned off in Settings (TD-35).
     clipboard.set_enabled(!std::filesystem::exists(std::filesystem::path(wsm_root) / "runtime" / "config" / "clipboard-off"));
@@ -659,6 +665,7 @@ int main() {
                                          foreground_requests, cli_keepalive_ms, interop_token, jobs, configure_startup, ui_scale_setting, apply_ui_scale,
                                          [&] { return forwarder.forwarded(); }};
     routes_ctx.apply_keyboard = apply_keyboard;
+    routes_ctx.apply_scroll = [&](bool natural) { streamer.set_natural_scroll(natural); };
     routes_ctx.request_quit = [] { request_tray_action(wsm::runtime::TrayAction::Quit); };   // P5 Q1
     wsm::runtime::register_wsmd_routes(router, routes_ctx);
     server.start();

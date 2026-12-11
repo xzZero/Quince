@@ -88,8 +88,30 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
     } else {
         run.cancelled = wait == WAIT_OBJECT_0 + 1;
         run.timed_out = !run.cancelled;
+        // L-120: a terminated reims-util lives on until NTFS has zero-filled its .part up to its last
+        // write, minutes for 19.7 GB. Return only once the tree is gone, so nothing writes after a
+        // cancel and setup stays busy (Install, update and uninstall held) until then. The job's
+        // own count drops at once, so wait on the processes it held before the terminate.
+        std::vector<HANDLE> members;
+        if (tree) {
+            struct { JOBOBJECT_BASIC_PROCESS_ID_LIST head; ULONG_PTR more[255]; } list{};
+            list.head.NumberOfAssignedProcesses = 256;
+            if (QueryInformationJobObject(tree, JobObjectBasicProcessIdList, &list, sizeof(list), nullptr))
+                for (DWORD i = 0; i < list.head.NumberOfProcessIdsInList; ++i) {
+                    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(list.head.ProcessIdList[i]));
+                    BOOL in_tree = FALSE;
+                    if (h && IsProcessInJob(h, tree, &in_tree) && in_tree) members.push_back(h);   // not a reused id
+                    else if (h) CloseHandle(h);
+                }
+        }
         if (!tree || !TerminateJobObject(tree, 1)) TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, 5000);
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+        for (HANDLE h : members) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(give_up - std::chrono::steady_clock::now()).count();
+            WaitForSingleObject(h, left > 0 ? static_cast<DWORD>(left) : 0);
+            CloseHandle(h);
+        }
     }
     if (tree) CloseHandle(tree);   // no kill-on-close: a normal exit leaves its children alone
     // A grandchild (QEMU) may still hold the pipe's write end: stop the read after 5 s.

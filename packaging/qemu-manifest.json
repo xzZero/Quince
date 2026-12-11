@@ -1,7 +1,92 @@
 {
-  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate, owner 2026-12-08). build-release.ps1 refuses any other qemu-system-x86_64.exe. stripped_sha256 is the stripped qemu-system-x86_64.exe built by .github/workflows/qemu-build.yml on the GitHub runner, using scripts/msys2-clang64.lock, RUST_TOOLCHAIN and SOURCE_DATE_EPOCH from scripts/reims-pins.env. The owner approved pinning on the condition that the runner reproduces it. Runs 48007081502, 48134109323 and 48134125829 all produced this exact binary. It passed the GTX 1050 Ti guest test (Metal 3, apps drawn) on 2026-12-08. A local build differs only by embedded source paths. files pins every other file build-release.ps1 stages from that artifact (run 48134125829, its SHA256SUMS, after the same exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1).",
-  "provenance": "runner",
-  "source_runs": ["48007081502", "48134109323", "48134125829"],
+  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate). build-release.ps1 refuses any other qemu-system-x86_64.exe. Local pin (owner 2026-12-10: no GitHub Actions build for this re-pin): stripped_sha256 is the stripped qemu-system-x86_64.exe of two identical local builds with the WHPX reset-state (L-224) and UsbDk (L-1104) patches, recorded in local_pin. files pins every other file build-release.ps1 stages from that build (after its exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1). Replaced the runner pin 45e34d4a (runs 48007081502, 48134109323, 48134125829), built without those two patches. To go back to a runner pin: docs/roadmap/reports/qemu-usbdk.md section 5.",
+  "provenance": "local",
+  "local_pin": {
+    "comment": "Two local builds (owner 2026-12-11), one after the other at the same work path, each from a clean QEMU build and a clean Rust target, by scripts/build-qemu-reims.sh -Parts qemu with RUST_TOOLCHAIN and SOURCE_DATE_EPOCH from scripts/reims-pins.env: all 229 output files bit-identical. files_sha256 covers the 174 files of 'files' (qemu-gate.ps1). build_log_sha256 is the build's output log, kept off the repository. The toolchain is the build host's MSYS2 CLANG64, not scripts/msys2-clang64.lock: toolchain_not_in_lock lists the 16 of its 101 CLANG64 packages whose version differs from the lock (clang, lld and libc++ 23.1.6 instead of 23.1.7), so a runner build will differ. docs/roadmap/reports/qemu-usbdk.md section 5.",
+    "build_host": "owner PC, Windows 10 22H2 (10.0.19045), MSYS2 CLANG64 as installed on it, Rust 1.100.1",
+    "toolchain_not_in_lock": [
+      "clang-23.1.6-4",
+      "clang-libs-23.1.6-4",
+      "cmake-4.5.1-1",
+      "compiler-rt-23.1.6-4",
+      "crt-14.0.0.r777.g38da246f8-1",
+      "headers-14.0.0.r777.g38da246f8-1",
+      "jbigkit-2.1-6",
+      "lerc-4.1.1-1",
+      "libc++-23.1.6-2",
+      "libc++-runtime-23.1.6-2",
+      "libunwind-23.1.6-2",
+      "libwinpthread-14.0.0.r777.g38da246f8-1",
+      "lld-23.1.6-4",
+      "llvm-libs-23.1.6-4",
+      "llvm-tools-23.1.6-4",
+      "winpthreads-14.0.0.r777.g38da246f8-1"
+    ],
+    "patches": [
+      {
+        "name": "qemu-whpx-win10-compat.patch",
+        "sha256": "2d2fd15a544feef173fa4656779815dba32f554917c2c083a1e2577b5caf7615"
+      },
+      {
+        "name": "qemu-whpx-win10-startup-ipis.patch",
+        "sha256": "ba05e5ba92cf7eb010d4f6e89f27da3cb7cd3b77d995a40b058ffb6eac2cc364"
+      },
+      {
+        "name": "qemu-whpx-nested-virt-nonfatal.patch",
+        "sha256": "ec1021ec6c8804a982b90f7fcc7463e7702db227a85b37852edf231d686c9068"
+      },
+      {
+        "name": "qemu-whpx-keep-vcpu0.patch",
+        "sha256": "7108eb67023cd673ad8f6f34a2e1df07399042b4e8dba5a77218c3602ae643c0"
+      },
+      {
+        "name": "qemu-whpx-win10-reset-state.patch",
+        "sha256": "47fd0f7da71f418b6188e1f4c6e3e5da94aa2e52a821bf28be1f3772bf112cd8"
+      },
+      {
+        "name": "qemu-usbdk-backend.patch",
+        "sha256": "75e827ec730a876f46fe8d19cc1b904f4010a6272d8b89c4efdca1b2da619036"
+      },
+      {
+        "name": "qemu-vnc-60hz-refresh.patch",
+        "sha256": "f5440e28340ea0605501a6e46a1271c25071cadb94ade64d285732b7e861b69d"
+      },
+      {
+        "name": "qemu-display-latency.patch",
+        "sha256": "485653e22fc9af2ce0febbb8b403df2fe3f129b66fd875ee4c60b08434bfc671"
+      },
+      {
+        "name": "qemu-usb-kbd-1ms.patch",
+        "sha256": "5017f743440b8975316403ae4359ef15630829b8d8b6869fe82aec82990e3266"
+      },
+      {
+        "name": "metal2vulkan-vk-incomplete.patch",
+        "sha256": "959a7fc841b998cee5e50327e6a7f211163d2c743ca0bdeb123b40fc0b0d2505"
+      },
+      {
+        "name": "metal2vulkan-pascal.patch",
+        "sha256": "d442d2bc1a6c71be46fa1b92e1c98e293ca98b74bcd28efe97ffad2f92ac86b9"
+      },
+      {
+        "name": "reims-vgpu-use-patched-metal2vulkan.patch",
+        "sha256": "ce123186eeb62d80c2edcd1e8207d75e4b8c7b50ff9edb9ee3f9dce986804e1b"
+      }
+    ],
+    "builds": [
+      {
+        "name": "build-a",
+        "stripped_sha256": "2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871",
+        "files_sha256": "6745fd31e2f2b4dd007d86a61b44654fce9b5816d12d759492c8e5a853fd8cc9",
+        "build_log_sha256": "2f1f4706567b976bd26943400e056fb6557effece94eb233c72759ee7f71f767"
+      },
+      {
+        "name": "build-b",
+        "stripped_sha256": "2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871",
+        "files_sha256": "6745fd31e2f2b4dd007d86a61b44654fce9b5816d12d759492c8e5a853fd8cc9",
+        "build_log_sha256": "0509cf32b208252ebbd704a5d511b8814b2e22d5f9e50c5ce47586b5326e661a"
+      }
+    ]
+  },
   "sources": {
     "reims-vgpu": "3731afd9b13416a24f74ec27a90b3913aef2dcc0",
     "metal2vulkan": "0b0ac58eb0f69ed3b37007fbdf3b135a46f90699",
@@ -22,15 +107,15 @@
     "reims-vgpu-use-patched-metal2vulkan.patch"
   ],
   "required_patch": "metal2vulkan-pascal.patch",
-  "stripped_sha256": "45e34d4ad50deb03a4da05768b1e64789b29627bb91d80f3ff1cc1e073bddb8c",
+  "stripped_sha256": "2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871",
   "files": {
-    "bin/libLerc.dll": "0ffdbccb42c93ba25ef7a79ae3d8f395635bdc6ebf05d0cf62bdd85b1863147b",
+    "bin/libLerc.dll": "f064a32b7ee27e1a6a1f2a5410ba87c91df44f7f228d438047d4844ae7398e4b",
     "bin/libatk-1.0-0.dll": "daca4346381da0adcbf988ecf7863b3f363d8a118cecf9c35ecbf4e53d85537c",
     "bin/libbrotlicommon.dll": "43c599e593d47bb645db4704bd01a39aa94c70dbd5119ee93b3d58084b15ccf8",
     "bin/libbrotlidec.dll": "9bcc73149b2f4a1cf8ee60aec7a3e5a655c3b7d2cd5e730e47721599f128a107",
     "bin/libbrotlienc.dll": "dfbaf421f314479a96fcb04860ad795484d13f9322bccb519f32daa2f4b4a55a",
     "bin/libbz2-1.dll": "9423d22ac6e6ea4cedec5f63c194fe9809acbb8e56669e48982551313c69e3ff",
-    "bin/libc++.dll": "592ad5fad80b0b5d51f134b5ba0e4eaedb3eff1df19ec83f736ff548a32bafec",
+    "bin/libc++.dll": "89379bddf7f17c0bd4d10db3a0b9f5582fd43130b6c5671329f79b516c22d49c",
     "bin/libcairo-2.dll": "4940a13b5095abb457ed67c597d1470b26c56519d678ee827279838c00a3ed00",
     "bin/libcairo-gobject-2.dll": "b3c0a791f0a9d72a28e69ba63445b89fdb562447dfce690df5dc8d49935c0b68",
     "bin/libcrypto-4-x64.dll": "d7daf15d3280a8a1179245797500dfdf4de737caefc27c252f9845e0a4cc3556",
@@ -58,7 +143,7 @@
     "bin/libiconv-2.dll": "de91a00fc21d31a7a672ab04f44cd86db05d8711e07c873a8d5c57cd4a093d7a",
     "bin/libidn2-0.dll": "8e92dfa1a0cc08cc509f5c2136c9d379da5d29207827233ab3e28d5d1bdbab74",
     "bin/libintl-8.dll": "b648dfd190711371bedd58f36cf7bf80cc60be0ff78e574e57f3bd81135eeff5",
-    "bin/libjbig-0.dll": "de38af0b0885a727ded17d08b073ccc85433bc260016831da7bf95a2f0bfbb0f",
+    "bin/libjbig-0.dll": "3bae8c82b772e3e10bd55ebe3b08e9b7c7900ae84efa7af24f0919ad22b0ffb4",
     "bin/libjpeg-8.dll": "50f2066123f52a9d49c95d278ad8f5de7200aee2a04f27f48be98ccef90621d1",
     "bin/liblzma-5.dll": "36e22b60759fd5e4882b97ce7af2786a1708a9ddb308d31500720b00c9852600",
     "bin/liblzo2-2.dll": "fb8365a3b106f90fcbddaf5fe4b3d692d8fde33ad5cad72444acc4b2afd8164e",
@@ -85,16 +170,16 @@
     "bin/libthai-0.dll": "b5477a13983dbc2bd867ca63b48ff64d5b2eb5ac39c462340ac6a687d05a16ce",
     "bin/libtiff-6.dll": "8162517575e7d78535ef844cdc0c85c3613a7f089550fa837dd28f4940c68c64",
     "bin/libunistring-5.dll": "2b6310e0635b3b8b6f00994420d609bf7bea08ad31caf15741e2ba8d0cdf6a93",
-    "bin/libunwind.dll": "dfc195a91d107d9625e2547c71b938c7fba61c66a72841c84a8e1b17dcdced2f",
+    "bin/libunwind.dll": "4b46880575e710a64c482242738a76ff46a8d06ec3e1f911599ba951a23e1aa9",
     "bin/libusb-1.0.dll": "38ab456e757339f840f62b6bb5dcb2b796ddd386a6a4df788b556d821c1af087",
     "bin/libva.dll": "8b0d1d977936143fc87181fb98367a1c03dce58efeab54c75373549e9c6adc5e",
     "bin/libva_win32.dll": "d6129583255e5cbe28e2f8f15419294ae27aa3e2be5c96d252763c002fa05065",
     "bin/libwebp-7.dll": "0fe2e6099115132512997de8132ef133844d11787ab0577b035e26246c1b29bf",
-    "bin/libwinpthread-1.dll": "49bba1a8198c8efe4bbb647edfaa71cb32d67c1570f72bd9a0411a41e6cec171",
+    "bin/libwinpthread-1.dll": "8ce897b58577618eae2f80cd96fc4c3852b597c1b19a72eb4421e57c57b9a4af",
     "bin/libz-1.dll": "202204d09dfa8891a5e3b4ebf86f0c5fc7a316cce72fbc3a46823eec90ab3437",
     "bin/libzstd.dll": "5270c7497d3f91b4508bd66e4a30b983252dc7f78b9d6e22261782050b0bab66",
-    "bin/qemu-img.exe": "b94e1ce3a5a3b6b382f802651807de96778406292f54a8086e76f655f3cd7c5c",
-    "bin/reims-vgpu-compile.exe": "925570afeda5b202306faa34e967727a049bfe4b627631557470619bde2776de",
+    "bin/qemu-img.exe": "c3e342c6a4f336463d4b5177670f4ae5308c8667da86187f166bd8fc4116f851",
+    "bin/reims-vgpu-compile.exe": "b5ad5b714921228c60d561477b928e19318b4b32833323e6f627201322f9925d",
     "bin/vaon12_drv_video.dll": "24573c8ccbe0362f69e8d41398b6a5115d95d6b22e56b7ca708c34951404b20d",
     "bin/zlib1.dll": "7833ff5dff1c954d10116615d6a479d75430683b876013ec4ae0d88396204d06",
     "share/applications/qemu.desktop": "c62f640b8bc8d48369cd3e3e7cd8f550020adca70d99377cfee64b5ebd668e64",
@@ -118,11 +203,11 @@
     "share/efi-rtl8139.rom": "4cdd69a7f5c6ce7aec3a3f20a034dc80e1d22aa37a739c364378952d997a32c7",
     "share/efi-virtio.rom": "26be36901db7f8181c306cc62bd74891d8646528965a78e40cceadba5dd7c8e7",
     "share/efi-vmxnet3.rom": "33e833123ad9831df94b2d623a17f91e4c779e3cb799baa97058f5972676a32a",
-    "share/firmware/50-edk2-x86_64-secure.json": "8b25276eecb0472d75c3996ae06f3d17212711bb95d74cc73339b1063bad46b4",
-    "share/firmware/60-edk2-aarch64.json": "77bd5a72c902bbcb1b9eb1ed025a7a1d410755ab3b2884eb0302255587094816",
-    "share/firmware/60-edk2-loongarch64.json": "d5743309e24148d961a7e6bf8d86a45df3d9f0e40309e4d231662fa80bf32fd1",
-    "share/firmware/60-edk2-riscv64.json": "9f0133bf74bcde7e841833864cdd404dd8e1c320f86be2bf9434a01dd0f212a6",
-    "share/firmware/60-edk2-x86_64.json": "3419f38512346e3c459554c298048c283ef5cc7dd61bf76971dff0437b449347",
+    "share/firmware/50-edk2-x86_64-secure.json": "5b7c98cd536cf35355226e16bc5dd5fb1c685c8365dcb2383ba3a9acd2adfd79",
+    "share/firmware/60-edk2-aarch64.json": "9a0734f7141469a9324e38f23f83d416873eab380de664c221d774713cdfb3ec",
+    "share/firmware/60-edk2-loongarch64.json": "28ec73e101340bd42c862206b469ad5e9ec796b9a8f63ce6e9d213e74d3ed49d",
+    "share/firmware/60-edk2-riscv64.json": "de54d3c03544fedf3b6ccd8e17a22cd2eed71d8e5612c2dd1fc44028336efd0b",
+    "share/firmware/60-edk2-x86_64.json": "ee119581b56bc4e7492f5cf00e6f49dfee244b1f19180e5d3716ee5acf3b2b96",
     "share/icons/hicolor/128x128/apps/qemu.png": "a5ea1ec84fd9e0391a7ccacc2cba10a83359c903a01e61a62fec4ea187c9f473",
     "share/icons/hicolor/16x16/apps/qemu.png": "bbfd0eea8b278ec0f4d967c7a817f728bc96c053c37006550058b2788d88169a",
     "share/icons/hicolor/24x24/apps/qemu.png": "1fd838e5e966750df9b754739a7e70de5dafee1bd1056b1ca61e5eeb4a343f4c",

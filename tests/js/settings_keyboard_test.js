@@ -14,7 +14,8 @@ const PRESET = {
 const KEYS = Object.keys(PRESET["windows-style"]);
 
 function world() {
-  const s = { values: { "keyboard.preset": "windows-style", "keyboard.translateShortcuts": false, "keyboard.captureSystemKeys": false }, posts: [], refuse: null };
+  const s = { values: { "keyboard.preset": "windows-style", "keyboard.translateShortcuts": false, "keyboard.captureSystemKeys": false,
+    "input.scrollDirection": "windows" }, posts: [], refuse: null };
   for (const k of KEYS) s.values["keyboard." + k] = "default";
   const map = () => {
     const m = { ...PRESET[s.values["keyboard.preset"]] };
@@ -120,6 +121,19 @@ function world() {
   fire($("kb-test"), "blur");
   check($("kb-test-result").textContent === "Press a key or a shortcut in the box.", "blur clears: " + $("kb-test-result").textContent);
 
+  // B-6 scroll direction ([input] scrollDirection): Windows by default, saved and applied at once.
+  check($("scroll-direction").value === "windows", "scroll direction shown: " + $("scroll-direction").value);
+  $("scroll-direction").value = "natural"; await $("scroll-direction").onchange(); await settle();
+  check(s.posts.some((b) => b.key === "input.scrollDirection" && b.value === "natural"), "scroll direction saved");
+  check($("scroll-direction").value === "natural" && $("restart-banner").hidden === true, "natural shown, no restart");
+  s.refuse = "input.scrollDirection: 'x' is not windows or natural";
+  $("scroll-direction").value = "windows"; await $("scroll-direction").onchange(); await settle();
+  check($("toast").textContent === s.refuse && $("scroll-direction").value === "natural", "refused: back to the file's value");
+  s.refuse = null;
+  s.warnings = ["input.scrollDirection: 'up' is not windows or natural; default kept"];
+  await w.ctx.refreshWsmacConfig(); await settle();
+  check(/scrollDirection/.test($("cfg-warnings-keyboard").textContent), "[input] warning on the page: " + $("cfg-warnings-keyboard").textContent);
+
   // A file warning for [keyboard] shows on this page.
   s.warnings = ["keyboard: this mapping leaves no Command key; the preset is used"];
   await w.ctx.refreshWsmacConfig(); await settle();
@@ -133,5 +147,8 @@ function world() {
   check(/id="kb-test-result"[^>]*role="status"[^>]*aria-live="polite"/.test(html), "result read by Narrator");
   check(/id="cfg-kb-translate"[^>]*role="switch"/.test(html) && /id="cfg-kb-capture"[^>]*role="switch"/.test(html), "switches");
   check(/Win\+L/.test(html), "the page says Win+L stays with Windows");
+  check(/<select id="scroll-direction"[^>]*aria-labelledby="t-scroll-direction"[^>]*aria-describedby="d-scroll-direction"/.test(html),
+    "scroll picker labelled and described");
+  check(/<option value="windows">Windows<\/option>/.test(html) && /<option value="natural">Natural \(macOS\)<\/option>/.test(html), "scroll options");
   done("settings_keyboard_test");
 })();

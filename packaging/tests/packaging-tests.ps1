@@ -218,11 +218,11 @@ try {
     $exeSha = & $hash "$qLocal\bin\qemu-system-x86_64.exe"
     $writeM = { param([string]$prov)
         $o = [ordered]@{ provenance = $prov; patches = @($realM.patches); required_patch = $realM.required_patch; stripped_sha256 = $exeSha; files = $qFiles }
+        $built = @(foreach ($p in $realM.patches) { [ordered]@{ name = $p; sha256 = (& $hash (Join-Path $pkg "patches\$p")) } })
         if ($prov -eq 'local') {
-            $o.local_pin = [ordered]@{ build_host = 'test'
-                patches = @(foreach ($p in $realM.patches) { [ordered]@{ name = $p; sha256 = (& $hash (Join-Path $pkg "patches\$p")) } })
+            $o.local_pin = [ordered]@{ build_host = 'test'; patches = $built
                 builds = @(foreach ($n in 'build-a', 'build-b') { [ordered]@{ name = $n; stripped_sha256 = $exeSha; files_sha256 = $listSha; build_log_sha256 = ('a' * 64) } }) }
-        } else { $o.source_runs = @('901', '902') }
+        } else { $o.source_runs = @('901', '902'); $o.runner_pin = [ordered]@{ patches = $built } }
         $o | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $pkg 'qemu-manifest.json') -Encoding ASCII }
     $selectQemu = { param([string]$art, [string]$dir)
         $work = Join-Path $tmp ('rlq-work-' + [guid]::NewGuid().ToString('N'))

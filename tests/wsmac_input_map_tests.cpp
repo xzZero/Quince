@@ -33,6 +33,19 @@ static int wheel() {
     return 0;
 }
 
+// B-6 [input] scrollDirection: the QEMU wheel button per notch sign. Windows positive y = wheel
+// away from the user. macOS's natural scrolling reverses the usb-tablet's vertical wheel, so
+// windows mode sends the opposite button; natural keeps today's. Horizontal never changes: the
+// usb-tablet drops wheel-left/right, so nothing horizontal reaches macOS to be reversed (L-601).
+static int scroll_direction() {
+    auto b = [](bool vertical, int n, bool natural) { return std::string(wheel_button(vertical, n, natural)); };
+    CHECK(b(true, 1, false) == "wheel-down" && b(true, -3, false) == "wheel-up");     // windows (default)
+    CHECK(b(true, 1, true) == "wheel-up" && b(true, -3, true) == "wheel-down");       // natural: as before B-6
+    for (bool natural : {false, true})
+        CHECK(b(false, 2, natural) == "wheel-right" && b(false, -1, natural) == "wheel-left");
+    return 0;
+}
+
 static int keys() {
     // Unchanged mappings (Ctrl acts as Command, the Windows key as Control).
     CHECK(vk_to_qcode(VK_RETURN) == "ret");
@@ -241,6 +254,7 @@ static int setup_path_fixed() {
 
 int main() {
     if (wheel()) return 1;
+    if (scroll_direction()) return 1;
     if (keys()) return 1;
     if (presets()) return 1;
     if (overrides()) return 1;

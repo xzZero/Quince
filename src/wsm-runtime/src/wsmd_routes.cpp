@@ -431,7 +431,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string pid = read_file_text(ctx.runtime.vm_dir() + "\\qemu.pid");
         if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
         std::vector<wsm::runtime::UsbDevice> devices;
-        if (!wsm::runtime::enumerate_usb(ctx.root, devices)) {
+        if (!(ctx.usb_devices ? ctx.usb_devices(devices) : wsm::runtime::enumerate_usb(ctx.root, devices))) {
             resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
         } else if (method == "GET") {
             json list = json::array();
@@ -467,19 +467,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                     "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
                 std::string result;
                 wsm::core::QmpUnixClient qmp(ctx.runtime.qmp_socket());
+                // No retry by vendor and product only (security review FI2): QEMU would then take
+                // any device of that model, on any port, for as long as it runs.
                 bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
-                if (!ok && attach) {
-                    // Bus/address as QEMU's libusb backend sees them may still differ (a
-                    // re-plugged phone): the one matching device by vendor and product id.
-                    unsigned same = 0;
-                    for (const auto& d : devices) if (d.vendor == vendor && d.product == product) ++same;
-                    if (same == 1) {
-                        const std::string by_id = "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid +
-                            "\",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}";
-                        result.clear();
-                        ok = qmp.execute(by_id, result, 10000) && result.find("\"return\"") != std::string::npos;
-                    }
-                }
                 if (!ok) std::cerr << "[wsmd] USB " << (attach ? "attach" : "detach") << " failed: " << result << "\n";
                 if (ok) { if (attach) attached_usb.insert(id); else attached_usb.erase(id); }
                 resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict", ok ? "{\"ok\":true}" :
@@ -1378,7 +1368,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         json keyboard_map = json::object();   // KB-2: what each key sends now, for the Manager's key test
         json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "windows-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
-                    {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys}};
+                    {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys},
+                    {"input.scrollDirection", cfg.scroll_natural ? "natural" : "windows"}};
         for (int i = 0; i < 7; ++i) {
             values[std::string("keyboard.") + kKeyboardKeys[i]] = mac_key_name(cfg.keyboard.keys[i]);
             keyboard_map[kKeyboardKeys[i]] = mac_key_name(keyboard_target(cfg.keyboard, i));
@@ -1426,12 +1417,17 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             out << text;
             if (!out.flush()) return false;
         }
-        if (!MoveFileExW(tmp.c_str(), write_to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
+        // Defender or the search indexer may hold the file a moment without FILE_SHARE_DELETE: the
+        // replace then fails with a sharing violation or access denied. Retry for about 500 ms.
+        for (int attempt = 1;; ++attempt) {
+            if (MoveFileExW(tmp.c_str(), write_to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+            const DWORD error = GetLastError();
+            if (attempt == 10 || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)) break;
+            Sleep(50);
         }
-        return true;
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        return false;
     };
 
     r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8, read_wsmacconfig, write_wsmacconfig](const HttpRequest& req, const json& j) {
@@ -1453,6 +1449,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
         if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
+        if (key == "input.scrollDirection" && ctx.apply_scroll) ctx.apply_scroll(value == "natural");   // B-6, at once
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"}});
     }, kDefault, true, false});
 

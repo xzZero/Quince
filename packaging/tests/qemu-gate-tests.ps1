@@ -5,6 +5,16 @@ $gate = Join-Path (Split-Path -Parent $PSScriptRoot) 'qemu-gate.ps1'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("wsmac-qemu-gate-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path "$tmp\patches" | Out-Null
 $failures = 0
+# A scanner (Defender, indexer) can hold a just-written temp file, so Set-Content on it fails at random
+# ("Stream was not readable", "cannot access the file"). Write the bytes Set-Content wrote (ASCII + CRLF)
+# with a bounded retry, and give every manifest version a new path.
+function Write-Text([string]$path, [string]$text) {
+    for ($i = 1; ; $i++) {
+        try { [System.IO.File]::WriteAllText($path, "$text`r`n", (New-Object System.Text.UTF8Encoding $false)); return }
+        catch [System.IO.IOException], [System.UnauthorizedAccessException] { if ($i -ge 10) { throw }; Start-Sleep -Milliseconds 50 }
+    }
+}
+function Write-Manifest([string]$json) { $script:manifest = Join-Path $tmp ('manifest-' + [guid]::NewGuid().ToString('N') + '.json'); Write-Text $script:manifest $json }
 function Expect([string]$name, [bool]$shouldPass, [scriptblock]$run) {
     $passed = $true
     try { & $run } catch { $passed = $false; $why = $_.Exception.Message }
@@ -14,20 +24,22 @@ try {
     $patched = "$tmp\patched.exe"; [System.IO.File]::WriteAllBytes($patched, [byte[]](1, 2, 3, 4))
     $unpatched = "$tmp\unpatched.exe"; [System.IO.File]::WriteAllBytes($unpatched, [byte[]](9, 9, 9))   # stands in for WSM's QEMU (SHA ae59363d...)
     $sha = (Get-FileHash -Algorithm SHA256 $patched).Hash.ToLowerInvariant()
-    foreach ($p in 'qemu-a.patch', 'metal2vulkan-pascal.patch') { Set-Content "$tmp\patches\$p" 'x' }
-    $manifest = "$tmp\manifest.json"
-    $write = { param($s) @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $s; source_runs = @('101', '102') } |
-               ConvertTo-Json | Set-Content $manifest }
+    foreach ($p in 'qemu-a.patch', 'metal2vulkan-pascal.patch') { Write-Text "$tmp\patches\$p" 'x' }
+    # The patches a pin was built with (FL1): name and SHA-256 each, in "patches" order.
+    $recorded = @(foreach ($p in 'qemu-a.patch', 'metal2vulkan-pascal.patch') { [ordered]@{ name = $p; sha256 = (Get-FileHash -Algorithm SHA256 "$tmp\patches\$p").Hash.ToLowerInvariant() } })
+    $write = { param($s) @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $s; source_runs = @('101', '102')
+                            runner_pin = @{ patches = $recorded } } |
+               ConvertTo-Json -Depth 6 | ForEach-Object { Write-Manifest $_ } }
     & $write $sha
-    $applied = "$tmp\applied.txt"; Set-Content $applied "Applied in this order:`nqemu-a.patch`nmetal2vulkan-pascal.patch`n"
-    $pending = "$tmp\pending.txt"; Set-Content $pending "Applied in this order:`nqemu-a.patch`n`nPending, not yet in any shipped QEMU:`nmetal2vulkan-pascal.patch`n"
+    $applied = "$tmp\applied.txt"; Write-Text $applied "Applied in this order:`nqemu-a.patch`nmetal2vulkan-pascal.patch`n"
+    $pending = "$tmp\pending.txt"; Write-Text $pending "Applied in this order:`nqemu-a.patch`n`nPending, not yet in any shipped QEMU:`nmetal2vulkan-pascal.patch`n"
 
     Expect 'matching build passes' $true { & $gate -QemuExe $patched -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
     Expect 'unpatched QEMU fails' $false { & $gate -QemuExe $unpatched -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
     Expect 'Pascal patch only pending fails' $false { & $gate -QemuExe $patched -Manifest $manifest -Sources $pending -PatchDir "$tmp\patches" }
     Remove-Item "$tmp\patches\metal2vulkan-pascal.patch"
     Expect 'missing patch file fails' $false { & $gate -QemuExe $patched -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
-    Set-Content "$tmp\patches\metal2vulkan-pascal.patch" 'x'
+    Write-Text "$tmp\patches\metal2vulkan-pascal.patch" 'x'
     & $write 'PLACEHOLDER-until-M3.6-F-Step-3'
     Expect 'placeholder SHA fails closed' $false { & $gate -QemuExe $patched -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
     # The real manifest names the Pascal patch, and every patch it lists exists in packaging\patches.
@@ -49,8 +61,10 @@ try {
     foreach ($rel in 'bin/qemu-img.exe', 'bin/libva.dll', 'share/firmware/fw.json') {
         $files[$rel] = (Get-FileHash -Algorithm SHA256 (Join-Path $q $rel)).Hash.ToLowerInvariant()
     }
-    $writeFiles = { param($f) @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $sha; files = $f; source_runs = @('101', '102') } |
-                    ConvertTo-Json | Set-Content $manifest }
+    $writeFiles = { param($f, $rec = $recorded)
+        $o = @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $sha; files = $f; source_runs = @('101', '102') }
+        if ($null -ne $rec) { $o.runner_pin = @{ patches = @($rec) } }
+        Write-Manifest ($o | ConvertTo-Json -Depth 6) }
     $runDir = { & $gate -QemuDir $q -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
     & $writeFiles $files
     Expect 'pinned QEMU folder passes' $true $runDir
@@ -80,7 +94,7 @@ try {
                          stripped_sha256 = $sha; files = $files
                          local_pin = [ordered]@{ build_host = 'test'; patches = @(foreach ($p in 'qemu-a.patch', 'metal2vulkan-pascal.patch') { [ordered]@{ name = $p; sha256 = $patchSha[$p] } }); builds = @($builds) } }
         foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
-        $o | ConvertTo-Json -Depth 6 | Set-Content $manifest }
+        Write-Manifest ($o | ConvertTo-Json -Depth 6) }
     $runBoth = { & $gate -QemuExe $patched -QemuDir $q -Manifest $manifest -Sources $applied -PatchDir "$tmp\patches" }
     & $writePin @((& $build 'build-a'), (& $build 'build-b'))
     Expect 'local pin with two matching builds passes' $true $runBoth
@@ -96,17 +110,34 @@ try {
     & $writePin @((& $build 'build-a'), (& $build 'build-b')) @{ source_runs = @('101', '102') }
     Expect 'local pin that also lists source_runs fails' $false $runBoth
     & $writePin @((& $build 'build-a'), (& $build 'build-b'))
-    Set-Content "$tmp\patches\qemu-a.patch" 'changed'
+    Write-Text "$tmp\patches\qemu-a.patch" 'changed'
     Expect 'local pin with a changed patch fails' $false $runBoth
-    Set-Content "$tmp\patches\qemu-a.patch" 'x'
+    Write-Text "$tmp\patches\qemu-a.patch" 'x'
     Expect 'local pin with the patch restored passes' $true $runBoth
     & $writePin @((& $build 'build-a'), (& $build 'build-b')) @{ provenance = 'mirror' }
     Expect 'unknown provenance fails' $false $runBoth
     & $writeFiles $files
     Expect 'runner pin with two runs passes' $true $runBoth
-    @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $sha; files = $files; source_runs = @('101') } |
-        ConvertTo-Json | Set-Content $manifest
+    @{ patches = @('qemu-a.patch', 'metal2vulkan-pascal.patch'); required_patch = 'metal2vulkan-pascal.patch'; stripped_sha256 = $sha; files = $files; source_runs = @('101')
+       runner_pin = @{ patches = $recorded } } |
+        ConvertTo-Json -Depth 6 | ForEach-Object { Write-Manifest $_ }
     Expect 'runner pin with one run fails' $false $runBoth
+
+    # FL1: a pin, runner or local, must have been built with exactly the patches "patches" lists
+    # (names, order, SHA-256), since the GPL source bundle takes "patches". A runner pin built
+    # before a patch was added (45e34d4a, before reset-state and UsbDk) is refused.
+    & $writeFiles $files @($recorded[1])
+    Expect 'runner pin with a differing patch list fails' $false $runBoth
+    & $writeFiles $files @($recorded[1], $recorded[0])
+    Expect 'runner pin with its patches in another order fails' $false $runBoth
+    & $writeFiles $files @([ordered]@{ name = 'qemu-a.patch'; sha256 = ('b' * 64) }, $recorded[1])
+    Expect 'runner pin built with another version of a patch fails' $false $runBoth
+    & $writeFiles $files $null
+    Expect 'runner pin without a patch record fails' $false $runBoth
+    & $writePin @((& $build 'build-a'), (& $build 'build-b'))
+    Expect 'local pin with matching patches passes' $true $runBoth
+    & $writePin @((& $build 'build-a'), (& $build 'build-b')) @{ runner_pin = @{ patches = @($recorded[1]) } }
+    Expect 'local pin with matching patches passes beside an old runner record' $true $runBoth
 
     # The real manifest pins the shipped helpers and firmware, and keeps the approved stripped SHA.
     foreach ($rel in 'bin/qemu-img.exe', 'bin/reims-vgpu-compile.exe', 'bin/libva.dll', 'bin/vaon12_drv_video.dll', 'share/kvmvapic.bin', 'share/efi-virtio.rom') {
@@ -114,7 +145,14 @@ try {
     }
     if (-not ($real.provenance -eq 'runner' -and @($real.source_runs).Count -ge 2) -and
         -not ($real.provenance -eq 'local' -and @($real.local_pin.builds).Count -ge 2 -and -not $real.source_runs)) { Write-Output 'FAIL real manifest provenance is not a runner pin with 2+ runs or a local pin with 2+ builds'; $failures++ }
-    if ($real.stripped_sha256 -ne '45e34d4ad50deb03a4da05768b1e64789b29627bb91d80f3ff1cc1e073bddb8c') { Write-Output 'FAIL real manifest stripped_sha256 changed'; $failures++ }
+    if ($real.stripped_sha256 -ne '2215cb106ad1df216d622b909b6aabb04207d581cdc37c4d99a819e072c89871') { Write-Output 'FAIL real manifest stripped_sha256 changed'; $failures++ }
+    # FL1: the runner pin 45e34d4a records the patches it was built with, which lack reset-state and
+    # UsbDk, so the gate refuses it with today's patch list: the release ships on the local re-pin.
+    if ($real.provenance -eq 'runner') {
+        $realDir = Split-Path -Parent $PSScriptRoot
+        $why = try { & $gate -QemuExe $patched -Manifest (Join-Path $realDir 'qemu-manifest.json') -Sources (Join-Path $realDir 'patches\QEMU-SOURCES.txt') -PatchDir (Join-Path $realDir 'patches'); '' } catch { $_.Exception.Message }
+        if ($why -notmatch 'patches') { Write-Output "FAIL real runner pin 45e34d4a is not refused for its patch list: '$why'"; $failures++ }
+    }
 } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 if ($failures) { Write-Output "qemu-gate-tests: $failures failure(s)"; exit 1 }
 Write-Output 'qemu-gate-tests passed'

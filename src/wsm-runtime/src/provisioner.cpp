@@ -121,6 +121,7 @@ bool Provisioner::cancel(std::string& err) {
         std::lock_guard<std::mutex> l(mu_);
         if (!busy()) { err = "Setup isn't running."; return false; }
         cancel_.cancel();
+        snap_.detail = "Stopping. This can take a few minutes.";   // L-120: a cut download ends slowly
     }
     log("cancel requested");
     return true;

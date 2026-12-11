@@ -21,8 +21,7 @@ if (-not $QemuExe -and -not $QemuDir) { throw 'qemu-gate.ps1 needs -QemuExe and/
 $m = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
 # Provenance (owner 2026-12-10). A runner pin names two or more qemu-build.yml runs that built
 # stripped_sha256. A local pin records two or more local builds whose stripped exe and staged
-# file list both match this manifest, and the SHA-256 of each patch in "patches" order, checked
-# against $PatchDir. A build's files_sha256 is the SHA-256 of "<sha256>  <path>`n" lines (sha256sum
+# file list both match this manifest. Both record their patches (FL1, below). A build's files_sha256 is the SHA-256 of "<sha256>  <path>`n" lines (sha256sum
 # format, lowercase, '/' paths, sorted by ordinal path) over "files". Neither relaxes the checks below.
 $hex = '^[0-9a-fA-F]{64}$'
 switch ([string]$m.provenance) {
@@ -45,15 +44,22 @@ switch ([string]$m.provenance) {
             if ([string]$b.files_sha256 -ne $digest) { throw "local build $($b.name): staged file list does not match the pinned files: packaging refused" }
             if ([string]$b.build_log_sha256 -notmatch $hex) { throw "local build $($b.name) has no build-log SHA-256: packaging refused" }
         }
-        $lpPatches = @($m.local_pin.patches)
-        if ((@($lpPatches | ForEach-Object { [string]$_.name }) -join '|') -ne (@($m.patches) -join '|')) { throw 'qemu-manifest.json local pin patches differ from "patches" (names or order): packaging refused' }
-        foreach ($p in $lpPatches) {
-            $f = Join-Path $PatchDir $p.name
-            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "patch listed in qemu-manifest.json is missing: $($p.name)" }
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne ([string]$p.sha256).ToUpperInvariant()) { throw "patch $($p.name) is not the one the local pin was built with: packaging refused" }
-        }
     }
     default { throw "qemu-manifest.json provenance '$($m.provenance)' is not runner or local: packaging refused" }
+}
+# Security review FL1: every pin records the patches it was built with (runner_pin.patches or
+# local_pin.patches: name and SHA-256 each, in "patches" order), checked against $PatchDir. The
+# GPL source bundle takes "patches", so a pin built with any other patch set is refused, such as
+# the runner pin 45e34d4a, built before the reset-state and UsbDk patches.
+$kind = if ([string]$m.provenance -eq 'local') { 'local' } else { 'runner' }
+$built = @(if ($kind -eq 'local') { $m.local_pin.patches } else { $m.runner_pin.patches })
+if ((@($built | ForEach-Object { [string]$_.name }) -join '|') -ne (@($m.patches) -join '|')) {
+    throw "qemu-manifest.json $kind pin was built with patches that differ from `"patches`" (names or order): packaging refused"
+}
+foreach ($p in $built) {
+    $f = Join-Path $PatchDir $p.name
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "patch listed in qemu-manifest.json is missing: $($p.name)" }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne ([string]$p.sha256).ToUpperInvariant()) { throw "patch $($p.name) is not the one the $kind pin was built with: packaging refused" }
 }
 if ($QemuExe) {
     $want = [string]$m.stripped_sha256

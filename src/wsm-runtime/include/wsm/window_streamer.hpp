@@ -158,6 +158,8 @@ public:
     bool on_key(const proto::InputKeyEvent& ev);
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
     void set_keyboard(const KeyboardMap& map);
+    // B-6: [input] scrollDirection = natural (true) or windows (false) from now on.
+    void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -415,6 +417,7 @@ private:
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
+    std::atomic<bool> natural_scroll_{false};   // B-6 [input] scrollDirection; Settings sets it on another thread
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };

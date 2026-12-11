@@ -1849,8 +1849,9 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     queue_abs(g.x + ev.x, g.y + ev.y);
     const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, ev.delta_y);
     // One queued item per wheel message and direction; the input thread merges notches into few HID reports.
-    for (const auto [n, b] : {std::pair{steps.y, steps.y > 0 ? "wheel-up" : "wheel-down"},
-                              std::pair{steps.x, steps.x > 0 ? "wheel-right" : "wheel-left"}}) {
+    const bool natural = natural_scroll_.load();
+    for (const auto [n, b] : {std::pair{steps.y, wheel_button(true, steps.y, natural)},
+                              std::pair{steps.x, wheel_button(false, steps.x, natural)}}) {
         if (n == 0) continue;
         std::string events = "W";
         for (int i = 0; i < std::abs(n); ++i) {

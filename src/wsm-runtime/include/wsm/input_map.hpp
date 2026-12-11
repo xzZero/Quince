@@ -26,6 +26,18 @@ inline WheelSteps wheel_steps(float& rem_x, float& rem_y, float dx, float dy) {
     return s;
 }
 
+// B-6 [input] scrollDirection: the QEMU wheel button for n whole notches (n != 0) on one axis.
+// QEMU's usb-tablet reports wheel-up as a positive HID wheel, and macOS's natural scrolling (its
+// default) reverses that, so the default windows mode sends the opposite vertical button and the
+// wheel scrolls as on Windows. The usb-tablet drops wheel-left/right (hw/input/hid.c, no AC Pan
+// in its report), so horizontal is never reversed in macOS and stays as it is. Shift+wheel is a
+// vertical wheel with Shift, so it follows the vertical choice.
+// shortcut: x is not flipped; revisit if L-601's fix makes horizontal reach macOS.
+inline const char* wheel_button(bool vertical, int n, bool natural) {
+    if (!vertical) return n > 0 ? "wheel-right" : "wheel-left";
+    return (n > 0) == natural ? "wheel-up" : "wheel-down";
+}
+
 // The QEMU key code for a Windows virtual key; empty for keys the guest does not get.
 inline std::string vk_to_qcode(uint32_t vk) {
     if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
