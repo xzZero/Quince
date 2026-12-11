@@ -84,7 +84,8 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         } else {
             std::filesystem::remove(associations, ec);
         }
-        return json_response(std::filesystem::exists(associations) == enabled ? 200 : 500, {{"ok", true}, {"enabled", enabled}});
+        const bool ok = std::filesystem::exists(associations) == enabled;
+        return json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
     }, kDefault, true, false});
 
     // Display > "Mac app size": "auto" (GNOME's own scaling, 1 logical px per point) or 100..300 %.
@@ -190,9 +191,10 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 files.push_back(p.get<std::string>());   // each is checked by open_files (W6 rules)
             }
         }
-        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
+        // The refusals without side effects first: only a launch that will run connects (W7 review M9).
         if (ctx.provisioner.busy()) return busy_response();
         if (ctx.jobs.running("vm-stop") || ctx.jobs.running("vm-terminate")) return fail(409, "macOS is shutting down. Try again when it has stopped.");
+        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
         const std::string token = activation_token(j);
         const std::string kind = "launch:" + info.id + (files.empty() ? "" : ":" + std::to_string(++*file_launches));
         const uint64_t job = ctx.jobs.start(kind, [&ctx, info, files, token]() -> json {
@@ -295,6 +297,8 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, true, false});
 
     r.add({"GET", "/api/windows", [&ctx](const HttpRequest& req, const json& j) {
+        // The Manager asking for the window list is a first need too (spec 9): connect when a display exists.
+        if (ctx.desktop) ctx.desktop();
         // Built with nlohmann: titles and owners are guest strings (WSMac TD-19, TD-20).
         json list = json::array();
         if (ctx.streamer)

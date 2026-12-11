@@ -284,7 +284,7 @@ std::optional<std::string> portal_response_path(const std::string& line, const s
     return path;
 }
 
-std::string portal_pick(const std::string& title, bool directory) {
+std::string portal_pick(const std::string& title, const std::string& options) {
     // The Response signal is watched before the request is made, so it cannot be missed.
     int mon_fd = -1;
     const pid_t mon = spawn_owned({"/usr/bin/gdbus", "monitor", "--session", "--dest", "org.freedesktop.portal.Desktop"},
@@ -314,7 +314,7 @@ std::string portal_pick(const std::string& title, bool directory) {
         const pid_t call = spawn_owned({"/usr/bin/gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
                                         "--object-path", "/org/freedesktop/portal/desktop", "--method",
                                         "org.freedesktop.portal.FileChooser.OpenFile", "", title,
-                                        directory ? "{'directory': <true>}" : "{}"}, {.stdout_read = &call_fd});
+                                        options}, {.stdout_read = &call_fd});
         std::string reply;
         if (call >= 0) {
             char tmp[1024];
@@ -394,7 +394,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(ctx.runtime.current().setup_running())) {
             error = "Stop setup before changing its storage location.";
         } else {
-            const auto selected = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
+            const auto selected = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
             } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error)) {

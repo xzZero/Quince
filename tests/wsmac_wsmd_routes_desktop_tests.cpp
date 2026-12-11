@@ -307,6 +307,36 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         fs::remove(gate);
         CHECK(wait_job(first).at("state") == "done" && wait_job(with_file).at("state") == "done");
     }
+    {   // W7 review I1 (spec 9): macOS up, a display available, no launch: no Wayland connect, and
+        // idle still pauses (L-205). A launch then connects; so does the Manager asking for windows.
+        int connects = 0;
+        wsm::desktop::LazyDesktop lazy([&](wsm::desktop::HostEvents) -> std::unique_ptr<wsm::desktop::WindowSink> {
+            ++connects;
+            return std::make_unique<wsm::desktop::FakeSink>();
+        }, {});
+        ctx.desktop = [&] { return lazy.connect(); };
+        ctx.display_connected = [&] { return lazy.connected(); };
+        wsm::runtime::GuestLink up([] { return std::optional<wsm::runtime::GuestSsh>(wsm::runtime::GuestSsh{}); },
+                                   [](const wsm::runtime::GuestSsh&) { return 0; }, 10ms);
+        up.start();
+        for (int i = 0; i < 300 && !up.connected(); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(up.connected());                                                     // macOS is up
+        for (const char* p : {"/api/vm/status", "/api/stream/status", "/api/stream/windows", "/api/apps/quit-unconfirmed",
+                              "/api/settings/clipboard", "/api/settings/ui-scale"})
+            CHECK(router.dispatch(req("GET", p, H)).status == 200);              // what the CLI and status polls touch
+        CHECK(connects == 0 && !lazy.connected());
+        CHECK(json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("display") == false);
+        CHECK(streamer.window_count() == 0 &&
+              wsm::runtime::runtime_idle_ready(true, up.connected(), streamer.window_count(), false, 180001, INT64_MAX));
+        const auto r = router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), R"({"id":"com.apple.TextEdit"})"));
+        CHECK(r.status == 202 && connects == 1 && lazy.connected());             // first need: the launch
+        CHECK(wait_job(json::parse(r.body).at("job").get<uint64_t>()).at("state") == "done");
+        lazy.disconnect();
+        CHECK(router.dispatch(req("GET", "/api/windows", H)).status == 200 && connects == 2);   // the Manager's window list
+        up.stop();
+        ctx.desktop = [&] { return desktop; };
+        ctx.display_connected = [&] { return desktop != nullptr; };
+    }
     {   // The activation token: "a b" is dropped (the streamer sees ""), a valid one reaches the window.
         streamer.handle_watch_line("S 1440 900");
         streamer.handle_watch_line("W 7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit");

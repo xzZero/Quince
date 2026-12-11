@@ -50,6 +50,7 @@ struct WsmdContext {
     std::function<std::vector<uint16_t>()> forwarded_ports; // default: {} until P2 E2
     std::function<bool()> extra_busy;                       // default: false; P2 E2: forwarder.active()
     std::function<std::string()> pick_folder;               // default: "" (cancelled); quinced (P3 W7): portal_pick
+    std::function<std::string()> pick_storage;              // /api/setup/storage's own picker (title); default: pick_folder
     std::function<int(const std::string&, std::string*)> guest_command;
         // default: guest_exec when guest_link.connected() (then note_activity), else -1
     std::function<bool(const std::filesystem::path&)> open_file;
@@ -87,7 +88,15 @@ std::string ui_scale_setting(const std::string& root);
 // Logical px per guest point for a setting: auto = 1 (GNOME scales our logical px itself).
 float ui_scale_factor(const std::string& setting);
 // The XDG desktop portal FileChooser (gdbus, no shell): the chosen path, "" when cancelled or failed.
-std::string portal_pick(const std::string& title, bool directory);
+// options: the OpenFile a{sv} in GVariant text, e.g. "{'directory': <true>}" or kInstallerFilter.
+std::string portal_pick(const std::string& title, const std::string& options);
+// The FileChooser filter for an app to add: the files POST /api/apps/install takes (install_kind_of,
+// beta.1's dialog list plus the tar kinds), then every file.
+inline constexpr const char* kInstallerFilter =
+    "{'filters': <[('macOS apps and installers', [(uint32 0, '*.dmg'), (uint32 0, '*.pkg'), (uint32 0, '*.mpkg'), "
+    "(uint32 0, '*.zip'), (uint32 0, '*.xip'), (uint32 0, '*.app'), (uint32 0, '*.tar'), (uint32 0, '*.tar.gz'), (uint32 0, '*.tgz'), "
+    "(uint32 0, '*.tar.bz2'), (uint32 0, '*.tar.xz')]), ('All files', [(uint32 0, '*')])]>}";
+inline constexpr const char* kDirectoryOption = "{'directory': <true>}";
 // A `gdbus monitor` line: nullopt when it is not the Response for request handle; else the path,
 // or "" for a cancel, a failure or a URI that is not file:///... (strict percent decoding).
 std::optional<std::string> portal_response_path(const std::string& line, const std::string& handle);
