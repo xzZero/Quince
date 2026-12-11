@@ -9,11 +9,12 @@ set -uo pipefail
 
 qemu=${1:?usage: test-qemu-reims.sh QEMU}
 : "${TMPDIR:?set TMPDIR (scratch dir)}"
+command -v nc >/dev/null && nc -h 2>&1 | grep -q -- -U || { echo "needs netcat-openbsd (nc -U)" >&2; exit 1; }
 fail() { echo "FAIL $*"; exit 1; }
 
 "$qemu" -device help 2>&1 | grep -q 'reims-graphics-pci' || fail "no reims-graphics-pci in -device help"
 
-dir=$(mktemp -d "${TMPDIR:?set TMPDIR (scratch dir)}/qemu-reims.XXXXXX") || fail "mktemp"
+dir=$(mktemp -d "$TMPDIR/qemu-reims.XXXXXX") || fail "mktemp"
 trap 'kill "$pid" 2>/dev/null; rm -rf "$dir"' EXIT
 sock=$dir/q.sock
 timeout 8 "$qemu" -machine q35 -accel kvm -nodefaults -display none -m 512 -smp 1 -S \
