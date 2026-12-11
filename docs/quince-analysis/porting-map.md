@@ -145,6 +145,10 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/webdav_server.hpp` | port | P1 | Windows share wording, `~/Windows` → `/Volumes/Quince-share`; P1 done E1 |
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_sink.hpp` | builds | P3 | new in P3 W1: `WindowSink`, `WinDesc` (the streamer's view of the desktop; replaces `RootlessCompositor`) |
+| `src/wsm-runtime/include/wsm/wayland_display.hpp` | builds | P3 | new in P3 W0: `resolve_wayland_display` |
+| `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
+| `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
+| `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
 | `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
@@ -364,7 +368,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quinced-smoke-tests.sh` | builds | P1 | added by Task A5b; P1 done A5b |
 | `tests/quince-debug-tests.sh` | builds | P2 | added by Task F3; P2 done F3 |
 | `tests/qemu-scripts-tests.sh` | builds | P1 | added by Task Q1; P1 done Q1 |
-| `tests/quinced-no-display-libs.sh` | builds | P1 | added by Task A5b; P1 done A5b |
+| `tests/quinced-display-libs.sh` | builds | P3 | P3 W0: was quinced-no-display-libs.sh (P1 A5b); asserts libwayland-client and no toolkit libs |
 | `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list; P1 done Q1 |
 | `packaging/patches/metal2vulkan-pascal.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |

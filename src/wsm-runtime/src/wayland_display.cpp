@@ -3,7 +3,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <cctype>
 #include <sstream>
 
 namespace wsm::desktop {
@@ -12,7 +11,7 @@ namespace {
 bool usable(const std::string& name, const std::filesystem::path& dir) {
     if (name.empty() || name.size() > 64) return false;
     for (unsigned char c : name)
-        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-')) return false;
     if (name == "." || name == "..") return false;
     struct stat st{};
     if (::lstat((dir / name).c_str(), &st) != 0) return false;   // lstat: a symlink is not a socket
