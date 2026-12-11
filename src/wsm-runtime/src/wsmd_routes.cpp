@@ -2,6 +2,7 @@
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
 // instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
 #include "wsm/wsmd_routes.hpp"
+#include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/gpu_choice.hpp"
 #include "wsm/vm_toml.hpp"
@@ -65,19 +66,11 @@ using wsm::http::HttpResponse;
 using json = nlohmann::json;
 using namespace std::chrono_literals;
 
-constexpr std::chrono::milliseconds kDefault = 10s;
+using namespace routes_internal;   // kDefault, busy_response, read_file_text
 
 HttpResponse http_response(int code, const std::string& /*reason*/, const std::string& body,
                            const std::string& content_type = "application/json") {
     return HttpResponse{code, body, content_type, {}};
-}
-
-std::string read_file_text(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return {};
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
 }
 
 
@@ -151,8 +144,6 @@ using JobKind = std::function<std::string(const json&)>;
 JobKind fixed_kind(const char* kind) {
     return [kind](const json&) { return std::string(kind); };
 }
-
-HttpResponse busy_response() { return wsm::http::json_response(409, {{"ok", false}, {"error", "Busy, try again."}}); }
 
 // serial: the job changes VM, disk or setup state. It never runs beside setup or a serial
 // job of another kind (L-106); both checks run inside exclusive routes, so they cannot race.

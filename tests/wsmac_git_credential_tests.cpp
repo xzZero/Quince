@@ -1,9 +1,11 @@
-// P4 E3: Git credential sharing. The input checks, and the run of Git for Windows' git.exe with a
-// fake credential helper only: GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL keep the real Git config
-// and Git Credential Manager out, and HOME points at a temp folder. No real credential is read.
+// P4 E3: Git credential sharing. The input checks, and the run of the host git (/usr/bin/git, R1:
+// ported in P2 D1) with a fake credential helper only: GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL keep
+// the real Git config and helpers out, and HOME points at a temp folder. No real credential is read.
 #include "wsm/git_credential.hpp"
+#include "wsm/share_policy.hpp"
 
-#include <windows.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -37,7 +39,7 @@ std::string slurp(const fs::path& p) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     // Input vectors (plan E3 Step 1).
     CHECK(cleaned("get", "protocol=https\nhost=github.com\n") == "protocol=https\nhost=github.com\n");
     CHECK(refused("get", "protocol=http\nhost=github.com\n"));
@@ -77,17 +79,24 @@ int main(int argc, char** argv) {
           "username=u\npassword=p\npassword_expiry_utc=17\n");
     CHECK(wsm::runtime::git_credential_output("").empty());
 
-    // The real git.exe with a fake helper (Git for Windows' bash is argv[1]; its git is ..\cmd\git.exe).
-    const fs::path bash = argc > 1 ? fs::path(argv[1]) : fs::path();
-    const fs::path git = bash.empty() ? fs::path() : bash.parent_path().parent_path() / "cmd" / "git.exe";
+    // host_git_exe: only /usr/bin/git, and only when trusted_binary holds; a planted git never.
+    const char* tmp = std::getenv("TMPDIR");
+    const fs::path dir = fs::path(tmp && *tmp ? tmp : fs::temp_directory_path().c_str()) / ("wsmac-git-credential-" + std::to_string(getpid()));
     std::error_code ec;
-    if (git.empty() || !fs::exists(git, ec)) {
-        std::cout << "Git for Windows not configured: the git.exe run is skipped\n";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "bin");
+    std::ofstream(dir / "bin" / "git") << "#!/bin/sh\n";
+    fs::permissions(dir / "bin" / "git", fs::perms::owner_all);
+    setenv("PATH", ((dir / "bin").string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "")).c_str(), 1);
+    const fs::path git = wsm::runtime::host_git_exe({});
+    CHECK(git.empty() || git == "/usr/bin/git");
+    CHECK(wsm::runtime::host_git_exe({{"usr", "/usr", wsm::runtime::DriveAccess::ReadOnly}}).empty());   // under a share
+    if (git.empty()) {
+        std::cout << "/usr/bin/git is absent or not root-owned: the git run is skipped\n";
+        fs::remove_all(dir, ec);
         std::cout << "wsmac_git_credential_tests passed\n";
         return 0;
     }
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-git-credential-" + std::to_string(GetCurrentProcessId()));
-    fs::create_directories(dir);
     const std::string d = dir.generic_string();
     std::ofstream(dir / "helper.sh", std::ios::binary)
         << "case $1 in\n"
@@ -95,12 +104,12 @@ int main(int argc, char** argv) {
            "store|erase) cat > '" << d << "'/\"$1\".txt ;;\n"
            "esac\n";
     std::ofstream(dir / "gitconfig", std::ios::binary) << "[credential]\n\thelper = \"!sh '" << d << "/helper.sh'\"\n";
-    _putenv_s("GIT_CONFIG_NOSYSTEM", "1");
-    _putenv_s("GIT_CONFIG_GLOBAL", (dir / "gitconfig").string().c_str());
-    _putenv_s("HOME", dir.string().c_str());
-    _putenv_s("XDG_CONFIG_HOME", dir.string().c_str());
+    setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+    setenv("GIT_CONFIG_GLOBAL", (dir / "gitconfig").string().c_str(), 1);
+    setenv("HOME", dir.string().c_str(), 1);
+    setenv("XDG_CONFIG_HOME", dir.string().c_str(), 1);
 
-    const fs::path work = dir / "work";   // wsmacd passes <root>\cache\tmp
+    const fs::path work = dir / "work";   // quinced passes <root>/cache/tmp
     std::string out;
     CHECK(wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, work) == 0);
     CHECK(out.find("username=fake-user\n") != std::string::npos && out.find("password=fake-pass\n") != std::string::npos);
@@ -110,17 +119,17 @@ int main(int argc, char** argv) {
     CHECK(wsm::runtime::run_git_credential(git, "reject", "protocol=https\nhost=example.invalid\nusername=u\npassword=p\n", out, 60000, work) == 0);
     CHECK(slurp(dir / "erase.txt").find("username=u\n") != std::string::npos);
     // Security review L1: a helper that hangs (as Git Credential Manager waiting in its window).
-    // cmd\git.exe is only a launcher: the timeout must end the real git and the helper too, so the
-    // pipe closes and the call returns at once, not when the helper gives up.
-    std::ofstream(dir / "slow.sh", std::ios::binary) << "sleep 40\nprintf 'username=late\\n'\n";
+    // The timeout must end git and the helper too (its process group), so the pipe closes and the
+    // call returns at once, not when the helper gives up.
+    std::ofstream(dir / "slow.sh", std::ios::binary) << "sleep 30\nprintf 'username=late\\n'\n";
     std::ofstream(dir / "gitconfig", std::ios::binary | std::ios::trunc) << "[credential]\n\thelper = \"!sh '" << d << "/slow.sh'\"\n";
     const auto t0 = std::chrono::steady_clock::now();
     CHECK(wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 3000, work) == 255);
     const auto took = std::chrono::steady_clock::now() - t0;
     if (took > std::chrono::seconds(15)) std::cerr << "timeout took " << std::chrono::duration_cast<std::chrono::seconds>(took).count() << " s\n";
     CHECK(took < std::chrono::seconds(15) && out.find("late") == std::string::npos);
-    // Security review L2: git runs in the given folder, never wsmacd's own working folder, and
-    // looks for no repository above it, so a repository's .git\config there cannot name a helper.
+    // Security review L2: git runs in the given folder, never quinced's own working folder, and
+    // looks for no repository above it, so a repository's .git/config there cannot name a helper.
     const fs::path repo = dir / "repo";
     fs::create_directories(repo / ".git" / "objects");
     fs::create_directories(repo / ".git" / "refs");
@@ -129,17 +138,16 @@ int main(int argc, char** argv) {
         << "[core]\n\trepositoryformatversion = 0\n[credential]\n\thelper = \"!sh '" << d << "/evil.sh'\"\n";
     std::ofstream(dir / "evil.sh", std::ios::binary) << "echo ran > '" << d << "/evil.txt'\n";
     std::ofstream(dir / "gitconfig", std::ios::binary | std::ios::trunc) << "";
-    wchar_t old_cwd[MAX_PATH] = {};
-    GetCurrentDirectoryW(MAX_PATH, old_cwd);
-    CHECK(SetCurrentDirectoryW(repo.c_str()));
+    const fs::path old_cwd = fs::current_path();
+    fs::current_path(repo);
     const int in_repo = wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, work);
     const int below_repo = wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, repo / "work");
-    SetCurrentDirectoryW(old_cwd);
+    fs::current_path(old_cwd);
     CHECK(in_repo != 0 && below_repo != 0 && !fs::exists(dir / "evil.txt"));
     // No helper answers and prompts are off: git fails, it never waits for a terminal.
     std::ofstream(dir / "gitconfig", std::ios::binary | std::ios::trunc) << "";
     CHECK(wsm::runtime::run_git_credential(git, "fill", "protocol=https\nhost=example.invalid\n", out, 60000, work) != 0);
-    CHECK(wsm::runtime::run_git_credential(dir / "missing.exe", "fill", "protocol=https\nhost=x\n", out, 5000, work) == -1);
+    CHECK(wsm::runtime::run_git_credential(dir / "missing", "fill", "protocol=https\nhost=x\n", out, 5000, work) == -1);
     fs::remove_all(dir, ec);
     std::cout << "wsmac_git_credential_tests passed\n";
     return 0;

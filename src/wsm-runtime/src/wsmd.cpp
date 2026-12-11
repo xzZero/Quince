@@ -11,6 +11,7 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/http_server.hpp"
+#include "wsm/interop_token.hpp"
 #include "wsm/job_runner.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
@@ -165,7 +166,11 @@ int main() {
     ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };
+    // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
+    ctx.interop_token = wsm::runtime::load_or_create_interop_token(wsm_root);
+    if (ctx.interop_token.empty()) std::cerr << "[quinced] Interop is off: cannot create or read the interop token\n";
     wsm::runtime::register_wsmd_routes(router, ctx);
+    wsm::runtime::register_interop_routes(router, ctx);
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
 

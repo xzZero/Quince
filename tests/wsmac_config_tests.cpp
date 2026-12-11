@@ -42,7 +42,7 @@ int main() {
     // Defaults.
     const auto d = parse_wsmac_config("");
     CHECK(d.automount_enabled && d.interop_enabled && d.interop_append_windows_path && d.network_localhost_forwarding);
-    CHECK(d.interop_allow == std::vector<std::string>({"code", "explorer"}));
+    CHECK(d.interop_allow == std::vector<std::string>({"xdg-open", "code"}));
     CHECK(d.network_exclude_ports.empty());
     CHECK(d.user_default == "wsm");
     CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
@@ -69,10 +69,10 @@ int main() {
 
     // Every key typed.
     const auto all = parse_wsmac_config(
-        "[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\nallow=explorer\n"
+        "[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\nallow=xdg-open\n"
         "[user]\ndefault=dev_1\n");
     CHECK(!all.automount_enabled && !all.interop_enabled && !all.interop_append_windows_path);
-    CHECK(all.interop_allow == std::vector<std::string>({"explorer"}));
+    CHECK(all.interop_allow == std::vector<std::string>({"xdg-open"}));
     CHECK(all.user_default == "dev_1");
     CHECK(all.warnings.empty());
 

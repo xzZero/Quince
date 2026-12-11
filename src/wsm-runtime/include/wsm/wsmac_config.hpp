@@ -22,7 +22,7 @@
 namespace wsm::runtime {
 
 // Interop rule names that have a built-in rule (Task D1 owns the rules themselves).
-inline const std::vector<std::string> kInteropRuleNames = {"code", "explorer"};
+inline const std::vector<std::string> kInteropRuleNames = {"xdg-open", "code"};
 
 // One manual port forwarding rule (B-5): host port on Windows to guest port in macOS, through
 // QEMU's user network. lan = bound to 0.0.0.0 (other devices can reach it), else 127.0.0.1.
@@ -38,7 +38,7 @@ struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
     bool interop_append_windows_path = true;   // interop.appendWindowsPath: D3
-    std::vector<std::string> interop_allow = {"code", "explorer"};   // interop.allow
+    std::vector<std::string> interop_allow = {"xdg-open", "code"};   // interop.allow
     bool interop_git_credentials = false;      // interop.gitCredentials: P4 E3, the guest may ask the host's Git for credentials
     std::vector<std::string> interop_git_credential_hosts;   // interop.gitCredentialHosts: the only hosts E3 answers for (M1)
     bool network_localhost_forwarding = true;  // network.localhostForwarding: E2
