@@ -228,7 +228,7 @@ set(QUINCE_TESTS_NOT_PORTED
 # Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.
 get_directory_property(_all_tests TESTS)
 file(GLOB _sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/wsm_*_tests.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/wsm_*_tests.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/quince_*_tests.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/*-tests.sh")
 foreach(_f IN LISTS _sources)
     set(_registered FALSE)
