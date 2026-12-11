@@ -22,7 +22,7 @@ if [ -r "$conf" ]; then
         key=$(printf '%s' "${line%%=*}" | sed 's/[[:space:]]*$//')
         value=$(printf '%s' "${line#*=}" | sed 's/^[[:space:]]*//')
         if [ "$section.$key" = interop.enabled ] && [ "$value" = false ]; then
-            echo "$name: Windows interop is turned off in $conf" >&2
+            echo "$name: Linux interop is turned off in $conf" >&2
             exit 1
         fi
     done < "$conf"
@@ -46,7 +46,7 @@ cwd=$PWD
 on_real_volume "$cwd" && cwd=/   # relative arguments then map to nothing on the host
 for a in "$@"; do
     if on_real_volume "$a"; then
-        echo "$name: $a: not a path on a shared Windows drive" >&2
+        echo "$name: $a: not a path on a shared folder" >&2
         exit 1
     fi
 done

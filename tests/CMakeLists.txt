@@ -101,7 +101,8 @@ foreach(_s IN ITEMS
         "wsmac-devtools-tests.sh|src/wsm-guest/agent/wsmac-devtools.sh"
         "wsmac-git-credential-tests.sh|src/wsm-guest/agent/git-credential-wsmac.sh"
         "wsmac-install-xcode-tests.sh|src/wsm-guest/agent/wsm-install.sh"
-        "wsmac-sim-tests.sh|src/wsm-guest/agent/wsmac-sim.sh")
+        "wsmac-sim-tests.sh|src/wsm-guest/agent/wsmac-sim.sh"
+        "wsmac-interop-shim-tests.sh|src/wsm-guest/agent/wsmac-interop.sh")
     string(REPLACE "|" ";" _p "${_s}")
     list(GET _p 0 _test)
     list(APPEND _sh_registered ${_test})
@@ -180,7 +181,6 @@ add_test(NAME wsmac_git_credential_host_tests COMMAND wsmac_git_credential_tests
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh
     wsmac_bundle_id_tests.cpp
     wsmac_devtools_tests.cpp

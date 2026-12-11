@@ -57,7 +57,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/agent/wsmac-boot.sh` | builds | P0 | guest script |
 | `src/wsm-guest/agent/wsmac-devtools.sh` | builds | P0 | guest script |
 | `src/wsm-guest/agent/wsmac-guest-setup.sh` | port | P2 | guest script; names for Linux interop; P2 done C2 |
-| `src/wsm-guest/agent/wsmac-interop.sh` | port | P2 | `.exe` allowlist → Linux programs (spec 9) |
+| `src/wsm-guest/agent/wsmac-interop.sh` | port | P2 | `.exe` allowlist → Linux programs (spec 9); P2 done D2 |
 | `src/wsm-guest/agent/wsmac-keychain.sh` | builds | P0 | guest script; host side `keychain.cpp` is P2 |
 | `src/wsm-guest/agent/wsmac-sim.sh` | builds | P0 | guest script (used in P7) |
 | `src/wsm-guest/agent/wsmacpath.sh` | port | P2 | drive letters, backslashes → Linux paths (spec 9); P2 done C1 |
@@ -265,7 +265,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-grow-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-guest-setup-tests.sh` | port | P1 | driven by `wsmac_guest_setup_tests.cpp` (port); P1 done G1 |
 | `tests/wsmac-install-xcode-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac-interop-shim-tests.sh` | port | P2 | with `wsmac-interop.sh` |
+| `tests/wsmac-interop-shim-tests.sh` | port | P2 | with `wsmac-interop.sh`; P2 done D2 |
 | `tests/wsmac-keychain-tests.sh` | port | P2 | driven by `wsmac_keychain_tests.cpp` (port) |
 | `tests/wsmac-offline-setup-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
