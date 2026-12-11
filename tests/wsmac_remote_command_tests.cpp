@@ -47,8 +47,7 @@ bool throws_invalid(const wsmac::RemoteSpec& s) {
 // sshd exits) must end the command's whole process group within a few seconds.
 int pipe_watchdog_test(const std::string& bash) {
     namespace fs = std::filesystem;
-    const char* tmp = std::getenv("TMPDIR");
-    const fs::path dir = fs::path(tmp ? tmp : "/var/tmp") / ("quince-watchdog-" + std::to_string(getpid()));
+    const fs::path dir = fs::temp_directory_path() / ("quince-watchdog-" + std::to_string(getpid()));
     fs::create_directories(dir);
     auto s = spec({"sleep", "300"});
     s.run_id = "feedfacecafe0001";

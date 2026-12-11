@@ -227,9 +227,10 @@ std::vector<std::string> session_argv(const wsm::runtime::GuestSsh&, Mode, const
 // Runs the remote command from the calling (main) thread and returns the exit code to use. Installs
 // SIGINT, SIGTERM and SIGHUP handlers (even over an inherited SIG_IGN, L-227): SIGINT stops the
 // guest command with kill -2, then -15, then SIGKILLs ssh; SIGTERM/SIGHUP send kill -15, give ssh
-// 5 s, and return 128 + sig. 255 with an unreachable guest prints why to std::cerr. guest_running
-// (when set) is asked after a 255 or 127 that the ssh probe could not explain: false means macOS is
-// going down (L-230), so the session was cut.
+// 5 s, and return 128 + sig. Pty mode puts back the tty mode of fds.in after ssh ends. 255 with
+// an unreachable guest prints why to std::cerr. guest_running (when set) is asked after a 255 or
+// 127 that the ssh probe could not explain: false means macOS is going down (L-230), so the session
+// was cut.
 int run_session(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command, const std::string& run_id,
                 StdFds fds = {}, const std::function<bool()>& guest_running = {});
 

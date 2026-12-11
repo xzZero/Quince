@@ -2,7 +2,9 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -72,6 +74,9 @@ int run_session(const wsm::runtime::GuestSsh& g, Mode mode, const std::string& r
     o.ignore_sigint = true;        // pipe mode: SIGINT is quince's to turn into a guest stop
     o.stdio = {fds.in, fds.out, fds.err};   // quince never copies data, so binary pipes stay clean
     o.unset_env = wsm::runtime::kHeadlessUnsetEnv;
+    // A SIGKILLed ssh -tt cannot put the tty back from raw mode, so quince does it after the reap.
+    termios tty{};
+    const bool restore_tty = mode == Mode::Pty && tcgetattr(fds.in, &tty) == 0;
     const pid_t ssh = wsm::runtime::spawn_owned(session_argv(g, mode, remote_command), o);
     if (ssh < 0) {
         std::cerr << "quince: cannot start " << g.ssh_exe.string() << ": " << std::strerror(errno) << "\n";
@@ -93,12 +98,22 @@ int run_session(const wsm::runtime::GuestSsh& g, Mode mode, const std::string& r
                     else stop_guest(g, run_id, presses == 1 ? 2 : 15);
                 } else if ((sigs[i] == SIGTERM || sigs[i] == SIGHUP) && !term_sig) {
                     term_sig = sigs[i];
-                    stop_guest(g, run_id, 15);
+                    // Before the stop call, which may itself take up to kSideCallMs.
                     term_deadline = std::chrono::steady_clock::now() + kTermGrace;
+                    stop_guest(g, run_id, 15);
                 }
             }
         }
         if (term_sig && std::chrono::steady_clock::now() >= term_deadline) wsm::runtime::detail::signal_owned(ssh, SIGKILL);
+    }
+    if (restore_tty) {
+        // SIGTTOU blocked: a background quince sets the mode instead of being stopped.
+        sigset_t ttou, old;
+        sigemptyset(&ttou);
+        sigaddset(&ttou, SIGTTOU);
+        pthread_sigmask(SIG_BLOCK, &ttou, &old);
+        tcsetattr(fds.in, TCSANOW, &tty);
+        pthread_sigmask(SIG_SETMASK, &old, nullptr);
     }
     if (term_sig) return 128 + term_sig;
     // 255 is ssh's own failure, or a guest command that really exited 255: a probe tells them apart.

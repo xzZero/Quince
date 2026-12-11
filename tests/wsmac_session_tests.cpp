@@ -5,8 +5,10 @@
 #include "wsm/guest_ssh.hpp"
 
 #include <fcntl.h>
+#include <pty.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -289,12 +291,35 @@ static int run() {
         CHECK(wait_child(q, 2000) == 128 + SIGKILL);
         CHECK(gone_within(fake, 2000));
     }
+    {   // Pty mode: quince puts back the tty mode it saw before ssh, as a SIGKILLed ssh -tt leaves
+        // the terminal raw. The test plays ssh's raw mode by clearing ECHO while the fake runs.
+        int m = -1, s = -1;
+        CHECK(openpty(&m, &s, nullptr, nullptr, nullptr) == 0);
+        termios t{};
+        CHECK(tcgetattr(s, &t) == 0 && (t.c_lflag & ECHO));
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "1000", 1);
+        setenv("WSMAC_FAKE_SSH_SKIP_STDIN", "1", 1);
+        clear_log();
+        std::thread raw([s] {
+            if (!wait_for("arg:pty-me\n", 5000)) return;
+            termios r{};
+            tcgetattr(s, &r);
+            r.c_lflag &= ~(ECHO | ICANON);
+            tcsetattr(s, TCSANOW, &r);
+        });
+        const int code = wsmac::run_session(g, Mode::Pty, "pty-me", kId, {s, 1, 2});
+        raw.join();
+        unsetenv("WSMAC_FAKE_SSH_SKIP_STDIN");
+        CHECK(code == 0);
+        CHECK(tcgetattr(s, &t) == 0 && (t.c_lflag & ECHO) && (t.c_lflag & ICANON));
+        close(s);
+        close(m);
+    }
     return 0;
 }
 
 int main() {
-    const char* tmp = std::getenv("TMPDIR");
-    g_dir = fs::path(tmp ? tmp : "/var/tmp") / ("quince-session-" + std::to_string(getpid()));
+    g_dir = fs::temp_directory_path() / ("quince-session-" + std::to_string(getpid()));
     fs::create_directories(g_dir);
     const int rc = run();
     std::error_code ec;
