@@ -1,51 +1,17 @@
 # Shared by wsmac_paths_tests (C++) and wsmacpath-tests.sh (guest sh). Tab-separated:
-# mode (u = Windows to guest, w = guest to Windows, m = guest to Windows with /), input, expected ("!" = error).
-# The shares are tests/fixtures/wsmac_shares.tsv ("name<TAB>Windows root", the table C2 installs as /usr/local/wsmac/shares).
-u	C:\Users\x	/Volumes/C/Users/x
-w	/Volumes/C/Users/x	C:\Users\x
-u	c:/a/b/	/Volumes/C/a/b
-u	D:\	/Volumes/D
-w	/Volumes/D	D:\
-m	/Volumes/D	D:/
-u	\\server\s	!
-u	\\?\C:\x	!
-u	//server/s	!
-u	C:x	!
-u	C:	!
-u	x\y	!
-u	/etc	!
-u	C:\a\..\b	!
-u	C:\a\.\b	!
-u	C:\a:s	!
-u	1:\a	!
-w	/Users/wsm/Windows/E/x	E:\x
-w	~/Windows/E/x	E:\x
-w	/etc	!
-w	/Volumes/C/../D	!
-w	/Volumes/C/./D	!
-w	/Volumes/Macintosh HD/x	!
-w	/Volumes/c/x	!
-w	/Volumes/CD/x	!
-w	/Volumes/C/a\b	!
-w	/Volumes/C/a:b	!
-w	/Volumes/C//a/	C:\a
-w	Volumes/C/a	!
-u	C:\ü ä\x y	/Volumes/C/ü ä/x y
-w	/Volumes/C/ü ä/x y	C:\ü ä\x y
-m	/Volumes/C/a/b	C:/a/b
-m	~/Windows/E/x y	E:/x y
-u	H:\WSMac-share\a	/Volumes/WSMac-share/a
-u	h:\wsmac-share	/Volumes/WSMac-share
-u	H:\Code\proj b\x	/Volumes/proj b/x
-u	H:\Other\x	!
-u	F:\x	!
-u	H:\WSMac-sharex\a	!
-w	/Volumes/WSMac-share/a	H:\WSMac-share\a
-w	~/Windows/proj b/x	H:\Code\proj b\x
-w	/Volumes/WSMac-share	H:\WSMac-share
-w	/Volumes/F/x	!
-w	/Volumes/WSMac-share/../C	!
-m	/Volumes/proj b/y	H:/Code/proj b/y
-u	H:\WSMac-share\inner\x	/Volumes/inner/x
-u	H:\WSMac-share\innerx	/Volumes/WSMac-share/innerx
-w	/Volumes/inner/x	H:\WSMac-share\inner\x
+# mode (g = Linux host to guest, l = guest to Linux host), input, expected ("!" = error).
+# The shares are tests/fixtures/wsmac_shares.tsv ("name<TAB>host root", the table C2 installs as /usr/local/wsmac/shares).
+g	/home/u/Quince-share/x	/Volumes/Quince-share/x
+g	/home/u/Quince-share/	/Volumes/Quince-share
+g	/home/u/Code/proj b/ü ä/x y	/Volumes/proj b/ü ä/x y
+g	/home/u/Code/proj bb/x	!
+g	/home/u/Quince-share/../.ssh	!
+g	relative/x	!
+g	/etc/passwd	!
+g	/home/u/Quince-share/a:b	/Volumes/Quince-share/a:b
+l	/Volumes/Quince-share/x	/home/u/Quince-share/x
+l	/Users/wsm/Windows/data/x	/mnt/data/x
+l	~/Windows/data/x	/mnt/data/x
+l	/Volumes/Other/x	!
+l	/etc	!
+l	/Volumes/Quince-share/a/../../b	!

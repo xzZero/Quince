@@ -123,6 +123,17 @@ add_test(NAME quinced_smoke_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT
 add_test(NAME qemu_scripts_syntax COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-scripts-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
 
+# C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
+add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)
+target_link_libraries(wsmac_paths_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_paths_tests PRIVATE WSMAC_PATHS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
+    WSMAC_SHARES_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
+add_test(NAME wsmac_paths_tests COMMAND wsmac_paths_tests)
+list(APPEND _sh_registered wsmacpath-tests.sh)
+add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmacpath-tests.sh"
+    "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmacpath.sh" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
+
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
@@ -153,7 +164,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_integrate_tests.cpp
     wsmac_interop_tests.cpp
     wsmac_keychain_tests.cpp
-    wsmac_paths_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_remote_command_tests.cpp
@@ -164,7 +174,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_wsmd_routes_desktop_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
     wsmac_wsmd_routes_interop_tests.cpp
-    wsmacpath-tests.sh
 )
 
 # Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.

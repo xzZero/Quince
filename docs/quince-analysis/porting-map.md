@@ -60,7 +60,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/agent/wsmac-interop.sh` | port | P2 | `.exe` allowlist → Linux programs (spec 9) |
 | `src/wsm-guest/agent/wsmac-keychain.sh` | builds | P0 | guest script; host side `keychain.cpp` is P2 |
 | `src/wsm-guest/agent/wsmac-sim.sh` | builds | P0 | guest script (used in P7) |
-| `src/wsm-guest/agent/wsmacpath.sh` | port | P2 | drive letters, backslashes → Linux paths (spec 9) |
+| `src/wsm-guest/agent/wsmacpath.sh` | port | P2 | drive letters, backslashes → Linux paths (spec 9); P2 done C1 |
 | `src/wsm-guest/provision/wsm-offline-setup.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script |
@@ -87,7 +87,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_app_path.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_clock.hpp` | port | P1 | `gmtime_s` → `gmtime_r`; P1 done C3 |
 | `src/wsm-runtime/include/wsm/guest_link.hpp` | builds | P1 | new in P1 G1: headless `GuestLink`, `ShareMounter`, `mount_guest_share` (moved from `window_streamer`); P1 done G1 |
-| `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`) |
+| `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`); P2 done C1 |
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1 |
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6 |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
@@ -154,7 +154,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp` |
 | `src/wsm-runtime/src/gpu_choice.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/guest_link.cpp` | builds | P1 | new in P1 G1; P1 done G1 |
-| `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | P1 done G1 |
+| `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | P1 done G1; P2 done C1 |
 | `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings; P1 done G1 |
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
@@ -223,8 +223,8 @@ P7 iOS, P8 release and packaging.
 | `tests/fixtures/setup_assistant/` | builds | P0 | screen captures for `setup_assistant` |
 | `tests/fixtures/vm.toml` | builds | P0 | |
 | `tests/fixtures/window_pixels/` | builds | P0 | screen captures for `wsmac_window_pixels_tests` |
-| `tests/fixtures/wsmac_paths_vectors.tsv` | port | P2 | Windows path vectors → Linux paths, with `wsmacpath.sh` |
-| `tests/fixtures/wsmac_shares.tsv` | port | P2 | with `wsmacpath.sh` |
+| `tests/fixtures/wsmac_paths_vectors.tsv` | port | P2 | Windows path vectors → Linux paths, with `wsmacpath.sh`; P2 done C1 |
+| `tests/fixtures/wsmac_shares.tsv` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `tests/fork_hygiene_check.ps1` | delete | P0 | PowerShell |
 | `tests/js/a11y_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/contrast_test.js` | builds | P0 | passes under node on Linux |
@@ -302,7 +302,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_lifecycle_tests.cpp` | port | P1 | P1 done C4 |
 | `tests/wsmac_log_rotation_tests.cpp` | port | P1 | P1 done C3 |
 | `tests/wsmac_macos_profile_tests.cpp` | port | P1 | needs `vm_paths.cpp` (port) to link; P1 done K1; P1 done K5 |
-| `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths` |
+| `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths`; P2 done C1 |
 | `tests/wsmac_port_forward_tests.cpp` | builds | P0 | |
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | |
 | `tests/wsmac_port_rules_tests.cpp` | port | P3 | |
@@ -333,7 +333,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks) |
 | `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp` |
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
-| `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh` |
+| `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
 | `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |

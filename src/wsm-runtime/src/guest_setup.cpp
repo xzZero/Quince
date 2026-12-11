@@ -1,6 +1,7 @@
 #include "wsm/guest_setup.hpp"
 
 #include "wsm/guest_app_path.hpp"
+#include "wsm/guest_paths.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -27,17 +28,6 @@ std::string payload_function(const char* name, const std::string& body) {
     if (body.find(std::string("\n") + kPayloadEnd + "\n") != std::string::npos || body.rfind(std::string(kPayloadEnd) + "\n", 0) == 0)
         throw std::invalid_argument(std::string(name) + ": payload contains its end marker");
     return std::string(name) + "() {\ncat <<'" + kPayloadEnd + "'\n" + body + kPayloadEnd + "\n}\n";
-}
-
-// "name<TAB>root" lines, the table wsmacpath.sh reads (/usr/local/wsmac/shares). A share whose
-// name or root would break a line is skipped (guest_setup_stdin then refuses the whole table).
-// shortcut: guest_paths.hpp's share_table, kept here until P2 ports guest_paths.hpp; P2 deletes this copy.
-std::string share_table(const std::vector<Share>& shares) {
-    std::string out;
-    for (const auto& s : shares)
-        if (s.name.find_first_of("\t\n\r/") == std::string::npos && s.root.string().find_first_of("\n\r") == std::string::npos)
-            out += s.name + "\t" + s.root.string() + "\n";
-    return out;
 }
 
 } // namespace
