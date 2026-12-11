@@ -140,14 +140,6 @@
             <div><div class="row-title" id="t-idle">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to this computer; the next app takes longer to open.</div><span class="badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="idle-shutdown-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-idle" aria-describedby="idle-shutdown-note">Off</button>
           </div>
-          <div class="row">
-            <div><div class="row-title">Quince <span id="update-current"></span></div><div class="row-sub" id="update-note" role="status" aria-live="polite">Checks for updates once a day.</div></div>
-            <button class="btn" id="update-action">Check now</button>
-          </div>
-          <div class="row" id="update-auto-row">
-            <div><div class="row-title" id="t-update-auto">Install updates automatically</div><div class="row-sub" id="d-update-auto">Only while macOS is shut down. Your runtime, apps and settings are kept.</div></div>
-            <button class="switch" id="update-auto" type="button" role="switch" aria-checked="false" aria-labelledby="t-update-auto" aria-describedby="d-update-auto">Off</button>
-          </div>
           <p class="row-sub page-foot">Quince keeps running in the background while Mac apps are open. Use Quit Quince in the library header to stop it.</p>
         </section>
 
@@ -313,7 +305,7 @@
           <h2 id="page-network-title" tabindex="-1">Network</h2>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-network" role="status" aria-live="polite"></p>
           <div class="row">
-            <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Linux too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Linux too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-forwarding" type="button" role="switch" aria-checked="true" aria-labelledby="t-forwarding" aria-describedby="d-forwarding">On</button>
           </div>
           <div class="row stacked">
@@ -322,7 +314,7 @@
               <div class="row-sub" id="d-exclude-ports">Port numbers, separated by commas. Saved when you leave the box or press Enter.</div>
               <input id="cfg-exclude-ports" class="field" type="text" inputmode="numeric" maxlength="200" placeholder="5432, 6379" aria-describedby="d-exclude-ports cfg-exclude-ports-error" />
               <div class="field-error" id="cfg-exclude-ports-error" role="status" aria-live="polite"></div>
-              <span class="badge" id="cfg-exclude-ports-badge" data-applies="restart">Next start</span>
+              <span class="badge" id="cfg-exclude-ports-badge" data-applies="next-start">Next start</span>
             </div>
           </div>
           <div class="row stacked">
@@ -344,7 +336,7 @@
                 <input id="cfg-proxy-bypass" class="field" type="text" maxlength="1000" placeholder="*.example.com; intranet" aria-describedby="cfg-proxy-bypass-error" />
                 <div class="field-error" id="cfg-proxy-bypass-error" role="status" aria-live="polite"></div>
               </div>
-              <span class="badge" data-applies="restart">wsmac now, macOS at the next start</span>
+              <span class="badge" data-applies="next-start">wsmac now, macOS at the next start</span>
             </div>
           </div>
         </section>
@@ -440,7 +432,7 @@
           </div>
           <div id="share-drives"></div>
           <div class="row">
-            <div><div class="row-title" id="t-automount">Shared folders in macOS</div><div class="row-sub" id="d-automount">Mount the shared folders in macOS, under /Volumes and in Finder.</div><span class="badge" id="cfg-automount-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-automount">Shared folders in macOS</div><div class="row-sub" id="d-automount">Mount the shared folders in macOS, under /Volumes and in Finder.</div><span class="badge" id="cfg-automount-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-automount" type="button" role="switch" aria-checked="true" aria-labelledby="t-automount" aria-describedby="d-automount">On</button>
           </div>
           <div class="row">
@@ -469,7 +461,7 @@
             <div class="row">
               <div><div class="row-sub">Memory and cores apply the next time macOS starts. Save and restart applies them now; open Mac apps close.</div>
                 <p class="note warn-note" id="res-commit-warning" role="status" aria-live="polite" hidden></p>
-                <span class="badge" data-applies="restart">Next start</span></div>
+                <span class="badge" data-applies="next-start">Next start</span></div>
               <div class="row-control"><button class="btn" id="res-save" type="button" disabled>Save</button><button class="btn primary" id="res-restart" type="button" hidden disabled>Save and restart macOS</button></div>
             </div>
           </div>
@@ -481,8 +473,15 @@
             </div>
           </div>
           <div class="row" id="gpu-row" hidden>
-            <div><div class="row-title" id="t-gpu">Graphics</div><div class="row-sub" id="d-gpu">The GPU that draws macOS. If a GPU is refused at start, Quince switches to the next one by itself.</div><span class="badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-gpu">Graphics</div><div class="row-sub" id="d-gpu">The GPU that draws macOS. If a GPU is refused at start, Quince switches to the next one by itself.</div><span class="badge" data-applies="next-start">Next start</span></div>
             <select id="gpu-choice" aria-labelledby="t-gpu" aria-describedby="d-gpu"></select>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-graphics">Graphics mode</div><div class="row-sub" id="d-graphics">Accelerated draws macOS with reims and Metal. Basic display is for the command line and for a GPU that reims can't use: Mac apps open, draw slowly, and apps that need Metal may not start.</div><span class="badge" id="cfg-graphics-badge" data-applies="next-start">Next start</span></div>
+            <select id="cfg-graphics" aria-labelledby="t-graphics" aria-describedby="d-graphics">
+              <option value="reims-vgpu">Accelerated (reims, Metal)</option>
+              <option value="vmware-svga">Basic display, no Metal</option>
+            </select>
           </div>
           <p class="row-sub page-foot">macOS runs in full compatibility mode, with every macOS framework.</p>
         </section>
@@ -499,7 +498,7 @@
             <div><div class="row-title">Allowed Linux apps</div><div class="row-sub">Change this list only in ~/.config/quince/quince.conf (Developer &gt; Open file): it decides what macOS may start on Linux.</div><div class="row-sub" id="cfg-interop-allow">—</div></div>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-interop-path">Linux apps on the macOS PATH</div><div class="row-sub" id="d-interop-path">Puts the allowed Linux apps, such as code, on the PATH in macOS.</div><span class="badge" id="cfg-interop-path-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-interop-path">Linux apps on the macOS PATH</div><div class="row-sub" id="d-interop-path">Puts the allowed Linux apps, such as code, on the PATH in macOS.</div><span class="badge" id="cfg-interop-path-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-interop-path" type="button" role="switch" aria-checked="true" aria-labelledby="t-interop-path" aria-describedby="d-interop-path">On</button>
           </div>
           <div class="row stacked">
@@ -574,6 +573,8 @@
           <h2 id="page-about-title" tabindex="-1">About</h2>
           <p class="about"><img src="/ui/quince.png" alt="" /><span id="about">Quince</span></p>
           <p class="row-sub" id="about-credits">Runs macOS apps on Linux. Based on WSMac. Quince is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
+          <p class="row-sub" id="about-licences">Licences: Quince code, and the code it is built on, is under Apache-2.0. Third-party parts keep their own licences, such as QEMU (GPL-2.0) and reims; see THIRD_PARTY_NOTICES.md and LICENSES/ in Quince's source.</p>
+          <p class="row-sub" id="about-update">Quince has no updater: update it with your package.</p>
         </section>
       </div>
     </div>

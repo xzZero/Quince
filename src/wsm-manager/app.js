@@ -465,18 +465,18 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 // One page per area, like WSL Settings. Each page lists the words search matches and what it
 // reads when it opens; nothing else is fetched.
 const PAGES = [
-  { id: "general", title: "General", words: "runtime sleep shut down start with windows startup clipboard idle free memory updates tray", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshUpdate()] },
+  { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown()] },
   { id: "appearance", title: "Appearance", words: "theme dark light accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
-  { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics", refresh: () => [refreshResources(), refreshGpu()] },
+  { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
   { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
-  { id: "about", title: "About", words: "version about licence license", refresh: () => [refreshUpdate()] },
+  { id: "about", title: "About", words: "version about licence license update updater package", refresh: () => [refreshAbout()] },
 ];
 const absent = new Set();   // pages quinced answered 404 for (probePages)
 let probed = false;
@@ -569,7 +569,7 @@ $("settings-search").addEventListener("keydown", (e) => {
 const isOn = (el) => el.getAttribute("aria-checked") === "true";
 function setSwitch(el, on) { el.setAttribute("aria-checked", String(!!on)); el.textContent = on ? "On" : "Off"; }
 
-const APPLIES_TEXT = { now: "Applies now", restart: "Next start", job: "Runs in the background" };
+const APPLIES_TEXT = { now: "Applies now", "next-start": "Next start", job: "Runs in the background" };
 // L-322: the proxy fields share one fixed badge and have none of their own, so a missing badge is skipped.
 function setBadge(id, applies) { const b = $(id); if (!b || !APPLIES_TEXT[applies]) return; b.dataset.applies = applies; b.textContent = APPLIES_TEXT[applies]; }
 
@@ -779,7 +779,7 @@ $("gpu-choice").onchange = async () => {
   try { r = await api("/api/settings/gpu", { method: "POST", json: { gpu: v === "auto" ? "auto" : Number(v) } }); }
   catch { r = { ok: false }; }
   if (!r || !r.ok) toast((r && r.error) || "Couldn't change the GPU.", "bad");
-  else noteRestart();
+  else if (r.applies === "next-start") noteRestart();   // the badge and banner follow the reply, never a guess
   await refreshGpu();
 };
 
@@ -928,43 +928,12 @@ $("disk-apply").onclick = async () => {
   refreshRuntime();
 };
 
-// ---------- WSM updates ----------
-let updateState = null, updatePoll = null;
-async function refreshUpdate() {
-  let u;
-  try { u = await api("/api/update/status"); } catch { return; }
-  updateState = u;
-  $("update-current").textContent = u.current || "";
-  $("about").textContent = u.current ? `Quince ${u.current}` : "Quince";
-  const b = $("update-action"), note = $("update-note");
-  // This build never checks for updates (product kUpdaterEnabled); say so instead of offering it.
-  const off = /disabled/i.test(u.error || "");
-  b.hidden = off; $("update-auto-row").hidden = off;
-  setSwitch($("update-auto"), !!u.automatic);
-  b.disabled = !!(u.checking || u.installing);
-  if (off) note.textContent = "Updates are turned off in this build. Install new versions by hand.";
-  else if (u.installing) { note.textContent = `Installing Quince ${u.latest}… Quince closes and opens again.`; b.textContent = "Updating"; }
-  else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
-  else if (u.available) { note.textContent = `Quince ${u.latest} is available.`; b.textContent = `Update to ${u.latest}`; }
-  else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
-  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
-  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
-  clearTimeout(updatePoll);
-  if (u.checking && $("settings").classList.contains("open")) updatePoll = setTimeout(refreshUpdate, 1500);
+// ---------- About ----------
+// Quince has no updater (spec 2 non-goal): the package manager updates it. The version is quinced's.
+async function refreshAbout() {
+  let h; try { h = await api("/api/health"); } catch { return; }
+  $("about").textContent = h && h.version ? `Quince ${h.version}` : "Quince";
 }
-$("update-action").onclick = async () => {
-  if (updateState?.available) {
-    if (!confirm(`Install Quince ${updateState.latest} now? macOS shuts down and Quince closes during the update. Save your work in Mac apps first.`)) return;
-    $("update-action").disabled = true;
-    const r = await apiJob("/api/update/install");
-    if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
-    else toast("Installing the update. Quince opens again when it's done.");
-  } else {
-    await api("/api/update/check", { method: "POST" });
-  }
-  refreshUpdate();
-};
-bindSwitch("update-auto", refreshUpdate, (on) => api("/api/update/auto", { method: "POST", json: { enabled: on } }), "Couldn't change the update setting.");
 
 async function refreshUiScale() {
   let r;
@@ -993,16 +962,19 @@ async function refreshIdleShutdown() {
 }
 bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settings/idle-shutdown", { method: "POST", json: { enabled: on } }), "Couldn't change the setting.");
 
-// Shared folders and drives (TD-06): by default one folder, read-write; a whole drive only
-// when the user adds it here. Each share is ~/Windows/<name> in macOS.
+// Shared folders (TD-06, spec 9): by default one folder, read-write; others only when the user
+// adds them here. Each share is ~/Windows/<name> in macOS. Linux has no whole-drive shares ("/" is
+// refused); a whole home folder needs confirm_home (quinced answers 409 needs_confirm first).
 const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
-const WHOLE_DRIVE_RW = "macOS will be able to change any file on this drive, including programs.";
-const SENSITIVE_FOLDER_RW = "This folder is in your home folder or on another drive. macOS will be able to change any file in it, including programs and settings.";
+const SENSITIVE_FOLDER_RW = "This folder is your home folder, a hidden folder in it, or outside it. macOS will be able to change any file in it, including programs and settings.";
 let shareList = [];
 async function saveShares(list) {
+  const shares = list.map(({ path, mode }) => ({ path, mode }));
   try {
-    const s = await api("/api/shares", { method: "POST", json: { shares: list.map(({ path, mode }) => ({ path, mode })) } });
-    if (!s.ok) toast(s.error || "Couldn't change the shared folders.", "bad");
+    let s = await api("/api/shares", { method: "POST", json: { shares } });
+    if (s.needs_confirm && confirm(s.error)) s = await api("/api/shares", { method: "POST", json: { shares, confirm_home: true } });
+    if (!s.ok) { if (!s.needs_confirm) toast(s.error || "Couldn't change the shared folders.", "bad"); }
+    else if (s.warning) toast(s.warning);
   } catch { toast("Couldn't change the shared folders.", "bad"); }
   refreshShareDrives();
 }
@@ -1015,16 +987,16 @@ async function refreshShareDrives() {
     const row = document.createElement("div"); row.className = "row";
     const text = document.createElement("div");
     const title = document.createElement("div"); title.className = "row-title";
-    title.textContent = d.drive ? `Drive ${d.path.slice(0, 2)}` : d.path;
+    title.textContent = d.path;
     const sub = document.createElement("div"); sub.className = "row-sub";
     sub.textContent = d.name ? `In macOS: Windows/${d.name}` : "Not available now";
-    if (d.drive && d.path.toUpperCase().startsWith("C:")) sub.textContent += ". Gives Mac apps access to system files.";
     text.append(title, sub);
     const sel = document.createElement("select"); sel.className = "drive-access";
-    sel.setAttribute("aria-label", `${title.textContent} in macOS`);
-    for (const [value, label] of DRIVE_ACCESS) sel.add(new Option(label, value, false, value === d.mode));
+    sel.setAttribute("aria-label", `${d.path} in macOS`);
+    for (const [value, label] of DRIVE_ACCESS) { const o = document.createElement("option"); o.value = value; o.textContent = label; sel.appendChild(o); }
+    sel.value = d.mode;
     sel.onchange = async () => {
-      if (sel.value === "rw" && d.warn_write && !confirm(d.drive ? WHOLE_DRIVE_RW : SENSITIVE_FOLDER_RW)) { sel.value = d.mode; return; }
+      if (sel.value === "rw" && d.warn_write && !confirm(SENSITIVE_FOLDER_RW)) { sel.value = d.mode; return; }
       sel.disabled = true;
       // Off removes the share from the list.
       const next = shareList.map((x, k) => (k === i ? { ...x, mode: sel.value } : x)).filter((x) => x.mode !== "off");
@@ -1041,17 +1013,7 @@ async function refreshShareDrives() {
     if (res && res.error) toast(res.error, "bad");
     refreshShareDrives();
   };
-  const driveSel = document.createElement("select"); driveSel.className = "drive-access";
-  driveSel.setAttribute("aria-label", "Share a whole drive");
-  driveSel.add(new Option("Share a whole drive…", "", true, true));
-  for (const letter of r.drives || [])
-    if (!r.shares.some((x) => x.drive && x.path.toUpperCase().startsWith(letter + ":"))) driveSel.add(new Option(`Drive ${letter}:`, letter));
-  driveSel.onchange = async () => {
-    if (!driveSel.value) return;
-    driveSel.disabled = true;
-    await saveShares([...shareList, { path: `${driveSel.value}:\\`, mode: "ro" }]);   // read only until changed
-  };
-  add.append(addFolder, driveSel);
+  add.append(addFolder);
   $("share-drives").replaceChildren(...rows, add);
 }
 
@@ -1092,6 +1054,8 @@ async function refreshWsmacConfig() {
     err.appendChild(use);
   }
   refreshKeyboard(r);
+  $("cfg-graphics").value = r.values["runtime.graphics"] || "reims-vgpu";
+  if (r.applies) setBadge("cfg-graphics-badge", r.applies["runtime.graphics"]);
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
@@ -1107,7 +1071,7 @@ async function refreshWsmacConfig() {
 async function saveConfig(key, value) {
   let r; try { r = await api("/api/settings/wsmacconfig", { method: "POST", json: { key, value } }); } catch { r = null; }
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || "Couldn't save the setting." };
-  if (r.applies === "restart") noteRestart();
+  if (r.applies === "next-start") noteRestart();
   return { ok: true, capture_turned_on: r.capture_turned_on === true };
 }
 for (const [id, key] of Object.entries(CFG_TOGGLES))
@@ -1130,6 +1094,12 @@ for (const [id, key] of Object.entries(CFG_TEXTS)) {
 $("cfg-open").onclick = async () => {
   let r; try { r = await api("/api/settings/wsmacconfig/open", { method: "POST" }); } catch { r = null; }
   if (!r || !r.ok) toast((r && r.error) || "Couldn't open quince.conf.", "bad");
+};
+// Graphics mode (runtime.graphics, reims-ctl's own values): applies at the next start.
+$("cfg-graphics").onchange = async () => {
+  const r = await saveConfig("runtime.graphics", $("cfg-graphics").value);
+  if (!r.ok) toast(r.error, "bad");
+  await refreshWsmacConfig();
 };
 $("cfg-proxy-mode").onchange = async () => {
   const r = await saveConfig("proxy.mode", $("cfg-proxy-mode").value);

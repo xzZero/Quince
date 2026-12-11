@@ -612,15 +612,24 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    // Shared folders and drives (TD-06, owner's policy of 2026-12-07). POST replaces the list:
-    // {"shares":[{"path":"H:\\WSMac-share","mode":"rw"},{"path":"C:\\","mode":"ro"}]}. Each path is
-    // an existing local folder or drive root; a whole drive is only ever shared this way.
+    // Shared folders (TD-06, owner's policy of 2026-12-07, spec 9). POST replaces the list:
+    // {"shares":[{"path":"/home/u/Quince-share","mode":"rw"},{"path":"/mnt/data","mode":"ro"}],
+    // "confirm_home":bool}. Each path is an existing folder that P1's share policy allows; adding
+    // $HOME itself needs "confirm_home": true (409 needs_confirm without it), and the reply then
+    // carries the write warning.
     r.add({"GET", "/api/shares", [&ctx](const HttpRequest& req, const json& j) { return shares_reply(ctx); }, kDefault, false, false});
 
     r.add({"POST", "/api/shares", [&ctx](const HttpRequest& req, const json& j) {
         const auto bad = [](const char* why) { return wsm::http::json_response(400, {{"ok", false}, {"error", why}}); };
         const auto list = j.find("shares");
         if (list == j.end() || !list->is_array() || list->size() > 32) return bad("Expected a list of shares.");
+        if (j.contains("confirm_home") && !j["confirm_home"].is_boolean()) return bad("confirm_home must be true or false.");
+        const bool confirmed = j.value("confirm_home", false);
+        const std::filesystem::path root(ctx.root);
+        const auto home = canonical_share_root(wsm::core::home_dir());
+        const auto is_home = [&home](const std::filesystem::path& p) { return home && canonical_share_root(p) == home; };
+        const auto before = load_shares(root);
+        bool adds_home = false;
         std::vector<ShareEntry> entries;
         for (const auto& s : *list) {
             DriveAccess a = DriveAccess::Off;
@@ -630,13 +639,24 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const std::string text = s["path"].get<std::string>();
             const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
             std::error_code ec;
-            if (!valid_share_path(p) || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder or drive on this PC.");
+            if (!p.is_absolute() || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder on this computer.");
+            if (!valid_share_path(p))   // P1 policy, surfaced
+                return bad("This folder can't be shared: it is the whole file system, a system folder, or it holds keys or settings "
+                           "(such as ~/.ssh or Quince's own data).");
+            adds_home |= is_home(p) && std::none_of(before.begin(), before.end(), [&](const ShareEntry& e) { return is_home(e.path); });
             entries.push_back({p, a});
         }
+        if (adds_home && !confirmed)
+            return wsm::http::json_response(409, {{"ok", false}, {"needs_confirm", true},
+                                                  {"error", "Share your whole home folder with macOS? Mac apps can then read every file in it."}});
         std::string err;
-        if (!save_shares(std::filesystem::path(ctx.root), entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
+        if (!save_shares(root, entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
         if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
-        return shares_reply(ctx);
+        if (!adds_home) return shares_reply(ctx);
+        json body = json::parse(shares_reply(ctx).body);
+        body["warning"] = "Your whole home folder is shared. With read and write, macOS can change any file in your home folder, "
+                          "including programs and settings.";
+        return wsm::http::json_response(200, body);
     }, kDefault, true, false});
 
     // Adds a folder the user picks: read-write, but read-only on the Windows drive, in the user
@@ -796,7 +816,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string ports;
         for (const auto p : cfg.network_exclude_ports) ports += (ports.empty() ? "" : ",") + std::to_string(p);
         json applies = json::object();
-        for (const auto& k : kWsmacSettableKeys) applies[k.key] = k.now ? "now" : "restart";
+        for (const auto& k : kWsmacSettableKeys) applies[k.key] = k.now ? "now" : "next-start";
         json keyboard_map = json::object();   // KB-2: what each key sends now, for the Manager's key test
         json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "pc-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
@@ -808,7 +828,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         values.update(json{{"automount.enabled", cfg.automount_enabled}, {"interop.enabled", cfg.interop_enabled},
                         {"interop.appendHostPath", cfg.interop_append_host_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
-                        {"user.default", cfg.user_default}, {"proxy.mode", cfg.proxy_mode},
+                        {"user.default", cfg.user_default}, {"runtime.graphics", cfg.runtime_graphics}, {"proxy.mode", cfg.proxy_mode},
                         {"proxy.server", cfg.proxy_server}, {"proxy.bypass", cfg.proxy_bypass},
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"
@@ -884,7 +904,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
         if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"},
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});
     }, kDefault, true, false});
 
@@ -932,13 +952,19 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/auto-start", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const bool enabled = j.at("enabled").get<bool>();
+    // Every settings switch takes exactly a JSON bool (Settings map); anything else is 400.
+    const auto bool_body = [](const json& j) -> std::optional<bool> {
+        if (!j.is_object() || !j.contains("enabled") || !j["enabled"].is_boolean()) return std::nullopt;
+        return j["enabled"].get<bool>();
+    };
+    const auto need_bool = [] { return wsm::http::json_response(400, json{{"ok", false}, {"error", "enabled must be true or false."}}); };
+    r.add({"POST", "/api/settings/auto-start", [&ctx, bool_body, need_bool](const HttpRequest& req, const json& j) {
+        const auto enabled = bool_body(j);
+        if (!enabled) return need_bool();
         // The unit's enabled state is the setting (no marker file).
-        const bool ok = configure_startup(ctx, enabled);
-        resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true}" : "{\"ok\":false}");
-        return resp;
+        if (!configure_startup(ctx, *enabled))
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "systemctl --user couldn't change quinced.service."}});
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/settings/idle-shutdown", [&ctx](const HttpRequest& req, const json& j) {
@@ -949,63 +975,63 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/idle-shutdown", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const bool on = j.at("enabled").get<bool>();
+    r.add({"POST", "/api/settings/idle-shutdown", [&ctx, bool_body, need_bool](const HttpRequest& req, const json& j) {
+        const auto on = bool_body(j);
+        if (!on) return need_bool();
         std::error_code iec;
         const auto marker = std::filesystem::path(ctx.root) / "runtime/config/idle-shutdown";
-        if (on) { std::filesystem::create_directories(marker.parent_path(), iec); std::ofstream(marker) << "on\n"; }
-        else std::filesystem::remove(marker, iec);
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
+        if (*on) {
+            std::filesystem::create_directories(marker.parent_path(), iec);
+            if (!(std::ofstream(marker) << "on\n")) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't save the setting."}});
+        } else if (!std::filesystem::remove(marker, iec) && iec) {
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't save the setting."}});
+        }
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
     }, kDefault, true, false});
 
-    r.add({"GET", "/api/settings/resources", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
+    // Settings map: memory 4096 <= m <= host - 4096 MiB (Linux keeps 4 GB), cpus 2 <= c <= min(16, host).
+    const auto host_mib_now = [] { return static_cast<long long>(wsm::core::host_total_ram_bytes() >> 20); };
+    const auto max_cpus_now = [] { return std::max(2, std::min(static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN)), 16)); };
+    r.add({"GET", "/api/settings/resources", [&ctx, host_mib_now, max_cpus_now](const HttpRequest& req, const json& j) {
         int cpus = 4; uint64_t mib = 5120;
         ctx.runtime.resources(cpus, mib);
-        const uint64_t host_mib = wsm::core::host_total_ram_bytes() >> 20;
-        const int host_cpus = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
-        // Leave Linux at least 4 GB (or a third of a small PC's memory); macOS needs 4 GB.
-        const uint64_t max_mib = std::max<uint64_t>(4096, std::min<uint64_t>(host_mib - std::max<uint64_t>(4096, host_mib / 3), 65536)) / 1024 * 1024;
-        const int max_cpus = std::max(2, std::min(host_cpus, 16));
-        resp = http_response(200, "OK", "{\"cpus\":" + std::to_string(cpus) + ",\"memory_mib\":" + std::to_string(mib) +
-                             ",\"host_cpus\":" + std::to_string(host_cpus) + ",\"host_mib\":" + std::to_string(host_mib) +
-                             ",\"max_cpus\":" + std::to_string(max_cpus) + ",\"max_mib\":" + std::to_string(max_mib) +
-                             ",\"host_commit_free_mib\":" + std::to_string(wsm::core::host_avail_ram_bytes() >> 20) +
-                             ",\"running\":" + (ctx.runtime.status().pid ? "true" : "false") + "}");
-        return resp;
+        const long long host_mib = host_mib_now();
+        return wsm::http::json_response(200, json{{"cpus", cpus}, {"memory_mib", mib}, {"host_cpus", sysconf(_SC_NPROCESSORS_ONLN)},
+                                                  {"host_mib", host_mib}, {"max_cpus", max_cpus_now()},
+                                                  {"max_mib", std::max(4096LL, host_mib - 4096) / 1024 * 1024},
+                                                  {"host_commit_free_mib", wsm::core::host_avail_ram_bytes() >> 20},
+                                                  {"running", ctx.runtime.status().pid != 0}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/resources", serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Body: {"cpus","memory_mib"}. Checked against this PC; applied at the next start.
-        const long long cpus = j.at("cpus").get<long long>(), mib = j.at("memory_mib").get<long long>();
-        const uint64_t host_mib = wsm::core::host_total_ram_bytes() >> 20;
-        const long long host_cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        const long long max_mib = static_cast<long long>(std::max<uint64_t>(4096, std::min<uint64_t>(host_mib - std::max<uint64_t>(4096, host_mib / 3), 65536)));
-        std::string res_err;
-        if (cpus < 2 || cpus > std::min<long long>(16, std::max<long long>(2, host_cpus))) res_err = "Choose between 2 and " + std::to_string(std::min<long long>(16, std::max<long long>(2, host_cpus))) + " CPU cores.";
-        else if (mib < 4096 || mib > max_mib) res_err = "Choose between 4 GB and " + std::to_string(max_mib / 1024) + " GB of memory.";
-        const auto restart_it = j.find("restart");
-        if (res_err.empty() && restart_it != j.end() && !restart_it->is_boolean()) res_err = "restart must be true or false.";
-        if (!res_err.empty())
-            return http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
+    // Checked before the job starts, so a bad body is a 400 at once (never a job that fails).
+    r.add({"POST", "/api/settings/resources", [host_mib_now, max_cpus_now, job = serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
         // R1: saved for the next start, or applied now by a restart the user agreed to.
         int old_cpus = 0;
         uint64_t old_mib = 0;
         ctx.runtime.resources(old_cpus, old_mib);
-        const int new_cpus = static_cast<int>(cpus);
-        const uint64_t new_mib = static_cast<uint64_t>(mib / 256 * 256);
+        const int new_cpus = j.at("cpus").get<int>();
+        const uint64_t new_mib = j.at("memory_mib").get<uint64_t>() / 256 * 256;
         wsm::runtime::RestartSteps s;
         s.running = [&ctx] { return ctx.runtime.status().pid != 0; };
         s.stop = [&ctx](std::string& e) { return ctx.runtime.shutdown(e); };
         s.apply = [&ctx, new_cpus, new_mib](std::string& e) { return ctx.runtime.set_resources(new_cpus, new_mib, e); };
         s.undo = [&ctx, old_cpus, old_mib](std::string& e) { return ctx.runtime.set_resources(old_cpus, old_mib, e); };
         s.start = [&ctx](std::string& e) { return ctx.runtime.ensure_running(e); };
-        const json out = wsm::runtime::apply_change(s, restart_it != j.end() && restart_it->get<bool>());
+        const json out = wsm::runtime::apply_change(s, j.value("restart", false));
         return wsm::http::json_response(out.at("ok") == true ? 200 : 400, out);
-    }), kDefault, true, false});
+    })](const HttpRequest& req, const json& j) {
+        const auto bad = [](const std::string& why) { return wsm::http::json_response(400, json{{"ok", false}, {"error", why}}); };
+        if (!j.is_object() || !j.contains("cpus") || !j["cpus"].is_number_integer() || !j.contains("memory_mib") || !j["memory_mib"].is_number_integer())
+            return bad("Send cpus and memory_mib as whole numbers.");
+        if (j.contains("restart") && !j["restart"].is_boolean()) return bad("restart must be true or false.");
+        const long long cpus = j["cpus"].get<long long>(), mib = j["memory_mib"].get<long long>(), cap = host_mib_now() - 4096;
+        const int max_cpus = max_cpus_now();
+        if (cpus < 2 || cpus > max_cpus) return bad("Choose between 2 and " + std::to_string(max_cpus) + " CPU cores.");
+        if (mib < 4096) return bad("Memory must be at least 4 GB: macOS needs it.");
+        if (mib > cap) return bad(cap < 4096 ? "This computer has too little memory for macOS: it needs 8 GB or more."
+                                             : "Memory can be at most " + std::to_string(cap / 1024) + " GB: Linux keeps 4 GB.");
+        return job(req, j);
+    }, kDefault, true, false});
 
     // P3 R3 (TD-52): the selected instance's GPU. "auto" or reims-ctl's number (from 1); applied
     // at the next start, like the resources. A refused GPU at start falls back on its own.
@@ -1035,7 +1061,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the GPU applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
         if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "WSMac couldn't save the GPU choice.");
-        return wsm::http::json_response(200, json{{"ok", true}});
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/setup/frame", [&ctx](const HttpRequest& req, const json& j) {

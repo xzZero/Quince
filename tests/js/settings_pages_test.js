@@ -1,5 +1,5 @@
 "use strict";
-// Pages with their own data (UI-2, UI-6): theme, ports, updates, instances, storage, disk and
+// Pages with their own data (UI-2, UI-6): theme, ports, about, instances, storage, disk and
 // resources. Storage and disk use the dynamic-resources API when wsmacd has it, and show their
 // controls disabled with a note when it does not. Usage: node settings_pages_test.js <app.js>
 const { load, settle, reply, check, done, fire } = require("./fake_dom");
@@ -34,10 +34,9 @@ function world(over = {}) {
     }
     if (path === "/api/settings/ports/remove") { s.rules = s.rules.filter((r) => !(r.protocol === body.protocol && r.host_port === body.host_port)); return reply({ ok: true }); }
     if (path === "/api/settings/ports") return reply({ rules: s.rules });
-    if (path === "/api/settings/wsmacconfig" && init.method === "POST") { if (body.key === "network.excludePorts") s.exclude = body.value; return reply({ ok: true, applies: "restart" }); }
+    if (path === "/api/settings/wsmacconfig" && init.method === "POST") { if (body.key === "network.excludePorts") s.exclude = body.value; return reply({ ok: true, applies: "next-start" }); }
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "x", values: { "network.excludePorts": s.exclude, "network.localhostForwarding": true, "proxy.mode": "auto" }, interop_allow: [], warnings: [], applies: {} });
-    if (path === "/api/update/status") return reply({ current: "0.3.0", error: "Updates are disabled in this build." });
     if (path === "/api/instances" && s.noInstances) return reply("Not Found", 404);
     if (path === "/api/usb/devices" && s.noDevices) return reply("Not Found", 404);
     if (path === "/api/instances") return reply({ default: "wsmac-default", instances: [
@@ -95,10 +94,6 @@ function world(over = {}) {
   s.theme.style = "orchard";
   await w.ctx.refreshTheme(); await settle();
   check(root.dataset.style === undefined && root.dataset.theme === "light", "the old style field is ignored: " + root.dataset.style);
-  // ---- updates disabled: the note replaces Check and Automatic ----
-  await w.ctx.refreshUpdate(); await settle();
-  check($("update-note").textContent === "Updates are turned off in this build. Install new versions by hand.", "updates note: " + $("update-note").textContent);
-  check($("update-action").hidden === true && $("update-auto-row").hidden === true, "update controls hidden");
 
   // ---- ports (UI-6): forwarded and excluded ports, a switch edits excludePorts ----
   w.ctx.location.hash = "#settings/ports"; fire(w.ctx, "hashchange"); await settle();
@@ -341,6 +336,87 @@ function world(over = {}) {
   check(dp.hidden === true, "display banner waits for a failed launch");
   await w3.exposed.openApp({ id: "com.apple.Safari", name: "Safari" }); await settle();
   check(dp.hidden === false && dp.textContent === "Open Quince from your desktop session to show Mac apps.", "display banner: " + dp.textContent);
+
+  // ---- G1: General, Resources, Storage sharing, Interop, Developer and About from a fake API, with the Settings map's badges ----
+  {
+    const fsx = require("fs"), px = require("path");
+    const html = fsx.readFileSync(px.join(px.dirname(file), "index.html"), "utf8");
+    const page = (id) => { const a = html.indexOf(`id="page-${id}"`); return html.slice(a, html.indexOf("</section>", a)); };
+    const badges = (id) => [...page(id).matchAll(/data-applies="([a-z-]+)"/g)].map((m) => m[1]);
+    // The Settings map's "Applies" column: General now; Resources next start; Interop now / next start / now.
+    check(badges("general").length === 3 && badges("general").every((b) => b === "now"), "General badges: " + badges("general"));
+    check(badges("resources").length === 3 && badges("resources").every((b) => b === "next-start"), "Resources badges: " + badges("resources"));
+    check(JSON.stringify(badges("interop")) === JSON.stringify(["now", "next-start", "now"]), "Interop badges: " + badges("interop"));
+    check(!/data-applies="restart"/.test(html), "no badge says restart: next-start is the one word");
+    check(!/update-action|update-auto|Check now/.test(html), "no updater controls");
+    check(page("about").includes("Quince has no updater: update it with your package.") && page("about").includes("not affiliated with Apple"), "About texts");
+    check(/Apache-2\.0/.test(page("about")) && /GPL/.test(page("about")), "About names the licences");
+    check(!/drive letter|Share a whole drive/.test(html + fsx.readFileSync(file, "utf8")), "no whole-drive share offer on Linux");
+
+    const g = world();
+    const st = { autoStart: true, idle: false, graphics: "reims-vgpu", shares: [{ path: "/home/u/Quince-share", mode: "rw", name: "Quince-share", drive: false, warn_write: false },
+      { path: "/home/u", mode: "ro", name: "u", drive: false, warn_write: true }], shareAsked: 0 };
+    const base = g.fetch;
+    g.fetch = async (url, init = {}) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      const body = init.body ? JSON.parse(init.body) : null;
+      const post = init.method === "POST";
+      if (post) g.posts.push({ path, body });
+      if (path === "/api/settings/auto-start") { if (post) { st.autoStart = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.autoStart }); }
+      if (path === "/api/settings/idle-shutdown") { if (post) { st.idle = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.idle, host_mib: 16384 }); }
+      if (path === "/api/settings/clipboard") return reply(post ? { ok: true, applies: "now" } : { enabled: true });
+      if (path === "/api/health") return reply({ status: "ok", version: "0.3.0", service: "wsmd" });
+      if (path === "/api/shares" && post) {
+        if (body.shares.some((x) => x.path === "/home/u" && x.mode === "rw") && !body.confirm_home) { st.shareAsked++; return reply({ ok: false, needs_confirm: true, error: "Share your whole home folder?" }, 409); }
+        st.shares = body.shares.map((x) => ({ ...x, name: x.path.split("/").pop(), drive: false, warn_write: x.path === "/home/u" }));
+        return reply({ ok: true, shares: st.shares, default: "/home/u/Quince-share", warning: body.confirm_home ? "macOS can change every file in your home folder." : undefined });
+      }
+      if (path === "/api/shares") return reply({ ok: true, shares: st.shares, default: "/home/u/Quince-share" });
+      if (path === "/api/settings/wsmacconfig" && post) { if (body.key === "runtime.graphics") st.graphics = body.value; return reply({ ok: true, applies: body.key === "runtime.graphics" ? "next-start" : "now" }); }
+      if (path === "/api/settings/wsmacconfig")
+        return reply({ path: "/home/u/.config/quince/quince.conf", values: { "runtime.graphics": st.graphics, "interop.enabled": true, "interop.appendHostPath": true,
+          "user.default": "wsm", "automount.enabled": true, "proxy.mode": "auto" }, interop_allow: ["xdg-open", "code"], warnings: ["interop.allow: 'explorer' has no built-in interop rule; ignored"],
+          applies: { "runtime.graphics": "next-start", "interop.enabled": "now", "interop.appendHostPath": "next-start", "user.default": "now", "automount.enabled": "next-start" } });
+      return base(url, init);
+    };
+    const asks = [];
+    const wg = load(file, { fetch: g.fetch, extra: { confirm: (m) => { asks.push(m); return true; }, quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    const $g = (id) => wg.document.getElementById(id);
+    const open = async (p) => { wg.ctx.location.hash = "#settings/" + p; fire(wg.ctx, "hashchange"); await settle(); };
+    await wg.ctx.refreshRuntime().catch(() => {}); await settle();
+    // General: the switches show the routes' values and post a bool.
+    await open("general");
+    check($g("auto-start-toggle").getAttribute("aria-checked") === "true" && $g("idle-shutdown-toggle").getAttribute("aria-checked") === "false", "General switches from the API");
+    await $g("auto-start-toggle").click(); await settle();
+    check(g.posts.some((p) => p.path === "/api/settings/auto-start" && p.body.enabled === false), "auto-start posts {enabled:false}");
+    // Resources: the graphics mode, its badge from applies, and the restart banner after a change.
+    await open("resources");
+    check($g("cfg-graphics").value === "reims-vgpu" && $g("cfg-graphics-badge").dataset.applies === "next-start" && $g("cfg-graphics-badge").textContent === "Next start", "graphics mode and badge");
+    $g("cfg-graphics").value = "vmware-svga"; await $g("cfg-graphics").onchange(); await settle();
+    check(g.posts.some((p) => p.body && p.body.key === "runtime.graphics" && p.body.value === "vmware-svga") && $g("restart-banner").hidden === false, "graphics mode saved, banner shown");
+    // Storage: shared folders; a whole home folder read-write asks (409 needs_confirm), then sends confirm_home.
+    await open("storage");
+    check($g("cfg-automount-badge").dataset.applies === "next-start", "automount badge from applies");
+    const homeSel = $g("share-drives").children[1].children[1];
+    check(homeSel.value === "ro" && $g("share-drives").children[1].textContent.includes("/home/u"), "share rows rendered");
+    homeSel.value = "rw"; await homeSel.onchange(); await settle();
+    check(st.shareAsked === 1 && g.posts.some((p) => p.path === "/api/shares" && p.body.confirm_home === true), "home share asked, then confirmed");
+    check(st.shares[1].mode === "rw" && /home folder/.test($g("toast").textContent), "write warning shown: " + $g("toast").textContent);
+    // Interop: allowed apps are read-only, badges from applies.
+    await open("interop");
+    check($g("cfg-interop-allow").textContent === "Allowed: xdg-open, code", "allowed apps: " + $g("cfg-interop-allow").textContent);
+    check($g("cfg-interop-badge").dataset.applies === "now" && $g("cfg-interop-path-badge").dataset.applies === "next-start" && $g("cfg-user-default-badge").dataset.applies === "now", "interop badges");
+    check(/explorer/.test($g("cfg-warnings-interop").textContent), "config warning on its page");
+    // Developer: the file path and Open file (no path sent).
+    await open("developer");
+    check($g("cfg-path").textContent === "/home/u/.config/quince/quince.conf", "quince.conf path");
+    await $g("cfg-open").click(); await settle();
+    check(g.posts.some((p) => p.path === "/api/settings/wsmacconfig/open" && !Object.keys(p.body || {}).length), "Open file posts no path");
+    // About: the version from /api/health.
+    await open("about");
+    check($g("about").textContent === "Quince 0.3.0", "About version: " + $g("about").textContent);
+  }
 
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("settings_pages_test");

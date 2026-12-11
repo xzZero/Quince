@@ -31,11 +31,11 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
         return reply({ ok: false, error: "network.excludePorts: '6000' is refused; ignored" }, 400);
       if (body.key === "interop.enabled" && failInterop) return reply({ ok: false, error: "The file is locked." }, 500);
       values[body.key] = body.value;
-      return reply({ ok: true, applies: body.key === "user.default" || body.key === "interop.enabled" ? "now" : "restart" });
+      return reply({ ok: true, applies: body.key === "user.default" || body.key === "interop.enabled" ? "now" : "next-start" });
     }
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "C:\\Users\\x\\.wsmacconfig", values, interop_allow: ["code", "explorer"], warnings: [],
-                     applies: { "automount.enabled": "restart", "interop.enabled": "now", "user.default": "now" } });
+                     applies: { "automount.enabled": "next-start", "interop.enabled": "now", "user.default": "now" } });
     if (path === "/api/settings/wsmacconfig/open") { posts.push({ openCfg: true, body: init.body }); return openCfgReply(); }
     if (path === "/api/settings/file-access") return reply({ state: faState });
     if (path === "/api/settings/file-access/open") { posts.push({ open: true, ...JSON.parse(init.body) }); return openReply(); }

@@ -294,6 +294,18 @@ int main() {
             CHECK(!later(a));
     }
 
+    {   // G1: quince --config list | get <key> | set <key> <value>, the whole command line (usage errors: rc 2).
+        auto s = P({"--config", "set", "network.localhostForwarding", "false"});
+        CHECK(s.error.empty() && s.opt.verb == Verb::Config && (s.opt.args == Args{"set", "network.localhostForwarding", "false"}));
+        CHECK(P({"--config", "list"}).opt.verb == Verb::Config && (P({"--config", "list"}).opt.args == Args{"list"}));
+        CHECK((P({"--config", "get", "user.default"}).opt.args == Args{"get", "user.default"}));
+        CHECK(is_error({"--config", "set", "network.localhostForwarding"}) && is_error({"--config"}) &&
+              is_error({"--config", "get"}) && is_error({"--config", "list", "x"}) && is_error({"--config", "drop", "a"}) &&
+              is_error({"--status", "--config", "list"}) && is_error({"--config", "set", "a", "b", "c"}));
+        CHECK(P({"--config", "set", "user.default", ""}).error.empty());   // an empty value is the server's to judge
+        CHECK(!wsmac::later_release_verb(P({"--config", "list"}).opt));
+    }
+
     std::cout << "wsmac_cli_args_tests passed\n";
     return 0;
 }

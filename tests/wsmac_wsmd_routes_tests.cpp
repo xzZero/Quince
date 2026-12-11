@@ -189,6 +189,18 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":false})")).status == 200);
         CHECK(startup_set == std::vector<bool>{false});
         CHECK(!fs::exists(root_path / "runtime/config/auto-start"));
+        // G1: the reply says when it applies (Settings map: now); the fake gets exactly the bool sent.
+        auto on = router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":true})"));
+        CHECK(on.status == 200 && nlohmann::json::parse(on.body).at("applies") == "now");
+        CHECK((startup_set == std::vector<bool>{false, true}));
+        CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":1})")).status == 400);
+        CHECK(startup_set.size() == 2);
+        // Free memory when idle: a bool too, applied now.
+        CHECK(router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":"yes"})")).status == 400);
+        auto idle = router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":true})"));
+        CHECK(idle.status == 200 && nlohmann::json::parse(idle.body).at("applies") == "now");
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/idle-shutdown", H)).body).at("enabled") == true);
+        CHECK(router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":false})")).status == 200);
     }
     CHECK(router.dispatch(req("GET", "/api/apps/icon?id=%zz", H)).status == 400);                               // TD-02 regression
     CHECK(router.dispatch(req("GET", "/ui/..%2Findex.html", {{"host", host}})).status == 404);
@@ -266,7 +278,34 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(bad_share(R"({"shares":"/"})"));
     CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);                            // unchanged
     CHECK(remounts == 1);
-    auto share_off = router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":false})"));
+    {   // G1 (spec 9, P1 share policy): $HOME only by explicit opt-in, with the write warning; a
+        // folder inside ~/.ssh is refused with the policy's reason; nothing is saved on a refusal.
+        const auto with_list = [&](nlohmann::json list, bool confirm) {
+            nlohmann::json body{{"shares", list}};
+            if (confirm) body["confirm_home"] = true;
+            return router.dispatch(req("POST", "/api/shares", with(H, json_ct), body.dump()));
+        };
+        nlohmann::json list = opt_in.at("shares");
+        list.push_back({{"path", home.string()}, {"mode", "rw"}});
+        auto ask = with_list(list, false);
+        CHECK(ask.status == 409 && nlohmann::json::parse(ask.body).at("needs_confirm") == true);
+        CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body && remounts == 1);
+        auto yes = with_list(list, true);
+        const auto yj = nlohmann::json::parse(yes.body);
+        CHECK(yes.status == 200 && yj.at("warning").get<std::string>().find("home folder") != std::string::npos && remounts == 2);
+        CHECK(yj.at("shares").size() == 3 && yj.at("shares")[2].at("warn_write") == true);
+        auto again = with_list(list, false);   // already shared: no second question
+        CHECK(again.status == 200 && !nlohmann::json::parse(again.body).contains("warning"));
+        fs::create_directories(home / ".ssh" / "keys");
+        nlohmann::json ssh = opt_in.at("shares");
+        ssh.push_back({{"path", (home / ".ssh" / "keys").string()}, {"mode", "ro"}});
+        auto refused = with_list(ssh, true);
+        CHECK(refused.status == 400 && nlohmann::json::parse(refused.body).at("error").get<std::string>().find("keys or settings") != std::string::npos);
+        CHECK(with_list(opt_in.at("shares"), false).status == 200);   // back to the list above
+        CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);
+        remounts = 1;
+    }
+    auto share_off =router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":false})"));
     CHECK(share_off.status == 200 && remounts == 2 && fs::exists(share_off_file) && !share.enabled());
     CHECK(router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":true})")).status == 200 && !fs::exists(share_off_file));
     ctx.remount_share = nullptr;
@@ -476,12 +515,50 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"gpu":"x"})").status == 400);
         CHECK(post(R"({"gpu":0})").status == 400);   // reims-ctl numbers GPUs from 1
         CHECK(post(R"({"gpu":3})").status == 400);   // not in the list
+        CHECK(post(R"({"gpu":9})").status == 400);
+        CHECK(post(R"({"gpu":"1"})").status == 400);   // an index is a number, not text
+        auto chosen = post(R"({"gpu":"auto"})");   // G1: the reply says when it applies
+        CHECK(chosen.status == 200 && nlohmann::json::parse(chosen.body).at("applies") == "next-start");
         const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
         fs::create_directories(pid_file.parent_path());
         std::ofstream(pid_file) << getpid();
         auto running = post(R"({"gpu":2})");
         CHECK(running.status == 409);
         fs::remove(pid_file);
+    }
+    {   // G1 (Settings map): memory 4096 <= m <= host - 4096 MiB, cpus 2 <= c <= min(16, host); a bad
+        // body is refused at once (400), before any job; a good one says when it applies.
+        auto post = [&](const nlohmann::json& body) { return router.dispatch(req("POST", "/api/settings/resources", with(H, json_ct), body.dump())); };
+        const auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).at("error").get<std::string>(); };
+        const auto res = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/resources", H)).body);
+        const auto host_mib = res.at("host_mib").get<long long>();
+        const int cpus_ok = std::min(2, res.at("max_cpus").get<int>());
+        CHECK(res.at("max_mib").get<long long>() <= host_mib - 4096);
+        auto low = post({{"memory_mib", 2048}, {"cpus", 2}});
+        CHECK(low.status == 400 && error_of(low).find("at least 4 GB") != std::string::npos);
+        CHECK(post({{"memory_mib", host_mib - 4096 + 256}, {"cpus", 2}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 1}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 17}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 2.5}}).status == 400);
+        CHECK(post({{"memory_mib", "4096"}, {"cpus", 2}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 2}, {"restart", "yes"}}).status == 400);
+        if (host_mib >= 8192) {   // a host that can run macOS at all
+            const fs::path toml = fs::path(runtime.vm_dir()) / "vm.toml";   // an installed runtime (reims-ctl is the fake)
+            fs::create_directories(toml.parent_path());
+            const bool had_toml = fs::exists(toml);
+            if (!had_toml) std::ofstream(toml) << "";
+            auto ok = post({{"memory_mib", 4096}, {"cpus", cpus_ok}});
+            CHECK(ok.status == 202);
+            const auto id = nlohmann::json::parse(ok.body).at("job").get<uint64_t>();
+            nlohmann::json t;
+            for (int i = 0; i < 100; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                std::this_thread::sleep_for(50ms);
+            }
+            CHECK(t.at("state") == "done" && t.at("result").at("ok") == true && t.at("result").at("applies") == "next-start");
+            if (!had_toml) fs::remove(toml);
+        }
     }
     {   // UI: Open quince.conf opens exactly the user's file (never a path from the request), creates
         // it with a comment header when missing, and is not for the guest.
@@ -595,7 +672,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(g.at("values").at("automount.enabled") == true && g.at("values").at("proxy.mode") == "auto");
         CHECK(g.at("values").at("network.excludePorts") == "" && g.at("values").at("user.default") == "wsm");
         CHECK(g.at("interop_allow") == nlohmann::json::array({"code"}));   // shown, read-only
-        CHECK(g.at("applies").at("interop.enabled") == "now" && g.at("applies").at("automount.enabled") == "restart");
+        CHECK(g.at("applies").at("interop.enabled") == "now" && g.at("applies").at("automount.enabled") == "next-start");
         // rejects_unknown_key, rejects_bad_value, and interop.allow stays file-only.
         CHECK(post(R"({"key":"bogus.key","value":"1"})").status == 400);
         CHECK(post(R"({"key":"interop.allow","value":"code,explorer"})").status == 400);
@@ -608,7 +685,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"value":"x"})").status == 400);
         // writes_value: GET after POST shows it; the comment and the file-only key are kept.
         auto ok = post(R"({"key":"automount.enabled","value":false})");
-        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "restart");
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "next-start");
         CHECK(post(R"({"key":"proxy.mode","value":"manual"})").status == 200);
         CHECK(post(R"({"key":"proxy.server","value":"127.0.0.1:3128"})").status == 200);
         CHECK(post(R"({"key":"network.excludePorts","value":"5432,6379"})").status == 200);
@@ -618,6 +695,16 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(g.at("warnings").empty());
         CHECK(slurp(conf).rfind("# mine\n[interop]\nallow = code\n[automount]\nenabled = false\n", 0) == 0);
         CHECK(!fs::exists(profile / "quince" / "quince.conf.wsmac-tmp"));
+        {   // G1: interop.allow is file only, and says so; runtime.graphics is settable for the next start.
+            auto allow = post(R"({"key":"interop.allow","value":"code"})");
+            CHECK(allow.status == 400 && nlohmann::json::parse(allow.body).at("error").get<std::string>().find("file only") != std::string::npos);
+            auto gfx = post(R"({"key":"runtime.graphics","value":"vmware-svga"})");
+            CHECK(gfx.status == 200 && nlohmann::json::parse(gfx.body).at("applies") == "next-start");
+            CHECK(post(R"({"key":"runtime.graphics","value":"x"})").status == 400);
+            g = get();
+            CHECK(g.at("values").at("runtime.graphics") == "vmware-svga" && g.at("applies").at("runtime.graphics") == "next-start");
+            CHECK(post(R"({"key":"runtime.graphics","value":"reims-vgpu"})").status == 200);
+        }
         // L3: a symlinked quince.conf stays a link; the value lands in its target
         fs::remove(conf);
         std::ofstream(profile / "real.ini", std::ios::binary) << "[user]\ndefault=a\n";

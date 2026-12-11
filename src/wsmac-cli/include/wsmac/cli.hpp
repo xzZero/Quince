@@ -22,14 +22,14 @@ namespace wsmac {
 enum class Verb { Help, Version, Status, Shutdown, Terminate, Run, Shell, SshProxy, Integrate, PathTool, List, SetDefault,
                    Unregister, Export, Import, ImportInPlace, Repair, Install, FileAccess,
                    MoveStorage, ResizeDisk, SetResources, Devtools, XcodeInstall, Quit,
-                   KeychainImport, KeychainUnlock, Snapshot, Restore, SnapshotDelete, Clone };
+                   KeychainImport, KeychainUnlock, Snapshot, Restore, SnapshotDelete, Clone, Config };
 
 struct Options {
     Verb verb = Verb::Shell;
     bool exec = false;                    // -e / --exec: no shell interpretation
     std::optional<std::string> cd;        // --cd <dir>; "~" = guest home
     std::optional<std::string> user;      // -u / --user, already checked against ^[a-z_][a-z0-9_-]{0,31}$
-    std::vector<std::string> args;        // command words; for PathTool: {mode (-g|-l), path}
+    std::vector<std::string> args;        // command words; PathTool: {mode (-g|-l), path}; Config: {"list"} | {"get", key} | {"set", key, value}
     bool remove = false;                  // --integrate --remove
     bool verbose = false;                 // -l -v: state and macOS columns (P3 L1)
     bool online = false;                  // -l -o / --list --online: macOS versions
