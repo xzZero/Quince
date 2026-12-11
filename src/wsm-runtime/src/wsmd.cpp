@@ -94,7 +94,7 @@ int main() {
     const fs::path config_dir = root_path / "runtime" / "config";
     // Setup's payload holds the runtime password in plain text (Recovery needs it). Outside a
     // running setup nobody needs it: remove what an interrupted setup left behind (TD-10).
-    if (std::error_code ec; !fs::exists(config_dir / "setup-running", ec)) fs::remove_all(root_path / "cache/tmp/wsm-payload", ec);
+    if (std::error_code ec; !fs::exists(wsm::runtime::VmPaths{root_path, wsm::runtime::default_instance(root_path)}.setup_running(), ec)) fs::remove_all(root_path / "cache/tmp/wsm-payload", ec);
     {   // No instance job survives a restart: remove maintenance markers a crash left (security review L3).
         std::error_code mark_ec, rm_ec;
         fs::remove(config_dir / "maintenance-running", mark_ec);
@@ -138,7 +138,7 @@ int main() {
     }
     share.set_policy([root_path] { return wsm::runtime::effective_shares(wsm::runtime::load_shares(root_path)); });
     // H5: tokens, the runtime, Quince's own binaries and autostart folders, never shared.
-    share.set_protected_paths(wsm::runtime::share_protected_paths(root_path, wsm::core::exe_dir(), ui_dir));
+    share.set_protected_paths(wsm::runtime::share_protected_paths(root_path, wsm::core::exe_dir(), assets));
     share.set_enabled(!fs::exists(share_off_file));
     if (std::string serr; !share.start(serr)) std::cerr << "[quinced] Host folders not shared: " << serr << "\n";
 
@@ -214,7 +214,7 @@ int main() {
                     }).detach();
             }
             const int64_t now = clock_ms(CLOCK_MONOTONIC);
-            const bool setup_running = fs::exists(config_dir / "setup-running");
+            const bool setup_running = fs::exists(runtime.current().setup_running());
             // Settings > "Free memory when idle": shut macOS down 7 minutes after the idle pause.
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
             else if (idle_paused_at && fs::exists(config_dir / "idle-shutdown")) {
@@ -263,7 +263,7 @@ int main() {
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(20));
             if (!guest_link.connected() || provisioner.busy() || installer.busy() ||
-                fs::exists(config_dir / "setup-running") || !fs::exists(runtime.current().ready_marker()))
+                fs::exists(runtime.current().setup_running()) || !fs::exists(runtime.current().ready_marker()))
                 continue;
             app_sync_busy = true;
             std::string out;

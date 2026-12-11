@@ -175,7 +175,7 @@ Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job
 // "Bearer <...>" value replaced by <redacted>.
 std::string redact_log_line(const std::string& line) {
     static const std::regex hex_segment("/[0-9A-Fa-f]{32}([0-9A-Fa-f]{32})?(?=[/\\s\"'?&#]|$)");
-    static const std::regex token_param("([?&#][A-Za-z_]*token=)[^&#\\s\"']+", std::regex::icase);
+    static const std::regex token_param("([?&#][A-Za-z_-]*token=)[^&#\\s\"']+", std::regex::icase);
     static const std::regex bearer("Bearer\\s+\\S+", std::regex::icase);
     const std::string no_params = std::regex_replace(line, token_param, "$1<redacted>");
     return std::regex_replace(std::regex_replace(no_params, hex_segment, "/<redacted>"), bearer, "Bearer <redacted>");
@@ -351,7 +351,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     r.add({"POST", "/api/setup/storage", serial_job(ctx, fixed_kind("storage-dialog"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         std::string error;
-        if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(std::filesystem::path(ctx.root) / "runtime/config/setup-running")) {
+        if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(ctx.runtime.current().setup_running())) {
             error = "Stop setup before changing its storage location.";
         } else {
             const auto selected = ctx.pick_folder ? ctx.pick_folder() : std::string();   // no picker until P3

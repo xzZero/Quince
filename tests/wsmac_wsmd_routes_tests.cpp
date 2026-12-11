@@ -538,7 +538,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         std::ofstream(root_path / "logs" / "runtime.log", std::ios::app)
             << "GET http://10.0.2.2:17622/0123456789abcdef0123456789abcdef/Documents 200\nAuthorization: Bearer abc\n"
             << "GET /x?token=QTOKEN1&a=1 /y?a=1&token=QTOKEN2#f /z#token=QTOKEN3\n"
-            << "GET /o?api_token=QTOKEN4&access_token=QTOKEN5#ACCESS_TOKEN=QTOKEN6\n"
+            << "GET /o?api_token=QTOKEN4&access_token=QTOKEN5#ACCESS_TOKEN=QTOKEN6 /p?x-token=QTOKEN7\n"
             << "GET /fedcba9876543210fedcba9876543210&q /fedcba9876543210fedcba9876543211#frag\n";
         fs::create_symlink(root_path / "api-token", root_path / "logs" / "planted.log");   // a link is never followed
         std::ofstream(base / "openprofile" / "quince" / "quince.conf", std::ios::app)
@@ -569,6 +569,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(all.find("/<redacted>/Documents") != std::string::npos && all.find("hunter2") == std::string::npos);
         CHECK(all.find("QTOKEN") == std::string::npos && all.find("fedcba9876543210fedcba98765432") == std::string::npos);
         CHECK(all.find("?token=<redacted>&a=1") != std::string::npos && all.find("?api_token=<redacted>&access_token=<redacted>") != std::string::npos);
+        CHECK(all.find("?x-token=<redacted>") != std::string::npos);
         CHECK(!fs::exists(root_path / "cache/tmp") || [&] {   // the staging folder is gone
             for (const auto& e : fs::directory_iterator(root_path / "cache/tmp"))
                 if (e.path().filename().string().rfind("diagnostics-", 0) == 0) return false;
