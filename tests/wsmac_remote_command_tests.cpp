@@ -145,8 +145,8 @@ int main(int argc, char** argv) {
     c.guest_cwd = "/Volumes/C/a'b";
     CHECK(build_remote_command(c) == kHead +
           "cd -- '/Volumes/C/a'\\''b' 2>/dev/null || { wsmac_n=0; while [ ! -e '/Volumes/C' ] && [ $wsmac_n -lt 180 ]; do "
-          "[ $wsmac_n -eq 0 ] && printf 'wsmac: waiting for the shared folder %s\\n' '/Volumes/C' >&2; sleep 1 || break; "
-          "wsmac_n=$((wsmac_n+1)); done; cd -- '/Volumes/C/a'\\''b' 2>/dev/null; } || { printf 'wsmac: cannot cd to %s; using home\\n' "
+          "[ $wsmac_n -eq 0 ] && printf 'quince: waiting for the shared folder %s\\n' '/Volumes/C' >&2; sleep 1 || break; "
+          "wsmac_n=$((wsmac_n+1)); done; cd -- '/Volumes/C/a'\\''b' 2>/dev/null; } || { printf 'quince: cannot cd to %s; using home\\n' "
           "'/Volumes/C/a'\\''b' >&2; cd; }; /bin/zsh -l -c 'pwd'" + kTail);
     c.guest_cwd = "/Volumes/Share";   // the share root itself
     CHECK(build_remote_command(c).find("while [ ! -e '/Volumes/Share' ]") != std::string::npos);
@@ -154,12 +154,12 @@ int main(int argc, char** argv) {
     CHECK(build_remote_command(c).find("wsmac_n") == std::string::npos);
     c.guest_cwd = "/tmp/x\n$(id)";
     CHECK(build_remote_command(c) == kHead +
-          "cd -- '/tmp/x\n$(id)' 2>/dev/null || { printf 'wsmac: cannot cd to %s; using home\\n' "
+          "cd -- '/tmp/x\n$(id)' 2>/dev/null || { printf 'quince: cannot cd to %s; using home\\n' "
           "'/tmp/x\n$(id)' >&2; cd; }; /bin/zsh -l -c 'pwd'" + kTail);
     // L-223: "~/dir" starts in the home folder; only the rest is quoted, so ~ expands.
     c.guest_cwd = "~/dev server";
     CHECK(build_remote_command(c) == kHead +
-          "cd -- ~/'dev server' 2>/dev/null || { printf 'wsmac: cannot cd to %s; using home\\n' "
+          "cd -- ~/'dev server' 2>/dev/null || { printf 'quince: cannot cd to %s; using home\\n' "
           "'~/dev server' >&2; cd; }; /bin/zsh -l -c 'pwd'" + kTail);
 
     // Env values are quoted; LANG from env comes after the default and wins.

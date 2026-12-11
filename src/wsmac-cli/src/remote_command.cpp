@@ -81,11 +81,11 @@ std::string build_remote_command(const RemoteSpec& spec) {
             if (!name.empty()) {
                 const auto root = guest_shell_quote(std::string(kVolumes) + name);
                 wait = " || { wsmac_n=0; while [ ! -e " + root + " ] && [ $wsmac_n -lt 180 ]; do [ $wsmac_n -eq 0 ] && "
-                       "printf 'wsmac: waiting for the shared folder %s\\n' " + root + " >&2; sleep 1 || break; "
+                       "printf 'quince: waiting for the shared folder %s\\n' " + root + " >&2; sleep 1 || break; "
                        "wsmac_n=$((wsmac_n+1)); done; " + cd + "; }";
             }
         }
-        cmd += cd + wait + " || { printf 'wsmac: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
+        cmd += cd + wait + " || { printf 'quince: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
     }
     // sudo resets the environment, so the target user's shell gets LANG and QUINCEENV's variables through env.
     if (spec.user) cmd += "sudo -n -H -u " + guest_shell_quote(*spec.user) + " /usr/bin/env" + env_args + " ";
