@@ -5,7 +5,7 @@
 
 namespace wsm::desktop {
 
-struct Rect { int x = 0, y = 0, w = 0, h = 0; };
+struct Rect { int x = 0, y = 0, w = 0, h = 0; bool operator==(const Rect&) const = default; };
 enum class WinState { Normal, Minimized, Maximized, Fullscreen };
 
 struct WinDesc {

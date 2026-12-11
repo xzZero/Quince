@@ -235,7 +235,7 @@ public:
     // Before start() only: the threads read spawn_ without a lock.
     void set_spawn_for_tests(GuestSpawn f) { assert(!running_.load()); spawn_ = std::move(f); }
     // Tests: each placement request_place would start (wid, x, y, w, h in guest points) goes to f instead.
-    void set_place_for_tests(std::function<void(uint32_t, int, int, int, int)> f) { place_hook_ = std::move(f); }
+    void set_place_for_tests(std::function<void(uint32_t, int, int, int, int)> f) { assert(!running_.load()); place_hook_ = std::move(f); }
     // Tests: live helper threads (the finished ones are joined first).
     size_t helper_count();
     // The guest's system icons tar to local, refused while it streams past max_bytes (P1 guest_copy_from).
@@ -347,7 +347,8 @@ private:
     MenuBarHover menubar_hover_;                   // (menubar_loop only)
     std::atomic<uint64_t> ptr_win_{0};             // the window under the pointer, 0 = none of ours
     uint32_t front_wid_ = 0;                       // the guest's frontmost app window in the last list (mu_)
-    std::map<std::string, std::string> launch_tokens_;   // bundle -> activation token of its launch (mu_)
+    std::map<std::string, std::pair<std::string, int64_t>> launch_tokens_;   // bundle -> launch token, asked at (mu_)
+    std::atomic<int64_t> host_focus_ms_{0};        // last focus-in from the desktop
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
     std::atomic<int64_t> menubar_click_ms_{0};
     // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
@@ -427,6 +428,7 @@ private:
     };
     std::map<uint32_t, Place> place_req_;   // newest request per window (mu_)
     bool place_busy_ = false;              // (mu_)
+    Place fit_place(const GuestWin& g, int w, int h) const;
     void request_place(const Place& p);
     std::function<void(uint32_t, int, int, int, int)> place_hook_;   // tests only
     void drag_place(const Place& p);

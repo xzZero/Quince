@@ -23,7 +23,8 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
     std::function<void(std::string text)> host_selection;                    // W5
-    std::function<void(uint64_t id, std::vector<std::string> uris, double x_pt, double y_pt)> drop;   // W6
+    // W6; surface-local logical px like pointer: the streamer divides by ui_scale.
+    std::function<void(uint64_t id, std::vector<std::string> uris, double x_px, double y_px)> drop;
     std::function<void()> display_lost;
 };
 
@@ -77,6 +78,15 @@ private:
 // Popups (id -> parent id) in the order xdg-shell destroys them, each before its parent: root's
 // descendants (root not listed), or with root 0 every popup.
 std::vector<uint64_t> popup_teardown(const std::map<uint64_t, uint64_t>& parent_of, uint64_t root);
+
+// The input region of a frame (P3 W4 fix 1): clicks on its transparent pixels (rounded corners, the
+// runtime's backdrop around a window) pass through to what is below, as beta.1's HTTRANSPARENT did.
+// Cells of 8 buffer px, each sampled at its centre (alpha >= 16 = opaque), merged into runs per
+// row and equal neighbouring rows into one rect; a mask that needs more than kMaxInputRects is
+// sampled again with cells twice the size. Buffer px. Empty: every cell is opaque (the full,
+// default region); one empty Rect: nothing is.
+inline constexpr size_t kMaxInputRects = 64;
+std::vector<Rect> input_rects(const uint8_t* bgra, int w, int h, int stride);
 
 class WaylandHost final : public WindowSink {
 public:

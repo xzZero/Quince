@@ -669,9 +669,19 @@ void test_popups_focus_configure() {
     sink.clear();
     ws.handle_watch_line("W 8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit;7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit");
     CHECK(!has(sink.calls(), "activate"));   // 7 in front: it has focus already
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));   // past the 500 ms after the focus-in
     ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
     CHECK(count(sink.calls(), "activate " + std::to_string(b) + " ") == 1);
     ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(count(sink.calls(), "activate " + std::to_string(b) + " ") == 1);
+    // Another app's window coming to the front takes focus too.
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit;"
+                         "12|50|0|0|0|300|200|Notes|com.apple.Notes");
+    CHECK(count(sink.calls(), "activate " + std::to_string(WindowStreamer::kIdBase | 12) + " ") == 1);
+    // Right after the user focused a window here, a guest front change does not take focus back.
+    he.focus(a, true);
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;12|50|0|0|0|300|200|Notes|com.apple.Notes;"
+                         "8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
     CHECK(count(sink.calls(), "activate " + std::to_string(b) + " ") == 1);
 
     // Maximized at ui_scale 2: 1600x1000 surface px are 800x500 guest points; Normal restores.
@@ -682,6 +692,13 @@ void test_popups_focus_configure() {
     CHECK(places.size() == 2 && places[1] == "7 100,100 400x300");
     he.configure(a, 0, 0, wsm::desktop::WinState::Normal);   // ours to choose: nothing
     CHECK(places.size() == 2);
+    // A size GNOME chose in Normal (tiling) is taken, unless the guest itself just changed the window.
+    he.configure(a, 1200, 800, wsm::desktop::WinState::Normal);
+    CHECK(places.size() == 3 && places[2] == "7 100,100 600x400");
+    ws.handle_watch_line("W 7|7|0|100|100|500|350|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
+    he.configure(a, 1400, 900, wsm::desktop::WinState::Normal);
+    CHECK(places.size() == 3);
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
 
     // A new ui_scale upserts every window again.
     sink.clear();
@@ -858,10 +875,8 @@ void test_title_bar_close_and_scale() {
     he.close(id);
     CHECK(screen->sent(abs_x(26, 400)) && screen->sent(abs_y(26, 300)));
     CHECK(screen->sent("\"down\":true,\"button\":\"left\""));
-    ws.handle_watch_line("W ");
-    std::this_thread::sleep_for(std::chrono::milliseconds(2600));
-    ws.handle_watch_line("W ");
-    CHECK(wait_until([&] { return guest.ran("tell application id"); }, 3000));
+    // beta.1's 2.5 s grace after the last window went: lists keep coming until the quit starts.
+    CHECK(wait_until([&] { ws.handle_watch_line("W "); return guest.ran("tell application id"); }, 5000));
     CHECK(guest.ran("com.apple.TextEdit"));
     CHECK(!guest.ran("kill"));
     ws.stop();

@@ -622,7 +622,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err, const 
         }
         if (!visible) pending_launches_[app] = asked_ms = now_ms();
         if (!activation_token.empty() && front) sink_.activate(kIdBase | front->wid, activation_token);
-        else if (!activation_token.empty()) launch_tokens_[app] = activation_token;
+        else if (!activation_token.empty()) launch_tokens_[app] = {activation_token, now_ms()};
     }
     std::string out;
     int rc = quick(cmd, &out, timeout_ms);
@@ -1384,7 +1384,9 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
         if (!g.created || !app_layer(g.layer) || g.bundle.empty()) return;
         const auto t = launch_tokens_.find(g.bundle);
         if (t == launch_tokens_.end()) return;
-        sink_.activate(kIdBase | g.wid, t->second);
+        // Unused for 60 s (the launch showed no window): stale, GNOME would refuse it anyway.
+        if (now_ms() - t->second.second > 60000) { launch_tokens_.erase(t); return; }
+        sink_.activate(kIdBase | g.wid, t->second.first);
         launch_tokens_.erase(t);
         token_used.insert(g.wid);
     };
@@ -1448,7 +1450,10 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
     if (front_wid != front_wid_ && !disconnected) {
         front_wid_ = front_wid;
         const uint64_t fid = focused_host_id_.load();
-        if (front_wid && fid && fid != (kIdBase | front_wid) && !token_used.count(front_wid)) sink_.activate(kIdBase | front_wid, "");
+        // Not right after the user focused a window here: the guest may still show the raise it
+        // skipped (focus_guest_window throttles one per pid per 300 ms), and focus would bounce back.
+        if (front_wid && fid && fid != (kIdBase | front_wid) && !token_used.count(front_wid) && now_ms() - host_focus_ms_.load() > 500)
+            sink_.activate(kIdBase | front_wid, "");
     }
     if (!disconnected) leave_native_fullscreen();
 }
@@ -2253,6 +2258,20 @@ void WindowStreamer::debug_key(const std::string& q) {
     queue_events("E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
 }
 
+// Caller holds mu_. w x h (guest points) for g, kept on the runtime's screen below its menu bar.
+// shortcut: a desktop size larger than the guest screen is capped, so a maximized surface can stay
+// smaller than GNOME's configure (Mutter accepts it; L-314); a bigger guest screen would fix it.
+WindowStreamer::Place WindowStreamer::fit_place(const GuestWin& g, int w, int h) const {
+    const int top = menubar_h_ > 0 ? menubar_h_ : 30;
+    Place p;
+    p.wid = g.wid;
+    p.w = std::min(w, screen_w_);
+    p.h = std::min(h, screen_h_ - top);
+    p.x = std::clamp(g.x, 0, std::max(0, screen_w_ - p.w));
+    p.y = std::clamp(g.y, top, std::max(top, screen_h_ - p.h));
+    return p;
+}
+
 // Maximized and Fullscreen keep the frame from before in host_fullscreen_ (beta.1) and size the Mac
 // window to the desktop's size; Normal puts the saved frame back, or takes a tiled size.
 void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, desktop::WinState st) {
@@ -2274,21 +2293,18 @@ void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, deskto
     }
     if (w < 40 || h < 40) return;
     Place p;
-    p.wid = g.wid;
     {
         std::lock_guard<std::mutex> lk(mu_);
         const bool already = !host_fullscreen_.emplace(g.wid, SavedFrame{g.x, g.y, g.w, g.h}).second;
-        const int top = menubar_h_ > 0 ? menubar_h_ : 30;
-        p.w = std::min(w, screen_w_);
-        p.h = std::min(h, screen_h_ - top);
+        p = fit_place(g, w, h);
         if (already && std::abs(p.w - g.w) <= 4 && std::abs(p.h - g.h) <= 4) return;   // a repeated configure
-        p.x = std::clamp(g.x, 0, std::max(0, screen_w_ - p.w));
-        p.y = std::clamp(g.y, top, std::max(top, screen_h_ - p.h));
     }
     request_place(p);
 }
 
 // Under mu_: every window again (sync_host_window), so the sink sizes it at its new ui_scale.
+// shortcut: WaylandHost only resizes a viewport when w_pt changes and keeps popup positions; W7,
+// which sets the scale, must refresh both (and the input regions) on a scale change.
 void WindowStreamer::rescale() {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& [wid, g] : wins_) if (g.created) sync_host_window(g);
@@ -2470,7 +2486,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);   // no-op on Linux (see on_mouse_button)
-        if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) { focused_host_id_.store(ev.window_id); host_focus_ms_.store(now_ms()); }
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
         // A real pointer press can focus naturally; injecting another click first
@@ -2500,20 +2516,13 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // window menu): the Mac window takes that size, staying on the runtime's screen. The
         // Windows window keeps its place (its WM_MOVE already set the offset).
         if (!app_layer(g.layer) || ev.arg1 < 40 || ev.arg2 < 40) return true;
-        int sw = 0, sh = 0, top = 0;
+        Place p;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (resize_window_ || now_ms() - resize_end_ms_ < 1000 || host_fullscreen_.count(g.wid)) return true;
-            sw = screen_w_; sh = screen_h_;
-            top = menubar_h_ > 0 ? menubar_h_ : 30;
+            if (std::abs(ev.arg1 - g.w) <= 4 && std::abs(ev.arg2 - g.h) <= 4) return true;
+            p = fit_place(g, ev.arg1, ev.arg2);
         }
-        if (std::abs(ev.arg1 - g.w) <= 4 && std::abs(ev.arg2 - g.h) <= 4) return true;
-        Place p;
-        p.wid = g.wid;
-        p.w = std::min(ev.arg1, sw);
-        p.h = std::min(ev.arg2, sh - top);
-        p.x = std::clamp(g.x, 0, std::max(0, sw - p.w));
-        p.y = std::clamp(g.y, top, std::max(top, sh - p.h));
         request_place(p);
         return true;
     }

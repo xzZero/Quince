@@ -159,6 +159,7 @@ public:
     void send_keyboard_enter() { std::lock_guard<std::mutex> l(mu_); want_enter_ = true; }   // on the first window
     void stop() { quit_ = true; if (th_.joinable()) th_.join(); }
     std::vector<Commit> commits() { std::lock_guard<std::mutex> l(mu_); return commits_; }
+    std::vector<uint32_t> regions() { std::lock_guard<std::mutex> l(mu_); return regions_; }
 private:
     void send(const std::vector<uint32_t>& m) { if (::write(fd_, m.data(), m.size() * 4) < 0) {} }
     void configure() {
@@ -206,6 +207,7 @@ private:
             }
             if (op == 3) frame_cb_ = a[0];
             if (op == 9) damage_ = {int(a[0]), int(a[1]), int(a[2]), int(a[3])};
+            if (op == 5) { std::lock_guard<std::mutex> l(mu_); regions_.push_back(a[0]); }   // set_input_region (0 = null)
             if (op == 6 && attached_) {   // commit with a new buffer
                 { std::lock_guard<std::mutex> l(mu_); commits_.push_back(damage_); }
                 attached_ = false;
@@ -262,6 +264,7 @@ private:
     uint32_t shown_ = 0, wm_ = 0, xs_ = 0, top_ = 0, surf_ = 0, frame_cb_ = 0, serial_ = 0;
     Commit damage_{0, 0, 0, 0};
     std::vector<Commit> commits_;
+    std::vector<uint32_t> regions_;
     std::thread th_;
 };
 
@@ -376,6 +379,76 @@ static void destroy_ends_keyboard_focus() {
     std::lock_guard<std::mutex> l(mu);
     CHECK(focus.size() == 2 && focus[0] == std::make_pair(d.id, true) && focus[1] == std::make_pair(d.id, false));
 }
+
+// P3 W4 fix 1: a frame with transparent rounded corners, w x h, radius r (alpha 0 outside the arc).
+static std::vector<uint8_t> rounded_frame(int w, int h, int r) {
+    std::vector<uint8_t> px(size_t(w) * h * 4, 0xff);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const int dx = x < r ? r - x : x >= w - r ? x - (w - r - 1) : 0;
+            const int dy = y < r ? r - y : y >= h - r ? y - (h - r - 1) : 0;
+            if (dx * dx + dy * dy > r * r) std::memset(&px[(size_t(y) * w + x) * 4], 0, 4);
+        }
+    return px;
+}
+static bool in_rects(const std::vector<Rect>& rs, int x, int y) {
+    if (rs.empty()) return true;   // the full region
+    return std::any_of(rs.begin(), rs.end(), [&](const Rect& q) { return x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h; });
+}
+
+static void input_region_rects() {
+    const int w = 400, h = 300;
+    const auto px = rounded_frame(w, h, 24);
+    const auto rs = input_rects(px.data(), w, h, w * 4);
+    CHECK(!rs.empty() && rs.size() <= kMaxInputRects);
+    CHECK(!in_rects(rs, 1, 1) && !in_rects(rs, w - 2, 1) && !in_rects(rs, 1, h - 2) && !in_rects(rs, w - 2, h - 2));   // corners
+    CHECK(in_rects(rs, 200, 150) && in_rects(rs, 200, 1) && in_rects(rs, 1, 150) && in_rects(rs, 30, 30));            // opaque
+    std::vector<uint8_t> opaque(size_t(w) * h * 4, 0xff);
+    CHECK(input_rects(opaque.data(), w, h, w * 4).empty());   // full region
+    std::vector<uint8_t> clear(size_t(w) * h * 4, 0);
+    const auto none = input_rects(clear.data(), w, h, w * 4);
+    CHECK(none.size() == 1 && !in_rects(none, 200, 150));
+    std::vector<uint8_t> checker(size_t(w) * h * 4, 0);   // 8 px checkerboard: coarser cells keep it bounded
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (((x / 8) + (y / 8)) % 2) checker[(size_t(y) * w + x) * 4 + 3] = 0xff;
+    CHECK(input_rects(checker.data(), w, h, w * 4).size() <= kMaxInputRects);
+}
+
+// The region goes with the commit, and only when the mask changed.
+static void input_region_sent_on_change() {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    FakeCompositor comp(sv[1]);
+    std::atomic<int> configures{0};
+    HostEvents ev;
+    ev.configure = [&](uint64_t, int, int, WinState) { ++configures; };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    if (!host) return;
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    d.app_id = "quince.com.apple.TextEdit";
+    host->upsert(d);
+    CHECK(wait_for([&] { return configures >= 1; }));
+    const auto px = rounded_frame(64, 48, 16);
+    std::vector<uint8_t> opaque(64 * 48 * 4, 0xff);
+    auto show = [&](const std::vector<uint8_t>& f, size_t n) {
+        host->present(d.id, 64, 48, 64 * 4, f.data(), {0, 0, 64, 48});
+        return wait_for([&] { return comp.commits().size() == n; });
+    };
+    CHECK(show(px, 1));
+    CHECK(comp.regions().size() == 1 && comp.regions()[0] != 0);   // corners cut out
+    CHECK(show(px, 2) && show(px, 3));
+    CHECK(comp.regions().size() == 1);                              // unchanged mask: not resent
+    CHECK(show(opaque, 4));
+    CHECK(comp.regions().size() == 2 && comp.regions()[1] == 0);    // all opaque: the full region again
+}
 static void fake_sink_lines() {
     FakeSink s;
     WinDesc d;
@@ -406,6 +479,8 @@ int main() {
     fake_sink_lines();
     popup_teardown_order();
     destroy_ends_keyboard_focus();
+    input_region_rects();
+    input_region_sent_on_change();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }

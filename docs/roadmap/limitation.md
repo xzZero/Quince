@@ -53,6 +53,8 @@ WSMac history: see upstream.
 
 - **L-307 The pointer is the host arrow.** Over a Mac window the pointer is the cursor theme's `default` shape (`libwayland-cursor`), not the shape macOS draws: no I-beam over text, no resize arrows at window edges, no custom app cursors. Clicks still land where the arrow points. Workaround: none. Fix: send the guest's cursor shape to the host (after P3).
 
+- **L-314 The title bar and window edges act a little differently from macOS.** A press on a plain spot of a Mac window's title bar starts a GNOME move and is not sent to macOS, also when the pointer does not move: a title-bar double-click (macOS zoom or minimise) and a click on a plain toolbar spot do nothing in the app. Clicks on transparent pixels (the rounded corners, the backdrop around a window) pass through to what is below, as on Windows, but the input region is cut in cells of 8 pixels (coarser when a window has many transparent areas), so a click within a few pixels of a corner may land on either side. Maximise and fullscreen size the Mac window to GNOME's size only up to the macOS screen size; on a larger monitor the window stays smaller than GNOME's maximised frame. Workaround: use the green button or GNOME's maximise for zoom. Fix: a guest agent with Accessibility for title-bar actions (after P3).
+
 ## Resolved
 
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.

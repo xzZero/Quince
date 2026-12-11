@@ -184,6 +184,8 @@ struct Surface {
     Own<xdg_popup, xdg_popup_destroy> pop;
     Own<wl_callback, wl_callback_destroy> cb;
     Own<zwp_keyboard_shortcuts_inhibitor_v1, zwp_keyboard_shortcuts_inhibitor_v1_destroy> inhib;
+    // Input region in buffer px (input_rects): wanted from the newest frame, and the one last committed.
+    std::vector<Rect> input_want, input_sent;
     bool configured = false;
     bool mapped = false;              // a buffer was committed (a popup's parent must be mapped first)
     SurfaceQueue q;
@@ -493,6 +495,22 @@ void Impl::commit_locked(Surface& s, int buf_id, Rect damage) {
         s.cb.reset(wl_surface_frame(s.surf.get()));
         wl_callback_add_listener(s.cb.get(), &kFrame, &s);
     }
+    if (s.input_want != s.input_sent && s.fw > 0 && s.fh > 0) {   // only when the alpha mask changed
+        if (s.input_want.empty()) {
+            wl_surface_set_input_region(s.surf.get(), nullptr);   // all opaque: the whole surface
+        } else {
+            Own<wl_region, wl_region_destroy> r(wl_compositor_create_region(comp.get()));
+            // Buffer px of the newest frame to surface-local logical px (the viewport's size).
+            const double sx = double(lp(s.d.w_pt)) / s.fw, sy = double(lp(s.d.h_pt)) / s.fh;
+            for (const Rect& q : s.input_want) {
+                if (q.w <= 0 || q.h <= 0) continue;
+                const int x0 = int(std::floor(q.x * sx)), y0 = int(std::floor(q.y * sy));
+                wl_region_add(r.get(), x0, y0, int(std::ceil((q.x + q.w) * sx)) - x0, int(std::ceil((q.y + q.h) * sy)) - y0);
+            }
+            wl_surface_set_input_region(s.surf.get(), r.get());
+        }
+        s.input_sent = s.input_want;
+    }
     wl_surface_commit(s.surf.get());
     if (!s.mapped) {   // child popups waited for this
         s.mapped = true;
@@ -686,6 +704,37 @@ Impl::~Impl() {
 }
 
 
+std::vector<Rect> input_rects(const uint8_t* px, int w, int h, int stride) {
+    for (int cell = 8;; cell *= 2) {
+        std::vector<Rect> out;
+        std::vector<std::pair<int, int>> prev;   // the previous cell row's runs, x0..x1
+        size_t prev_first = 0;                   // its rects in out
+        bool all = true;
+        for (int y0 = 0; y0 < h; y0 += cell) {
+            const int y1 = std::min(h, y0 + cell), cy = (y0 + y1 - 1) / 2;
+            std::vector<std::pair<int, int>> runs;
+            for (int x0 = 0; x0 < w; x0 += cell) {
+                const int x1 = std::min(w, x0 + cell), cx = (x0 + x1 - 1) / 2;
+                const bool on = px[size_t(cy) * size_t(stride) + size_t(cx) * 4 + 3] >= 16;
+                all = all && on;
+                if (!on) continue;
+                if (!runs.empty() && runs.back().second == x0) runs.back().second = x1;
+                else runs.push_back({x0, x1});
+            }
+            if (!runs.empty() && runs == prev) {
+                for (size_t i = 0; i < runs.size(); ++i) out[prev_first + i].h = y1 - out[prev_first + i].y;
+            } else {
+                prev_first = out.size();
+                for (const auto& [a, b] : runs) out.push_back({a, y0, b - a, y1 - y0});
+            }
+            prev = std::move(runs);
+        }
+        if (all) return {};
+        if (out.empty()) return {Rect{}};
+        if (out.size() <= kMaxInputRects) return out;   // one cell over the whole frame gives at most one
+    }
+}
+
 std::vector<uint64_t> popup_teardown(const std::map<uint64_t, uint64_t>& parent_of, uint64_t root) {
     std::vector<uint64_t> out;
     std::set<uint64_t> seen;   // a parent loop cannot recurse forever
@@ -757,6 +806,7 @@ bool WaylandHost::present(uint64_t id, int w, int h, int stride, const uint8_t* 
     } else {
         s->damage = unite(s->damage, clamp(dirty, w, h));
     }
+    if (!s->pop) s->input_want = input_rects(bgra, w, h, stride);   // popups keep the full region
     bool now = m.ready(*s) && s->q.offer();
     uint8_t* dst = now ? s->ring.acquire(w, h) : nullptr;
     if (!dst) {
