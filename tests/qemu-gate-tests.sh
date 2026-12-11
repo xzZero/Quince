@@ -66,6 +66,12 @@ bash $chk policy-ok <<<"$src" && fail "policy: dpkg-status-only version accepted
 bash $chk policy-ok <<<"${src/Candidate: 2/Candidate: 3}" && fail "policy: installed != candidate accepted"
 printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n        500 http://s/ noble/main amd64 Packages\n" | bash $chk policy-ok || fail "policy: snapshot-sourced version rejected"
 
+# Batched policy: two packages in one output, the second one bad, is named; both good passes.
+good=$(printf "a:\n  Installed: 1\n  Candidate: 1\n  Version table:\n *** 1 500\n        500 http://s/ noble/main amd64 Packages\n        100 /var/lib/dpkg/status\n")
+badp=$(printf "b:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://s/ noble/main amd64 Packages\n")
+bash $chk policy-ok <<<"$good"$'\n'"${good/a:/c:}" >/dev/null || fail "policy: two good packages rejected"
+out=$(bash $chk policy-ok <<<"$good"$'\n'"$badp") && fail "policy: bad second package accepted"; grep -qx "bad: b" <<<"$out" || fail "policy: the bad package is not named: $out"
+
 # The checked-in files.
 m=$root/packaging/qemu-manifest.json
 jq -e . "$m" >/dev/null || fail "qemu-manifest.json is not JSON"
@@ -76,6 +82,8 @@ done
 "$gate" --check-manifest-only --manifest "$m" --sources "$root/packaging/patches/QEMU-SOURCES.txt" --patches "$root/packaging/patches" >/dev/null 2>&1 \
   || fail "the checked-in manifest's patches differ from QEMU-SOURCES.txt"
 w=$root/.github/workflows/qemu-build.yml
+grep -q "check-apt-snapshot.sh closure" "$w" && grep -q "install --snapshot \"\$UBUNTU_SNAPSHOT\" -y --no-install-recommends" "$w" || fail "workflow: no closure upgrade to the snapshot"
+! grep -q allow-downgrades "$w" || fail "workflow: downgrades allowed"
 grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
 grep -q '^  workflow_dispatch:' "$w" || fail "workflow: workflow_dispatch"
 grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"

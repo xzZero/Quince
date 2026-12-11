@@ -56,6 +56,9 @@ jobs:
           # Allowlist: only lock, partial, auxfiles and snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_* may be in the lists.
           bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
+          # Preinstalled dependencies older than the snapshot come up to it; newer ones stay and fail the check (no downgrades).
+          closure=$(bash scripts/check-apt-snapshot.sh closure scripts/build-deps-apt.txt)
+          sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends $closure
           # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
           bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
