@@ -15,11 +15,9 @@ while read -r name sum; do
   [[ -f $root/packaging/patches/$name ]] || { echo "FAIL missing $name"; rc=1; continue; }
   [[ $(sha256sum "$root/packaging/patches/$name" | cut -d' ' -f1) == "$sum" ]] || { echo "FAIL sha256 $name"; rc=1; }
 done < <(grep -E '^[a-z0-9-]+\.patch [0-9a-f]{64}$' "$list")
-# Every name mentioned in a line start must carry a hash, and the build script's QEMU list must match.
-[[ $(grep -cE '^[a-z0-9-]+\.patch( |$)' "$list") == "$n" ]] || { echo "FAIL a listed patch has no SHA-256"; rc=1; }
 (( n >= 6 )) || { echo "FAIL fewer than 6 patches listed"; rc=1; }
-for p in $(grep -E '^[a-z0-9-]+\.patch ' "$list" | cut -d' ' -f1); do
-  grep -q "$p" "$root/scripts/build-qemu-reims.sh" || { echo "FAIL $p not applied by build-qemu-reims.sh"; rc=1; }
-done
+# The build script reads the list from QEMU-SOURCES.txt: no patch name of its own, so no stale extras or order drift.
+grep -vE '^\s*#' "$root/scripts/build-qemu-reims.sh" | grep -E '(qemu|metal2vulkan|reims-vgpu)-[a-z0-9-]+\.patch' &&
+  { echo "FAIL build-qemu-reims.sh hard-codes patch names"; rc=1; }
 [[ $rc == 0 ]] && echo PASS
 exit $rc

@@ -44,10 +44,19 @@ done
 [[ ${SOURCE_DATE_EPOCH:-} =~ ^[0-9]+$ ]] || die "SOURCE_DATE_EPOCH in scripts/reims-pins.env is not a number"
 export SOURCE_DATE_EPOCH
 
-# QEMU-SOURCES.txt's order; the check in tests/qemu-scripts-tests.sh compares both lists.
-QEMU_PATCHES=(qemu-vnc-60hz-refresh.patch qemu-display-latency.patch qemu-usb-kbd-1ms.patch)
-M2V_PATCHES=(metal2vulkan-vk-incomplete.patch metal2vulkan-pascal.patch)
-REIMS_PATCHES=(reims-vgpu-use-patched-metal2vulkan.patch)
+# The patch lists come from QEMU-SOURCES.txt alone ("NAME.patch SHA-256" lines, in apply order):
+# metal2vulkan-* go to metal2vulkan, reims-vgpu-* to reims-vgpu, the rest to QEMU.
+QEMU_PATCHES=() M2V_PATCHES=() REIMS_PATCHES=()
+while read -r name sum; do
+  [[ -f $PATCHES/$name ]] || die "$name is listed in QEMU-SOURCES.txt but missing"
+  [[ $(sha256sum "$PATCHES/$name" | cut -d' ' -f1) == "$sum" ]] || die "$name does not match its SHA-256 in QEMU-SOURCES.txt"
+  case $name in
+    metal2vulkan-*) M2V_PATCHES+=("$name") ;;
+    reims-vgpu-*) REIMS_PATCHES+=("$name") ;;
+    *) QEMU_PATCHES+=("$name") ;;
+  esac
+done < <(grep -E '^[a-z0-9-]+\.patch [0-9a-f]{64}$' "$PATCHES/QEMU-SOURCES.txt")
+(( ${#QEMU_PATCHES[@]} && ${#M2V_PATCHES[@]} && ${#REIMS_PATCHES[@]} )) || die "QEMU-SOURCES.txt lists no patches for one of QEMU, metal2vulkan, reims-vgpu"
 
 PATH="$CARGO_HOME/bin:$PATH"
 for tool in git cargo rustc cc c++ ninja meson make pkg-config sha256sum; do
@@ -86,7 +95,7 @@ apply() {
 
 mkdir -p "$WORK"
 REIMS="$WORK/reims-vgpu"
-M2V="$WORK/metal2vulkan-wsm" # the path reims-vgpu-use-patched-metal2vulkan.patch names
+M2V="$WORK/metal2vulkan-wsm" # the path the reims-vgpu Cargo [patch] names
 checkout "$REIMS" "$REIMS_URL" "$REIMS_REV"
 checkout "$M2V" "$M2V_URL" "$M2V_REV"
 apply "$M2V" "${M2V_PATCHES[@]}"

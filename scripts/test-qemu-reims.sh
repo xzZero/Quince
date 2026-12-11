@@ -8,11 +8,12 @@
 set -uo pipefail
 
 qemu=${1:?usage: test-qemu-reims.sh QEMU}
+: "${TMPDIR:?set TMPDIR (scratch dir)}"
 fail() { echo "FAIL $*"; exit 1; }
 
 "$qemu" -device help 2>&1 | grep -q 'reims-graphics-pci' || fail "no reims-graphics-pci in -device help"
 
-dir=$(mktemp -d "${TMPDIR:-.}/qemu-reims.XXXXXX") || fail "mktemp"
+dir=$(mktemp -d "${TMPDIR:?set TMPDIR (scratch dir)}/qemu-reims.XXXXXX") || fail "mktemp"
 trap 'kill "$pid" 2>/dev/null; rm -rf "$dir"' EXIT
 sock=$dir/q.sock
 timeout 8 "$qemu" -machine q35 -accel kvm -nodefaults -display none -m 512 -smp 1 -S \
@@ -20,16 +21,8 @@ timeout 8 "$qemu" -machine q35 -accel kvm -nodefaults -display none -m 512 -smp 
 pid=$!
 for _ in $(seq 40); do [[ -S $sock ]] && break; sleep 0.1; done
 [[ -S $sock ]] || fail "no QMP socket: $(cat "$dir/log")"
-reply=$(python3 - "$sock" <<'PY'
-import socket, sys, json
-s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
-f.readline()
-for c in ("qmp_capabilities", "query-kvm"):
-    f.write(json.dumps({"execute": c}) + "\n"); f.flush()
-    r = f.readline()
-print(r)
-PY
-)
+# QMP over nc -U (netcat-openbsd, stock on Ubuntu); the commands are sent together after the greeting.
+reply=$( { printf '{"execute":"qmp_capabilities"}\n{"execute":"query-kvm"}\n'; sleep 1; } | nc -U -w3 "$sock")
 echo "$reply" | grep -q '"enabled": *true' || fail "query-kvm: $reply"
 wait "$pid"
 code=$?
