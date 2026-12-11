@@ -36,7 +36,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P1 | A5a | Route table on Linux, route groups by phase (TD-01, TD-40, TD-47) | done | d1c0096 | 2026-12-11 |
 | P1 | C4 | Single instance, stop signals and the systemd user unit (TD-11, TD-14, TD-45) | done | de8db40 | 2026-12-11 |
 | P1 | A5b | `quinced` main and lifecycle | done | 760bdce..e004a7b | 2026-12-11 |
-| P1 | V1 | Phase verification, I21 evidence, report, PR | in_progress | part A: docs: P1 report; T2 pending (after reboot, G4) | 2026-12-11 |
+| P1 | V1 | Phase verification, I21 evidence, report, PR | done (T2: online-installer route fails, L-114; offline route and all Step 5 checks pass) | part A: docs: P1 report; part B: docs: P1 T2 results | 2026-12-11 |
 | P1 | Q1 | reims QEMU build scripts for Linux | done | ae64876..553d4dc | 2026-12-11 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.

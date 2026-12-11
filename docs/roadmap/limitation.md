@@ -12,8 +12,6 @@ WSMac history: see upstream.
 
 - **L-001 reims GPU VM refused on kernel 7.0.** `reims-ctl doctor`: "a VM on reims-vgpu's GPU needs Linux 7.2 or later: before 7.2 a udmabuf over large pages is malformed, and an AMD GPU is bound to the wrong pages". Host runs 7.0 (owner: no kernel upgrade). Workaround: none yet; owner decision pending (7.0 workaround without large pages, side-by-side 7.2 kernel, or CLI-only). Fix: P0 gate A3.
 - **L-002 reims QEMU not built.** `make qemu` stops building SDL3: no XTEST dev package. Workaround: none. Fix: owner-approved apt X11 dev packages, then A3 G1.
-- **L-003 Quadro M2200 not usable.** No nvidia or nouveau module loaded; `reims-ctl gpus` lists only the HD 630. Workaround: use the HD 630. Fix: owner driver install (HUMAN-QUEUE), A3 G4.
-- **L-004 /dev/udmabuf not openable by the user.** Permission denied; guest can crash at high resolutions without it. Workaround: none. Fix: owner adds user to the `kvm` group.
 - **L-005 Most host sources not built on Linux.** P1 part resolved (see Resolved); the P2 and P3 sources are still `port` rows in `docs/quince-analysis/porting-map.md`. Fix: P2-P3.
 
 ### P1
@@ -31,7 +29,13 @@ WSMac history: see upstream.
 - **L-111 No Vulkan check before the installer download.** WSMac refused to download the installer when the host had no usable Vulkan device; C2 removed that check on Linux (the host GPU list is K4's, and the choice falls back to `vmware-svga`). A host with no Vulkan at all learns this at the first start. Fix: restore it with the K4 GPU probe (P2).
 - **L-112 `.app` tar timeout of 10 minutes.** Packing a `.app` into the guest stops after 10 minutes while a `.dmg` copy gets 2 hours. A very large `.app` fails with a timeout. Workaround: install it as a `.dmg`. Fix: one timeout setting (P3).
 - **L-113 `drive_kind` advice on btrfs, zfs and device-mapper.** The "faster drive" advice maps a mount to NVMe/SSD/HDD through `/sys/block`; on btrfs, zfs, overlay and `dm-*` volumes the underlying device may not be resolved, so the advice can say nothing or be wrong. Setup works either way. Fix: resolve through mountinfo and slaves (P4 storage move).
+- **L-114 Online (recovery) installer route fails in the guest.** T2 Step 4 with the K5 route (`macOS-Tahoe-online-installer.dmg` + sidecar, `reims-ctl create --installer ... --network true`) reached "Copying the installer", then the guest printed `Missing installer package: /Volumes/Installer/InstallAssistant.pkg` and setup failed with "The macOS installer couldn't be copied to the disk." (`provision.log`: `installer copy verdict: command failed`). `wsm-stage-installer.sh` only stages an offline `InstallAssistant.pkg`; nothing drives Recovery's own online install. Workaround: no online DMG in `runtime/reims-ctl/installers`, so `reims-ctl create --macos tahoe --offline` downloads the 19.7 GB offline image from Apple (T2 passed this way). Fix: P2 (guest-side online install, HUMAN-QUEUE V1-4).
+- **L-115 The guest probe does not log why SSH failed.** With a wrong pinned host key, `runtime.log` shows only `guest down (probe exit 255)`; ssh's `REMOTE HOST IDENTIFICATION HAS CHANGED` (stderr, `LogLevel=ERROR`) is not kept. Workaround: run the same `ssh` by hand. Fix: log the probe's stderr on a down edge (P2).
+- **L-116 Setup logs the boot GPU, not the one reims uses.** `provision.log` says `GPU: 8086:591b` (the HD 630, the boot VGA from `probe_primary_gpu`) while reims-vgpu runs on the Quadro M2200 (discrete first). Log only. Fix: log the K4 choice (P2).
 
 ## Resolved
+
+- **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.
+- **L-004** resolved 2026-12-11: the user is in `kvm`; `/dev/udmabuf` opens (`reims-ctl doctor`: usable).
 
 - **L-005 (P1 part)** resolved by `phase/P1-core`: the headless core builds as `quince-core` and `quinced` on Linux (see `docs/roadmap/reports/P1.md`).
