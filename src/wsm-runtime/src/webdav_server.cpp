@@ -1,18 +1,28 @@
 #include "wsm/webdav_server.hpp"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/openat2.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
-#include <cwctype>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
-#include <deque>
 #include <map>
 #include <mutex>
 #include <random>
@@ -25,22 +35,6 @@ namespace fs = std::filesystem;
 namespace {
 
 // ---------------------------------------------------------------- text helpers
-
-std::wstring widen(const std::string& s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
-
-std::string narrow(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
 
 std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -59,6 +53,30 @@ std::string url_decode(const std::string& s) {
         }
     }
     return o;
+}
+
+// "/a/b%20c/" -> {"a", "b c"}, each segment decoded on its own. False, before any lookup, for a
+// segment that decodes to "." or "..", holds NUL or a "/" (%2f), or is empty inside the path
+// ("//"); only a trailing "/" may be empty.
+bool split_path(const std::string& raw, std::vector<std::string>& segs) {
+    segs.clear();
+    if (raw.empty() || raw[0] != '/') return false;
+    size_t at = 1;
+    while (at <= raw.size()) {
+        size_t end = raw.find('/', at);
+        if (end == std::string::npos) end = raw.size();
+        const std::string part = raw.substr(at, end - at);
+        if (part.empty()) {
+            if (end < raw.size()) return false;   // "//"
+        } else {
+            const std::string d = url_decode(part);
+            if (d.empty() || d == "." || d == ".." || d.find('\0') != std::string::npos || d.find('/') != std::string::npos)
+                return false;
+            segs.push_back(d);
+        }
+        at = end + 1;
+    }
+    return true;
 }
 
 std::string url_encode_segment(const std::string& s) {
@@ -87,7 +105,7 @@ std::string xml_escape(const std::string& s) {
 
 std::string http_date(std::time_t t) {
     std::tm g{};
-    gmtime_s(&g, &t);
+    gmtime_r(&t, &g);
     char b[64];
     std::strftime(b, sizeof(b), "%a, %d %b %Y %H:%M:%S GMT", &g);
     return b;
@@ -95,53 +113,43 @@ std::string http_date(std::time_t t) {
 
 std::string iso_date(std::time_t t) {
     std::tm g{};
-    gmtime_s(&g, &t);
+    gmtime_r(&t, &g);
     char b[64];
     std::strftime(b, sizeof(b), "%Y-%m-%dT%H:%M:%SZ", &g);
     return b;
 }
 
-std::time_t to_time_t(fs::file_time_type ft) {
-    using namespace std::chrono;
-    auto sys = time_point_cast<system_clock::duration>(ft - fs::file_time_type::clock::now() + system_clock::now());
-    return system_clock::to_time_t(sys);
-}
-
-// macOS writes these next to every file on a network volume; they never reach Windows.
+// macOS writes these next to every file on a network volume; they never reach Linux.
 bool is_mac_litter(const std::string& name) {
     return name.rfind("._", 0) == 0 || name == ".DS_Store" || name == ".localized" || name == ".metadata_never_index" ||
            name == ".Spotlight-V100" || name == ".Trashes" || name == ".fseventsd" || name == ".hidden";
 }
 
-// Windows files nobody can open, or that only confuse a Mac app.
-bool is_windows_system(const std::wstring& name) {
-    static const wchar_t* skip[] = {L"$recycle.bin", L"system volume information", L"pagefile.sys", L"hiberfil.sys",
-                                    L"swapfile.sys", L"dumpstack.log.tmp", L"dumpstack.log", L"$winreagent", L"config.msi",
-                                    L"recovery", L"$windows.~ws", L"$windows.~bt", L"$sysreset"};
-    std::wstring l = name;
-    for (auto& c : l) c = static_cast<wchar_t>(std::towlower(c));
-    for (auto* s : skip) if (l == s) return true;
-    return false;
+// PUT writes "<name>.wsmac-put-<16 hex>.tmp" first (TD-22); a listing never shows one.
+bool is_put_temp(const std::string& name) {
+    return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
 // ---------------------------------------------------------------- socket helpers
 
-bool send_all(SOCKET s, const char* p, size_t n) {
+bool send_all(int s, const char* p, size_t n) {
     while (n) {
-        int k = send(s, p, static_cast<int>(std::min<size_t>(n, 1 << 20)), 0);
+        const ssize_t k = send(s, p, std::min<size_t>(n, 1 << 20), MSG_NOSIGNAL);
+        if (k < 0 && errno == EINTR) continue;
         if (k <= 0) return false;
         p += k; n -= static_cast<size_t>(k);
     }
     return true;
 }
-bool send_all(SOCKET s, const std::string& d) { return send_all(s, d.data(), d.size()); }
+bool send_all(int s, const std::string& d) { return send_all(s, d.data(), d.size()); }
 
 struct Conn {
-    SOCKET s;
+    int s;
     std::string buf;   // bytes received but not consumed yet
     bool fill() {
         char tmp[65536];
-        int k = recv(s, tmp, sizeof(tmp), 0);
+        ssize_t k;
+        do k = recv(s, tmp, sizeof(tmp), 0); while (k < 0 && errno == EINTR);
         if (k <= 0) return false;
         buf.append(tmp, static_cast<size_t>(k));
         return true;
@@ -194,175 +202,195 @@ std::string response(int code, const char* reason, const std::string& body = {},
     return o.str();
 }
 
+std::string status_response(int code) {
+    switch (code) {
+        case 400: return response(400, "Bad Request");
+        case 404: return response(404, "Not Found");
+        case 405: return response(405, "Method Not Allowed");
+        case 409: return response(409, "Conflict");
+        case 412: return response(412, "Precondition Failed");
+        default: return response(403, "Forbidden");
+    }
+}
+
 // ---------------------------------------------------------------- path mapping
 
-// "/C/Users/x" (decoded, after the token) -> C:\Users\x. Empty path = the drive list.
+// "/<share>/<rest>" (decoded segments, after the token). No segments = the share list.
 struct Target {
-    bool root = false;            // the list of drives
+    bool root = false;            // the list of shares
     bool litter = false;          // a macOS AppleDouble/.DS_Store name: accepted, never stored
-    fs::path path;                // otherwise the Windows path
-    fs::path share_root;          // the share's root, which path must stay under
-    std::vector<std::string> segs;
-    DriveAccess access = DriveAccess::Off;   // of the share the path is in
-    bool writable() const { return !root && access == DriveAccess::ReadWrite; }
+    Share share;
+    std::vector<std::string> segs;   // segs[0] is the share's name as the client sent it
+    bool writable() const { return !root && share.access == DriveAccess::ReadWrite; }
+    std::string rel() const {   // below the share root; "." for the root itself
+        std::string r;
+        for (size_t i = 1; i < segs.size(); ++i) r += (i > 1 ? "/" : "") + segs[i];
+        return r.empty() ? "." : r;
+    }
 };
 
 // Only shares map, by name without case; an unknown or Off share is not found (TD-06).
-bool map_path(const std::string& rel, const std::vector<Share>& shares, Target& t) {
-    std::vector<std::string> segs;
-    std::string cur;
-    for (char c : rel + "/") {
-        if (c == '/') { if (!cur.empty()) segs.push_back(cur); cur.clear(); }
-        else cur.push_back(c);
-    }
-    for (auto& s : segs) {
-        if (s == "." || s == ".." || !safe_path_segment(s)) return false;
-        for (unsigned char c : s) if (c < 0x20 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
-    }
+bool map_path(const std::vector<std::string>& segs, const std::vector<Share>& shares, Target& t) {
     t.segs = segs;
     if (segs.empty()) { t.root = true; return true; }
-    const std::wstring wanted = widen(segs[0]);
-    const auto drive = std::find_if(shares.begin(), shares.end(), [&](const Share& d) {
-        const std::wstring name = widen(d.name);
-        return CompareStringOrdinal(name.data(), static_cast<int>(name.size()), wanted.data(), static_cast<int>(wanted.size()), TRUE) == CSTR_EQUAL;
-    });
-    if (drive == shares.end() || drive->access == DriveAccess::Off) return false;
-    t.access = drive->access;
-    t.share_root = drive->root;
-    fs::path p = drive->root;
-    for (size_t i = 1; i < segs.size(); ++i) p /= widen(segs[i]);
-    t.path = p;
+    const auto share = std::find_if(shares.begin(), shares.end(), [&](const Share& d) { return lower(d.name) == lower(segs[0]); });
+    if (share == shares.end() || share->access == DriveAccess::Off) return false;
+    t.share = *share;
     t.litter = segs.size() > 1 && is_mac_litter(segs.back());
     return true;
 }
 
-// PUT writes "<name>.wsmac-put-<16 hex>.tmp" first (TD-22); a listing never shows one.
-bool is_put_temp(const std::string& name) {
-    return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
-}
+// ---------------------------------------------------------------- I/O on verified fds
+// Every lookup is an openat2 below the share's root fd that refuses "..", absolute paths and
+// every symlink; every change is an *at call on a parent fd opened that way. The fd's own path
+// (handle_final_path) is then checked again against the share and the protected paths.
 
-// ---------------------------------------------------------------- I/O on verified handles
-// A path is checked first (share_path_allowed), but the guest can swap a folder for a junction
-// before the file is opened. So every read and write goes through a handle whose own final
-// path is checked again (share_final_allowed) before it is used (review item 1).
-
-struct Handle {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    Handle() = default;
-    explicit Handle(HANDLE v) : h(v) {}
-    Handle(const Handle&) = delete;
-    Handle& operator=(const Handle&) = delete;
-    ~Handle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
-    bool ok() const { return h != INVALID_HANDLE_VALUE; }
+struct Fd {
+    int fd = -1;
+    Fd() = default;
+    explicit Fd(int v) : fd(v) {}
+    Fd(Fd&& o) noexcept : fd(o.fd) { o.fd = -1; }
+    Fd& operator=(Fd&& o) noexcept { if (this != &o) { reset(); fd = o.fd; o.fd = -1; } return *this; }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    ~Fd() { reset(); }
+    void reset() { if (fd >= 0) ::close(fd); fd = -1; }
+    bool ok() const { return fd >= 0; }
 };
 
-constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-
-// The object itself (a junction or symlink is opened as the link, not followed).
-HANDLE open_entry(const fs::path& p, DWORD access) {
-    return CreateFileW(p.c_str(), access, kShareAll, nullptr, OPEN_EXISTING,
-                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+int open_beneath(int dirfd, const std::string& rel, uint64_t flags) {
+    open_how how{};
+    how.flags = flags | O_CLOEXEC;
+    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
+    long r;
+    do r = syscall(SYS_openat2, dirfd, rel.c_str(), &how, sizeof(how)); while (r < 0 && errno == EINTR);
+    return static_cast<int>(r);
 }
 
-bool is_reparse(HANDLE h) {
-    FILE_BASIC_INFO info{};
-    return !GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info)) ||
-           (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+// An open/lookup errno as an HTTP status: missing is 404, anything else (a symlink, "..",
+// no permission) 403.
+int status_of(int err) { return err == ENOENT || err == ENOTDIR ? 404 : 403; }
+
+// A request's place: the share's root fd, and for anything below the root the verified parent
+// fd and the leaf name. Resolved once; every later step works on these fds.
+struct Place {
+    Fd root, parent;
+    std::string root_final, parent_final, name;   // name "" = the share root itself
+    std::string final() const { return name.empty() ? root_final : parent_final + "/" + name; }
+};
+
+// 0, or the HTTP status to answer with.
+int resolve(const Target& t, ShareUse use, const std::vector<fs::path>& guarded, Place& pl) {
+    pl.root = Fd(::open(t.share.root.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+    if (!pl.root.ok()) return 404;
+    const auto rf = handle_final_path(pl.root.fd);
+    // The root itself is checked again: a share folder replaced by a symlink to "/" or into a
+    // protected folder since the policy was read is refused.
+    if (!rf || !valid_share_path(*rf) || path_is_protected(*rf, guarded)) return 403;
+    pl.root_final = *rf;
+    if (t.segs.size() < 2) return 0;
+    const std::string rel = t.rel();
+    const size_t slash = rel.rfind('/');
+    pl.name = slash == std::string::npos ? rel : rel.substr(slash + 1);
+    pl.parent = Fd(open_beneath(pl.root.fd, slash == std::string::npos ? "." : rel.substr(0, slash), O_PATH | O_DIRECTORY));
+    if (!pl.parent.ok()) return status_of(errno);
+    const auto pf = handle_final_path(pl.parent.fd);
+    if (!pf) return 403;
+    pl.parent_final = *pf;
+    return share_final_allowed(pl.final(), pl.root_final, use, guarded) ? 0 : 403;
 }
 
-bool handle_allowed(HANDLE h, const fs::path& share_root, ShareUse use, const std::vector<fs::path>& guarded) {
-    const auto f = handle_final_path(h);
-    return f && share_final_allowed(*f, share_root, use, guarded);
+// The fd the place's dir entries are relative to, and the name within it.
+int dir_of(const Place& pl) { return pl.name.empty() ? pl.root.fd : pl.parent.fd; }
+std::string leaf_of(const Place& pl) { return pl.name.empty() ? "." : pl.name; }
+
+// Opens the place's target (never through a symlink) and checks the fd's own path; 0 or a status.
+int open_target(const Place& pl, uint64_t flags, ShareUse use, const std::vector<fs::path>& guarded, Fd& out) {
+    out = Fd(open_beneath(dir_of(pl), leaf_of(pl), flags));
+    if (!out.ok()) return status_of(errno);
+    const auto f = handle_final_path(out.fd);
+    return f && share_final_allowed(*f, pl.root_final, use, guarded) ? 0 : 403;
 }
 
-// The final path a new entry `leaf` would get next to the open `sibling` (same folder).
-std::optional<std::wstring> sibling_final(HANDLE sibling, const std::wstring& leaf) {
-    const auto f = handle_final_path(sibling);
-    if (!f) return std::nullopt;
-    return fs::path(*f).parent_path().wstring() + L"\\" + leaf;
+bool exists_at(int dir, const std::string& name, struct stat* st = nullptr) {
+    struct stat tmp{};
+    return fstatat(dir, name.c_str(), st ? st : &tmp, AT_SYMLINK_NOFOLLOW) == 0;
 }
 
-bool delete_by_handle(HANDLE h) {
-    FILE_DISPOSITION_INFO d{TRUE};
-    return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof(d)) != 0;
-}
-
-// Renames the open entry h to `leaf` inside the open folder `dir`, relative to that folder's
-// handle, so no path is resolved again. SetFileInformationByHandle rejects a RootDirectory
-// (ERROR_INVALID_PARAMETER), so this calls NtSetInformationFile, which takes one.
-bool rename_by_handle(HANDLE h, HANDLE dir, const std::wstring& leaf, bool replace) {
-    struct IoStatus { void* status_or_pointer; ULONG_PTR information; };
-    using SetInformationFile = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
-    static const auto set_information = reinterpret_cast<SetInformationFile>(
-        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
-    constexpr int kFileRenameInformation = 10;
-    if (!set_information || !dir) return false;
-    std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + leaf.size() * sizeof(wchar_t));
-    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());   // same layout as FILE_RENAME_INFORMATION
-    info->ReplaceIfExists = replace ? TRUE : FALSE;
-    info->RootDirectory = dir;
-    info->FileNameLength = static_cast<DWORD>(leaf.size() * sizeof(wchar_t));
-    std::memcpy(info->FileName, leaf.data(), leaf.size() * sizeof(wchar_t));
-    IoStatus io{};
-    return set_information(h, &io, info, static_cast<ULONG>(buf.size()), kFileRenameInformation) >= 0;   // NT_SUCCESS
-}
-
-bool copy_bytes(HANDLE from, HANDLE to) {
-    std::vector<char> buf(1 << 20);
-    for (DWORD got = 0;;) {
-        if (!ReadFile(from, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) return false;
-        if (got == 0) return true;
-        DWORD put = 0;
-        if (!WriteFile(to, buf.data(), got, &put, nullptr) || put != got) return false;
+// Calls f(name) for every entry of the open directory dir (not "." or "..").
+template <class F> bool for_each_entry(int dir, F&& f) {
+    const int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    DIR* d = fdopendir(fd);
+    if (!d) { ::close(fd); return false; }
+    std::vector<std::string> names;
+    while (dirent* e = readdir(d)) {
+        const std::string n = e->d_name;
+        if (n != "." && n != "..") names.push_back(n);
     }
-}
-
-// COPY without following links: every source entry is opened as itself and refused if it is
-// a reparse point; every source and destination handle is checked before it is used.
-bool copy_verified(const fs::path& src, const fs::path& dst, const fs::path& src_root, const fs::path& dst_root,
-                   const std::vector<fs::path>& guarded) {
-    Handle in(open_entry(src, GENERIC_READ));
-    if (!in.ok() || is_reparse(in.h) || !handle_allowed(in.h, src_root, ShareUse::Entry, guarded)) return false;
-    FILE_BASIC_INFO info{};
-    if (!GetFileInformationByHandleEx(in.h, FileBasicInfo, &info, sizeof(info))) return false;
-    if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        if (!CreateDirectoryW(dst.c_str(), nullptr)) return false;
-        Handle out(open_entry(dst, DELETE | FILE_READ_ATTRIBUTES));
-        if (!out.ok()) return false;
-        if (is_reparse(out.h) || !handle_allowed(out.h, dst_root, ShareUse::Entry, guarded)) { delete_by_handle(out.h); return false; }
-        WIN32_FIND_DATAW fd{};
-        HANDLE find = FindFirstFileW((src / L"*").c_str(), &fd);
-        if (find == INVALID_HANDLE_VALUE) return true;
-        bool ok = true;
-        do {
-            const std::wstring n = fd.cFileName;
-            if (n == L"." || n == L"..") continue;
-            ok = copy_verified(src / n, dst / n, src_root, dst_root, guarded);
-        } while (ok && FindNextFileW(find, &fd));
-        FindClose(find);
-        return ok;
-    }
-    Handle out(CreateFileW(dst.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
-                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (!out.ok()) return false;
-    if (!handle_allowed(out.h, dst_root, ShareUse::Entry, guarded) || !copy_bytes(in.h, out.h)) {
-        delete_by_handle(out.h);
-        return false;
-    }
+    closedir(d);
+    for (const auto& n : names) if (!f(n)) return false;
     return true;
 }
 
-std::wstring random_hex16() {
+// Removes dir/name and, for a real directory, everything below it; never follows a symlink.
+bool remove_tree(int dir, const std::string& name) {
+    struct stat st{};
+    if (!exists_at(dir, name, &st)) return errno == ENOENT;
+    if (S_ISDIR(st.st_mode)) {
+        Fd sub(openat(dir, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!sub.ok() || !for_each_entry(sub.fd, [&](const std::string& n) { return remove_tree(sub.fd, n); })) return false;
+        return unlinkat(dir, name.c_str(), AT_REMOVEDIR) == 0;
+    }
+    return unlinkat(dir, name.c_str(), 0) == 0;
+}
+
+bool copy_bytes(int from, int to) {
+    std::vector<char> buf(1 << 20);
+    for (;;) {
+        const ssize_t got = read(from, buf.data(), buf.size());
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) return false;
+        if (got == 0) return true;
+        for (ssize_t off = 0; off < got;) {
+            const ssize_t put = write(to, buf.data() + off, static_cast<size_t>(got - off));
+            if (put < 0 && errno == EINTR) continue;
+            if (put <= 0) return false;
+            off += put;
+        }
+    }
+}
+
+// COPY of sdir/sname to ddir/dname (which must not exist): only real directories and regular
+// files; a symlink, device or FIFO anywhere fails the copy (it is never followed).
+bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dname) {
+    struct stat st{};
+    if (!exists_at(sdir, sname, &st)) return false;
+    if (S_ISDIR(st.st_mode)) {
+        Fd s(openat(sdir, sname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!s.ok() || mkdirat(ddir, dname.c_str(), 0755) != 0) return false;
+        Fd d(openat(ddir, dname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        return d.ok() && for_each_entry(s.fd, [&](const std::string& n) { return copy_at(s.fd, n, d.fd, n); });
+    }
+    if (!S_ISREG(st.st_mode)) return false;
+    Fd in(openat(sdir, sname.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (!in.ok()) return false;
+    Fd out(openat(ddir, dname.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777));
+    return out.ok() && copy_bytes(in.fd, out.fd);
+}
+
+std::string random_hex16() {
     static std::mutex mu;
     static std::mt19937_64 gen{(static_cast<uint64_t>(std::random_device{}()) << 32) ^ std::random_device{}()};
     std::lock_guard<std::mutex> lk(mu);
-    wchar_t b[17];
-    swprintf(b, 17, L"%016llx", static_cast<unsigned long long>(gen()));
+    char b[17];
+    std::snprintf(b, sizeof b, "%016llx", static_cast<unsigned long long>(gen()));
     return b;
 }
 
-std::string mime_of(const fs::path& p) {
-    std::string e = lower(narrow(p.extension().wstring()));
+std::string mime_of(const std::string& name) {
+    const size_t dot = name.rfind('.');
+    const std::string e = dot == std::string::npos ? std::string() : lower(name.substr(dot));
     static const std::map<std::string, std::string> m = {
         {".txt", "text/plain"}, {".html", "text/html"}, {".htm", "text/html"}, {".css", "text/css"},
         {".js", "text/javascript"}, {".json", "application/json"}, {".png", "image/png"}, {".jpg", "image/jpeg"},
@@ -370,6 +398,13 @@ std::string mime_of(const fs::path& p) {
         {".mov", "video/quicktime"}, {".mp3", "audio/mpeg"}, {".zip", "application/zip"}, {".svg", "image/svg+xml"}};
     auto it = m.find(e);
     return it == m.end() ? "application/octet-stream" : it->second;
+}
+
+void disk_space(int fd, uint64_t& free_bytes, uint64_t& used_bytes) {
+    struct statvfs v{};
+    if (fstatvfs(fd, &v) != 0) { free_bytes = used_bytes = 0; return; }
+    free_bytes = static_cast<uint64_t>(v.f_bavail) * v.f_frsize;
+    used_bytes = static_cast<uint64_t>(v.f_blocks - v.f_bfree) * v.f_frsize;
 }
 
 // One <D:response> of a PROPFIND.
@@ -437,17 +472,16 @@ private:
 LitterStore& litter_store() { static LitterStore s; return s; }
 std::mutex& litter_mu() { static std::mutex m; return m; }
 
-bool dest_target(const Request& r, const std::string& token, const std::vector<Share>& drives, Target& t) {
+bool dest_target(const Request& r, const std::string& token, const std::vector<Share>& shares, Target& t) {
     std::string d = r.header("destination");
     size_t scheme = d.find("://");
     if (scheme != std::string::npos) {
         size_t slash = d.find('/', scheme + 3);
         d = slash == std::string::npos ? "/" : d.substr(slash);
     }
-    d = url_decode(d);
-    const std::string pre = "/" + token;
-    if (d.rfind(pre, 0) != 0) return false;
-    return map_path(d.substr(pre.size()), drives, t);
+    std::vector<std::string> segs;
+    if (!split_path(d, segs) || segs.empty() || segs[0] != token) return false;
+    return map_path(std::vector<std::string>(segs.begin() + 1, segs.end()), shares, t);
 }
 
 } // namespace
@@ -477,25 +511,26 @@ std::vector<std::filesystem::path> WebDavServer::protected_paths() const {
 
 bool WebDavServer::start(std::string& err) {
     if (running_.load()) return true;
-    WSADATA w{};
-    WSAStartup(MAKEWORD(2, 2), &w);
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { err = "socket"; return false; }
-    BOOL excl = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
+    const int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { err = std::string("socket: ") + std::strerror(errno); return false; }
+    const int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port_);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // only this PC (and the runtime through QEMU)
-    if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(s, 16) != 0) {
-        err = "port " + std::to_string(port_) + " is in use";
-        closesocket(s);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // only this host (and the runtime through QEMU)
+    socklen_t len = sizeof(a);
+    const int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (wake < 0 || bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || listen(s, 16) != 0 ||
+        getsockname(s, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+        err = "port " + std::to_string(port_) + " is in use (" + std::strerror(errno) + ")";
+        ::close(s);
+        if (wake >= 0) ::close(wake);
         return false;
     }
-    sockaddr_in bound{};
-    int bound_len = sizeof(bound);
-    if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) port_ = ntohs(bound.sin_port);
-    listen_ = static_cast<uintptr_t>(s);
+    port_ = ntohs(a.sin_port);
+    listen_ = s;
+    wake_ = wake;
     running_.store(true);
     acceptor_ = std::thread(&WebDavServer::accept_loop, this);
     return true;
@@ -503,24 +538,44 @@ bool WebDavServer::start(std::string& err) {
 
 void WebDavServer::stop() {
     if (!running_.exchange(false)) return;
-    closesocket(static_cast<SOCKET>(listen_));
+    const uint64_t one = 1;
+    (void)!write(wake_, &one, sizeof(one));
     if (acceptor_.joinable()) acceptor_.join();
+    ::close(listen_);
+    ::close(wake_);
+    listen_ = wake_ = -1;
+    // Wake every client thread blocked in recv/send and wait until all are gone: they use this.
+    std::unique_lock<std::mutex> lk(clients_mu_);
+    for (int c : clients_) shutdown(c, SHUT_RDWR);
+    clients_cv_.wait(lk, [&] { return clients_.empty(); });
 }
 
 void WebDavServer::accept_loop() {
     while (running_.load()) {
-        SOCKET c = accept(static_cast<SOCKET>(listen_), nullptr, nullptr);
-        if (c == INVALID_SOCKET) { if (!running_.load()) break; Sleep(50); continue; }
-        if (clients_.load() >= 32) { closesocket(c); continue; }
-        clients_.fetch_add(1);
-        std::thread([this, c] { serve(static_cast<uintptr_t>(c)); clients_.fetch_sub(1); }).detach();
+        pollfd fds[2] = {{listen_, POLLIN, 0}, {wake_, POLLIN, 0}};
+        if (poll(fds, 2, -1) < 0) { if (errno != EINTR) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+        if (fds[1].revents) break;
+        if (!(fds[0].revents & POLLIN)) continue;
+        const int c = accept4(listen_, nullptr, nullptr, SOCK_CLOEXEC);
+        if (c < 0) { if (errno != EINTR && errno != EAGAIN) std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+        {
+            std::lock_guard<std::mutex> lk(clients_mu_);
+            if (clients_.size() >= 32 || !running_.load()) { ::close(c); continue; }
+            clients_.insert(c);
+        }
+        std::thread([this, c] {
+            serve(c);
+            std::lock_guard<std::mutex> lk(clients_mu_);
+            clients_.erase(c);
+            ::close(c);   // under the lock: stop() never shuts down a reused fd number
+            clients_cv_.notify_all();
+        }).detach();
     }
 }
 
-void WebDavServer::serve(uintptr_t sock) {
-    SOCKET s = static_cast<SOCKET>(sock);
-    DWORD to = 120000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+void WebDavServer::serve(int s) {
+    timeval to{120, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof(to));
     Conn c{s, {}};
     const std::string pre = "/" + token_;
 
@@ -555,29 +610,29 @@ void WebDavServer::serve(uintptr_t sock) {
         std::string path = r.path;
         size_t q = path.find('?');
         if (q != std::string::npos) path.erase(q);
-        path = url_decode(path);
+        std::vector<std::string> segs;
+        const bool well_formed = split_path(path, segs);
         Target t;
         const std::vector<Share> shared = shares();
-        bool ok_path = path.rfind(pre, 0) == 0 && (path.size() == pre.size() || path[pre.size()] == '/') &&
-                       map_path(path.substr(pre.size()), shared, t);
+        const bool ok_path = well_formed && !segs.empty() && segs[0] == token_ &&
+                             map_path(std::vector<std::string>(segs.begin() + 1, segs.end()), shared, t);
         std::string out;
 
         if (!enabled_.load() || !ok_path) {
             drain();
-            out = response(!enabled_.load() ? 403 : 404, !enabled_.load() ? "Forbidden" : "Not Found");
+            out = !enabled_.load() ? response(403, "Forbidden") : !well_formed ? status_response(400) : response(404, "Not Found");
             send_all(s, out);
             break;
         }
         // href of the target, as the client should see it.
         std::string href = pre + "/";
         for (size_t i = 0; i < t.segs.size(); ++i) href += url_encode_segment(t.segs[i]) + (i + 1 < t.segs.size() ? "/" : "");
-        std::error_code ec;
 
-        // macOS's AppleDouble ("._name") and Finder files: kept in memory, never on the Windows
-        // drive. macOS writes one next to a file before opening it and reads it back; when that
+        // macOS's AppleDouble ("._name") and Finder files: kept in memory, never on the Linux
+        // disk. macOS writes one next to a file before opening it and reads it back; when that
         // read failed it reported the file itself as "no permission".
         if (t.litter) {
-            const std::string key = lower(narrow(t.path.wstring()));
+            const std::string key = lower(t.share.name) + "/" + t.rel();
             auto& store = litter_store();
             std::unique_lock<std::mutex> lk(litter_mu());
             const std::string* it = store.find(key);
@@ -608,7 +663,7 @@ void WebDavServer::serve(uintptr_t sock) {
                     if (dest_target(r, token_, shared, d) && d.litter) {
                         std::string v = *it;
                         if (r.method == "MOVE") store.erase(key);
-                        store.put(lower(narrow(d.path.wstring())), std::move(v));
+                        store.put(lower(d.share.name) + "/" + d.rel(), std::move(v));
                     }
                     out = response(201, "Created");
                 } else out = response(405, "Method Not Allowed");
@@ -617,95 +672,87 @@ void WebDavServer::serve(uintptr_t sock) {
             continue;
         }
 
-        // H5: secrets, WSMac's own files and autostart folders stay out of reach, and no junction
-        // or symlink leads off the shared drive, whatever the drive's access.
-        const std::vector<fs::path> guarded = protected_paths();
-        const ShareUse use = r.method == "DELETE" || r.method == "MOVE" ? ShareUse::Tree
-                           : r.method == "COPY"                         ? ShareUse::CopySource
-                                                                        : ShareUse::Entry;
-        const bool denied = !t.root && r.method != "OPTIONS" && !share_path_allowed(t.path, t.share_root, use, guarded);
-        if (test_hook_ && !denied) test_hook_(r.method);
+        // H5: secrets, Quince's own files and the protected folders stay out of reach, and no
+        // symlink leads out of the share, whatever the share's access. Canonical once per request.
+        std::vector<fs::path> guarded;
+        for (const auto& p : protected_paths())
+            if (const auto f = share_final_path(p)) guarded.emplace_back(*f);
+        const ShareUse use = r.method == "DELETE" || r.method == "MOVE" || r.method == "COPY" ? ShareUse::Tree : ShareUse::Entry;
+        Place pl;
+        const int placed = t.root || r.method == "OPTIONS" || r.method == "UNLOCK" ? 0 : resolve(t, use, guarded, pl);
+        if (const auto hook = test_hook_; hook && placed == 0) hook(r.method);   // a copy: the hook may clear itself
 
-        const bool exists = !denied && (t.root || fs::exists(t.path, ec));
-        const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
-
-        if (denied) {
-            drain();
-            out = response(403, "Forbidden");
-        } else if (r.method == "OPTIONS") {
+        if (r.method == "OPTIONS") {
             drain();
             out = response(200, "OK", {}, {}, "Allow: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK\r\n");
+        } else if (r.method == "UNLOCK") {
+            drain();
+            out = response(204, "No Content");
         } else if (r.method == "PROPFIND") {
             drain();
-            if (!exists) {
-                out = response(404, "Not Found");
-            } else {
-                std::string depth = r.header("depth");
-                bool children = is_dir && depth != "0";
-                std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">";
-                if (t.root) {
-                    body += prop_entry(pre + "/", "Windows", true, 0, std::time(nullptr));
-                    if (children)
-                        for (const auto& d : shared) {
-                            if (d.access == DriveAccess::Off) continue;
-                            const std::string letter = url_encode_segment(d.name);
-                            ULARGE_INTEGER fr{}, tot{};
-                            GetDiskFreeSpaceExW(d.root.wstring().c_str(), &fr, &tot, nullptr);
-                            body += prop_entry(pre + "/" + letter + "/", d.name, true, 0, std::time(nullptr), fr.QuadPart,
-                                               tot.QuadPart - fr.QuadPart, true);
-                        }
+            std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">";
+            const bool children = r.header("depth") != "0";
+            Fd target;
+            struct stat st{};
+            int code = placed;
+            if (t.root) {
+                body += prop_entry(pre + "/", "Linux", true, 0, std::time(nullptr));
+                if (children)
+                    for (const auto& d : shared) {
+                        if (d.access == DriveAccess::Off) continue;
+                        uint64_t fr = 0, used = 0;
+                        if (Fd rf(::open(d.root.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)); rf.ok()) disk_space(rf.fd, fr, used);
+                        body += prop_entry(pre + "/" + url_encode_segment(d.name) + "/", d.name, true, 0, std::time(nullptr), fr, used, true);
+                    }
+            } else if (code == 0 && (code = open_target(pl, O_PATH, ShareUse::Entry, guarded, target)) == 0 && fstat(target.fd, &st) == 0) {
+                const bool is_dir = S_ISDIR(st.st_mode);
+                const std::string self_href = href + (is_dir ? "/" : "");
+                const std::string name = t.segs.back();
+                if (t.segs.size() == 1) {
+                    uint64_t fr = 0, used = 0;
+                    disk_space(target.fd, fr, used);
+                    body += prop_entry(self_href, name, true, 0, st.st_mtime, fr, used, true);
                 } else {
-                    std::string self_href = href + (is_dir ? "/" : "");
-                    std::string name = t.segs.size() == 1 ? t.segs[0] : t.segs.back();
-                    uint64_t sz = is_dir ? 0 : fs::file_size(t.path, ec);
-                    std::time_t mt = to_time_t(fs::last_write_time(t.path, ec));
-                    if (t.segs.size() == 1) {
-                        ULARGE_INTEGER fr{}, tot{};
-                        GetDiskFreeSpaceExW(t.path.wstring().c_str(), &fr, &tot, nullptr);
-                        body += prop_entry(self_href, name, true, 0, mt, fr.QuadPart, tot.QuadPart - fr.QuadPart, true);
-                    } else {
-                        body += prop_entry(self_href, name, is_dir, sz, mt, 0, 0, false, mime_of(t.path));
-                    }
-                    if (children) {
-                        for (auto it = fs::directory_iterator(t.path, fs::directory_options::skip_permission_denied, ec);
-                             !ec && it != fs::directory_iterator(); it.increment(ec)) {
-                            std::wstring wn = it->path().filename().wstring();
-                            if (is_windows_system(wn)) continue;
-                            std::string n = narrow(wn);
-                            if (is_mac_litter(n) || is_put_temp(n)) continue;
-                            std::error_code e2;
-                            bool d = it->is_directory(e2);
-                            if (e2) continue;
-                            uint64_t fsz = d ? 0 : it->file_size(e2);
-                            if (e2) continue;
-                            std::time_t m = to_time_t(it->last_write_time(e2));
-                            body += prop_entry(href + "/" + url_encode_segment(n) + (d ? "/" : ""), n, d, fsz, m, 0, 0, false,
-                                               d ? std::string() : mime_of(it->path()));
-                        }
-                    }
+                    body += prop_entry(self_href, name, is_dir, static_cast<uint64_t>(st.st_size), st.st_mtime, 0, 0, false, mime_of(name));
                 }
-                body += "</D:multistatus>";
-                out = response(207, "Multi-Status", body, "application/xml; charset=utf-8");
+                if (is_dir && children) {
+                    const std::string dir_final = pl.final();
+                    for_each_entry(target.fd, [&](const std::string& n) {
+                        struct stat cst{};
+                        if (is_mac_litter(n) || is_put_temp(n) || fstatat(target.fd, n.c_str(), &cst, AT_SYMLINK_NOFOLLOW) != 0) return true;
+                        // Symlinks, devices and FIFOs are never served, so never listed; nor is a protected entry.
+                        const bool d = S_ISDIR(cst.st_mode);
+                        if ((!d && !S_ISREG(cst.st_mode)) || path_is_protected(fs::path(dir_final) / n, guarded)) return true;
+                        body += prop_entry(href + "/" + url_encode_segment(n) + (d ? "/" : ""), n, d,
+                                           d ? 0 : static_cast<uint64_t>(cst.st_size), cst.st_mtime, 0, 0, false, d ? std::string() : mime_of(n));
+                        return true;
+                    });
+                }
+            } else if (code == 0) {
+                code = 404;
             }
+            body += "</D:multistatus>";
+            out = code ? status_response(code) : response(207, "Multi-Status", body, "application/xml; charset=utf-8");
         } else if (r.method == "GET" || r.method == "HEAD") {
             drain();
-            if (!exists) {
-                out = response(404, "Not Found");
-            } else if (is_dir) {
-                out = response(200, "OK", "<html><body>WSMac: Windows drives for macOS.</body></html>", "text/html");
-            } else if (Handle file(CreateFileW(t.path.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
-                       !file.ok() || !handle_allowed(file.h, t.share_root, ShareUse::Entry, guarded)) {
-                out = response(file.ok() ? 403 : 404, file.ok() ? "Forbidden" : "Not Found");
+            Fd file;
+            struct stat st{};
+            int code = placed;
+            if (t.root) {
+                code = 0;
+                st.st_mode = S_IFDIR;
+            } else if (code == 0 && (code = open_target(pl, O_RDONLY | O_NONBLOCK | O_NOCTTY, ShareUse::Entry, guarded, file)) == 0 &&
+                       fstat(file.fd, &st) != 0) {
+                code = 403;
+            }
+            if (code) {
+                out = status_response(code);
+            } else if (S_ISDIR(st.st_mode)) {
+                out = response(200, "OK", "<html><body>Quince: Linux folders for macOS.</body></html>", "text/html");
+            } else if (!S_ISREG(st.st_mode)) {
+                out = response(403, "Forbidden");
             } else {
-                LARGE_INTEGER file_size{};
-                GetFileSizeEx(file.h, &file_size);
-                FILETIME written{};
-                GetFileTime(file.h, nullptr, nullptr, &written);
-                ULARGE_INTEGER ticks{};
-                ticks.LowPart = written.dwLowDateTime;
-                ticks.HighPart = written.dwHighDateTime;
-                const std::time_t modified = static_cast<std::time_t>((ticks.QuadPart - 116444736000000000ULL) / 10000000ULL);
-                uint64_t size = static_cast<uint64_t>(file_size.QuadPart);
+                const uint64_t size = static_cast<uint64_t>(st.st_size);
                 uint64_t from = 0, to_ = size ? size - 1 : 0;
                 bool ranged = false;
                 std::string range = r.header("range");
@@ -717,28 +764,28 @@ void WebDavServer::serve(uintptr_t sock) {
                         if (a.empty()) { uint64_t n = std::strtoull(b.c_str(), nullptr, 10); from = n >= size ? 0 : size - n; }
                         else { from = std::strtoull(a.c_str(), nullptr, 10); if (!b.empty()) to_ = std::min<uint64_t>(std::strtoull(b.c_str(), nullptr, 10), size - 1); }
                         ranged = from <= to_ && from < size;
+                        if (!ranged) { from = 0; to_ = size - 1; }
                     }
                 }
                 uint64_t len = size ? (to_ - from + 1) : 0;
                 std::ostringstream hd;
                 hd << "HTTP/1.1 " << (ranged ? "206 Partial Content" : "200 OK") << "\r\nServer: WSM\r\nAccept-Ranges: bytes\r\n"
-                   << "Content-Type: " << mime_of(t.path) << "\r\nContent-Length: " << len << "\r\n"
-                   << "Last-Modified: " << http_date(modified) << "\r\n";
+                   << "Content-Type: " << mime_of(t.segs.back()) << "\r\nContent-Length: " << len << "\r\n"
+                   << "Last-Modified: " << http_date(st.st_mtime) << "\r\n";
                 if (ranged) hd << "Content-Range: bytes " << from << "-" << to_ << "/" << size << "\r\n";
                 hd << "\r\n";
                 if (!send_all(s, hd.str())) break;
                 if (r.method == "GET" && len) {
-                    LARGE_INTEGER at{};
-                    at.QuadPart = static_cast<LONGLONG>(from);
-                    SetFilePointerEx(file.h, at, nullptr, FILE_BEGIN);
                     std::vector<char> b(1 << 20);
-                    uint64_t left = len;
+                    uint64_t left = len, at = from;
                     bool okw = true;
                     while (left && okw) {
-                        DWORD got = 0;
-                        if (!ReadFile(file.h, b.data(), static_cast<DWORD>(std::min<uint64_t>(left, b.size())), &got, nullptr) || got == 0) break;
+                        const ssize_t got = pread(file.fd, b.data(), static_cast<size_t>(std::min<uint64_t>(left, b.size())), static_cast<off_t>(at));
+                        if (got < 0 && errno == EINTR) continue;
+                        if (got <= 0) break;
                         okw = send_all(s, b.data(), static_cast<size_t>(got));
-                        left -= got;
+                        left -= static_cast<uint64_t>(got);
+                        at += static_cast<uint64_t>(got);
                     }
                     if (!okw || left) break;   // the client can't trust this connection any more
                 }
@@ -746,158 +793,106 @@ void WebDavServer::serve(uintptr_t sock) {
                 continue;
             }
         } else if (r.method == "PUT") {
-            if (t.root || t.segs.size() < 2) {
+            struct stat old{};
+            if (t.root || t.segs.size() < 2 || !t.writable()) {
                 drain(); out = response(403, "Forbidden");
-            } else if (t.litter) {
-                if (!(chunked ? c.read_chunked([](const char*, size_t) { return true; })
-                              : c.read_body(clen, [](const char*, size_t) { return true; }))) break;
-                out = response(201, "Created");
-            } else if (!t.writable()) {
-                drain(); out = response(403, "Forbidden");
-            } else if (!fs::is_directory(t.path.parent_path(), ec)) {
-                drain(); out = response(409, "Conflict");
+            } else if (placed) {
+                drain(); out = status_response(placed == 404 ? 409 : placed);
+            } else if (const bool existed = exists_at(pl.parent.fd, pl.name, &old); existed && !S_ISREG(old.st_mode)) {
+                drain(); out = response(S_ISDIR(old.st_mode) ? 405 : 403, S_ISDIR(old.st_mode) ? "Method Not Allowed" : "Forbidden");
             } else {
-                // Into a temporary file next to the target, then renamed over it: a cancelled or
-                // failed upload leaves the old file as it was (TD-22).
-                // The temporary file is created, then checked where it really is; the target's
-                // final path is its folder plus the target name. The rename is done on the
-                // handle, within that same folder.
-                const bool existed = exists;
-                const std::wstring leaf = t.path.filename().wstring();
-                const fs::path tmp = fs::path(t.path.wstring() + L".wsmac-put-" + random_hex16() + L".tmp");
-                Handle f(CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
-                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-                const auto target = f.ok() ? sibling_final(f.h, leaf) : std::nullopt;
-                // The rename needs the folder as a handle (a bare name is resolved against the
-                // current directory); it must be the very folder the temporary file is in.
-                Handle dir(CreateFileW(t.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, kShareAll,
-                                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-                const auto dir_final = dir.ok() ? handle_final_path(dir.h) : std::nullopt;
-                const bool same_dir = dir_final && target && fs::path(*target).parent_path() == fs::path(*dir_final);
-                const bool placed = same_dir && handle_allowed(f.h, t.share_root, ShareUse::Entry, guarded) &&
-                                    share_final_allowed(*target, t.share_root, ShareUse::Entry, guarded);
-                bool wrote = placed;
-                auto write = [&](const char* p, size_t n) {
-                    DWORD put = 0;
-                    wrote = wrote && WriteFile(f.h, p, static_cast<DWORD>(n), &put, nullptr) && put == n;
+                // Into a temporary file in the verified parent fd, then renamed over the target: a
+                // cancelled or failed upload leaves the old file as it was (TD-22).
+                const std::string tmp = pl.name + ".wsmac-put-" + random_hex16() + ".tmp";
+                Fd f(openat(pl.parent.fd, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, existed ? (old.st_mode & 0777) : 0644));
+                bool wrote = f.ok();
+                auto write_body = [&](const char* p, size_t n) {
+                    while (wrote && n) {
+                        const ssize_t k = write(f.fd, p, n);
+                        if (k < 0 && errno == EINTR) continue;
+                        if (k <= 0) { wrote = false; break; }
+                        p += k; n -= static_cast<size_t>(k);
+                    }
                     return true;
                 };
-                const bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
-                const bool renamed = f.ok() && got && wrote && FlushFileBuffers(f.h) && rename_by_handle(f.h, dir.h, leaf, true);
-                if (f.ok() && !renamed) delete_by_handle(f.h);
+                const bool got = chunked ? c.read_chunked(write_body) : c.read_body(clen, write_body);
+                const bool renamed = wrote && got && fsync(f.fd) == 0 && renameat(pl.parent.fd, tmp.c_str(), pl.parent.fd, pl.name.c_str()) == 0;
+                if (f.ok() && !renamed) unlinkat(pl.parent.fd, tmp.c_str(), 0);
                 if (!got) break;
-                if (!renamed) out = response(403, "Forbidden");
-                else out = existed ? response(204, "No Content") : response(201, "Created");
+                out = !renamed ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
             }
         } else if (r.method == "DELETE") {
             drain();
-            if (t.root || t.segs.size() < 2) out = response(403, "Forbidden");
-            else if (t.litter) out = response(204, "No Content");
-            else if (!t.writable()) out = response(403, "Forbidden");
-            else if (!exists) out = response(404, "Not Found");
-            else if (Handle entry(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
-                     !entry.ok() || !handle_allowed(entry.h, t.share_root, ShareUse::Tree, guarded)) {
-                out = response(403, "Forbidden");
-            } else {
-                FILE_BASIC_INFO info{};
-                GetFileInformationByHandleEx(entry.h, FileBasicInfo, &info, sizeof(info));
-                bool ok;
-                if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                    ok = delete_by_handle(entry.h);   // a file, or a link itself (never what it points to)
-                } else {
-                    // A real folder: remove_all never descends into junctions or symlinks, and
-                    // the guest cannot put a protected folder under it (MOVE of one is refused).
-                    fs::remove_all(t.path, ec);
-                    ok = !ec;
-                }
-                out = ok ? response(204, "No Content") : response(403, "Forbidden");
-            }
+            Fd entry;
+            int code = t.root || t.segs.size() < 2 || !t.writable() ? 403 : placed;
+            if (code == 0) code = open_target(pl, O_PATH, ShareUse::Tree, guarded, entry);
+            out = code ? status_response(code)
+                       : remove_tree(pl.parent.fd, pl.name) ? response(204, "No Content") : response(403, "Forbidden");
         } else if (r.method == "MKCOL") {
             drain();
-            if (t.root || t.segs.size() < 2 || t.litter || !t.writable()) out = response(403, "Forbidden");
-            else if (exists) out = response(405, "Method Not Allowed");
-            else if (!fs::is_directory(t.path.parent_path(), ec)) out = response(409, "Conflict");
-            else if (!CreateDirectoryW(t.path.c_str(), nullptr)) out = response(403, "Forbidden");
-            else {
-                Handle dir(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
-                const bool ok = dir.ok() && !is_reparse(dir.h) && handle_allowed(dir.h, t.share_root, ShareUse::Entry, guarded);
-                if (dir.ok() && !ok) delete_by_handle(dir.h);
-                out = ok ? response(201, "Created") : response(403, "Forbidden");
-            }
+            int code = t.root || t.segs.size() < 2 || !t.writable() ? 403 : placed == 404 ? 409 : placed;
+            if (code == 0 && mkdirat(pl.parent.fd, pl.name.c_str(), 0755) != 0) code = errno == EEXIST ? 405 : 403;
+            out = code ? status_response(code) : response(201, "Created");
         } else if (r.method == "MOVE" || r.method == "COPY") {
             drain();
             Target d;
-            bool overwrite = lower(r.header("overwrite")) != "f";
-            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, shared, d) || d.root || d.segs.size() < 2) {
-                out = response(403, "Forbidden");
-            } else if (t.litter || d.litter) {
-                out = response(201, "Created");
-            } else if (!d.writable() || (r.method == "MOVE" && !t.writable()) ||
-                       !share_path_allowed(d.path, d.share_root, ShareUse::Tree, guarded)) {
-                out = response(403, "Forbidden");
-            } else if (!exists) {
-                out = response(404, "Not Found");
-            } else {
-                bool dest_existed = fs::exists(d.path, ec);
-                if (dest_existed && !overwrite) {
-                    out = response(412, "Precondition Failed");
-                } else {
-                    if (dest_existed) fs::remove_all(d.path, ec);
-                    ec.clear();
-                    bool ok;
-                    if (r.method == "MOVE") {
-                        // The source as itself and the destination folder, both checked on their
-                        // handles; the rename happens on the source handle, into that folder.
-                        Handle from(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
-                        Handle into(CreateFileW(d.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES,
-                                                kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-                        const auto into_final = into.ok() ? handle_final_path(into.h) : std::nullopt;
-                        ok = from.ok() && into_final && handle_allowed(from.h, t.share_root, ShareUse::Tree, guarded) &&
-                             share_final_allowed(*into_final + L"\\" + d.path.filename().wstring(), d.share_root, ShareUse::Tree, guarded) &&
-                             rename_by_handle(from.h, into.h, d.path.filename().wstring(), false);
-                    } else {
-                        ok = copy_verified(t.path, d.path, t.share_root, d.share_root, guarded);
-                        if (!ok) fs::remove_all(d.path, ec);   // what was copied before the refusal
-                    }
-                    out = !ok ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
-                }
+            Place dp;
+            Fd from;
+            const bool overwrite = lower(r.header("overwrite")) != "f";
+            int code = 0;
+            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, shared, d) || d.root || d.segs.size() < 2) code = 403;
+            else if (d.litter) code = 0;
+            else if (!d.writable() || (r.method == "MOVE" && !t.writable())) code = 403;
+            else if ((code = placed) == 0 && (code = open_target(pl, O_PATH, ShareUse::Tree, guarded, from)) == 0) {
+                code = resolve(d, ShareUse::Tree, guarded, dp);
+                if (code == 404) code = 409;
             }
-        } else if (r.method == "PROPPATCH" && !t.root && !t.writable()) {
-            drain();
-            out = response(403, "Forbidden");
+            // A COPY into its own source would never end.
+            if (code == 0 && r.method == "COPY" && path_is_protected(dp.final(), {pl.final()})) code = 403;
+            struct stat dst{};
+            const bool dest_existed = code == 0 && !d.litter && exists_at(dp.parent.fd, dp.name, &dst);
+            if (dest_existed && !overwrite) code = 412;
+            if (code == 0 && !d.litter) {
+                bool ok;
+                if (dest_existed && (r.method == "COPY" || S_ISDIR(dst.st_mode)) && !remove_tree(dp.parent.fd, dp.name)) ok = false;
+                else if (r.method == "MOVE")
+                    ok = renameat2(pl.parent.fd, pl.name.c_str(), dp.parent.fd, dp.name.c_str(), overwrite ? 0 : RENAME_NOREPLACE) == 0;
+                else if (!(ok = copy_at(pl.parent.fd, pl.name, dp.parent.fd, dp.name)))
+                    remove_tree(dp.parent.fd, dp.name);   // what was copied before the failure
+                if (!ok) code = 409;
+            }
+            out = code ? status_response(code) : dest_existed ? response(204, "No Content") : response(201, "Created");
         } else if (r.method == "PROPPATCH") {
             drain();
-            std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>" +
-                               xml_escape(href) + "</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
-            out = response(207, "Multi-Status", body, "application/xml; charset=utf-8");
-        } else if (r.method == "LOCK" && !exists && !t.root && !t.writable()) {
-            drain();
-            out = response(403, "Forbidden");   // LOCK on a new name would create it
+            Fd target;
+            int code = t.root ? 0 : !t.writable() ? 403 : placed;
+            if (!t.root && code == 0) code = open_target(pl, O_PATH, ShareUse::Entry, guarded, target);
+            const std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>" +
+                                     xml_escape(href) + "</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
+            out = code ? status_response(code) : response(207, "Multi-Status", body, "application/xml; charset=utf-8");
         } else if (r.method == "LOCK") {
             drain();
             // Locks are advisory only (one user, one Mac); macOS needs class 2 to mount read-write.
-            char tok[64];
-            snprintf(tok, sizeof(tok), "opaquelocktoken:wsm-%08lx-%08lx", static_cast<unsigned long>(GetTickCount()),
-                     static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&c) & 0xffffffff));
-            std::string body = std::string("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>") +
-                               "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>" +
-                               "<D:timeout>Second-3600</D:timeout><D:locktoken><D:href>" + tok + "</D:href></D:locktoken>" +
-                               "</D:activelock></D:lockdiscovery></D:prop>";
-            bool locked = true;
-            if (!exists && !t.root && !t.litter && t.segs.size() >= 2 && fs::is_directory(t.path.parent_path(), ec)) {
-                // LOCK on a new name creates it.
-                Handle made(CreateFileW(t.path.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
-                                        FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-                if (made.ok() && !handle_allowed(made.h, t.share_root, ShareUse::Entry, guarded)) {
-                    delete_by_handle(made.h);
-                    locked = false;
+            int code = t.root ? 0 : placed == 404 ? 409 : placed;
+            if (!t.root && code == 0) {
+                Fd target;
+                code = open_target(pl, O_PATH, ShareUse::Entry, guarded, target);
+                if (code == 404 && t.segs.size() >= 2) {
+                    // LOCK on a new name creates it.
+                    Fd made(t.writable() ? openat(pl.parent.fd, pl.name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644) : -1);
+                    code = made.ok() ? 0 : 403;
                 }
             }
-            out = locked ? response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n")
-                         : response(403, "Forbidden");
-        } else if (r.method == "UNLOCK") {
-            drain();
-            out = response(204, "No Content");
+            char tok[64];
+            static std::atomic<uint64_t> lock_seq{0};
+            std::snprintf(tok, sizeof(tok), "opaquelocktoken:wsm-%08lx-%08llx", static_cast<unsigned long>(std::time(nullptr)),
+                          static_cast<unsigned long long>(++lock_seq));
+            const std::string body = std::string("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock>") +
+                                     "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>" +
+                                     "<D:timeout>Second-3600</D:timeout><D:locktoken><D:href>" + tok + "</D:href></D:locktoken>" +
+                                     "</D:activelock></D:lockdiscovery></D:prop>";
+            out = code ? status_response(code)
+                       : response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n");
         } else {
             drain();
             out = response(405, "Method Not Allowed");
@@ -908,7 +903,6 @@ void WebDavServer::serve(uintptr_t sock) {
         }
         if (!send_all(s, out) || close_after) break;
     }
-    closesocket(s);
 }
 
 } // namespace wsm::runtime

@@ -23,7 +23,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
-        wsm_app_sync_tests)
+        wsm_app_sync_tests wsmac_webdav_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -135,7 +135,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_share_mount_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
-    wsmac_webdav_tests.cpp
     wsmac_wsmd_routes_tests.cpp
     wsmacpath-tests.sh
 )

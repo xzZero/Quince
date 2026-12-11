@@ -1,15 +1,20 @@
 #include "wsm/share_policy.hpp"
-#include "wsm/storage_move.hpp"
+#include "wsm/api_token.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_storage.hpp"
+#include "wsm/vm_paths.hpp"
 
-#include <windows.h>
-#include <shlobj.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
-#include <sstream>
+#include <iostream>
+#include <mutex>
+#include <set>
 
 namespace wsm::runtime {
 
@@ -34,27 +39,67 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::string utf8_of(const fs::path& p) {
-    const auto u = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-
-fs::path path_of_utf8(const std::string& s) {
-    return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
-bool equal_no_case(const std::wstring& a, const std::wstring& b) {
-    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+// Share names as macOS (case-insensitive APFS) compares them: ASCII without case.
+bool equal_no_case(const std::string& a, const std::string& b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+               return std::tolower(x) == std::tolower(y);
+           });
 }
 
 fs::path shares_file(const fs::path& root) { return root / "runtime" / "config" / "shares"; }
 
+// path equals base or lies under it, by component (both already canonical).
+bool same_or_under(const fs::path& path, const fs::path& base) {
+    if (base.empty()) return false;
+    auto b = base.begin(), p = path.begin();
+    for (; b != base.end(); ++b, ++p) {
+        if (b->empty()) continue;   // a trailing separator
+        if (p == path.end() || *p != *b) return false;
+    }
+    return true;
+}
+
+fs::path weak(const fs::path& p) {
+    std::error_code ec;
+    fs::path w = fs::weakly_canonical(p, ec);
+    return ec ? fs::path() : w;
+}
+
+// One stderr line per dropped share path, not one per WebDAV request.
+void log_dropped(const fs::path& p) {
+    static std::mutex mu;
+    static std::set<std::string> seen;
+    std::lock_guard<std::mutex> lk(mu);
+    if (seen.insert(p.string()).second) std::cerr << "[share] not shared any more (not a valid folder): " << p.string() << "\n";
+}
+
 } // namespace
 
-fs::path default_share_folder(const fs::path& root) {
-    const UINT h = GetDriveTypeW(L"H:\\");
-    if (h == DRIVE_FIXED || h == DRIVE_REMOVABLE) return fs::path(L"H:\\WSMac-share");
-    return root.root_path() / "WSMac-share";
+fs::path default_share_folder(const fs::path&) { return wsm::core::home_dir() / wsm::product::kShareName; }
+
+std::optional<fs::path> canonical_share_root(const fs::path& p) {
+    std::error_code ec;
+    fs::path c = fs::canonical(p, ec);
+    if (ec || !fs::is_directory(c, ec)) return std::nullopt;
+    return c;
+}
+
+bool path_is_protected(const fs::path& canonical, const std::vector<fs::path>& protected_paths) {
+    return std::any_of(protected_paths.begin(), protected_paths.end(), [&](const fs::path& p) { return same_or_under(canonical, p); });
+}
+
+bool valid_share_path(const fs::path& path) {
+    const auto c = canonical_share_root(path);
+    if (!c || *c == "/") return false;
+    for (const char* sys : {"/proc", "/sys", "/dev", "/run"})
+        if (same_or_under(*c, sys)) return false;
+    const fs::path assets = wsm::core::asset_dir();
+    return !path_is_protected(*c, share_protected_paths(wsm::core::resolve_wsm_root(), wsm::core::exe_dir(), assets));
+}
+
+bool is_drive_root(const fs::path& path) {
+    std::error_code ec;
+    return fs::canonical(path, ec) == "/" && !ec;
 }
 
 std::vector<ShareEntry> load_shares(const fs::path& root) {
@@ -66,27 +111,21 @@ std::vector<ShareEntry> load_shares(const fs::path& root) {
             DriveAccess a = DriveAccess::Off;
             if (tab == std::string::npos || !parse_drive_access(line.substr(0, tab), a)) continue;
             const size_t tab2 = line.find('\t', tab + 1);
-            const fs::path p = path_of_utf8(line.substr(tab + 1, tab2 == std::string::npos ? std::string::npos : tab2 - tab - 1));
+            const fs::path p = line.substr(tab + 1, tab2 == std::string::npos ? std::string::npos : tab2 - tab - 1);
             const std::string name = tab2 == std::string::npos ? std::string() : line.substr(tab2 + 1);
-            if (valid_share_path(p)) out.push_back({p, a, name});
+            if (!p.is_absolute()) continue;
+            // A folder that is not there (yet) stays listed; effective_shares leaves it out.
+            std::error_code ec;
+            if (fs::symlink_status(p, ec).type() != fs::file_type::not_found && !valid_share_path(p)) {
+                log_dropped(p);
+                continue;
+            }
+            out.push_back({p, a, name});
         }
         assign_share_names(out);
         return out;
     }
-    // First start with this policy: the shared folder, plus what the user had explicitly turned
-    // on drive by drive. The old default (every drive but C: read-only) is not carried over.
     out.push_back({default_share_folder(root), DriveAccess::ReadWrite});
-    std::ifstream old(root / "runtime" / "config" / "shared-drives");
-    for (std::string line; std::getline(old, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::istringstream ls(line);
-        std::string letter, access, rest;
-        DriveAccess a = DriveAccess::Off;
-        if (!(ls >> letter >> access) || (ls >> rest) || letter.size() != 1 || letter[0] < 'A' || letter[0] > 'Z' ||
-            !parse_drive_access(access, a) || a == DriveAccess::Off)
-            continue;
-        out.push_back({fs::path(letter + ":\\"), a});
-    }
     assign_share_names(out);
     return out;
 }
@@ -98,60 +137,46 @@ bool save_shares(const fs::path& root, const std::vector<ShareEntry>& given, std
     for (auto& e : entries) {
         if (!e.name.empty()) continue;
         for (const auto& b : before)
-            if (equal_no_case(b.path.lexically_normal().wstring(), e.path.lexically_normal().wstring())) e.name = b.name;
+            if (b.path.lexically_normal() == e.path.lexically_normal()) e.name = b.name;
     }
     assign_share_names(entries);
     const fs::path file = shares_file(root);
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    for (const auto& e : entries) out << drive_access_name(e.access) << '\t' << utf8_of(e.path) << '\t' << e.name << '\n';
+    for (const auto& e : entries) out << drive_access_name(e.access) << '\t' << e.path.string() << '\t' << e.name << '\n';
     out.close();
     if (!out) { err = "Couldn't save the shared folders."; return false; }
     return true;
 }
 
-bool valid_share_path(const fs::path& path) {
-    const std::wstring name = path.root_name().wstring();
-    return name.size() == 2 && name[1] == L':' && ((name[0] >= L'A' && name[0] <= L'Z') || (name[0] >= L'a' && name[0] <= L'z')) &&
-           path.has_root_directory();
-}
-
-bool is_drive_root(const fs::path& path) {
-    return valid_share_path(path) && !path.lexically_normal().has_relative_path();
-}
-
 namespace {
 fs::path share_root_of(const fs::path& path) {
     fs::path root = path.lexically_normal();
-    if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();   // "X\" -> "X"
+    if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();   // "x/" -> "x"
     return root;
 }
 } // namespace
 
 void assign_share_names(std::vector<ShareEntry>& entries) {
-    std::vector<std::wstring> taken;
+    std::vector<std::string> taken;
     const auto is_taken = [&](const std::string& name) {
-        const std::wstring w = path_of_utf8(name).wstring();
-        return std::any_of(taken.begin(), taken.end(), [&](const std::wstring& t) { return equal_no_case(t, w); });
+        return std::any_of(taken.begin(), taken.end(), [&](const std::string& t) { return equal_no_case(t, name); });
     };
     // Saved names first, so a new entry never takes one; a broken or duplicate one is renamed.
     for (auto& e : entries) {
         if (e.name.empty()) continue;
         if (!safe_path_segment(e.name) || e.name.find_first_of("/\\:*?\"<>|") != std::string::npos || is_taken(e.name)) e.name.clear();
-        else taken.push_back(path_of_utf8(e.name).wstring());
+        else taken.push_back(e.name);
     }
     for (auto& e : entries) {
-        if (!e.name.empty() || !valid_share_path(e.path)) continue;
-        const fs::path root = share_root_of(e.path);
-        std::string base = is_drive_root(root)
-            ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(utf8_of(root.root_name())[0]))))
-            : utf8_of(root.filename());
-        if (!safe_path_segment(base)) base = "Share";
+        if (!e.name.empty()) continue;
+        std::string base = share_root_of(e.path).filename().string();
+        if (!safe_path_segment(base) || base.find_first_of("/\\:*?\"<>|") != std::string::npos) base = "Share";
         std::string name = base;
         for (int n = 2; is_taken(name); ++n) name = base + "-" + std::to_string(n);
         e.name = name;
-        taken.push_back(path_of_utf8(name).wstring());
+        taken.push_back(name);
     }
 }
 
@@ -160,9 +185,11 @@ std::vector<Share> effective_shares(const std::vector<ShareEntry>& given) {
     assign_share_names(entries);   // a no-op for a loaded list
     std::vector<Share> out;
     for (const auto& e : entries) {
-        std::error_code ec;
-        if (e.access == DriveAccess::Off || !valid_share_path(e.path) || !fs::is_directory(e.path, ec)) continue;
-        out.push_back({e.name, share_root_of(e.path), e.access});
+        if (e.access == DriveAccess::Off) continue;
+        const auto root = canonical_share_root(e.path);
+        if (!root) continue;   // missing
+        if (!valid_share_path(*root)) { log_dropped(e.path); continue; }
+        out.push_back({e.name, *root, e.access});
     }
     return out;
 }
@@ -179,214 +206,104 @@ bool safe_path_segment(std::string_view segment) {
     return true;
 }
 
-std::string share_guest_path(const std::vector<Share>& shares, const fs::path& windows_path) {
-    const std::wstring p = windows_path.lexically_normal().wstring();
+std::string share_guest_path(const std::vector<Share>& shares, const fs::path& host_path) {
+    const fs::path p = host_path.lexically_normal();
     const Share* best = nullptr;
-    std::wstring best_root;
+    fs::path best_root;
     for (const auto& s : shares) {
-        std::wstring r = s.root.lexically_normal().wstring();
-        while (r.size() > 3 && r.back() == L'\\') r.pop_back();
-        if (p.size() < r.size() || !equal_no_case(p.substr(0, r.size()), r)) continue;
-        if (p.size() > r.size() && r.back() != L'\\' && p[r.size()] != L'\\') continue;   // "C:\share2" is not in "C:\share"
-        if (!best || r.size() > best_root.size()) { best = &s; best_root = r; }   // nested shares: the deepest wins
+        const fs::path r = share_root_of(s.root);
+        if (!same_or_under(p, r)) continue;
+        if (!best || r.native().size() > best_root.native().size()) { best = &s; best_root = r; }   // nested shares: the deepest wins
     }
     if (!best) return {};
-    std::wstring rest = p.substr(best_root.size());
-    while (!rest.empty() && rest.front() == L'\\') rest.erase(0, 1);
-    while (!rest.empty() && rest.back() == L'\\') rest.pop_back();
-    for (auto& c : rest) if (c == L'\\') c = L'/';
-    return "$HOME/Windows/" + best->name + (rest.empty() ? "" : "/" + utf8_of(fs::path(rest)));
+    fs::path rest = p.lexically_relative(best_root);
+    std::string r = rest == "." ? std::string() : rest.string();
+    while (!r.empty() && r.back() == '/') r.pop_back();
+    return "$HOME/Windows/" + best->name + (r.empty() ? "" : "/" + r);
 }
 
-std::vector<char> present_drive_letters() {
-    std::vector<char> letters;
-    const DWORD mask = GetLogicalDrives();
-    for (int i = 0; i < 26; ++i) {
-        if (!(mask & (1u << i))) continue;
-        const wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
-        const UINT type = GetDriveTypeW(root);
-        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) letters.push_back(static_cast<char>('A' + i));
+std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path& bin_dir, const fs::path& ui_dir) {
+    std::vector<fs::path> in;
+    const auto add = [&](const fs::path& p) { if (p.is_absolute()) in.push_back(p); };
+    if (!root.empty()) {
+        // The runtime folders may be symlinks to the storage target; their canonical paths cover it.
+        for (const auto& p : {root, root / "runtime" / "reims-ctl" / "vms", root / "runtime" / "reims-ctl" / "installers",
+                              root / "cache" / "tmp", runtime_storage_path(root)})
+            add(p);
+        // The folders of the daemon's 0600 secrets, listed so a moved file stays covered: the API,
+        // share and interop tokens, the runtime password and the guest ssh key.
+        add(wsm::core::api_token_path(root.string()).parent_path());
+        add(root / "runtime" / "config");
+        if (const auto vm = vm_paths(root, default_instance(root))) add(vm->guest_dir());
     }
-    return letters;
-}
-
-namespace {
-
-// "\\?\C:\x\" -> "C:\x"; empty for a UNC path or a volume without a drive letter.
-std::wstring strip_final_prefix(std::wstring p) {
-    if (p.rfind(L"\\\\?\\UNC\\", 0) == 0) return {};
-    if (p.rfind(L"\\\\?\\", 0) == 0) p.erase(0, 4);
-    if (p.size() < 3 || p[1] != L':' || p[2] != L'\\') return {};
-    while (p.size() > 3 && p.back() == L'\\') p.pop_back();
-    return p;
-}
-
-// Case-insensitive, as NTFS compares names.
-bool same_or_under(const std::wstring& path, const std::wstring& base) {
-    if (base.empty() || path.size() < base.size()) return false;
-    if (CompareStringOrdinal(path.data(), static_cast<int>(base.size()), base.data(), static_cast<int>(base.size()), TRUE) != CSTR_EQUAL)
-        return false;
-    return path.size() == base.size() || base.back() == L'\\' || path[base.size()] == L'\\';
-}
-
-// Any reparse point (junction, symlink, mount point) at or below dir; true when unsure.
-bool tree_has_reparse_point(const std::filesystem::path& dir) {
-    const DWORD self = GetFileAttributesW(dir.c_str());
-    if (self == INVALID_FILE_ATTRIBUTES) return true;
-    if (self & FILE_ATTRIBUTE_REPARSE_POINT) return true;
-    if (!(self & FILE_ATTRIBUTE_DIRECTORY)) return false;
-    std::error_code ec;
-    for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator();
-         it.increment(ec)) {
-        const DWORD a = GetFileAttributesW(it->path().c_str());
-        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+    add(bin_dir);
+    add(ui_dir);
+    if (const fs::path home = wsm::core::home_dir(); !home.empty()) {
+        add(home / ".ssh");
+        add(home / ".gnupg");
     }
-    return static_cast<bool>(ec);
-}
-
-std::filesystem::path known_folder(REFKNOWNFOLDERID id) {
-    PWSTR p = nullptr;
-    std::filesystem::path out;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) out = p;
-    CoTaskMemFree(p);
+    if (const fs::path cfg = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config"); !cfg.empty()) add(cfg / wsm::product::kDataDirName);
+    if (const char* run = std::getenv("XDG_RUNTIME_DIR")) add(fs::path(run) / wsm::product::kDataDirName);
+    // A path not made yet stays protected (weakly_canonical): the guest must not create ~/.ssh.
+    std::vector<fs::path> out;
+    for (const auto& p : in)
+        if (fs::path w = weak(p); !w.empty() && std::find(out.begin(), out.end(), w) == out.end()) out.push_back(w);
     return out;
 }
 
-} // namespace
-
-std::optional<std::wstring> share_final_path(const std::filesystem::path& path) {
-    std::vector<std::wstring> missing;   // components below the deepest existing ancestor
-    std::filesystem::path cur = path;
-    for (;;) {
-        HANDLE h = CreateFileW(cur.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            std::wstring buf(32768, L'\0');
-            const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()),
-                                                      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-            CloseHandle(h);
-            if (!n || n >= buf.size()) return std::nullopt;
-            buf.resize(n);
-            std::wstring f = strip_final_prefix(buf);
-            if (f.empty()) return std::nullopt;
-            for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
-                if (f.back() != L'\\') f += L'\\';
-                f += *it;
-            }
-            return f;
-        }
-        const DWORD err = GetLastError();
-        if ((err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) || !cur.has_relative_path()) return std::nullopt;
-        // Win32 drops trailing dots and spaces when it creates a name, so compare without them.
-        std::wstring name = cur.filename().wstring();
-        while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.pop_back();
-        if (name.empty()) return std::nullopt;
-        missing.push_back(name);
-        cur = cur.parent_path();
-    }
+std::optional<std::string> share_final_path(const fs::path& path) {
+    const fs::path w = weak(path);
+    if (w.empty()) return std::nullopt;
+    return w.string();
 }
 
-std::optional<std::wstring> handle_final_path(void* handle) {
-    std::wstring buf(32768, L'\0');
-    const DWORD n = GetFinalPathNameByHandleW(static_cast<HANDLE>(handle), buf.data(), static_cast<DWORD>(buf.size()),
-                                              FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!n || n >= buf.size()) return std::nullopt;
-    buf.resize(n);
-    std::wstring f = strip_final_prefix(buf);
-    if (f.empty()) return std::nullopt;
-    return f;
+std::optional<std::string> handle_final_path(int fd) {
+    const std::string link = "/proc/self/fd/" + std::to_string(fd);
+    std::string buf(4096, '\0');
+    const ssize_t n = readlink(link.c_str(), buf.data(), buf.size());
+    if (n <= 0 || static_cast<size_t>(n) >= buf.size() || buf[0] != '/') return std::nullopt;
+    buf.resize(static_cast<size_t>(n));
+    return buf;
 }
 
-bool share_path_allowed(const std::filesystem::path& path, const std::filesystem::path& drive_root, ShareUse use,
-                        const std::vector<std::filesystem::path>& protected_paths) {
-    const auto f = share_final_path(path);
-    if (!f || !share_final_allowed(*f, drive_root, use == ShareUse::CopySource ? ShareUse::Tree : use, protected_paths)) return false;
-    return use != ShareUse::CopySource || !tree_has_reparse_point(path);
-}
-
-bool share_final_allowed(const std::wstring& final_path, const std::filesystem::path& drive_root, ShareUse use,
-                         const std::vector<std::filesystem::path>& protected_paths) {
-    const std::optional<std::wstring> f = final_path;
-    const auto r = share_final_path(drive_root);
-    if (!r || !same_or_under(*f, *r)) return false;   // a junction or symlink left the share
+bool share_final_allowed(const std::string& final_path, const fs::path& share_root, ShareUse use,
+                         const std::vector<fs::path>& protected_paths) {
+    const auto r = canonical_share_root(share_root);
+    const fs::path f(final_path);
+    if (!r || !same_or_under(f, *r)) return false;   // a symlink left the share
     for (const auto& p : protected_paths) {
-        // A network path (a redirected Startup folder) is never inside a local share; skip it
-        // without touching the network.
-        if (p.native().rfind(L"\\\\", 0) == 0) continue;
-        const auto e = share_final_path(p);
-        if (!e) {
-            // On a drive that is not there (an unplugged runtime storage drive): no share reaches it.
-            if (GetDriveTypeW(p.root_path().c_str()) == DRIVE_NO_ROOT_DIR) continue;
-            return false;   // cannot tell where it is: deny rather than guess
-        }
-        if (same_or_under(*f, *e)) return false;
-        if (use != ShareUse::Entry && same_or_under(*e, *f)) return false;
-    }
-    // Shortcuts on the Desktops start programs: no .lnk there is read or written, and neither
-    // Desktop is deleted or moved as a whole (review item 4).
-    for (const auto& id : {FOLDERID_Desktop, FOLDERID_PublicDesktop}) {
-        const auto desktop_path = known_folder(id);
-        if (desktop_path.empty()) continue;
-        const auto desktop = share_final_path(desktop_path);
-        if (!desktop) return false;
-        if (use != ShareUse::Entry && same_or_under(*desktop, *f)) return false;
-        const fs::path target(*f);
-        if (equal_no_case(target.parent_path().wstring(), *desktop) && equal_no_case(target.extension().wstring(), L".lnk"))
-            return false;
+        if (same_or_under(f, p)) return false;
+        if (use != ShareUse::Entry && same_or_under(p, f)) return false;
     }
     return true;
 }
 
+bool share_path_allowed(const std::string& path, const fs::path& share_root, ShareUse use,
+                        const std::vector<fs::path>& protected_paths) {
+    const auto f = share_final_path(path);
+    if (!f || !share_final_allowed(*f, share_root, use, protected_paths)) return false;
+    if (use != ShareUse::CopySource) return true;
+    // A recursive copy follows symlinks: none may lie below the source.
+    std::error_code ec;
+    if (fs::is_symlink(path, ec)) return false;
+    if (!fs::is_directory(path, ec)) return !ec;
+    for (auto it = fs::recursive_directory_iterator(path, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_symlink(ec)) return false;
+    return !ec;
+}
+
 bool share_needs_write_warning(const fs::path& path) {
-    if (is_drive_root(path)) return true;
-    wchar_t windir[MAX_PATH]{};
-    const fs::path normal = path.lexically_normal();
-    if (GetWindowsDirectoryW(windir, MAX_PATH) && equal_no_case(normal.root_name().wstring(), fs::path(windir).root_name().wstring()))
-        return true;   // the Windows drive
-    const auto profile = known_folder(FOLDERID_Profile);
-    return !profile.empty() && same_or_under(normal.wstring(), profile.lexically_normal().wstring());
+    const fs::path c = weak(path);
+    const fs::path home = weak(wsm::core::home_dir());
+    if (c.empty() || home.empty() || c == home || !same_or_under(c, home)) return true;
+    // A dotfile subtree of $HOME (~/.config, ~/.local...): settings and autostart live there.
+    const fs::path first = *c.lexically_relative(home).begin();
+    return first.string().rfind(".", 0) == 0;
 }
 
 DriveAccess default_share_access(const fs::path& path) {
-    return share_needs_write_warning(path) ? DriveAccess::ReadOnly : DriveAccess::ReadWrite;
-}
-
-std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::path& root, const std::filesystem::path& bin_dir,
-                                                         const std::filesystem::path& ui_dir) {
-    // The runtime folders may be junctions to the storage target; their final paths cover it.
-    std::vector<std::filesystem::path> out = {root, root / "runtime" / "reims-ctl" / "vms", root / "runtime" / "reims-ctl" / "installers",
-                                              root / "cache" / "tmp", runtime_storage_path(root), bin_dir, ui_dir};
-    // A storage move's old and new copies (the old one is no longer behind the junctions).
-    for (const auto& p : move_protected_paths(root)) out.push_back(p);
-    if (auto p = known_folder(FOLDERID_Profile); !p.empty()) {
-        out.push_back(p / ".wsmacconfig");
-        // Git's global config can name a credential helper command (security review L2).
-        out.push_back(p / ".gitconfig");
-        out.push_back(p / ".config" / "git");
-    }
-    // Git reads these instead when set.
-    const auto env_dir = [](const wchar_t* var) {
-        wchar_t value[MAX_PATH]{};
-        const DWORD n = GetEnvironmentVariableW(var, value, MAX_PATH);
-        const std::filesystem::path p = n && n < MAX_PATH ? std::filesystem::path(value) : std::filesystem::path();
-        return p.is_absolute() ? p : std::filesystem::path();
-    };
-    if (const auto h = env_dir(L"HOME"); !h.empty()) {
-        out.push_back(h / ".gitconfig");
-        out.push_back(h / ".config" / "git");
-    }
-    if (const auto x = env_dir(L"XDG_CONFIG_HOME"); !x.empty()) out.push_back(x / "git");
-    if (auto p = known_folder(FOLDERID_LocalAppData); !p.empty()) out.push_back(p / wsm::product::kDataDirName);
-    if (auto p = known_folder(FOLDERID_Startup); !p.empty()) out.push_back(p);
-    if (auto p = known_folder(FOLDERID_CommonStartup); !p.empty()) out.push_back(p);
-    // Start menu programs (their shortcuts start programs) and PowerShell's profile scripts.
-    if (auto p = known_folder(FOLDERID_Programs); !p.empty()) out.push_back(p);
-    if (auto p = known_folder(FOLDERID_CommonPrograms); !p.empty()) out.push_back(p);
-    if (auto p = known_folder(FOLDERID_Documents); !p.empty()) {
-        out.push_back(p / "WindowsPowerShell");
-        out.push_back(p / "PowerShell");
-    }
-    return out;
+    const fs::path c = weak(path);
+    return !c.empty() && c == weak(default_share_folder({})) ? DriveAccess::ReadWrite : DriveAccess::ReadOnly;
 }
 
 } // namespace wsm::runtime

@@ -124,7 +124,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/setup_memory.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_payload.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_resume.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now |
+| `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now; P1 done E1 |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
@@ -140,7 +140,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/vm_health.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/vm_paths.hpp` | builds | P0 | `vm_paths.cpp` is the port |
 | `src/wsm-runtime/include/wsm/vm_toml.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/webdav_server.hpp` | port | P1 | Windows share wording, `~/Windows` → `/Volumes/Quince-share` |
+| `src/wsm-runtime/include/wsm/webdav_server.hpp` | port | P1 | Windows share wording, `~/Windows` → `/Volumes/Quince-share`; P1 done E1 |
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
@@ -170,13 +170,13 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/runtime_storage.cpp` | port | P1 | |
 | `src/wsm-runtime/src/setup_assistant.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/setup_assistant_templates.inc` | builds | P0 | included by `setup_assistant.cpp` |
-| `src/wsm-runtime/src/share_policy.cpp` | port | P1 | |
+| `src/wsm-runtime/src/share_policy.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/shell_integration.cpp` | port | P3 | see `shell_integration.hpp` |
 | `src/wsm-runtime/src/storage_move.cpp` | port | P4 | |
 | `src/wsm-runtime/src/updater.cpp` | delete | P0 | updater removed (non-goal) |
 | `src/wsm-runtime/src/vm_paths.cpp` | port | P1 | P1 done K1 |
 | `src/wsm-runtime/src/vm_toml.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | |
+| `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI; drop its `wsm/compositor.hpp` use |
@@ -318,7 +318,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_utf8_paths_tests.cpp` | delete | P0 | tests the Windows UTF-8 code page and long paths (R4), removed (spec 5.2) |
 | `tests/wsmac_vm_paths_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_vm_toml_tests.cpp` | port | P1 | P1 done K1 |
-| `tests/wsmac_webdav_tests.cpp` | port | P1 | |
+| `tests/wsmac_webdav_tests.cpp` | port | P1 | P1 done E1 |
 | `tests/wsmac_window_pixels_tests.cpp` | builds | P0 | |
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh` |
