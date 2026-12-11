@@ -39,7 +39,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-core/include/wsm/product.hpp` | port | P1 | Quince names (`quince`, `quinced`, ...); drop Windows classes, mutexes, `.exe`, update feed. Compiles now; P1 done K1 |
 | `src/wsm-core/include/wsm/qmp_unix.hpp` | builds | P0 | AF_UNIX QMP API; `qmp_unix.cpp` is the port |
 | `src/wsm-core/include/wsm/secret_file.hpp` | replace | P1 | DPAPI → files with mode 0600 in `$XDG_DATA_HOME/quince`, same module name (spec 5.2) |
-| `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file |
+| `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file; stop signals, runtime_dir; P1 done C4 |
 | `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp`; P1 done A2 |
 | `src/wsm-core/include/wsm/vm_manager.hpp` | port | P1 | |
 | `src/wsm-core/src/host_probe.cpp` | replace | P1 | see `host_probe.hpp` |
@@ -299,7 +299,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_job_runner_tests.cpp` | port | P1 | |
 | `tests/wsmac_keyboard_map_tests.cpp` | builds | P1 | new in P1 K1: the pure `KeyboardMap` checks from `wsmac_input_map_tests.cpp` |
 | `tests/wsmac_keychain_tests.cpp` | port | P2 | |
-| `tests/wsmac_lifecycle_tests.cpp` | port | P1 | |
+| `tests/wsmac_lifecycle_tests.cpp` | port | P1 | P1 done C4 |
 | `tests/wsmac_log_rotation_tests.cpp` | port | P1 | |
 | `tests/wsmac_macos_profile_tests.cpp` | port | P1 | needs `vm_paths.cpp` (port) to link; P1 done K1; P1 done K5 |
 | `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths` |
@@ -348,6 +348,8 @@ P7 iOS, P8 release and packaging.
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
+| `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
+| `tests/quinced-unit-check.sh` | builds | P1 | added by Task C4; P1 done C4 |
 | `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list |
 | `packaging/patches/metal2vulkan-pascal.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |

@@ -35,3 +35,10 @@ target_include_directories(quince-core PUBLIC
 target_link_libraries(quince-core PUBLIC wsm-core nlohmann_json wsm-proto Threads::Threads)
 # Every binary and test linking quince-core finds the staged asset tree (asset_dir()).
 add_dependencies(quince-core quince-assets)
+
+# C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.
+set(QUINCED_PATH "${CMAKE_INSTALL_PREFIX}/bin/quinced")
+configure_file("${PROJECT_SOURCE_DIR}/packaging/systemd/quinced.service.in" "${CMAKE_BINARY_DIR}/quinced.service" @ONLY)
+set(QUINCED_PATH "${CMAKE_BINARY_DIR}/bin/quinced")
+configure_file("${PROJECT_SOURCE_DIR}/packaging/systemd/quinced.service.in" "${CMAKE_BINARY_DIR}/quinced-dev.service" @ONLY)
+install(FILES "${CMAKE_BINARY_DIR}/quinced.service" DESTINATION lib/systemd/user)

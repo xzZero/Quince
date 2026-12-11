@@ -23,7 +23,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
-        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests)
+        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -91,7 +91,7 @@ target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
 set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
-    wsmac-guest-setup-tests.sh)   # run by wsmac_guest_setup_tests
+    wsmac-guest-setup-tests.sh quinced-unit-check.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -114,6 +114,10 @@ add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CUR
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
 add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
     "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
+
+# C4: the unit files. `quinced` (A5b) is a dependency once that target exists, so the dev unit's ExecStart is built.
+add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-unit-check.sh"
+    "${CMAKE_BINARY_DIR}/quinced.service" "${CMAKE_BINARY_DIR}/quinced-dev.service")
 
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
@@ -145,7 +149,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_integrate_tests.cpp
     wsmac_interop_tests.cpp
     wsmac_keychain_tests.cpp
-    wsmac_lifecycle_tests.cpp
     wsmac_paths_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp

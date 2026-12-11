@@ -1,21 +1,35 @@
 #pragma once
-// One process per name (TD-11): a named mutex held for the object's lifetime. Pass a
-// wsm::product name (Local\WSMac...), never a WSM one, so WSMac and WSM never block each other.
-#include <windows.h>
+// One process per lock file (TD-11): an flock held for the object's lifetime, which the kernel
+// drops when the process dies. Plus the daemon's stop signals (TD-14).
+#include "wsm/secret_file.hpp"
 
-#include <string>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
 
 namespace wsm::core {
 
 class SingleInstance {
 public:
-    explicit SingleInstance(const wchar_t* name) : mutex_(CreateMutexW(nullptr, FALSE, name)) {
-        // CreateMutexW opens an existing mutex and reports ERROR_ALREADY_EXISTS; that is
-        // another instance. A failed create (no handle) is not treated as one: the process runs.
-        acquired_ = !(mutex_ != nullptr && GetLastError() == ERROR_ALREADY_EXISTS);
+    // The lock dir is made 0700; the lock file is opened without following a symlink. A failed
+    // open or lock is "not acquired" (a planted symlink must not make the daemon run twice).
+    explicit SingleInstance(const std::filesystem::path& lock_file) {
+        if (!ensure_private_dir(lock_file.parent_path())) return;
+        fd_ = ::open(lock_file.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd_ < 0) return;
+        acquired_ = ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
+        if (!acquired_) { ::close(fd_); fd_ = -1; }
     }
     ~SingleInstance() {
-        if (mutex_) CloseHandle(mutex_);
+        if (fd_ >= 0) ::close(fd_);
     }
     SingleInstance(const SingleInstance&) = delete;
     SingleInstance& operator=(const SingleInstance&) = delete;
@@ -23,32 +37,47 @@ public:
     bool acquired() const { return acquired_; }
 
 private:
-    HANDLE mutex_ = nullptr;
+    int fd_ = -1;
     bool acquired_ = false;
 };
 
 // L-326: what a Manager start does. Run = go on; Activate = bring the running Manager to the
-// front and exit; Wait = WSMac is quitting, check again soon; GiveUp = quit still running at the limit.
-enum class ManagerStart { Run, Activate, Wait, GiveUp };
+// front and exit; Wait = Quince is quitting, check again soon; GiveUp = quit still running at the limit.
+enum class ManagerStart { Run, Wait, GiveUp, Activate };
 
-inline ManagerStart manager_start_action(bool acquired, bool quitting, unsigned long long waited_ms,
-                                         unsigned long long limit_ms) {
-    // While quitting, even a free name means wait: wsmacd is still up and about to exit.
+inline ManagerStart manager_start_action(bool acquired, bool quitting, uint32_t waited_ms, uint32_t limit_ms) {
+    // While quitting, even a free lock means wait: quinced is still up and about to exit.
     if (quitting) return waited_ms >= limit_ms ? ManagerStart::GiveUp : ManagerStart::Wait;
     return acquired ? ManagerStart::Run : ManagerStart::Activate;
 }
 
-// L-326: a Manager waiting for a quit holds this event (per process), so wsmacd's quit, which
-// closes every Manager of the install, leaves the waiting one alone.
-inline std::wstring manager_waiting_name(unsigned long pid) {
-    return L"Local\\WSMac.ManagerWaiting." + std::to_wstring(pid);
+// $XDG_RUNTIME_DIR/quince as a private dir (same checks as E4's runtime_socket_dir); "" when
+// XDG_RUNTIME_DIR is unset, relative, not ours, or group/other-writable. Never a /tmp fallback.
+inline std::filesystem::path runtime_dir() {
+    const char* x = std::getenv("XDG_RUNTIME_DIR");
+    if (!x || !std::filesystem::path(x).is_absolute()) return {};
+    struct stat st{};
+    if (::stat(x, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() || (st.st_mode & 022)) return {};
+    const auto dir = std::filesystem::path(x) / "quince";
+    return ensure_private_dir(dir) ? dir : std::filesystem::path{};
 }
 
-// Whether a named event exists. The handle is closed at once: kept open it would keep the event alive.
-inline bool event_exists(const std::wstring& name) {
-    HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, name.c_str());
-    if (h) CloseHandle(h);
-    return h != nullptr;
+// Blocks SIGTERM, SIGINT and SIGHUP in this thread and every thread started after it. Call first in main.
+inline void block_stop_signals() {
+    sigset_t set;
+    sigemptyset(&set);
+    for (int s : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&set, s);
+    ::pthread_sigmask(SIG_BLOCK, &set, nullptr);
+}
+
+// The stop signal number that arrived within `timeout`, 0 on timeout. Needs block_stop_signals().
+inline int wait_for_stop_signal(std::chrono::milliseconds timeout) {
+    sigset_t set;
+    sigemptyset(&set);
+    for (int s : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&set, s);
+    timespec ts{static_cast<time_t>(timeout.count() / 1000), static_cast<long>(timeout.count() % 1000) * 1000000L};
+    const int s = ::sigtimedwait(&set, nullptr, &ts);
+    return s > 0 ? s : 0;   // EAGAIN (timeout) or EINTR: no signal
 }
 
 } // namespace wsm::core
