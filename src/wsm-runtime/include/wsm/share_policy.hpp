@@ -68,8 +68,11 @@ bool safe_path_segment(std::string_view segment);
 // Never served, whatever the shares (H5), all canonical (missing ones as weakly_canonical, so a
 // folder not made yet stays protected): the data root and its runtime folders and storage
 // target, the program dir, the UI dir, ~/.ssh, ~/.gnupg, $XDG_CONFIG_HOME/quince,
-// $XDG_RUNTIME_DIR/quince, and the folder of every daemon-owned 0600 secret (API, share and
-// interop tokens, runtime password, guest ssh key).
+// $XDG_RUNTIME_DIR/quince, the folder of every daemon-owned 0600 secret (API, share and
+// interop tokens, runtime password, guest ssh key), Git's global config (~/.gitconfig,
+// ~/.config/git, $XDG_CONFIG_HOME/git), and the autostart and exec vectors: autostart,
+// systemd/user and environment.d under ~/.config and $XDG_CONFIG_HOME, applications under
+// ~/.local/share and $XDG_DATA_HOME, and the shell rc/profile files in $HOME.
 std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::path& root, const std::filesystem::path& bin_dir,
                                                          const std::filesystem::path& ui_dir);
 // canonical equals or lies under an entry (by component, case-sensitive).

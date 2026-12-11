@@ -130,6 +130,12 @@ bool is_put_temp(const std::string& name) {
     return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
+// A desktop entry runs a command when a file manager or the session opens it: the guest never
+// creates or changes one anywhere in a share (case ignored, to fail closed).
+bool is_desktop_entry(const std::string& name) {
+    return name.size() >= 8 && lower(name.substr(name.size() - 8)) == ".desktop";
+}
+
 // ---------------------------------------------------------------- socket helpers
 
 bool send_all(int s, const char* p, size_t n) {
@@ -286,10 +292,12 @@ int resolve(const Target& t, ShareUse use, const std::vector<fs::path>& guarded,
     const auto rf = handle_final_path(pl.root.fd);
     // The root itself is checked again: a share folder replaced by a symlink to "/" or into a
     // protected folder since the policy was read is refused.
-    if (!rf || !valid_share_path(*rf) || path_is_protected(*rf, guarded)) return 403;
+    if (!rf || *rf != t.share.root.string() || !valid_share_path(*rf) || path_is_protected(*rf, guarded)) return 403;
     pl.root_final = *rf;
     if (t.segs.size() < 2) return 0;
     const std::string rel = t.rel();
+    // Protected before any lookup, so a missing protected folder answers 403, not 404/409.
+    if (!share_final_allowed(pl.root_final + "/" + rel, pl.root_final, use, guarded)) return 403;
     const size_t slash = rel.rfind('/');
     pl.name = slash == std::string::npos ? rel : rel.substr(slash + 1);
     pl.parent = Fd(open_beneath(pl.root.fd, slash == std::string::npos ? "." : rel.substr(0, slash), O_PATH | O_DIRECTORY));
@@ -366,6 +374,7 @@ bool copy_bytes(int from, int to) {
 bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dname) {
     struct stat st{};
     if (!exists_at(sdir, sname, &st)) return false;
+    if (S_ISREG(st.st_mode) && is_desktop_entry(dname)) return false;   // a COPY never makes one either
     if (S_ISDIR(st.st_mode)) {
         Fd s(openat(sdir, sname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (!s.ok() || mkdirat(ddir, dname.c_str(), 0755) != 0) return false;
@@ -427,7 +436,7 @@ std::string prop_entry(const std::string& href, const std::string& name, bool di
     return o.str();
 }
 
-// AppleDouble / Finder files, by lower-case Windows path (one server per process). Bounded:
+// AppleDouble / Finder files, by lower-case share name and path below it (one server per process). Bounded:
 // at most 64 MiB and 20000 files; the oldest are dropped first (macOS rewrites them as needed).
 class LitterStore {
 public:
@@ -741,9 +750,16 @@ void WebDavServer::serve(int s) {
             if (t.root) {
                 code = 0;
                 st.st_mode = S_IFDIR;
-            } else if (code == 0 && (code = open_target(pl, O_RDONLY | O_NONBLOCK | O_NOCTTY, ShareUse::Entry, guarded, file)) == 0 &&
-                       fstat(file.fd, &st) != 0) {
-                code = 403;
+            } else if (code == 0 && (code = open_target(pl, O_PATH, ShareUse::Entry, guarded, file)) == 0) {
+                // O_PATH and fstat first: only a regular file is opened for reading (a FIFO or
+                // device never is), and the reopened fd must be the same file.
+                struct stat again{};
+                Fd data;
+                if (fstat(file.fd, &st) != 0) code = 403;
+                else if (S_ISREG(st.st_mode) && ((code = open_target(pl, O_RDONLY | O_NOCTTY, ShareUse::Entry, guarded, data)) != 0 ||
+                                                 fstat(data.fd, &again) != 0 || again.st_dev != st.st_dev || again.st_ino != st.st_ino))
+                    code = code ? code : 403;
+                else if (S_ISREG(st.st_mode)) { file = std::move(data); st = again; }
             }
             if (code) {
                 out = status_response(code);
@@ -794,7 +810,7 @@ void WebDavServer::serve(int s) {
             }
         } else if (r.method == "PUT") {
             struct stat old{};
-            if (t.root || t.segs.size() < 2 || !t.writable()) {
+            if (t.root || t.segs.size() < 2 || !t.writable() || is_desktop_entry(t.segs.back())) {
                 drain(); out = response(403, "Forbidden");
             } else if (placed) {
                 drain(); out = status_response(placed == 404 ? 409 : placed);
@@ -842,7 +858,7 @@ void WebDavServer::serve(int s) {
             int code = 0;
             if (t.root || t.segs.size() < 2 || !dest_target(r, token_, shared, d) || d.root || d.segs.size() < 2) code = 403;
             else if (d.litter) code = 0;
-            else if (!d.writable() || (r.method == "MOVE" && !t.writable())) code = 403;
+            else if (!d.writable() || (r.method == "MOVE" && !t.writable()) || is_desktop_entry(d.segs.back())) code = 403;
             else if ((code = placed) == 0 && (code = open_target(pl, O_PATH, ShareUse::Tree, guarded, from)) == 0) {
                 code = resolve(d, ShareUse::Tree, guarded, dp);
                 if (code == 404) code = 409;
@@ -877,6 +893,7 @@ void WebDavServer::serve(int s) {
             if (!t.root && code == 0) {
                 Fd target;
                 code = open_target(pl, O_PATH, ShareUse::Entry, guarded, target);
+                if (code == 404 && t.segs.size() >= 2 && is_desktop_entry(pl.name)) code = 403;
                 if (code == 404 && t.segs.size() >= 2) {
                     // LOCK on a new name creates it.
                     Fd made(t.writable() ? openat(pl.parent.fd, pl.name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644) : -1);

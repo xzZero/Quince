@@ -241,8 +241,23 @@ std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path
     if (const fs::path home = wsm::core::home_dir(); !home.empty()) {
         add(home / ".ssh");
         add(home / ".gnupg");
+        // Git's global config can name a credential helper, core.fsmonitor or core.sshCommand:
+        // host code execution (security review L2).
+        add(home / ".gitconfig");
+        // Autostart and exec vectors, as WSMac protected Startup, Start menu and profiles: what a
+        // login, a session or a shell runs.
+        for (const char* d : {".config/git", ".config/autostart", ".config/systemd/user", ".config/environment.d",
+                              ".local/share/applications"})
+            add(home / d);
+        for (const char* f : {".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin",
+                              ".pam_environment", ".xprofile", ".xsessionrc"})
+            add(home / f);
     }
-    if (const fs::path cfg = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config"); !cfg.empty()) add(cfg / wsm::product::kDataDirName);
+    if (const fs::path cfg = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config"); !cfg.empty()) {
+        add(cfg / wsm::product::kDataDirName);
+        for (const char* d : {"git", "autostart", "systemd/user", "environment.d"}) add(cfg / d);
+    }
+    if (const fs::path data = wsm::core::xdg_dir("XDG_DATA_HOME", ".local/share"); !data.empty()) add(data / "applications");
     if (const char* run = std::getenv("XDG_RUNTIME_DIR")) add(fs::path(run) / wsm::product::kDataDirName);
     // A path not made yet stays protected (weakly_canonical): the guest must not create ~/.ssh.
     std::vector<fs::path> out;
