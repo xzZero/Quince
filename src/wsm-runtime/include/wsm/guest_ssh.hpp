@@ -178,7 +178,7 @@ inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t time
     const auto rc = timed_out ? std::nullopt : wait_owned(pid, left_ms());
     // A short grace keeps the overrun past timeout_ms to about 200 ms (ssh exits promptly on SIGTERM).
     if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return -1; }
-    // A guest that stopped reading early may have run a truncated script: never report its exit code.
+    // A guest that stopped reading early may have run a truncated script: never give its exit code.
     if (stdin_text && written != stdin_text->size()) return -1;
     return *rc;
 }

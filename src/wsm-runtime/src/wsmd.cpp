@@ -272,7 +272,7 @@ int main() {
             if (rc != 0) continue;
             wsm::runtime::AppSyncPlan plan;
             {
-                // Read, plan and rewrite under apps_mu, as /api/apps/remove adds to the file: no lost update.
+                // Under apps_mu, as /api/apps/remove adds to the file: no lost update.
                 std::lock_guard<std::mutex> lk(apps_mu);
                 std::set<std::string> hidden;
                 std::ifstream in(hidden_file);
@@ -299,7 +299,7 @@ int main() {
     // down properly (a kill marks its disk dirty and the next boot repairs it). Budget against the
     // unit's TimeoutStopSec=240: guest link stop <= 6 s, the mounter never waits, reims-ctl stop
     // <= 180 s. A setup cancel (<= 60 s) and a long reims-ctl stop exclude each other: the cancel
-    // path powers the VM off, so the stop after it is quick (worst case about 60 + 6 s, or 6 + 180 s).
+    // path powers the VM off, so the stop after it is quick (worst case 60 + 6 s, or 6 + 180 s).
     if (std::string err; provisioner.cancel(err)) {
         // shortcut: waits at most 60 s for the setup worker's cancel path; raise if T2 sees it cut short.
         for (int i = 0; i < 600 && provisioner.busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));

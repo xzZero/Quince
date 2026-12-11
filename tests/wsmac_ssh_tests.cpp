@@ -135,7 +135,7 @@ static int run(const fs::path& base) {
     CHECK(std::find(args.begin(), args.end(), "-n") == args.end() && args[0] == "-T");
     CHECK(with_stdin.find("--stdin--\nx--end--") != npos);
 
-    // A guest that exits 0 without reading all its stdin gives -1: a truncated script is not success.
+    // A guest that exits 0 without reading all its stdin gives -1: a truncated script failed.
     setenv("WSMAC_FAKE_SSH_SKIP_STDIN", "1", 1);
     setenv("WSMAC_FAKE_SSH_RC", "0", 1);
     const std::string big(4 << 20, 'y');   // far past the pipe buffer

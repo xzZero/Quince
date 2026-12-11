@@ -8,7 +8,7 @@
 //   WSMAC_FAKE_SSH_PROBE_RC   exit code with -n (stop and probe calls) instead of WSMAC_FAKE_SSH_RC
 //   WSMAC_FAKE_SSH_PROBE_FD   an fd number of the parent's; logs "probe:open" if it was inherited, else "probe:closed"
 //   WSMAC_FAKE_SSH_SKIP_STDIN set: never read stdin (a guest that exits before reading its input)
-//   WSMAC_FAKE_SSH_CAT_STDOUT stdout in place of WSMAC_FAKE_SSH_STDOUT when the remote command is "cat -- ..."
+//   WSMAC_FAKE_SSH_CAT_STDOUT stdout in place of WSMAC_FAKE_SSH_STDOUT for a "cat -- ..." command
 #include <fcntl.h>
 #include <unistd.h>
 
