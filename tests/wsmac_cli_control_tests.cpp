@@ -105,12 +105,18 @@ static int run() {
         return json_response(202, {{"job", 7}});
     }});
     nlohmann::json job_result;   // set: what the next jobs answer (L-321's storage move)
+    std::vector<std::string> job_stages;   // set: running polls with these stages come first, one each
     router.add({"POST", "/api/settings/storage/move", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
         return json_response(202, {{"job", 7}});
     }});
     router.add({"GET", "/api/jobs", [&](const HttpRequest&, const nlohmann::json&) {
         std::lock_guard<std::mutex> l(mu);
+        if (!job_stages.empty()) {
+            const std::string stage = job_stages.front();
+            job_stages.erase(job_stages.begin());
+            return json_response(200, {{"id", 7}, {"state", "running"}, {"stage", stage}});
+        }
         const nlohmann::json result = !job_result.is_null() ? job_result
                                     : stop_ok ? nlohmann::json{{"ok", true}, {"state", "stopped"}}
                                               : nlohmann::json{{"ok", false}, {"error", "x-stop-failed"}};
@@ -414,8 +420,11 @@ static int run() {
             auto nodt = install({"--install", "--name", "fail-1", "--accept-license", "--devtools"});
             CHECK(nodt.rc == 1 && std::count(calls.begin() + static_cast<std::ptrdiff_t>(at_fail), calls.end(),
                                              std::string("POST /api/devtools/install")) == 0);
+            // Each stage once, also when two polls in a row report the same one (X2-m1).
+            { std::lock_guard<std::mutex> l(mu); job_stages = {"Installing the Command Line Tools.", "Installing the Command Line Tools.", "Installing Homebrew."}; }
             auto good = ctl({"--devtools", "--accept-license"}, tok, port);
-            CHECK(good.rc == 0 && has(good.out, "Command Line Tools 26.1 and Homebrew 7.0.20 are installed."));
+            CHECK(good.rc == 0 && good.out == "Installing the Command Line Tools.\nInstalling Homebrew.\n"
+                                              "Command Line Tools 26.1 and Homebrew 7.0.20 are installed.\n");
             { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Homebrew's installer has the wrong SHA-256 (00)."}}; }
             auto bad = ctl({"--devtools", "--accept-license"}, tok, port);
             CHECK(bad.rc == 1 && has(bad.err, "wrong SHA-256"));

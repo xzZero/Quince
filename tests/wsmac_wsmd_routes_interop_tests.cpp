@@ -297,7 +297,9 @@ static int run(const std::filesystem::path& base) {
         auto off = wait_job(install(R"({"accept_license":true})"));   // the guest is not connected here
         CHECK(off.at("kind") == "devtools" && off.at("result").at("error") == "Start macOS first.");
         std::string seen;
-        ctx.guest_script = [&](const std::string& in, uint32_t, const std::function<void(const std::string&)>& on_line) {
+        uint32_t timeout_ms = 0;
+        ctx.guest_script = [&](const std::string& in, uint32_t ms, const std::function<void(const std::string&)>& on_line) {
+            timeout_ms = ms;
             seen = in;
             on_line("STAGE Installing Homebrew.");
             on_line("DEVTOOLS clt=26.1.0 brew=7.0.20");
@@ -312,6 +314,16 @@ static int run(const std::filesystem::path& base) {
         CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 brew=7.0.20");
         struct stat mst{};
         CHECK(::stat((runtime.current().config_dir() / "devtools").c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600);
+        CHECK(timeout_ms == 3600000);   // an hour: the CLT download is about 1 GB
+        {   // The marker cannot be written (a folder in its place): the install is not reported as recorded.
+            const auto marker_path = runtime.current().config_dir() / "devtools";
+            std::filesystem::remove(marker_path);
+            std::filesystem::create_directories(marker_path / "x");
+            auto unrecorded = wait_job(install(R"({"accept_license":true})"));
+            CHECK(unrecorded.at("result").at("ok") == false &&
+                  unrecorded.at("result").at("error") == "The developer tools are installed, but Quince could not record it.");
+            std::filesystem::remove_all(marker_path);
+        }
         ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>& on_line) {
             on_line("ERROR Homebrew's installer has the wrong SHA-256 (00).");
             return 4;
