@@ -44,3 +44,9 @@ reims-ctl (built from reims-vgpu 3731afd): reims-ctl-kernel70.patch
 
 Build helpers (part of the corresponding source): scripts/cmake-sdl-wrapper.sh: SDL3's configure gets
 -DSDL_X11_XTEST=OFF (QEMU does not use SDL's X11 window; no libxtst-dev needed). SPDX-License-Identifier: Apache-2.0
+
+Build path: scripts/build-qemu-reims.sh must build at one fixed WORK path to give the same binaries
+(Cargo hashes the absolute path of path dependencies outside its workspace, such as metal2vulkan-wsm);
+on CI the script accepts only CI_WORK from scripts/reims-pins.env. Its QEMU features are fixed
+(--without-default-features plus the listed --enable-* options), and reims-ctl is built without the
+arm64 Ambrosia module, so the result does not depend on the build host's other packages.

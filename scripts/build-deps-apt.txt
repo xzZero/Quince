@@ -8,6 +8,7 @@ libglib2.0-dev
 libpixman-1-dev
 libslirp-dev
 libudev-dev
+libusb-1.0-0-dev
 meson
 ninja-build
 pkg-config

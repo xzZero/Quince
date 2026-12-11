@@ -32,5 +32,15 @@ got=$(grep -o '^patch [a-z0-9-]*\.patch' <<<"$dry" | cut -d' ' -f2)
 for s in 'CMAKE=' '--remap-path-prefix=' '-ffile-prefix-map' '$ORIGIN/../lib' 'SOURCE_DATE_EPOCH='; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks $s"; done
 [[ $(grep -o -- '--remap-path-prefix=' <<<"$dry" | wc -l) -ge 2 ]] || fail "dry run lacks both remap flags"
 [[ ! -e $root/build/dry-should-not-exist ]] || fail "dry run created WORK"
-grep -qx 'liburing-dev' "$root/scripts/build-deps-apt.txt" 2>/dev/null || [[ -s $root/scripts/build-deps-apt.txt ]] || fail "build-deps-apt.txt missing"
+[[ -s $root/scripts/build-deps-apt.txt ]] || fail "build-deps-apt.txt missing"
+grep -qx libusb-1.0-0-dev "$root/scripts/build-deps-apt.txt" || fail "libusb-1.0-0-dev not in build-deps-apt.txt"
+for s in --without-default-features --enable-slirp --enable-libusb --disable-guest-agent --enable-kvm --enable-vnc; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks QEMU flag $s"; done
+# the flags the build passes to make are the printed ones (only $ORIGIN is escaped for make)
+mk=$(sed -n "s/^make QEMU_CONFIGURE=//p" <<<"$dry"); pr=$(sed -n "s/^QEMU_CONFIGURE=//p" <<<"$dry")
+q="'"; [[ $mk == "${pr//'$ORIGIN'/${q}\$\$ORIGIN${q}}" ]] || fail "make flags differ from QEMU_CONFIGURE"
+# CI builds only at the pinned WORK
+want=$(sed -n "s/^CI_WORK=//p" "$pins")
+[[ -n $want ]] || fail "CI_WORK missing"
+CI=true WORK=$root/build/other QUINCE_BUILD_DRY=1 bash "$b" >/dev/null 2>&1 && fail "CI=true accepted another WORK"
+CI=true QUINCE_BUILD_DRY=1 bash "$b" 2>&1 | grep -qF "WORK=$want" || fail "CI=true does not default WORK to CI_WORK"
 exit $rc

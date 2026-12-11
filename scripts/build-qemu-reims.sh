@@ -9,6 +9,13 @@
 # Output: $OUT/{bin/{qemu-system-x86_64,qemu-img,reims-vgpu-compile,reims-ctl,reims-util},share/qemu}
 #   and $OUT/SHA256SUMS. Installs nothing, uses no sudo; with REIMS_SRC set (and CARGO_HOME holding the
 #   crates) it needs no network but QEMU's own subprojects, which it copies from QEMU_SRC.
+# WORK must be the same path for builds whose outputs are compared: Cargo hashes the absolute path of
+#   path dependencies outside the workspace (metal2vulkan-wsm, reims-restore), so another WORK gives
+#   different qemu-system-x86_64, reims-ctl and reims-vgpu-compile. With CI=true, WORK is CI_WORK of
+#   scripts/reims-pins.env (the default there) and the build refuses any other.
+# Features are pinned: QEMU is configured --without-default-features plus the explicit list below, and
+#   reims-ctl is built without its arm64 Ambrosia module (clang is hidden from its build.rs), so the
+#   output does not depend on what else the host has installed.
 # Prints the LEDGER.tsv line for the caller to append.
 set -euo pipefail
 
@@ -17,6 +24,7 @@ say() { echo "==> $*"; }
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PATCHES="$REPO/packaging/patches"
+WORK_GIVEN="${WORK+1}"
 WORK="${WORK:-$REPO/build/qemu-reims-src}"
 OUT="${OUT:-$REPO/build/qemu-reims}"
 JOBS="$(nproc)"
@@ -72,12 +80,24 @@ done
 [[ ${RUST_TOOLCHAIN:-} =~ ^(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "RUST_TOOLCHAIN in scripts/reims-pins.env is not a toolchain name"
 [[ ${SOURCE_DATE_EPOCH:-} =~ ^[0-9]+$ ]] || die "SOURCE_DATE_EPOCH in scripts/reims-pins.env is not a number"
 export SOURCE_DATE_EPOCH
+# On CI the work path is part of the build (see the header): it is CI_WORK and nothing else.
+if [[ -n ${CI:-} ]]; then
+  [[ -n ${CI_WORK:-} ]] || die "CI_WORK in scripts/reims-pins.env is empty"
+  [[ -n $WORK_GIVEN ]] || WORK=$CI_WORK
+  [[ $WORK == "$CI_WORK" ]] || die "with CI=true WORK must be $CI_WORK (Cargo hashes it into the binaries), not $WORK"
+fi
 
 # The environment of every build step: paths inside WORK and CARGO_HOME do not reach the binaries.
 CARGO_HOME_V=${CARGO_HOME:-"<CARGO_HOME>"}
 CMAKE="$REPO/scripts/cmake-sdl-wrapper.sh"
 RUSTFLAGS="--remap-path-prefix=$WORK=/quince-src --remap-path-prefix=$CARGO_HOME_V=/cargo"
-QEMU_CONFIGURE="--extra-cflags=-ffile-prefix-map=$WORK=/quince-src --extra-ldflags=-Wl,-rpath,\$ORIGIN/../lib"
+# QEMU's features: exactly what Quince runs (q35 + KVM, usb-host passthrough, user networking, VNC and
+# qemu-img), nothing the host happens to have. reims-vgpu's own Makefile adds the target list and
+# --enable-reims-vgpu. No audio backend (the guest gets -audiodev none), no GUI toolkit.
+QEMU_FEATURES="--without-default-features --enable-kvm --enable-tcg --enable-slirp --enable-libusb --enable-vnc --enable-pixman --enable-tools --disable-guest-agent"
+QEMU_CONFIGURE="$QEMU_FEATURES --extra-cflags=-ffile-prefix-map=$WORK=/quince-src --extra-ldflags=-Wl,-rpath,\$ORIGIN/../lib"
+# The same value as make takes it: its $ is doubled and the word quoted for the recipe's shell.
+QEMU_CONFIGURE_MAKE=${QEMU_CONFIGURE//'$ORIGIN'/"'\$\$ORIGIN'"}
 
 if [[ ${QUINCE_BUILD_DRY:-} == 1 ]]; then
   say "dry run: nothing is fetched, built or written"
@@ -86,6 +106,8 @@ if [[ ${QUINCE_BUILD_DRY:-} == 1 ]]; then
   echo "CMAKE=$CMAKE"
   echo "RUSTFLAGS=$RUSTFLAGS"
   echo "QEMU_CONFIGURE=$QEMU_CONFIGURE"
+  echo "make QEMU_CONFIGURE=$QEMU_CONFIGURE_MAKE"
+  echo "reims-ctl: no clang (no arm64 Ambrosia module)"
   echo "WORK=$WORK OUT=$OUT RUST_TOOLCHAIN=$RUST_TOOLCHAIN jobs=$JOBS"
   exit 0
 fi
@@ -103,6 +125,13 @@ PATH="$CARGO_HOME/bin:$PATH"
 for tool in git cargo rustc cc c++ ninja meson make pkg-config sha256sum strip cmake; do
   command -v "$tool" >/dev/null || die "missing $tool (this script installs nothing)"
 done
+# The features above need their -dev packages: fail now, not after the Rust build.
+for lib in libusb-1.0 slirp pixman-1 glib-2.0; do
+  pkg-config --exists $lib || die "missing $lib development files (scripts/build-deps-apt.txt)"
+done
+# OUT is replaced at the end: only an empty folder, a folder this script made, or nothing, and never the repo.
+[[ -z $(ls -A "$OUT" 2>/dev/null) || -f $OUT/.build-qemu-reims-out ]] || die "$OUT exists and is not a build-qemu-reims output dir"
+case $REPO/ in "$OUT"/*) die "OUT $OUT contains the repository" ;; esac
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" CARGO_BUILD_JOBS="$JOBS" CMAKE RUSTFLAGS
 
 # WORK starts empty: a reproducible build is a clean build.
@@ -169,7 +198,7 @@ apply "$QEMU" "${QEMU_PATCHES[@]}"
 
 say "building QEMU (make qemu, $JOBS jobs)"
 (cd "$REIMS" && make -j"$JOBS" qemu CARGO_TARGET_DIR="$REIMS/target" \
-  QEMU_CONFIGURE="--extra-cflags=-ffile-prefix-map=$WORK=/quince-src --extra-ldflags=-Wl,-rpath,'\$\$ORIGIN/../lib'")
+  QEMU_CONFIGURE="$QEMU_CONFIGURE_MAKE")
 BUILD="$REIMS/build/qemu"
 [[ -x $BUILD/qemu-system-x86_64 && -x $BUILD/reims-vgpu-compile ]] || die "make qemu left no qemu-system-x86_64 and reims-vgpu-compile"
 "$BUILD/qemu-system-x86_64" -device help 2>/dev/null | grep -q '"reims-graphics-pci"' || die "the build has no reims-graphics-pci"
@@ -179,6 +208,7 @@ STAGE="$WORK/stage"
 DESTDIR="$STAGE" ninja -C "$BUILD" install >/dev/null
 rm -rf "$OUT"
 mkdir -p "$OUT/bin" "$OUT/share"
+touch "$OUT/.build-qemu-reims-out"
 cp "$BUILD/qemu-system-x86_64" "$BUILD/qemu-img" "$BUILD/reims-vgpu-compile" "$OUT/bin/"
 cp -a "$(find "$STAGE" -type d -path '*/share/qemu' | head -1)" "$OUT/share/qemu"
 
@@ -191,14 +221,19 @@ cargo_install() {
   CARGO_TARGET_DIR="$WORK/target-$name" cargo install --locked -j "$JOBS" --root "$root" "$@"
   cp "$root/bin/$name" "$OUT/bin/"
 }
-cargo_install reims-ctl --path "$REIMS/crates/reims-ctl"
+# reims-ctl's build.rs embeds the arm64 Ambrosia module only where clang builds it; Quince runs x86_64 guests,
+# so clang is hidden: the same reims-ctl on every host.
+mkdir -p "$WORK/no-clang"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/no-clang/clang"
+chmod +x "$WORK/no-clang/clang"
+PATH="$WORK/no-clang:$PATH" cargo_install reims-ctl --path "$REIMS/crates/reims-ctl"
 UTIL="$WORK/reims-util"
 checkout "$UTIL" "${UTIL_SRC:-$UTIL_URL}" "$UTIL_REV"
 cargo_install reims-util --path "$UTIL"
 
 for exe in "$OUT"/bin/*; do strip --strip-all "$exe"; done
 "$OUT/bin/qemu-system-x86_64" --version | head -1
-(cd "$OUT" && find bin share \( -type f -o -type l \) | LC_ALL=C sort | xargs sha256sum) >"$OUT/SHA256SUMS"
+(cd "$OUT" && find bin share \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$OUT/SHA256SUMS"
 say "done in $(( $(date +%s) - start )) s: $OUT"
 echo "LEDGER line to append to ~/Working_2/.quince-dev/LEDGER.tsv:"
 printf '%s\tbuild\treims QEMU + tools (build-qemu-reims.sh)\t%s %s\t%s\trm -rf %s %s\n' \
