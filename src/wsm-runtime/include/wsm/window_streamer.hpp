@@ -250,7 +250,8 @@ public:
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
     // Also turns the sink's shortcuts inhibitor on or off (keyboard.captureSystemKeys).
     void set_keyboard(const KeyboardMap& map);
-    // [input] scrollDirection = natural (true) or traditional (false, the default) from now on.
+    // Natural (true) or traditional (false, the default) vertical wheel direction from now on. Nothing calls it yet: the
+    // config key and the Manager select (beta.1 B-6) are not ported; the owner decides whether they come.
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
     // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
@@ -495,7 +496,7 @@ private:
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
-    std::atomic<bool> natural_scroll_{false};   // [input] scrollDirection; Settings sets it on another thread
+    std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 

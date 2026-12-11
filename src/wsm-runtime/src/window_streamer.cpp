@@ -2033,6 +2033,16 @@ void WindowStreamer::input_loop() {
             }
         }
     }
+    // Stopping: whatever is still held (keys, buttons) goes up now, behind what is queued, on this
+    // connection before it closes. Otherwise Command or Control stays down in the running guest.
+    release_held_input(true);
+    std::deque<std::string> rest;
+    { std::lock_guard<std::mutex> lk(in_mu_); rest.swap(in_q_); }
+    for (const auto& events : synchronized_input_batches(rest)) {
+        std::string resp;
+        if (!qmp.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[" + events + "]}}", resp, 1000))
+            stream_log(root_) << "input-send-event not acknowledged at stop: " << resp.substr(0, 200) << "\n";
+    }
 }
 
 
@@ -2051,6 +2061,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
     if (ev.button > 2) return true;
     const uint32_t bit = 1u << ev.button;
     if (g.wid == kMenuBarWid && ev.pressed) menubar_click_ms_.store(now_ms());
+    // (a no-op on Linux: only release_held_input(true) releases; kept so a partial call keeps what is held)
     release_held_input(false, {}, static_cast<int>(ev.button));
     if (!ev.pressed && (suppressed_buttons_.fetch_and(~bit) & bit)) return true;
     if (ev.pressed && ev.button == 0 && app_layer(g.layer)) {
@@ -2458,7 +2469,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     GuestWin g;
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
-        release_held_input(false);
+        release_held_input(false);   // no-op on Linux (see on_mouse_button)
         if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {

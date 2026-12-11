@@ -366,6 +366,7 @@ void test_vnc_frames_and_qmp_input() {
         });
     }, 5000));
 
+    bool held_at_stop = false;
     // P3 W3: evdev keys through the KeyMapper (pc-style: Ctrl sends Command) and Wayland scroll.
     {
         const auto qmp_has = [&](const std::string& a, const std::string& b = {}) {
@@ -422,11 +423,34 @@ void test_vnc_frames_and_qmp_input() {
         CHECK(scroll(0, -1.0f));
         CHECK(qmp_has("\"button\":\"wheel-up\""));   // natural: the Wayland sign as it comes
         ws.set_natural_scroll(false);
+        // Through the host's pointer, button and scroll events, then hold a key and a button into stop().
+        wsm::desktop::HostEvents hp;
+        ws.bind_input(hp);
+        const uint64_t id7 = WindowStreamer::kIdBase | 7;
+        hp.pointer(id7, 5, 6);
+        { std::lock_guard<std::mutex> l(qmu); qmp_lines.clear(); }
+        hp.scroll(id7, 0, 1.0);
+        CHECK(qmp_has("\"button\":\"wheel-up\""));
+        hp.button(id7, "extra", true);   // a side button: ignored
+        { std::lock_guard<std::mutex> l(qmu); qmp_lines.clear(); }
+        hp.button(id7, "left", true);
+        hp.key(id7, KEY_LEFTSHIFT, true);
+        CHECK(qmp_has("\"down\":true,\"button\":\"left\""));
+        CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\""));
+        held_at_stop = true;
     }
     vnc_done = true;
     const auto t0 = std::chrono::steady_clock::now();
     ws.stop();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));   // every thread joined, promptly
+    if (held_at_stop) {   // stop() let the held key and button go before the QMP connection closed
+        std::lock_guard<std::mutex> l(qmu);
+        const auto sent = [&](const std::string& s) {
+            return std::any_of(qmp_lines.begin(), qmp_lines.end(), [&](const std::string& x) { return x.find(s) != std::string::npos; });
+        };
+        CHECK(sent("\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\""));
+        CHECK(sent("\"down\":false,\"button\":\"left\""));
+    }
     shutdown(vnc, SHUT_RDWR); shutdown(qmp, SHUT_RDWR);
     close(vnc); close(qmp);
     vnc_peer.join();
