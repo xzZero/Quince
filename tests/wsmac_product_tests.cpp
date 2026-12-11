@@ -152,6 +152,7 @@ int main(int argc, char** argv) {
         setenv("HOME", "rel", 1);
         CHECK(wsm::core::stable_tool_path("quince").empty());                       // a relative HOME is no home
         unsetenv("APPIMAGE");
+        setenv("HOME", temp.c_str(), 1);
     }
 
     fs::remove_all(temp, ec);

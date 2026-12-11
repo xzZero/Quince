@@ -242,8 +242,8 @@ P7 iOS, P8 release and packaging.
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_install_test.js` | builds | P0 | passes under node on Linux |
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
-| `tests/quince-no-tool-joins-tests.sh` | builds | P8 | A3: only `tool_path()` joins a dev tool path |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
+| `tests/quince-no-tool-joins-tests.sh` | builds | P8 | A3: only `tool_path()` joins a dev tool path |
 | `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
 | `tests/notices-tests.sh` | builds | P8 | tests NOTICE, THIRD_PARTY_NOTICES.md, docs/LEGAL.md and `packaging/copy-notices.sh`; added by P8 N1 |
 | `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |

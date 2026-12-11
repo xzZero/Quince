@@ -111,6 +111,18 @@ static int run() {
           "Another program, not this Quince's quinced, is listening on 127.0.0.1:" + std::to_string(port) +
           ". The API token is not sent to it.");
     CHECK(starts == 0);
+    // AppImage mode: the unit's quinced runs from another mount, so the listener is accepted by MainPID (a pid
+    // only, no byte comparison), and still only as this user. This process is the listener.
+    setenv("APPIMAGE", "/nonexistent/Quince.AppImage", 1);
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty());   // pid == MainPID
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid() + 1; }) ==
+          "Another program, not this Quince's quinced, is listening on 127.0.0.1:" + std::to_string(port) +
+          ". The API token is not sent to it.");                                                                 // pid != MainPID
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return pid_t(0); }).empty()); // unreadable: closed
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, {}).empty());
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, yes, [] { return pid_t(0); }).empty()); // same file still passes
+    unsetenv("APPIMAGE");
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty()); // not an AppImage: unchanged
     server.stop();
     CHECK(!wsm::core::tcp_listener_owner(port));
 
