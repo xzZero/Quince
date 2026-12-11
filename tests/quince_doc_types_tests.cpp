@@ -78,9 +78,17 @@ int main() {
     CHECK(mime_types_from_plist_text("[{\"LSItemContentTypes\":[\"public.rtf\"],\"x\":\"[[[[[[[[[[[[[[[[[[[[[[[[\"}]", "") == (V{"text/rtf"}));   // brackets in strings do not count
     // Types that would make the app a candidate for links or content kinds are dropped.
     CHECK(mime_types_for(json::array({{{"CFBundleTypeMIMETypes", json::array({"x-scheme-handler/http", "x-content/audio-cdda", "text/csv"})}}}), "") == (V{"text/csv"}));
+    // The depth scan and escapes: \" does not end a string, \\ before the quote does.
+    {
+        const std::string deep = std::string(100000, '[') + std::string(100000, ']');
+        CHECK(!json_depth_ok("[\"\\\"\"," + deep + "]", 16));          // ["\"",[[[...]]]]
+        CHECK(!json_depth_ok("[\"a\\\\\"," + deep + "]", 16));         // ["a\\",[[[...]]]]
+        CHECK(json_depth_ok("[\"\\\"[[[[[[[[[[[[[[[[[[[[\"]", 16));    // ["\"[[[[..."] is shallow
+        CHECK(mime_types_from_plist_text("[{\"LSItemContentTypes\":[\"public.rtf\"],\"x\":\"\\\"[[[[[[[[[[[[[[[[[[[[[[\"}]", "") == (V{"text/rtf"}));
+    }
 
     const char* tmp = std::getenv("TMPDIR");
-    const fs::path base = fs::path(tmp && *tmp ? tmp : ".") / ("quince-doctypes-" + std::to_string(::getpid()));
+    const fs::path base = fs::absolute(fs::path(tmp && *tmp ? tmp : ".")) / ("quince-doctypes-" + std::to_string(::getpid()));
     fs::remove_all(base);
     fs::create_directories(base);
 
