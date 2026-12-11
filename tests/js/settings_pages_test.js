@@ -38,6 +38,8 @@ function world(over = {}) {
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "x", values: { "network.excludePorts": s.exclude, "network.localhostForwarding": true, "proxy.mode": "auto" }, interop_allow: [], warnings: [], applies: {} });
     if (path === "/api/update/status") return reply({ current: "0.3.0", error: "Updates are disabled in this build." });
+    if (path === "/api/instances" && s.noInstances) return reply("Not Found", 404);
+    if (path === "/api/usb/devices" && s.noDevices) return reply("Not Found", 404);
     if (path === "/api/instances") return reply({ default: "wsmac-default", instances: [
       { name: "wsmac-default", state: "running", macos: "tahoe", macos_name: "macOS Tahoe", macos_version: 26, ready: true },
       { name: "work", state: "stopped", macos: "sonoma", macos_name: "macOS Sonoma", macos_version: 14, ready: true },
@@ -70,38 +72,29 @@ function world(over = {}) {
 }
 
 (async () => {
-  // ---- theme (UI-2): system follows Windows (the fake prefers dark), accent from Windows ----
+  // ---- theme (UI-2): system follows GNOME (the fake prefers dark), accent from GNOME, adjusted to 3:1 on the surfaces ----
   let s = world();
   const messages = [];
-  let w = load(file, { fetch: s.fetch, extra: { chrome: { webview: { postMessage: (m) => messages.push(m), addEventListener() {} } } } });
+  const asked = []; let answer = true;
+  let w = load(file, { fetch: s.fetch, expose: ["onAccent"], extra: { confirm: (m) => { asked.push(m); return answer; }, quinceHost: { postMessage: (m) => messages.push(m), addEventListener() {} } } });
   await settle();
   let $ = (id) => w.document.getElementById(id);
   const root = w.document.documentElement;
   await w.ctx.refreshTheme(); await settle();
-  check(root.dataset.theme === "dark", "system theme follows Windows (dark): " + root.dataset.theme);
-  check(root.style._props["--accent"] === "#0078d4" && root.style._props["--on-accent"] === "#ffffff", "Windows accent with readable text: " + JSON.stringify(root.style._props));
+  check(root.dataset.theme === "dark", "system theme follows GNOME (dark): " + root.dataset.theme);
+  const dk = w.ctx.uiAccent("#0078d4", true);
+  check(dk !== "#0078d4" && root.style._props["--accent"] === dk && root.style._props["--on-accent"] === w.exposed.onAccent(dk), "GNOME accent lightened on dark, with readable text: " + JSON.stringify(root.style._props));
   check(messages.includes("theme:dark"), "host told to darken the caption");
   $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
   check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.theme === "light") && root.dataset.theme === "light", "light theme applied");
   check(messages.at(-1) === "theme:light", "caption follows");
   $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
-  check(root.style._props["--accent"] === "#ffb900" && root.style._props["--on-accent"] === "#000000", "preset accent, black text where white is too weak");
-  // ---- style (UI-B): fluent by default, Orchard saved, applied, and read back by a new Manager ----
-  check(root.dataset.style === "fluent" && $("style-select").value === "fluent", "fluent by default: " + root.dataset.style);
-  $("style-select").value = "orchard"; await $("style-select").onchange(); await settle();
-  check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.style === "orchard") && root.dataset.style === "orchard", "orchard saved and applied");
-  check(root.dataset.theme === "light", "the style keeps the theme");
-  {
-    const w2 = load(file, { fetch: s.fetch });
-    await settle();
-    const root2 = w2.document.documentElement, sel2 = w2.document.getElementById("style-select");
-    await w2.ctx.refreshTheme(); await settle();
-    check(root2.dataset.style === "orchard" && sel2.value === "orchard", "orchard persists: " + root2.dataset.style);
-    delete s.theme.style;   // an older wsmacd without the style field
-    await w2.ctx.refreshTheme(); await settle();
-    check(root2.dataset.style === "fluent" && sel2.value === "fluent", "no style field means fluent: " + root2.dataset.style);
-  }
-
+  const lt = w.ctx.uiAccent("#ffb900", false);
+  check(lt !== "#ffb900" && root.style._props["--accent"] === lt && root.style._props["--on-accent"] === w.exposed.onAccent(lt), "preset accent darkened on light, with readable text: " + JSON.stringify(root.style._props));
+  // One style (Quince, from Orchard): no data-style and no Style row; an old theme file with a style field still loads.
+  s.theme.style = "orchard";
+  await w.ctx.refreshTheme(); await settle();
+  check(root.dataset.style === undefined && root.dataset.theme === "light", "the old style field is ignored: " + root.dataset.style);
   // ---- updates disabled: the note replaces Check and Automatic ----
   await w.ctx.refreshUpdate(); await settle();
   check($("update-note").textContent === "Updates are turned off in this build. Install new versions by hand.", "updates note: " + $("update-note").textContent);
@@ -140,7 +133,7 @@ function world(over = {}) {
     await submit();
     check(asked.length === 0, "no confirm for a localhost rule");
     check(JSON.stringify(adds().at(-1).body) === JSON.stringify({ protocol: "tcp", host_port: 8080, guest_port: 80, lan: false, confirm: false }), "add body: " + JSON.stringify(adds().at(-1)));
-    check($3("rule-remove-tcp-8080").getAttribute("aria-label") === "Remove TCP rule for Windows port 8080", "remove button name");
+    check($3("rule-remove-tcp-8080").getAttribute("aria-label") === "Remove TCP rule for host port 8080", "remove button name");
     check($3("rule-tcp-8080").textContent.includes("This PC only"), "row says loopback: " + $3("rule-tcp-8080").textContent);
     check($3("rule-host").value === "" && $3("rule-guest").value === "", "form cleared");
     // Bad ports are caught before any request.
@@ -231,7 +224,7 @@ function world(over = {}) {
   s.resources.host_commit_free_mib = 6000;
   await w.ctx.refreshResources(); await settle();
   $("res-memory").value = "6"; fire($("res-memory"), "input");
-  check(/Windows has 5.9 GB free now/.test($("res-commit-warning").textContent), "commit warning: " + $("res-commit-warning").textContent);
+  check(/This computer has 5.9 GB free now/.test($("res-commit-warning").textContent), "commit warning: " + $("res-commit-warning").textContent);
   s.vm = "stopped"; await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshResources(); await settle();
   $("res-memory").value = "6"; fire($("res-memory"), "input");
   check($("res-restart").hidden === true && $("res-save").textContent === "Save", "one Save button while stopped");
@@ -314,6 +307,40 @@ function world(over = {}) {
   s.report = { ok: false, error: "Couldn't write the report." };
   await $("export-report").click(); await settle();
   check($("report-saved").textContent === "Couldn't write the report." && $("report-show").hidden === true, "failed save: error, no Show in folder");
+
+  // ---- P3 M3: Quit Quince asks first, then posts the bridge message `quit` once ----
+  const qmsgs = [], qasked = []; let qanswer = false;
+  const wq = load(file, { fetch: world().fetch, extra: { confirm: (m) => { qasked.push(m); return qanswer; }, quinceHost: { postMessage: (m) => qmsgs.push(m), addEventListener() {} } } });
+  await settle();
+  const quits = () => qmsgs.filter((m) => m === "quit").length;
+  await wq.document.getElementById("quit-quince").click(); await settle();
+  check(quits() === 0 && qasked.at(-1) === "Quit Quince? macOS shuts down and open Mac apps close.", "a cancelled confirm posts nothing: " + qasked.at(-1));
+  qanswer = true; await wq.document.getElementById("quit-quince").click(); await settle();
+  check(quits() === 1, "Quit Quince posts exactly one `quit`: " + quits());
+
+  // ---- P3 M3: Instances and Devices are probed when Settings opens; a 404 hides the nav item and page ----
+  for (const [noInst, noDev] of [[true, true], [false, false]]) {
+    const s2 = world({ noInstances: noInst, noDevices: noDev });
+    const w2 = load(file, { fetch: s2.fetch, extra: { quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    await w2.ctx.document.getElementById("open-settings").click(); await settle();
+    const d = w2.document;
+    check(d.getElementById("nav-instances").hidden === noInst && d.getElementById("page-instances").hidden === true, "Instances nav hidden=" + noInst);
+    check(d.getElementById("nav-devices").hidden === noDev, "Devices nav hidden=" + noDev);
+  }
+
+  // ---- P3 M3: banners from /api/vm/status ----
+  const s3 = world();
+  const base = s3.fetch;
+  s3.fetch = async (url, init) => (/\/api\/vm\/status$/.test(url) ? reply({ state: "ready", graphics: "vmware-svga", display: false }) : /\/api\/apps\/launch$/.test(url) ? reply({ ok: false, error: "x" }) : base(url, init));
+  const w3 = load(file, { fetch: s3.fetch, expose: ["openApp"], extra: { quinceHost: { postMessage() {}, addEventListener() {} } } });
+  w3.ctx.renderApps = () => {};   // the fake DOM cannot build the System Apps folder
+  await settle(); await w3.ctx.refreshRuntime(); await settle();
+  const g = w3.document.getElementById("banner-graphics"), dp = w3.document.getElementById("banner-display");
+  check(g.hidden === false && g.textContent === "Graphics acceleration is off (CLI-only mode). Mac apps open but draw slowly, and apps that need Metal may not start.", "graphics banner: " + g.textContent);
+  check(dp.hidden === true, "display banner waits for a failed launch");
+  await w3.exposed.openApp({ id: "com.apple.Safari", name: "Safari" }); await settle();
+  check(dp.hidden === false && dp.textContent === "Open Quince from your desktop session to show Mac apps.", "display banner: " + dp.textContent);
 
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("settings_pages_test");

@@ -852,6 +852,95 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.request_quit = nullptr;
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
     }
+    {   // P3 M3 (M2 review): the Linux theme route. Theme and accent persist; "system" accent is GNOME's accent-color.
+        std::string accent_color = "'purple'\n";
+        int gs_rc = 0;
+        std::vector<std::vector<std::string>> gs_calls;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            gs_calls.push_back(argv);
+            if (out) *out = accent_color;
+            return gs_rc;
+        };
+        const auto theme = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
+        auto t = theme();
+        CHECK(t.at("theme") == "system" && t.at("accent") == "system" && t.at("accent_system") == "#9141ac" && !t.contains("style"));
+        CHECK(!gs_calls.empty() && gs_calls.back() == std::vector<std::string>({"get", "org.gnome.desktop.interface", "accent-color"}));
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"dark","accent":"#3FB6FF"})")).status == 200);
+        t = theme();
+        CHECK(t.at("theme") == "dark" && t.at("accent") == "#3fb6ff");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light"})")).status == 200);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a missing field is kept
+        for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
+            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a bad value leaves the file alone
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
+        for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
+                 {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
+                 {"red", "#e62d42"}, {"pink", "#d56199"}, {"slate", "#6f8396"}}) {
+            accent_color = "'" + name + "'\n";
+            CHECK(theme().at("accent_system") == hex);
+        }
+        accent_color = "'chartreuse'\n";
+        CHECK(theme().at("accent_system") == "#005fb8");   // an unknown name: the default
+        accent_color = "'red'\n"; gs_rc = 1;
+        CHECK(theme().at("accent_system") == "#005fb8");   // no gsettings or no key: the default
+        ctx.gsettings = nullptr;
+        // The default runner, against a fake gsettings script of this test (never the real dconf): argv, output, exit code, hang.
+        const fs::path gs_log = base / "gsettings.log", gs_bin = base / "fake-gsettings";
+        std::ofstream(gs_bin) << "#!/bin/sh\necho \"$@\" >> \"" << gs_log.string() << "\"\n"
+            "[ \"$1\" = get ] && echo \"'teal'\"\n[ -n \"$FAKE_GS_HANG\" ] && sleep 30\nexit ${FAKE_GS_RC:-0}\n";
+        fs::permissions(gs_bin, fs::perms::owner_all);
+        ctx.gsettings_bin = gs_bin.string();   // from here on, no route can reach the real gsettings
+        CHECK(theme().at("accent_system") == "#2190a4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"#3FB6FF"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#005fb8" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
+        setenv("FAKE_GS_RC", "1", 1);
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#005fb8");   // a failing gsettings: the default
+        unsetenv("FAKE_GS_RC");
+        setenv("FAKE_GS_HANG", "1", 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(theme().at("accent_system") == "#005fb8" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
+        unsetenv("FAKE_GS_HANG");
+    }
+    {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.
+        wsm::runtime::AppBundleInfo a;
+        a.id = "com.apple.Safari";
+        a.name = "Safari";
+        a.bundle_path = "/Applications/Safari.app";
+        { std::lock_guard<std::mutex> l(apps_mu); apps.upsert(a); }
+        std::string favorites = "['org.gnome.Nautilus.desktop']";
+        std::vector<std::vector<std::string>> sets;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            if (argv.size() == 3 && argv[0] == "get") { if (out) *out = favorites + "\n"; return 0; }
+            sets.push_back(argv);
+            if (argv.size() == 4 && argv[0] == "set") favorites = argv[3];
+            return 0;
+        };
+        auto pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);
+        CHECK(sets.size() == 1 && sets[0] == std::vector<std::string>({"set", "org.gnome.shell", "favorite-apps",
+            "['org.gnome.Nautilus.desktop', 'quince.com.apple.Safari.desktop']"}));
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);   // already pinned: nothing written
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":false})"));
+        CHECK(pin.status == 200 && sets.size() == 2 && favorites == "['org.gnome.Nautilus.desktop']");
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.example.Nope","pinned":true})"));
+        CHECK(pin.status == 404 && sets.size() == 2);
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari"})"));
+        CHECK(pin.status == 400 && sets.size() == 2);
+        ctx.gsettings = nullptr;
+        {   // gsettings failing with no session bus (quinced started outside a desktop session): a clear error, not a bare 500
+            const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+            const std::string keep = saved ? saved : "";
+            unsetenv("DBUS_SESSION_BUS_ADDRESS");
+            setenv("FAKE_GS_RC", "1", 1);
+            pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+            CHECK(pin.status == 500 && nlohmann::json::parse(pin.body).at("error").get<std::string>().find("desktop session") != std::string::npos);
+            unsetenv("FAKE_GS_RC");
+            if (saved) setenv("DBUS_SESSION_BUS_ADDRESS", keep.c_str(), 1);
+        }
+    }
     return 0;
 }
 

@@ -98,13 +98,13 @@ const VIEWS = {
         <span class="glow"></span>
         <span class="orbit"><i></i></span>
         <span class="orbit two"><i></i></span>
-        <img src="/ui/wsm.png" alt="" />
+        <img src="/ui/quince.png" alt="" />
       </div>
-      <h2>Mac apps, at home on Windows</h2>
-      <p class="lede">WSMac quietly adds a macOS runtime to this PC. Install a Mac app once and it opens like any Windows app.</p>
+      <h2>Mac apps, at home on Linux</h2>
+      <p class="lede">Quince quietly adds a macOS runtime to this computer. Install a Mac app once and it opens like any Linux app.</p>
       <div class="features">
         <div class="feature"><div class="fi">${ICON.window}</div><b>Its own window</b><span>Each app on your desktop, never a Mac screen.</span></div>
-        <div class="feature"><div class="fi">${ICON.start}</div><b>Start and taskbar</b><span>Desktop icons, Start entries, pin to the taskbar.</span></div>
+        <div class="feature"><div class="fi">${ICON.start}</div><b>App grid and dash</b><span>App grid entries, and pin to the dash.</span></div>
         <div class="feature"><div class="fi">${ICON.moon}</div><b>Rests when idle</b><span>Sleeps when you're done, wakes in seconds.</span></div>
       </div>`;
     foot(["Get started", () => go("runtime"), true]);
@@ -135,7 +135,7 @@ const VIEWS = {
     pane.innerHTML = `
       <h2>Ready when you are</h2>
       <p class="lede">${reuse
-        ? "Everything needed is already on this PC, so nothing will be downloaded."
+        ? "Everything needed is already on this computer, so nothing will be downloaded."
         : "The runtime is downloaded directly from Apple."}</p>
       <dl class="facts">
         <div class="fact"><dt>Runtime</dt><dd>${e.macos_name || "macOS Tahoe"}</dd></div>
@@ -147,10 +147,10 @@ const VIEWS = {
       <div id="drive-speed"></div>
       <p class="fine" id="storage-path"></p>
       <button class="btn quiet" id="choose-storage" type="button">Choose storage location…</button>
-      <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
+      <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your computer meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
-        WSMac downloads macOS directly from Apple and never redistributes it.</p>`;
+        Quince downloads macOS directly from Apple and never redistributes it.</p>`;
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
@@ -166,7 +166,7 @@ const VIEWS = {
       const button = event.currentTarget;   // null once the handler awaits
       button.disabled = true;
       let result;
-      try { result = await apiJob("/api/setup/storage"); } catch { result = { ok: false, error: "WSMac couldn't open the folder picker. Try again." }; }
+      try { result = await apiJob("/api/setup/storage"); } catch { result = { ok: false, error: "Quince couldn't open the folder picker. Try again." }; }
       if (result && result.ok) { S.env = null; await go("review"); }
       else {
         button.disabled = false;
@@ -179,12 +179,12 @@ const VIEWS = {
     };
     if (e.emulated) {
       const note = document.createElement("div"); note.className = "warn";
-      note.textContent = "This PC has an ARM processor. Windows can't run Intel macOS directly on it, so WSMac emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD PC.";
+      note.textContent = "This computer has an ARM processor. Linux can't run Intel macOS directly on it, so Quince emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD computer.";
       pane.appendChild(note);
     }
     if (kvmUnavailable) {
       const warning = document.createElement("div"); warning.className = "err";
-      warning.textContent = e.kvm_problem || "Windows Hypervisor Platform is not available. Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and ensure the Windows hypervisor can start.";
+      warning.textContent = e.kvm_problem || "KVM is not available. Check that virtualization is on in BIOS/UEFI and that your user can open /dev/kvm.";
       pane.appendChild(warning);
     }
     if (lowSpace) {
@@ -194,7 +194,7 @@ const VIEWS = {
     }
     if (pathTooLong) {
       const warning = document.createElement("div"); warning.className = "err";
-      warning.textContent = e.socket_problem || "The WSMac data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
+      warning.textContent = e.socket_problem || "The Quince data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
       pane.appendChild(warning);
     }
     foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true, lowSpace || kvmUnavailable || pathTooLong],
@@ -226,9 +226,9 @@ const VIEWS = {
   // the pane in macOS; the user turns the switch on there, or skips this.
   async access() {
     pane.innerHTML = `
-      <h2>Allow file access for WSMac's command line</h2>
+      <h2>Allow file access for Quince's command line</h2>
       <p class="lede">The wsmac command runs Mac tools on files in your shared folders. macOS lets it read them only after you give remote logins Full Disk Access, in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access.</p>
-      <p class="lede">This lets any SSH login to the Mac read all of its files. Only this PC can log in, with WSMac's key. You can change it later in Settings.</p>
+      <p class="lede">This lets any SSH login to the Mac read all of its files. Only this computer can log in, with Quince's key. You can change it later in Settings.</p>
       <p class="lede" id="access-state" role="status" aria-live="polite"></p>`;
     foot(["Skip", () => go("done")], ["Check", () => checkAccess(true)], ["Open Mac settings", openAccess, true]);
     await checkAccess(false);
@@ -245,8 +245,8 @@ const VIEWS = {
         <span class="burst">${bits}</span>
       </div>
       <h2>You're all set</h2>
-      <p class="lede">The macOS runtime is ready. Open any .dmg, .pkg or .zip, or drop it on WSMac, and it installs with an icon on your Desktop.</p>`;
-    foot(["Open WSMac", () => (location.href = "/"), true]);
+      <p class="lede">The macOS runtime is ready. Open any .dmg, .pkg or .zip, or drop it on Quince, and it installs with an icon in the app grid.</p>`;
+    foot(["Open Quince", () => (location.href = "/"), true]);
   },
 };
 
@@ -266,19 +266,19 @@ async function checkAccess(report) {
   if (state === "on") { go("done"); return; }
   if (report) document.getElementById("access-state").textContent = state === "off"
     ? "File access is still off."
-    : "WSMac can't check this right now. Wait for macOS to finish starting, then select Check.";
+    : "Quince can't check this right now. Wait for macOS to finish starting, then select Check.";
 }
 
 // The checklist the ring walks through; "at" is the overall percent where each phase starts.
 const PHASES = [
-  { name: "Preparing this PC", at: 0 },
+  { name: "Preparing this computer", at: 0 },
   { name: "Getting macOS", at: 8 },
   { name: "Installing macOS", at: 30 },
   { name: "First start", at: 75 },
   { name: "Finishing touches", at: 92 },
 ];
 
-const START_FAILED = "WSMac couldn't start setup. Try again, or save a diagnostic report in Settings.";
+const START_FAILED = "Quince couldn't start setup. Try again, or save a diagnostic report in Settings.";
 
 // Goes to the install view only when setup really started (TD-51): a refusal, a reply that is
 // not JSON or a failed request shows an error, and Install can be pressed again.
@@ -341,7 +341,7 @@ function showFailed(text) {
     ["Cancel", () => (location.href = "/")]);
 }
 
-// Saves the diagnostic report, then offers to show it in File Explorer. wsmacd shows the file it
+// Saves the diagnostic report, then offers to show it in Files. wsmacd shows the file it
 // saved last; no path goes back to it.
 async function saveReport(target) {
   let r; try { r = await apiJob("/api/diagnostics/export"); } catch { r = null; }
@@ -350,7 +350,7 @@ async function saveReport(target) {
   const show = document.createElement("button"); show.type = "button"; show.className = "btn quiet"; show.textContent = "Show in folder";
   show.onclick = async () => {
     let s; try { s = await api("/api/diagnostics/show", { method: "POST" }); } catch { s = null; }
-    if (!s || !s.ok) target.replaceChildren("Saved to " + r.path + ". " + ((s && s.error) || "Couldn't open File Explorer."), " ", show);
+    if (!s || !s.ok) target.replaceChildren("Saved to " + r.path + ". " + ((s && s.error) || "Couldn't open Files."), " ", show);
   };
   target.append(show);
 }

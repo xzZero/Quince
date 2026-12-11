@@ -106,52 +106,6 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
-    // UI-1: the Manager's theme ("system" follows the desktop) and accent ("system" or #rrggbb), and
-    // (UI-B) its style ("fluent" or "orchard"), lines in runtime/config/theme. It is per-user UI
-    // state, so not a quince.conf key. An older file without a style line reads as fluent.
-    const auto theme_file = config / "theme";
-    const auto read_theme = [theme_file] {
-        json t{{"theme", "system"}, {"accent", "system"}, {"style", "fluent"}};
-        std::ifstream in(theme_file);
-        for (std::string line; std::getline(in, line);) {
-            const auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent" || k == "style") t[k] = v;
-        }
-        return t;
-    };
-    const auto valid_accent = [](const std::string& v) {
-        return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
-    };
-    r.add({"GET", "/api/settings/theme", [read_theme](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        // shortcut: GNOME's default blue, not the desktop's accent-color setting; G1 reads the portal's Settings when it styles the Manager.
-        t["accent_system"] = "#3584e4";
-        return json_response(200, t);
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/theme", [read_theme, valid_accent, theme_file, config](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        const auto take = [&](const char* key, const auto& ok) {
-            const auto f = j.find(key);
-            if (f == j.end()) return true;
-            if (!f->is_string() || !ok(f->get<std::string>())) return false;
-            std::string v = f->get<std::string>();
-            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            t[key] = v;
-            return true;
-        };
-        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
-                        take("accent", valid_accent) &&
-                        take("style", [](const std::string& v) { return v == "fluent" || v == "orchard"; });
-        if (!ok) return fail(400, "Choose a theme (system, light, dark), an accent (system or #rrggbb) and a style (fluent, orchard).");
-        std::error_code ec;
-        std::filesystem::create_directories(config, ec);
-        std::ofstream(theme_file, std::ios::trunc) << "theme=" << t["theme"].get<std::string>() << "\naccent=" << t["accent"].get<std::string>()
-                                                 << "\nstyle=" << t["style"].get<std::string>() << "\n";
-        return json_response(200, {{"ok", true}});
-    }, kDefault, true, false});
-
     // Finder at the shared folders inside macOS (~/Windows/<share>).
     r.add({"POST", "/api/fs/open", [&ctx, job = serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
         std::string start_err;

@@ -48,7 +48,7 @@ async function chooseStorage(w) {
   return chooser;
 }
 
-const GENERIC = "WSMac couldn't start setup. Try again, or save a diagnostic report in Settings.";
+const GENERIC = "Quince couldn't start setup. Try again, or save a diagnostic report in Settings.";
 
 (async () => {
   {   // storage_then_install_starts_setup

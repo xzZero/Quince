@@ -34,6 +34,7 @@ class FakeElement {
   append(...cs) { cs.forEach((c) => this.appendChild(typeof c === "string" ? Object.assign(new FakeElement(this.ownerDocument, "#text"), { _text: c }) : c)); }
   replaceChildren(...cs) { this.children.forEach((c) => (c.parentNode = null)); this.children = []; this._text = ""; this.append(...cs); }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
+  closest(sel) { for (let e = this; e; e = e.parentNode) if (e._matches(sel)) return e; return null; }
   contains(e) { for (; e; e = e.parentNode) if (e === this) return true; return false; }
   setAttribute(k, v) { this.attributes[k] = String(v); if (k === "id") this.id = v; }
   getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }

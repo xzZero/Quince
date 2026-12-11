@@ -96,7 +96,7 @@ add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
 target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh quince-icon-tests.sh
     wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
@@ -121,6 +121,7 @@ add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CUR
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
 add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
     "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
+add_test(NAME quince_icon_set COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-icon-tests.sh" "${PROJECT_SOURCE_DIR}/assets/icons")
 
 # C4: the unit files; the dev unit's ExecStart must be the built quinced (A5b).
 add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-unit-check.sh"
@@ -146,6 +147,14 @@ add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
 add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
 add_test(NAME quince_window_streamer_tests COMMAND quince_window_streamer_tests)
+# M1: the Manager's display-free logic (no GTK); the binary only for --version and its libraries.
+add_executable(quince_manager_tests quince_manager_tests.cpp)
+target_link_libraries(quince_manager_tests PRIVATE quince-manager-logic)
+add_test(NAME quince_manager_tests COMMAND quince_manager_tests)
+add_test(NAME quince_manager_version COMMAND "${QUINCE_TEST_BASH}" -c [=[out=$("$1" --version) && [ "$out" = "$2" ]]=]
+    _ $<TARGET_FILE:quince-manager> "${PROJECT_VERSION}")
+add_test(NAME quince_manager_links COMMAND "${QUINCE_TEST_BASH}" -c
+    [[l=$(ldd "$1") && grep -q 'libwebkitgtk-6\.0' <<<"$l" && grep -q 'libadwaita-1' <<<"$l"]] _ $<TARGET_FILE:quince-manager>)
 
 # W7: the desktop route group (lazy display, launch dedupe, the moved WSMac checks), with fake_reims_ctl.
 add_executable(wsmac_wsmd_routes_desktop_tests wsmac_wsmd_routes_desktop_tests.cpp)
@@ -174,8 +183,8 @@ add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOU
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
-            settings_nav:app.js settings_sync:app.js settings_pages:app.js contrast:styles.css
-            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css)
+            settings_nav:app.js settings_sync:app.js settings_pages:app.js linux_wording:app.js contrast:styles.css
+            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)

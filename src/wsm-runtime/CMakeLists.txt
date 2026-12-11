@@ -71,7 +71,7 @@ target_link_libraries(quince-wayland PUBLIC quince-core ${WAYLAND_LIBRARIES})
 
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)
-target_link_libraries(quinced PRIVATE quince-core quince-wayland)
+target_link_libraries(quinced PRIVATE quince-core quince-manager-logic quince-wayland)
 install(TARGETS quinced)
 
 # C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.

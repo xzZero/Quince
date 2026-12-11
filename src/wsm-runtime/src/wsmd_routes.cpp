@@ -233,6 +233,49 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
     return spawn_detached({"/usr/bin/xdg-open", p.string()}) > 0;
 }
 
+// ctx.gsettings, else /usr/bin/gsettings <args> (no shell, 3 s); its exit code, -1 when it did not run.
+// Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
+int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
+    if (ctx.gsettings) return ctx.gsettings(args, out);
+    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
+    argv.insert(argv.end(), args.begin(), args.end());
+    int fd = -1;
+    SpawnOptions o;
+    o.stdout_read = &fd;
+    const pid_t pid = spawn_owned(argv, o);
+    if (pid < 0) return -1;
+    const auto rc = wait_owned(pid, std::chrono::seconds(3));
+    if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
+    if (out) {
+        out->clear();
+        char buf[4096];
+        for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) != 0;) {
+            if (n < 0) { if (errno == EINTR) continue; break; }
+            out->append(buf, static_cast<size_t>(n));
+        }
+    }
+    ::close(fd);
+    return rc.value_or(-1);
+}
+
+// Why the dash could not be read or changed. quinced started outside a desktop session (a plain systemd --user start) has no
+// session bus, so gsettings cannot work (L-327).
+std::string dash_error() {
+    return std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "Couldn't change the dash. GNOME Shell's settings aren't available."
+        : "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session.";
+}
+
+// GNOME's accent-color name as a palette colour (the nine presets of the Appearance page); the default blue otherwise.
+std::string gnome_accent(WsmdContext& ctx) {
+    static const std::vector<std::pair<std::string, std::string>> palette = {
+        {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
+        {"red", "#e62d42"}, {"pink", "#d56199"}, {"purple", "#9141ac"}, {"slate", "#6f8396"}};
+    std::string out;
+    if (run_gsettings(ctx, {"get", "org.gnome.desktop.interface", "accent-color"}, &out) != 0) return "#005fb8";
+    for (const auto& [name, hex] : palette) if (out.find("'" + name + "'") != std::string::npos) return hex;
+    return "#005fb8";
+}
+
 } // namespace
 
 bool auto_start_enabled(WsmdContext& ctx) {
@@ -1055,6 +1098,49 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
+    // UI-1: the Manager's theme ("system" follows GNOME's light/dark) and accent ("system" is GNOME's accent-color, or
+    // #rrggbb), as lines in runtime/config/theme. Per-user UI state, so not a quince.conf key.
+    const auto theme_file = std::filesystem::path(ctx.root) / "runtime/config/theme";
+    const auto read_theme = [theme_file] {
+        json t{{"theme", "system"}, {"accent", "system"}};
+        std::ifstream in(theme_file);
+        for (std::string line; std::getline(in, line);) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "theme" || k == "accent") t[k] = v;   // an old file's style line is ignored
+        }
+        return t;
+    };
+    r.add({"GET", "/api/settings/theme", [&ctx, read_theme](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#005fb8");   // GNOME is asked only when it is used
+        return wsm::http::json_response(200, t);
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        const auto valid_accent = [](const std::string& v) {
+            return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
+        };
+        const auto take = [&](const char* key, const auto& ok) {
+            const auto f = j.find(key);
+            if (f == j.end()) return true;
+            if (!f->is_string() || !ok(f->get<std::string>())) return false;
+            std::string v = f->get<std::string>();
+            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            t[key] = v;
+            return true;
+        };
+        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
+                        take("accent", valid_accent);
+        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb)."}});
+        std::error_code ec;
+        std::filesystem::create_directories(theme_file.parent_path(), ec);
+        if (!wsm::core::write_secret_file(theme_file, "theme=" + t["theme"].get<std::string>() + "\naccent=" + t["accent"].get<std::string>() + "\n"))
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "Couldn't save the theme."}});
+        return wsm::http::json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+
     r.add({"GET", "/api/apps", [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         std::lock_guard<std::mutex> lock(ctx.apps_mu);
@@ -1100,6 +1186,38 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         }
         resp = http_response(200, "OK", std::string("{\"ok\":") + (removed ? "true" : "false") + "}");
         return resp;
+    }, kDefault, true, false});
+
+    // P3 M3: Pin to dash. Adds or removes quince.<id>.desktop in GNOME Shell's favorite-apps; nothing else in the list changes.
+    r.add({"POST", "/api/apps/pin", [&ctx](const HttpRequest& req, const json& j) {
+        const auto id = j.find("id"), pinned = j.find("pinned");
+        if (id == j.end() || !id->is_string() || pinned == j.end() || !pinned->is_boolean())
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "id and pinned are required."}});
+        AppBundleInfo app;
+        if (!wsm::runtime::valid_desktop_bundle_id(id->get<std::string>()) || !find_app(ctx, id->get<std::string>(), app))
+            return wsm::http::json_response(404, {{"ok", false}, {"error", "That app isn't in the library."}});
+        const std::string entry = std::string(wsm::product::kAppIdPrefix) + app.id + ".desktop";
+        static std::mutex dash_mu;   // get then set is one change: two quick pins must not lose one
+        std::lock_guard<std::mutex> dash_lock(dash_mu);
+        std::string cur;
+        if (run_gsettings(ctx, {"get", "org.gnome.shell", "favorite-apps"}, &cur) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
+        std::vector<std::string> favs;   // the quoted names of the GVariant list "['a.desktop', 'b.desktop']"
+        for (size_t at = 0; (at = cur.find('\'', at)) != std::string::npos;) {
+            const size_t end = cur.find('\'', at + 1);
+            if (end == std::string::npos) break;
+            favs.push_back(cur.substr(at + 1, end - at - 1));
+            at = end + 1;
+        }
+        const auto have = std::find(favs.begin(), favs.end(), entry);
+        if (pinned->get<bool>() == (have != favs.end())) return wsm::http::json_response(200, {{"ok", true}});   // nothing to change
+        if (pinned->get<bool>()) favs.push_back(entry); else favs.erase(have);
+        std::string value = "[";
+        for (size_t i = 0; i < favs.size(); ++i) value += (i ? ", '" : "'") + favs[i] + "'";
+        value += "]";
+        if (run_gsettings(ctx, {"set", "org.gnome.shell", "favorite-apps", value}, nullptr) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
+        return wsm::http::json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
     r.add({"POST", "/api/apps/install", [&ctx](const HttpRequest& req, const json& j) {

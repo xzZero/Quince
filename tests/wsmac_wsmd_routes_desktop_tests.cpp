@@ -168,7 +168,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
             {"GET", "/api/apps/quit-unconfirmed"}, {"GET", "/api/stream/status"}, {"GET", "/api/stream/latency"},
             {"GET", "/api/stream/windows"}, {"POST", "/api/stream/key"}, {"POST", "/api/stream/dump"}, {"GET", "/api/windows"},
             {"GET", "/api/settings/clipboard"}, {"POST", "/api/settings/clipboard"}, {"GET", "/api/settings/ui-scale"},
-            {"POST", "/api/settings/ui-scale"}, {"GET", "/api/settings/theme"}, {"POST", "/api/settings/theme"},
+            {"POST", "/api/settings/ui-scale"},
             {"GET", "/api/settings/file-associations"}, {"POST", "/api/settings/file-associations"},
             {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"}};
         const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
@@ -194,30 +194,6 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         CHECK(s.at("setting") == "150" && s.at("scale") == 150);
         CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, json_ct), R"({"setting":"auto"})")).status == 200);
         CHECK(json::parse(router.dispatch(req("GET", "/api/settings/ui-scale", H)).body).at("scale") == 100);
-    }
-    {   // UI-1 theme: defaults, round trip, and a bad value leaves the file alone.
-        const auto theme = [&] { return json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
-        auto t = theme();
-        CHECK(t.at("theme") == "system" && t.at("accent") == "system");                                   // theme_default
-        const std::string sys = t.at("accent_system").get<std::string>();
-        CHECK(sys.size() == 7 && sys[0] == '#' && sys.find_first_not_of("0123456789abcdef", 1) == std::string::npos);
-        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"dark","accent":"#3FB6FF"})")).status == 200);
-        t = theme();
-        CHECK(t.at("theme") == "dark" && t.at("accent") == "#3fb6ff");                                    // theme_round_trip
-        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light"})")).status == 200);
-        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");                       // a missing field is kept
-        for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
-            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);  // theme_rejects_bad
-        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");
-        CHECK(theme().at("style") == "fluent");                                                           // style_default
-        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"style":"orchard"})")).status == 200);
-        t = theme();
-        CHECK(t.at("style") == "orchard" && t.at("theme") == "light" && t.at("accent") == "#3fb6ff");     // style_round_trip
-        for (const char* bad : {R"({"style":"aqua"})", R"({"style":true})", R"({"style":""})"})
-            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);  // style_rejects_bad
-        CHECK(theme().at("style") == "orchard");
-        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
-        CHECK(theme().at("style") == "orchard");                                                          // a missing style is kept
     }
     CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":"yes"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({})")).status == 400);
