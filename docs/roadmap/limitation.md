@@ -77,6 +77,12 @@ WSMac history: see upstream.
 
 - **L-328 Bluetooth adapters are not given to macOS (alpha).** Settings > Devices never lists a USB Bluetooth adapter (class `e0/01/01` on the device or any interface), so a Bluetooth keyboard or mouse the host uses through it can never be taken away, and neither can a Wi-Fi + Bluetooth combo. For the same reason no device with a HID interface (also non-boot, as on an Arduino Leonardo or ESP32-S3 keyboard + serial board) and no device behind a current `/sys/class/input` device is offered. Workaround: none (macOS keeps its own Bluetooth off). Fix: offer an adapter that carries no host input, after the alpha.
 
+### P4
+
+- **L-402 Export checksums show damage, not tampering.** A Quince export carries the SHA-256 of its five data files in `wsmac-instance.json`, inside the same tar. Import refuses a changed byte ("The export is damaged: <member> doesn't match its checksum.") but someone who edits the tar can rewrite the sums too, and a WSMac export has none (it imports with a log line). Import still refuses links, devices, unexpected names, sparse bombs, oversized members, backing files and the export's own vm.toml, so a hostile tar cannot reach files outside the new folder; but the macOS disk itself runs as given. Workaround: import only exports you made or trust. Fix: none planned (signing needs a key both hosts trust).
+
+- **L-404 A clone keeps its source's macOS host name and serial.** `clone_instance` copies the disk and the OpenCore image as they are, so both instances have the same macOS computer name and the same SMBIOS serial (WSMac D-5). The MAC and the SSH port are new. Two of them on the same network show the same name, and Apple services may treat them as one Mac. Workaround: in the clone, change System Settings > General > Sharing > Local hostname, and do not sign both into the same Apple Account. Fix: not planned for P4.
+
 ## Resolved
 
 - **L-101** resolved by P3-N2: Automatic reads the environment, then GNOME's proxy through `gsettings` (manual mode: http and https host and port, ignore-hosts; a PAC script is L-309).

@@ -101,7 +101,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/input_map.hpp` | builds | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 W3 ported the evdev table (`evdev_to_qcode`), `KeyMapper`, `wheel_button` and the Wayland wheel path; no `<windows.h>` |
-| `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
+| `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar`; P4 done A1 (`ArchiveMember`, `list_archive_verbose`, `archive_size_error`, `import_instance` gains `max_disk_bytes`) |
 | `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9); P2 done D1 (plan_interop with realpath containment, trusted_binary, ShowFolders/systemd-run launch) |
 | `src/wsm-runtime/include/wsm/interop_token.hpp` | builds | P1 | new in P1 G1: interop token moved from `interop.hpp`, `secret_file` Regenerate; P1 done G1 |
@@ -176,7 +176,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
 | `src/wsm-runtime/src/icon_png.cpp` | builds | P3 | new in P3 L2 (links zlib) |
-| `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | |
+| `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | P4 done A1 (built in quince-core: `/usr/bin/tar` and `sha256sum` through `run_reims`, pax export with SHA-256 sums, size, link and checksum checks on import, private clone keys) |
 | `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | |
 | `src/wsm-runtime/src/job_runner.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/keychain.cpp` | port | P2 | portable; in quince-core since P2 D1 (R1); X1 ports the verbs and routes; P2 done X1 |
@@ -333,7 +333,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_http_message_tests.cpp` | builds | P0 | |
 | `tests/wsmac_http_server_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_input_map_tests.cpp` | builds | P3 | P3 W3: registered, evdev and axis_value120 checks; K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
-| `tests/wsmac_instance_archive_tests.cpp` | port | P4 | |
+| `tests/wsmac_instance_archive_tests.cpp` | port | P4 | P4 done A1 (registered; hostile-archive cases) |
 | `tests/wsmac_instance_snapshot_tests.cpp` | port | P4 | |
 | `tests/wsmac_integrate_tests.cpp` | port | P2 | P2 done F2 |
 | `tests/wsmac_interop_tests.cpp` | port | P2 | P2 done D1 |

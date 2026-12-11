@@ -79,6 +79,12 @@ target_link_libraries(wsmac_instance_snapshot_tests PRIVATE quince-core)
 target_compile_definitions(wsmac_instance_snapshot_tests PRIVATE WSMAC_SNAPSHOT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-img-snapshot-l.txt" WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
 add_dependencies(wsmac_instance_snapshot_tests fake_qemu_img)
 add_test(NAME wsmac_instance_snapshot_tests COMMAND wsmac_instance_snapshot_tests)
+# P4 A1: export, import, clone; GNU tar and sha256sum spawned without a shell, qemu-img info from fake_qemu_img.
+add_executable(wsmac_instance_archive_tests wsmac_instance_archive_tests.cpp)
+target_link_libraries(wsmac_instance_archive_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_instance_archive_tests PRIVATE WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
+add_dependencies(wsmac_instance_archive_tests fake_qemu_img)
+add_test(NAME wsmac_instance_archive_tests COMMAND wsmac_instance_archive_tests)
 add_executable(wsmac_recovery_robust_tests wsmac_recovery_robust_tests.cpp)
 target_link_libraries(wsmac_recovery_robust_tests PRIVATE quince-core)
 add_test(NAME wsmac_recovery_robust_tests COMMAND wsmac_recovery_robust_tests)
@@ -295,7 +301,6 @@ target_link_libraries(storage_move_t2 PRIVATE quince-core)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac_instance_archive_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )

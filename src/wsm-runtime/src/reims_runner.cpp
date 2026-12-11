@@ -56,7 +56,8 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
     SpawnOptions o;
     o.stdout_read = &out;
     o.env = {{"XDG_DATA_HOME", (std::filesystem::path(root) / "runtime").string()},
-             {"XDG_CACHE_HOME", (std::filesystem::path(root) / "cache").string()}};
+             {"XDG_CACHE_HOME", (std::filesystem::path(root) / "cache").string()},
+             {"LC_ALL", "C"}};   // P4 plan: every spawned tool parses in the C locale
     o.cwd = root;
     o.unset_env = kHeadlessUnsetEnv;   // QEMU must never open a window on the user's display
     const pid_t pid = spawn_owned(argv, o);
