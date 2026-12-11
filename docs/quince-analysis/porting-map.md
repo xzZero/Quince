@@ -91,7 +91,6 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1; P2 done P2SYNC (kGuestScriptTimedOut 258, wsmac-sim payload) |
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6; P2 done P2SYNC (guest_run and guest_exec_lines take a timeout_rc) |
 | `src/wsm-runtime/include/wsm/icon_png.hpp` | builds | P3 | new in P3 L2: app icons from the guest into hicolor |
-| builds | P3 | new in P3 L2 |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
