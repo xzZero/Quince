@@ -76,7 +76,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/api_router.hpp` | port | P1 | `is_qemu_image(std::string_view)`; P1 done A2 |
 | `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
-| `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait |
+| `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait (eventfd); P1 done C1 |
 | `src/wsm-runtime/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0 |
 | `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
@@ -100,7 +100,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/job_runner.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/keyboard_map.hpp` | port | P1 | created by P1 from the pure part of `input_map.hpp`; P1 done K1 |
 | `src/wsm-runtime/include/wsm/keychain.hpp` | port | P2 | signing identities into the guest keychain for Xcode builds |
-| `src/wsm-runtime/include/wsm/log_file.hpp` | port | P1 | |
+| `src/wsm-runtime/include/wsm/log_file.hpp` | port | P1 | C1 swapped `MoveFileExW` for `rename` (build only); C3 owns the rest |
 | `src/wsm-runtime/include/wsm/macos_profile.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forward.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | |
@@ -112,10 +112,10 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/reims_args.hpp` | builds | P0 | `reims_args.cpp` is the port |
 | `src/wsm-runtime/include/wsm/reims_contract.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/reims_registry.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/reims_runner.hpp` | port | P1 | spawn with timeout and cancel |
+| `src/wsm-runtime/include/wsm/reims_runner.hpp` | port | P1 | spawn with timeout and cancel; P1 done C1 |
 | `src/wsm-runtime/include/wsm/resource_change.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/runtime_desktop.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/runtime_host.hpp` | port | P1 | backslash VM paths (`qemu_log_path`, `qmp_socket`). Compiles now; K1 set `qemu_log_path` to `<vm>/logs/qemu.log` (for `wsmac_gpu_choice_tests`) |
+| `src/wsm-runtime/include/wsm/runtime_host.hpp` | port | P1 | backslash VM paths (`qemu_log_path`, `qmp_socket`). Compiles now; K1 set `qemu_log_path` to `<vm>/logs/qemu.log` (for `wsmac_gpu_choice_tests`); P1 done C1 |
 | `src/wsm-runtime/include/wsm/runtime_idle.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/runtime_password.hpp` | builds | P0 | DPAPI use is in `runtime_password.cpp` |
 | `src/wsm-runtime/include/wsm/runtime_sockets.hpp` | port | P1 | `%LOCALAPPDATA%` → `$XDG_RUNTIME_DIR/quince`; K1: `<windows.h>` dropped, `runtime_socket_dir` returns "" until E4 |
@@ -127,7 +127,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | |
+| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | C1 ported the socket calls (build only, untested); E3 owns the rest |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600 |
 | `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33) |
 | `src/wsm-runtime/include/wsm/storage_move.hpp` | port | P4 | `std::wstring` volume fs |
@@ -163,9 +163,9 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | |
 | `src/wsm-runtime/src/provisioner.cpp` | port | P1 | |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1 |
-| `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | |
+| `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | |
+| `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | `tool_path`, `/proc` RSS and meminfo, CLI-only `[runtime] graphics`; storage-move guard deferred to P3 D1; P1 done C1 |
 | `src/wsm-runtime/src/runtime_password.cpp` | port | P1 | DPAPI → `secret_file` 0600 file (spec 5.2) |
 | `src/wsm-runtime/src/runtime_storage.cpp` | port | P1 | |
 | `src/wsm-runtime/src/setup_assistant.cpp` | builds | P0 | |
@@ -201,7 +201,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests; K1 registers its eight tests and `quince_asset_tree` |
 | `tests/fake_qemu_img.cpp` | port | P1 | |
-| `tests/fake_reims_ctl.cpp` | port | P1 | |
+| `tests/fake_reims_ctl.cpp` | port | P1 | P1 done C1 |
 | `tests/fake_ssh.cpp` | port | P1 | P1 done C0 |
 | `tests/find-test-bash-tests.cmake` | delete | P0 | tests `find_test_bash.cmake` (delete) |
 | `tests/find_test_bash.cmake` | delete | P0 | Windows bash search (MSYS2, Git for Windows); Linux uses `find_program(bash)` |
@@ -300,7 +300,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1 |
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1 |
-| `tests/wsmac_reims_runner_tests.cpp` | port | P1 | |
+| `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1 |
 | `tests/wsmac_remote_command_tests.cpp` | port | P2 | |
 | `tests/wsmac_resource_change_tests.cpp` | port | P4 | |
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | |

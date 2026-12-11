@@ -1,11 +1,19 @@
-// Stand-in for reims-ctl.exe in wsmac_reims_runner_tests:
+// Stand-in for reims-ctl in wsmac_reims_runner_tests (and the routes tests):
 //   sleep <ms>     prints "started", then sleeps
 //   echo <text>    prints the text, exits 0
 //   exit <code>    exits with the code
-//   start <vm>     waits while start-gate exists beside it (see below)
+//   start <vm>     waits while start-gate exists beside it (see below), exits 0
+//   spawn <ms>     a sleeping grandchild (like QEMU): prints "pid <n>", then sleeps itself
+//   start <ms>     the same grandchild, then exits at once (reims-ctl start leaves QEMU running)
+//   fd <n>         exits 1 when fd n is open here (inherited), 0 when it is not
+//   env            prints XDG_DATA_HOME, XDG_CACHE_HOME, QUINCE_REIMS_KERNEL_70 and, when set, WAYLAND_DISPLAY
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
-#include <windows.h>
+//   list --json, gpus   reims-ctl's output shapes
+//   create, stop, set   stubs: print their arguments, exit 0
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <cctype>
 #include <cstdio>
@@ -13,75 +21,98 @@
 #include <cstring>
 #include <string>
 
+namespace {
+
+void sleep_ms(unsigned long ms) { usleep(static_cast<useconds_t>(ms % 1000) * 1000); sleep(static_cast<unsigned>(ms / 1000)); }
+
+std::string self_dir() {
+    char self[4096]{};
+    const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    std::string dir(self, n > 0 ? static_cast<size_t>(n) : 0);
+    return dir.substr(0, dir.find_last_of('/') + 1);
+}
+
+bool exists(const std::string& p) { struct stat st{}; return stat(p.c_str(), &st) == 0; }
+
+} // namespace
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
-    if (std::strcmp(argv[1], "sleep") == 0 && argc > 2) {
+    const std::string verb = argv[1];
+    if (verb == "sleep" && argc > 2) {
         std::printf("started\n");
         std::fflush(stdout);
-        Sleep(static_cast<DWORD>(std::strtoul(argv[2], nullptr, 10)));
+        sleep_ms(std::strtoul(argv[2], nullptr, 10));
         return 0;
     }
-    if (std::strcmp(argv[1], "echo") == 0) {
+    if (verb == "echo") {
         for (int i = 2; i < argc; ++i) std::printf(i > 2 ? " %s" : "%s", argv[i]);
         std::printf("\n");
         return 0;
     }
-    if (std::strcmp(argv[1], "exit") == 0 && argc > 2) return std::atoi(argv[2]);
+    if (verb == "exit" && argc > 2) return std::atoi(argv[2]);
     // start <vm> while a file start-gate is beside this exe: writes start-entered there and waits
     // (at most 20 s) until the gate is removed, a slow QEMU start (security review DL2).
-    if (std::strcmp(argv[1], "start") == 0 && argc > 2 && !std::isdigit(static_cast<unsigned char>(argv[2][0]))) {
-        char self[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, self, MAX_PATH);
-        std::string dir(self);
-        dir.resize(dir.find_last_of('\\') + 1);
-        if (GetFileAttributesA((dir + "start-gate").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (verb == "start" && argc > 2 && !std::isdigit(static_cast<unsigned char>(argv[2][0]))) {
+        const std::string dir = self_dir();
+        if (exists(dir + "start-gate")) {
             if (FILE* f = std::fopen((dir + "start-entered").c_str(), "wb")) std::fclose(f);
-            for (int i = 0; i < 800 && GetFileAttributesA((dir + "start-gate").c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(25);
+            for (int i = 0; i < 800 && exists(dir + "start-gate"); ++i) sleep_ms(25);
         }
+        return 0;
     }
-    // spawn <ms>: a grandchild that sleeps (like QEMU), prints "pid <n>", then sleeps itself.
-    // start <ms>: the same grandchild, then exits at once (reims-ctl start leaves QEMU running).
-    if ((std::strcmp(argv[1], "spawn") == 0 || std::strcmp(argv[1], "start") == 0) && argc > 2) {
-        char self[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, self, MAX_PATH);
-        char line[MAX_PATH + 64];
-        std::snprintf(line, sizeof(line), "\"%s\" sleep %s", self, argv[2]);
-        STARTUPINFOA si{}; si.cb = sizeof(si);
-        PROCESS_INFORMATION pi{};
-        if (!CreateProcessA(nullptr, line, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 3;
-        std::printf("pid %lu\n", pi.dwProcessId);
+    if ((verb == "spawn" || verb == "start") && argc > 2) {
+        // The grandchild keeps this stdout (the runner's pipe), as a QEMU that inherits it would.
+        const pid_t pid = fork();
+        if (pid < 0) return 3;
+        if (pid == 0) {
+            char sleep_verb[] = "sleep";
+            char* args[] = {argv[0], sleep_verb, argv[2], nullptr};
+            execv("/proc/self/exe", args);
+            _exit(127);
+        }
+        std::printf("pid %d\n", static_cast<int>(pid));
         std::fflush(stdout);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        if (argv[1][1] == 'p') Sleep(static_cast<DWORD>(std::strtoul(argv[2], nullptr, 10)));
+        if (verb == "spawn") sleep_ms(std::strtoul(argv[2], nullptr, 10));
         return 0;
     }
-    // handle <value>: resets the event with that handle value. Only an inherited handle reaches
-    // the caller's event (a handle of our own with the same value is not it), so the caller
-    // sees the reset only when the handle was inherited.
-    if (std::strcmp(argv[1], "handle") == 0 && argc > 2) {
-        const auto h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::strtoull(argv[2], nullptr, 10)));
-        ResetEvent(h);
+    if (verb == "fd" && argc > 2) return fcntl(std::atoi(argv[2]), F_GETFD) != -1 ? 1 : 0;
+    if (verb == "env") {
+        const auto show = [](const char* name, bool always) {
+            const char* v = std::getenv(name);
+            if (v || always) std::printf("%s=%s\n", name, v ? v : "");
+        };
+        show("XDG_DATA_HOME", true);
+        show("XDG_CACHE_HOME", true);
+        show("QUINCE_REIMS_KERNEL_70", true);
+        show("WAYLAND_DISPLAY", false);
+        show("DISPLAY", false);
         return 0;
     }
-    if (std::strcmp(argv[1], "--version") == 0) {
+    if (verb == "--version") {
         std::printf("reims-ctl 0.0.1\n");
         return 0;
     }
     // list --json: reims-ctl's shape (docs/reims-ctl-contract.md), two stopped VMs (P3 L1).
-    if (std::strcmp(argv[1], "list") == 0 && argc > 2 && std::strcmp(argv[2], "--json") == 0) {
-        std::printf("[\n  {\n    \"dir\": \"X:\\\\vms\\\\sonoma\",\n    \"name\": \"sonoma\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  },\n"
-                    "  {\n    \"dir\": \"X:\\\\vms\\\\wsmac-default\",\n    \"name\": \"wsmac-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }\n]\n");
+    if (verb == "list" && argc > 2 && std::strcmp(argv[2], "--json") == 0) {
+        std::printf("[\n  {\n    \"dir\": \"/x/vms/sonoma\",\n    \"name\": \"sonoma\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  },\n"
+                    "  {\n    \"dir\": \"/x/vms/quince-default\",\n    \"name\": \"quince-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }\n]\n");
         return 0;
     }
-    // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), the owner's two GPUs (P3 R3).
-    if (std::strcmp(argv[1], "gpus") == 0) {
+    // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), as tests/fixtures/reims-gpus-linux.txt.
+    if (verb == "gpus") {
         std::printf("By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated one.\n"
-                    " 1. NVIDIA GeForce GTX 1050 Ti  [10de:1c82]  C:\\nv-vk64.json\n"
-                    " 2. Intel(R) UHD Graphics 630  [8086:3e92]  C:\\igvk64.json\n"
+                    " 1. Quadro M2200  [10de:1436]  /usr/share/vulkan/icd.d/nvidia_icd.json\n"
+                    " 2. Intel(R) HD Graphics 630 (KBL GT2)  [8086:591b]  /usr/share/vulkan/icd.d/intel_icd.json\n"
                     "Give a VM one with: reims-ctl set NAME --gpu NUMBER\n");
         return 0;
     }
-    if (std::strcmp(argv[1], "progress") == 0) {
+    if (verb == "create" || verb == "stop" || verb == "set") {
+        for (int i = 1; i < argc; ++i) std::printf(i > 1 ? " %s" : "%s", argv[i]);
+        std::printf("\n");
+        return 0;
+    }
+    if (verb == "progress") {
         std::printf("10%%\n");
         std::fflush(stdout);
         std::printf("50%%\n");

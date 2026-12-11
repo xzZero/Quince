@@ -10,7 +10,9 @@ add_library(quince-core STATIC
     src/job_runner.cpp
     src/macos_profile.cpp
     src/reims_args.cpp
+    src/reims_runner.cpp
     src/resource_change.cpp
+    src/runtime_host.cpp
     src/runtime_storage.cpp
     src/setup_assistant.cpp
     src/vm_paths.cpp

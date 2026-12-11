@@ -70,7 +70,8 @@ public:
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.
     bool set_resources(int cpus, uint64_t memory_mib, std::string& err);
-    std::string qmp_socket() const { return vm_dir() + "\\qmp.sock"; }
+    // reims-ctl's rule (K1 qmp_socket_path): the VM dir's qmp.sock while short enough, else under $XDG_RUNTIME_DIR.
+    std::string qmp_socket() const { return current().qmp_sock().string(); }
     // Runs `reims-ctl --version` once (wsmacd startup, TD-07) and keeps the result; a mismatch is
     // only reported. reims_ctl_state(): "unchecked", "ok", "mismatch" or "missing".
     ReimsVersion check_reims_ctl();
@@ -88,7 +89,7 @@ private:
 
     std::string vm_name() const;
 
-    std::string root_, reims_ctl_;
+    std::string root_, reims_ctl_, qemu_img_;
     VmPaths sel_;                  // guarded by sel_mu_; changed only by select()
     mutable std::mutex sel_mu_;
     mutable std::mutex mu_;

@@ -49,6 +49,7 @@ struct WsmacConfig {
     std::string proxy_server;                  // proxy.server: manual only, "host:port" or "http=a:1;https=b:2"
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
+    std::string runtime_graphics = "reims-vgpu";   // runtime.graphics: reims-vgpu, or vmware-svga for the CLI-only mode (ruling 11)
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
     std::vector<std::string> warnings;
 };
@@ -206,6 +207,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             const auto bytes = parse_disk_size(value);
             if (bytes && *bytes >= (64ull << 30) && *bytes <= (64ull << 40)) cfg.max_disk_bytes = *bytes;
             else warn("'" + value + "' is not a size from 64G to 64T; default 2T kept");
+        } else if (key == "runtime.graphics") {
+            if (value == "reims-vgpu" || value == "vmware-svga") cfg.runtime_graphics = value;
+            else warn("'" + value + "' is not reims-vgpu or vmware-svga; reims-vgpu used");
         } else if (key == "keyboard.preset") {
             if (value == "windows-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not windows-style or mac-style; default kept");

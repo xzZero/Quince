@@ -11,16 +11,19 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/vm_toml.hpp"
 #include "wsm/resource_change.hpp"
-#include "wsm/storage_move.hpp"
+#include "wsm/wsmac_config.hpp"
+#include "wsm/paths.hpp"
 
-#include <windows.h>
-#include <psapi.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -28,22 +31,33 @@ namespace fs = std::filesystem;
 namespace wsm::runtime {
 
 namespace {
-// A hidden, low-priority child (qemu-img) and its exit code; -1 when it didn't start. A child
-// still running at the timeout is terminated and gives 1.
-int run_hidden(const std::string& cmdline, DWORD timeout_ms) {
-    STARTUPINFOA si{}; si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    std::string cl = cmdline;
-    if (!wsm::runtime::create_owned_process_a(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-                        nullptr, nullptr, &si, &pi)) return -1;
-    DWORD w = WaitForSingleObject(pi.hProcess, timeout_ms);
-    if (w != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return static_cast<int>(code);
+// A low-priority child (qemu-img) and its exit code; -1 when it didn't start. A child still
+// running at the timeout is killed and gives 1.
+int run_hidden(const std::vector<std::string>& argv, std::chrono::milliseconds timeout) {
+    SpawnOptions o;
+    o.unset_env = kHeadlessUnsetEnv;
+    const pid_t pid = spawn_owned(argv, o);
+    if (pid < 0) return -1;
+    setpriority(PRIO_PROCESS, static_cast<id_t>(pid), 10);   // BELOW_NORMAL_PRIORITY_CLASS; unreaped, so not recycled
+    if (const auto code = wait_owned(pid, timeout)) return *code;
+    kill_owned(pid);
+    return 1;
 }
+
+// Linux's counterpart of Windows' free commit: available memory plus free swap, in MiB.
+uint64_t available_memory_mib() {
+    std::ifstream in("/proc/meminfo");
+    uint64_t kib = 0;
+    for (std::string key; in >> key;) {
+        uint64_t v = 0;
+        in >> v;
+        if (key == "MemAvailable:" || key == "SwapFree:") kib += v;
+        in.ignore(64, '\n');
+    }
+    return kib >> 10;
+}
+
+std::string runtime_log(const std::string& root) { return (fs::path(root) / "logs" / "runtime.log").string(); }
 } // namespace
 
 const char* rt_state_name(RtState s) {
@@ -60,7 +74,8 @@ const char* rt_state_name(RtState s) {
 
 RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(root)) {
     sel_ = vm_paths(root_, vm).value_or(VmPaths{root_, wsm::product::kVmName});
-    reims_ctl_ = root_ + "\\cache\\cargo\\bin\\reims-ctl.exe";
+    reims_ctl_ = wsm::core::tool_path("reims-ctl", root_).string();   // the AppImage's bundled copy first
+    qemu_img_ = wsm::core::tool_path("qemu-img", root_).string();
     set_active_instance(sel_.name);
 }
 
@@ -100,13 +115,13 @@ std::string RuntimeHost::reims_ctl_state() const {
 int RuntimeHost::reims(const std::string& args, std::string* out) const {
     const ReimsRun run = run_reims(reims_ctl_, root_, args, reims_timeout(args));
     const std::string result = !run.started ? "not started" : run.timed_out ? "timed out" : std::to_string(run.exit_code);
-    append_log(root_ + "\\logs\\runtime.log", "reims-ctl " + args + " -> " + result + "\n" + run.output + "\n");   // rotated (TD-42)
+    append_log(runtime_log(root_), "reims-ctl " + args + " -> " + result + "\n" + run.output + "\n");   // rotated (TD-42)
     if (out) *out = run.output;
     return run.started && !run.timed_out ? run.exit_code : -1;
 }
 
 uint32_t RuntimeHost::pid() const {
-    std::ifstream f(vm_dir() + "\\qemu.pid");
+    std::ifstream f((fs::path(vm_dir()) / "qemu.pid").string());
     uint32_t p = 0;
     if (!(f >> p) || !p) return 0;
     return process_runs_executable(p, runtime_qemu_executable(root_)) ? p : 0;
@@ -119,7 +134,7 @@ bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeo
 RtStatus RuntimeHost::status() const {
     RtStatus s;
     s.instance = vm_name();
-    if (!fs::exists(vm_dir() + "\\vm.toml")) { s.state = RtState::NotInstalled; return s; }
+    if (!fs::exists((fs::path(vm_dir()) / "vm.toml").string())) { s.state = RtState::NotInstalled; return s; }
     s.pid = pid();
     if (!s.pid) { s.state = RtState::Off; return s; }
     std::string r;
@@ -129,12 +144,10 @@ RtStatus RuntimeHost::status() const {
     else if (r.find("\"paused\"") != std::string::npos) s.state = RtState::Paused;
     else if (r.find("shutdown") != std::string::npos) s.state = RtState::Stopping;
     else s.state = RtState::Starting;
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid);
-    if (h) {
-        PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof(pmc);
-        if (GetProcessMemoryInfo(h, &pmc, sizeof(pmc))) s.working_set_mb = pmc.WorkingSetSize >> 20;
-        CloseHandle(h);
-    }
+    // The resident set (statm's second field, in pages), Linux's working set.
+    uint64_t pages = 0, resident = 0;
+    if (std::ifstream("/proc/" + std::to_string(s.pid) + "/statm") >> pages >> resident)
+        s.working_set_mb = resident * static_cast<uint64_t>(sysconf(_SC_PAGESIZE)) >> 20;
     return s;
 }
 
@@ -171,10 +184,11 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     };
     if (in_maintenance()) return false;
     if (st.state == RtState::Running || st.state == RtState::Starting) return done();
-    if (err = move_block_reason(root_); !err.empty()) return false;
+    // The storage-move guard (move_block_reason) is deferred with storage_move.cpp: P3 D1 restores it
+    // here, in set_resources and in grow_disk (ruling 8; no P1 route starts a move).
     if (st.state == RtState::Paused) {
         if (!resume(err)) return false;
-        Sleep(250);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
         if (status().state != RtState::Paused) return done();
         std::ifstream log_file(qemu_log_path(vm_dir()), std::ios::binary | std::ios::ate);
         std::string tail;
@@ -200,36 +214,34 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     if (in_maintenance()) return false;
     // A PID may now belong to another program. Preserve its file for diagnostics, and
     // never let a stale PID prevent startup or cause an unrelated process to be stopped.
-    if (!pid() && fs::exists(vm_dir() + "\\qemu.pid")) {
+    if (!pid() && fs::exists((fs::path(vm_dir()) / "qemu.pid").string())) {
         std::string reply;
         if (qmp("{\"execute\":\"query-status\"}", reply, 500)) {
             err = "The runtime process identity couldn't be verified. Save a diagnostic report."; return false;
         }
         std::error_code ec;
-        fs::rename(vm_dir() + "\\qemu.pid", vm_dir() + "\\qemu.pid.stale-" + std::to_string(GetTickCount64()), ec);
+        fs::rename((fs::path(vm_dir()) / "qemu.pid").string(), (fs::path(vm_dir()) / "qemu.pid.stale-").string() + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), ec);
         if (ec) { err = "WSMac couldn't preserve the stale runtime process record."; return false; }
     }
-    // L-05: changed memory must fit in Windows' free commit, or QEMU fails with a bare error.
-    const uint64_t want_mib = read_vm_toml(vm_dir() + "\\vm.toml").value_or(VmToml{}).memory_mib;
+    // L-05: changed memory must fit in the host's free memory and swap, or QEMU fails with a bare error.
+    const uint64_t want_mib = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{}).memory_mib;
     uint64_t last_mib = 0;
-    std::ifstream(vm_dir() + "\\wsm-last-memory") >> last_mib;
+    std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
-        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
-        GlobalMemoryStatusEx(&ms);
-        if (const auto e = memory_start_error(want_mib, ms.ullAvailPageFile >> 20); !e.empty()) { err = e; return false; }
+        if (const auto e = memory_start_error(want_mib, available_memory_mib()); !e.empty()) { err = e; return false; }
     }
     apply_profile();
     ensure_free_ssh_port();
     // A GPU QEMU refuses (the GTX 1050 Ti before the Pascal fix, TD-52) falls back to the next one.
     std::string out, gpu_err;
     const bool started = start_with_gpu_fallback(current(), [this](const std::string& a, std::string* o) { return reims(a, o); },
-        [this](const std::string& line) { append_log(root_ + "\\logs\\runtime.log", line + "\n"); }, out, gpu_err);
+        [this](const std::string& line) { append_log(runtime_log(root_), line + "\n"); }, out, gpu_err);
     if (!started) {
         const std::string why = reims_failure_reason(out);   // L-320: say what reims-ctl said
         err = !gpu_err.empty() ? gpu_err : why.empty() ? "The macOS runtime didn't start." : "The macOS runtime didn't start: " + why;
         return false;
     }
-    if (want_mib) std::ofstream(vm_dir() + "\\wsm-last-memory", std::ios::trunc) << want_mib << "\n";
+    if (want_mib) std::ofstream((fs::path(vm_dir()) / "wsm-last-memory").string(), std::ios::trunc) << want_mib << "\n";
     return done();
 }
 
@@ -242,16 +254,15 @@ void RuntimeHost::set_maintenance(const VmPaths& vm, bool on) {
 }
 
 void RuntimeHost::resources(int& cpus, uint64_t& memory_mib) const {
-    const VmToml t = read_vm_toml(vm_dir() + "\\vm.toml").value_or(VmToml{});
+    const VmToml t = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     cpus = t.cpus;
     memory_mib = t.memory_mib;
 }
 
 bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err) {
-    if (!fs::exists(vm_dir() + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (!fs::exists((fs::path(vm_dir()) / "vm.toml").string())) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }
     std::lock_guard<std::mutex> l(mu_);
-    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     if (reims("set " + vm_name() + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSMac couldn't save the runtime's resources."; return false;
     }
@@ -266,7 +277,7 @@ void RuntimeHost::ensure_free_ssh_port() {
     const int next = pick_free_ssh_port(current);
     if (next <= 0 || next == current) return;
     if (reims("set " + vm_name() + " --ssh-port " + std::to_string(next)) == 0)
-        append_log(root_ + "\\logs\\runtime.log", "SSH port " + std::to_string(current) +
+        append_log(runtime_log(root_), "SSH port " + std::to_string(current) +
                    " is used by another program; the runtime now uses " + std::to_string(next) + "\n");
 }
 
@@ -277,10 +288,10 @@ void RuntimeHost::apply_profile() {
     // v2: the installed system disk on virtio-blk instead of emulated SATA (AHCI is slow under
     // WHPX; boot 60 s -> 47 s). Tried once: "2-trial" until macOS is seen up on it
     // (confirm_disk_profile), "2-ahci" when it wasn't and SATA was put back.
-    const std::string mark = vm_dir() + "\\wsm-profile";
+    const std::string mark = (fs::path(vm_dir()) / "wsm-profile").string();
     std::string all;
     {
-        std::ifstream toml(vm_dir() + "\\vm.toml");   // closed before reims-ctl rewrites it
+        std::ifstream toml((fs::path(vm_dir()) / "vm.toml").string());   // closed before reims-ctl rewrites it
         all.assign(std::istreambuf_iterator<char>(toml), std::istreambuf_iterator<char>());
     }
     // Always, once installed: no window for macOS's screen (setup leaves it on; it showed the
@@ -292,9 +303,20 @@ void RuntimeHost::apply_profile() {
     // replaces the extra args, so a marker file could claim options that are gone). A runtime
     // set up before the socket directory existed still has VNC on TCP and is moved here.
     // The parsed list must be exactly WSMac's: any other argument is replaced (security review H1).
+    // CLI-only mode (ruling 11): [runtime] graphics, set on the VM when vm.toml saves another value.
+    // vmware-svga also gets -display none, so QEMU opens no window and uses no udmabuf.
+    const auto cfg = load_wsmac_config(wsmac_config_path());
+    for (const auto& w : cfg.warnings)
+        if (w.rfind("runtime.graphics", 0) == 0) append_log(runtime_log(root_), "quince.conf: " + w + "\n");
+    // shortcut: the configured value only; K5 makes it graphics_for(macos_profile(instance_macos(...)), configured).
+    const std::string graphics = cfg.runtime_graphics;
+    const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
+    if (saved.graphics != graphics) reims(set_graphics_args(current(), graphics));
     const std::string sockets = runtime_socket_dir(root_);
-    const ExtraArgs own{false, {}, sockets};
-    if (!sockets.empty() && read_vm_toml(vm_dir() + "\\vm.toml").value_or(VmToml{}).extra_args != extra_args_list(own))
+    const ExtraArgs own{false, {}, sockets, graphics == "vmware-svga"};
+    // Until E4 the socket dir is "": only the display option is then managed (added, or removed again).
+    const bool has_display = std::find(saved.extra_args.begin(), saved.extra_args.end(), "-display") != saved.extra_args.end();
+    if ((!sockets.empty() || own.no_display || has_display) && saved.extra_args != extra_args_list(own))
         reims(set_extra_args(current(), own));
     std::string v = profile_state();
     if (v.empty() || v == "0") {
@@ -308,7 +330,7 @@ void RuntimeHost::apply_profile() {
 }
 
 std::string RuntimeHost::profile_state() const {
-    std::ifstream in(vm_dir() + "\\wsm-profile");
+    std::ifstream in((fs::path(vm_dir()) / "wsm-profile").string());
     std::string v;
     std::getline(in, v);
     while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
@@ -317,7 +339,7 @@ std::string RuntimeHost::profile_state() const {
 
 void RuntimeHost::confirm_disk_profile(bool came_up) {
     if (profile_state() != "2-trial") return;
-    const std::string mark = vm_dir() + "\\wsm-profile";
+    const std::string mark = (fs::path(vm_dir()) / "wsm-profile").string();
     if (came_up) { std::ofstream(mark, std::ios::trunc) << "2\n"; return; }
     // macOS didn't come up on virtio: back to SATA for good, and start again.
     std::string e;
@@ -334,8 +356,8 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
-    const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
-    const std::string disk = vm_dir() + "\\disk.qcow2", tmp = vm_dir() + "\\disk.compact.qcow2", old = vm_dir() + "\\disk.old.qcow2";
+    const fs::path dir = vm_dir();
+    const std::string disk = (dir / "disk.qcow2").string(), tmp = (dir / "disk.compact.qcow2").string(), old = (dir / "disk.old.qcow2").string();
     std::error_code ec;
     // Follow a link: the runtime's folder may live on another drive.
     uint64_t before = fs::file_size(disk, ec);
@@ -346,9 +368,9 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     fs::remove(tmp, ec);
     const auto run = run_hidden;
     // Flattens any backing chain, skips unused and zero clusters, compresses the rest (zstd).
-    int rc = run("\"" + bin + "\" convert -c -m 8 -W -O qcow2 -o compression_type=zstd \"" + disk + "\" \"" + tmp + "\"",
-                 3 * 60 * 60 * 1000);
-    if (rc != 0 || run("\"" + bin + "\" check -q \"" + tmp + "\"", 30 * 60 * 1000) != 0) {
+    using namespace std::chrono_literals;
+    int rc = run({qemu_img_, "convert", "-c", "-m", "8", "-W", "-O", "qcow2", "-o", "compression_type=zstd", disk, tmp}, 3h);
+    if (rc != 0 || run({qemu_img_, "check", "-q", tmp}, 30min) != 0) {
         fs::remove(tmp, ec);
         err = "The runtime's disk couldn't be compacted.";
         return false;
@@ -366,26 +388,25 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
 
 bool RuntimeHost::grow_disk(uint64_t new_bytes, std::string& err) {
     std::lock_guard<std::mutex> l(mu_);
-    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     // Checked under mu_, so no start slips in between; qemu-img's own locks are not relied on.
     if (pid() || running_instance(root_) == vm_name()) { err = "Stop macOS first, or let WSMac restart it."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }
-    const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
-    const std::string disk = vm_dir() + "\\disk.qcow2";
+    using namespace std::chrono_literals;
+    const std::string disk = (fs::path(vm_dir()) / "disk.qcow2").string();
     const auto size = qcow2_virtual_size(disk);
     if (!size) { err = "The macOS disk wasn't found."; return false; }
     if (new_bytes <= *size) { err = "WSMac can't make the disk smaller."; return false; }
-    if (run_hidden("\"" + bin + "\" check -q \"" + disk + "\"", 30 * 60 * 1000) != 0) {
+    if (run_hidden({qemu_img_, "check", "-q", disk}, 30min) != 0) {
         err = "The macOS disk has errors, so WSMac didn't change it. Save a diagnostic report."; return false;
     }
-    if (run_hidden("\"" + bin + "\" resize -q \"" + disk + "\" " + std::to_string(new_bytes), 10 * 60 * 1000) != 0) {
+    if (run_hidden({qemu_img_, "resize", "-q", disk, std::to_string(new_bytes)}, 10min) != 0) {
         err = "The macOS disk couldn't be made larger."; return false;
     }
-    if (run_hidden("\"" + bin + "\" check -q \"" + disk + "\"", 30 * 60 * 1000) != 0 || qcow2_virtual_size(disk) != new_bytes) {
+    if (run_hidden({qemu_img_, "check", "-q", disk}, 30min) != 0 || qcow2_virtual_size(disk) != new_bytes) {
         err = "The macOS disk didn't check out after it was made larger. Save a diagnostic report."; return false;
     }
     // macOS takes the new space at its next sign-in (wsm-grow-disk.sh).
-    std::ofstream(vm_dir() + "\\disk-grow-pending", std::ios::trunc) << "0\n";
+    std::ofstream((fs::path(vm_dir()) / "disk-grow-pending").string(), std::ios::trunc) << "0\n";
     return true;
 }
 

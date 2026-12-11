@@ -4,15 +4,17 @@
 // another VM, Docker, WSL port proxy, ...) made QEMU fail to start or WSM talk to the wrong server.
 // Everything now reads the port from vm.toml, and RuntimeHost/Provisioner move it to a free port
 // before starting the runtime when the configured one is taken.
-#include <winsock2.h>
 #include "wsm/product.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/vm_toml.hpp"
 #include "wsm/wsmac_config.hpp"
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -22,7 +24,7 @@ namespace wsm::runtime {
 inline constexpr int kDefaultSshPort = wsm::product::kSshDefaultPort;
 
 inline std::string runtime_vm_toml_path(const std::string& root, const std::string& vm = wsm::product::kVmName) {
-    return root + "\\runtime\\reims-ctl\\vms\\" + vm + "\\vm.toml";
+    return (std::filesystem::path(root) / "runtime" / "reims-ctl" / "vms" / vm / "vm.toml").string();
 }
 
 // [network] ssh_port from vm.toml; 2322 when the file or key is missing. No `vm`: the active
@@ -38,41 +40,27 @@ inline int runtime_ssh_port(const std::string& root, const std::string& vm = {})
 // bind fails for any other reason than "in use" or "access denied") counts as free there.
 // udp: the same for UDP sockets. any: the wildcard addresses (0.0.0.0, [::]) instead of loopback.
 inline bool port_free(int port, bool udp = false, bool any = false) {
-    const int type = udp ? SOCK_DGRAM : SOCK_STREAM, proto = udp ? IPPROTO_UDP : IPPROTO_TCP;
-    WSADATA wsa6{};
-    const bool started6 = WSAStartup(MAKEWORD(2, 2), &wsa6) == 0;
-    bool v6_busy = false;
-    if (SOCKET s = socket(AF_INET6, type, proto); s != INVALID_SOCKET) {
-        BOOL excl = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
-        sockaddr_in6 a{};
-        a.sin6_family = AF_INET6;
-        a.sin6_port = htons(static_cast<u_short>(port));
-        a.sin6_addr = any ? in6addr_any : in6addr_loopback;
-        if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-            const int err = WSAGetLastError();
-            v6_busy = err == WSAEADDRINUSE || err == WSAEACCES;
-        }
-        closesocket(s);
-    }
-    if (started6) WSACleanup();
-    if (v6_busy) return false;
-    WSADATA wsa{};
-    const bool started = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-    SOCKET s = socket(AF_INET, type, proto);
-    bool free_port = false;
-    if (s != INVALID_SOCKET) {
-        BOOL excl = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(static_cast<u_short>(port));
-        inet_pton(AF_INET, any ? "0.0.0.0" : "127.0.0.1", &a.sin_addr);
-        free_port = bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
-        closesocket(s);
-    }
-    if (started) WSACleanup();
-    return free_port;
+    // shortcut: the POSIX socket calls only, so C1's runtime_host builds; E3 owns this file and its tests.
+    const auto bind_errno = [&](const sockaddr* a, socklen_t len) {   // 0 when the bind worked
+        const int s = socket(a->sa_family, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC, 0);
+        if (s < 0) return errno;
+        const int one = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);   // a TIME_WAIT port counts as free
+        if (a->sa_family == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+        const int e = bind(s, a, len) == 0 ? 0 : errno;
+        close(s);
+        return e;
+    };
+    sockaddr_in6 a6{};
+    a6.sin6_family = AF_INET6;
+    a6.sin6_port = htons(static_cast<uint16_t>(port));
+    a6.sin6_addr = any ? in6addr_any : in6addr_loopback;
+    if (const int e = bind_errno(reinterpret_cast<sockaddr*>(&a6), sizeof a6); e == EADDRINUSE || e == EACCES) return false;
+    sockaddr_in a4{};
+    a4.sin_family = AF_INET;
+    a4.sin_port = htons(static_cast<uint16_t>(port));
+    a4.sin_addr.s_addr = htonl(any ? INADDR_ANY : INADDR_LOOPBACK);
+    return bind_errno(reinterpret_cast<sockaddr*>(&a4), sizeof a4) == 0;
 }
 
 inline bool tcp_port_free(int port) { return port_free(port); }
@@ -83,21 +71,17 @@ inline int pick_free_ssh_port(int preferred) {
     if (preferred > 0 && tcp_port_free(preferred)) return preferred;
     if (tcp_port_free(kDefaultSshPort)) return kDefaultSshPort;
     for (int p = wsm::product::kSshRangeFirst; p <= wsm::product::kSshRangeLast; ++p) if (tcp_port_free(p)) return p;
-    WSADATA wsa{};
-    const bool started = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
     int got = 0;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s != INVALID_SOCKET) {
+    if (const int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0); s >= 0) {
         sockaddr_in a{};
         a.sin_family = AF_INET;
-        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-        int len = sizeof(a);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(a);
         if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
             getsockname(s, reinterpret_cast<sockaddr*>(&a), &len) == 0)
             got = ntohs(a.sin_port);
-        closesocket(s);
+        close(s);
     }
-    if (started) WSACleanup();
     return got;
 }
 

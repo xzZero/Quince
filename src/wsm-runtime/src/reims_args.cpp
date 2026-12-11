@@ -32,6 +32,7 @@ std::string extra_args_value(const ExtraArgs& e) {
         add("-set drive.disk.cache.no-flush=on");
     }
     if (!payload.empty()) add(payload_extra_args(payload));
+    if (e.no_display) add("-display none");
     return out;
 }
 
@@ -71,6 +72,11 @@ std::string set_gpu_args(const VmPaths& vm, std::string_view gpu) {
     for (char c : gpu)
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) throw std::invalid_argument("bad GPU choice");
     return "set " + checked_name(vm) + " --gpu " + std::string(gpu.empty() ? "auto" : gpu);
+}
+
+std::string set_graphics_args(const VmPaths& vm, std::string_view graphics) {
+    if (graphics != "reims-vgpu" && graphics != "vmware-svga") return {};
+    return "set " + checked_name(vm) + " --graphics " + std::string(graphics);
 }
 
 std::string delete_args(const VmPaths& vm, bool keep_files) {

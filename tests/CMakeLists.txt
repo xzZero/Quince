@@ -31,6 +31,12 @@ target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DI
 target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")
 
+add_executable(fake_reims_ctl fake_reims_ctl.cpp)
+add_executable(wsmac_reims_runner_tests wsmac_reims_runner_tests.cpp)
+target_link_libraries(wsmac_reims_runner_tests PRIVATE quince-core)
+add_dependencies(wsmac_reims_runner_tests fake_reims_ctl)
+add_test(NAME wsmac_reims_runner_tests COMMAND wsmac_reims_runner_tests $<TARGET_FILE:fake_reims_ctl>)
+
 add_executable(wsmac_fake_ssh fake_ssh.cpp)
 add_executable(wsm_child_process_tests wsm_child_process_tests.cpp)
 target_link_libraries(wsm_child_process_tests PRIVATE quince-core)
@@ -106,7 +112,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_recovery_robust_tests.cpp
-    wsmac_reims_runner_tests.cpp
     wsmac_remote_command_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_runtime_sockets_tests.cpp
