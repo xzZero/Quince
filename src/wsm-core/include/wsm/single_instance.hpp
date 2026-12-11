@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -23,7 +25,7 @@ public:
     // open or lock is "not acquired" (a planted symlink must not make the daemon run twice).
     explicit SingleInstance(const std::filesystem::path& lock_file) {
         if (!ensure_private_dir(lock_file.parent_path())) return;
-        fd_ = ::open(lock_file.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        fd_ = secret_detail::open_retry(lock_file.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd_ < 0) return;
         acquired_ = ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
         if (!acquired_) { ::close(fd_); fd_ = -1; }
@@ -71,13 +73,20 @@ inline void block_stop_signals() {
 }
 
 // The stop signal number that arrived within `timeout`, 0 on timeout. Needs block_stop_signals().
+// An EINTR (another signal handled) waits again for the time left.
 inline int wait_for_stop_signal(std::chrono::milliseconds timeout) {
     sigset_t set;
     sigemptyset(&set);
     for (int s : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&set, s);
-    timespec ts{static_cast<time_t>(timeout.count() / 1000), static_cast<long>(timeout.count() % 1000) * 1000000L};
-    const int s = ::sigtimedwait(&set, nullptr, &ts);
-    return s > 0 ? s : 0;   // EAGAIN (timeout) or EINTR: no signal
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto left = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   deadline - std::chrono::steady_clock::now()).count());
+        timespec ts{static_cast<time_t>(left / 1000), static_cast<long>(left % 1000) * 1000000L};
+        const int s = ::sigtimedwait(&set, nullptr, &ts);
+        if (s > 0) return s;
+        if (errno != EINTR || left == 0) return 0;   // EAGAIN: timeout
+    }
 }
 
 } // namespace wsm::core

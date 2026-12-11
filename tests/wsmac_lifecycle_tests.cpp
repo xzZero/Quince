@@ -1,6 +1,8 @@
 // SingleInstance (TD-11) and the stop signals (TD-14): a second quinced must see the first and step back.
 #include "wsm/single_instance.hpp"
 
+#include <pthread.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -10,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -75,6 +78,23 @@ int main() {
     ::kill(::getpid(), SIGTERM);
     CHECK(wsm::core::wait_for_stop_signal(1s) == SIGTERM);
     CHECK(wsm::core::wait_for_stop_signal(50ms) == 0);
+    // Another signal (EINTR) is not a timeout: the wait goes on for the time left.
+    struct sigaction sa{};
+    sa.sa_handler = [](int) {};
+    ::sigaction(SIGUSR1, &sa, nullptr);   // no SA_RESTART: sigtimedwait gets EINTR
+    const pthread_t waiter = ::pthread_self();
+    std::thread poke([waiter] {
+        std::this_thread::sleep_for(50ms);
+        ::pthread_kill(waiter, SIGUSR1);
+        std::this_thread::sleep_for(100ms);
+        ::kill(::getpid(), SIGTERM);
+    });
+    CHECK(wsm::core::wait_for_stop_signal(2s) == SIGTERM);
+    poke.join();
+    std::thread poke2([waiter] { std::this_thread::sleep_for(50ms); ::pthread_kill(waiter, SIGUSR1); });
+    const auto t1 = std::chrono::steady_clock::now();
+    CHECK(wsm::core::wait_for_stop_signal(300ms) == 0 && std::chrono::steady_clock::now() - t1 >= 290ms);
+    poke2.join();
 
     fs::remove_all(dir);
     std::cout << "lifecycle ok\n";
