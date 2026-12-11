@@ -35,12 +35,12 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name |
 | `src/wsm-core/include/wsm/ini.hpp` | builds | P0 | |
 | `src/wsm-core/include/wsm/paths.hpp` | port | P1 | `%LOCALAPPDATA%` → XDG dirs (`$XDG_DATA_HOME/quince` etc.); P1 done K1 |
-| `src/wsm-core/include/wsm/process_identity.hpp` | port | P1 | file identity via `/proc/<pid>/exe` |
+| `src/wsm-core/include/wsm/process_identity.hpp` | port | P1 | file identity via `/proc/<pid>/exe`; P1 done A2 |
 | `src/wsm-core/include/wsm/product.hpp` | port | P1 | Quince names (`quince`, `quinced`, ...); drop Windows classes, mutexes, `.exe`, update feed. Compiles now; P1 done K1 |
 | `src/wsm-core/include/wsm/qmp_unix.hpp` | builds | P0 | AF_UNIX QMP API; `qmp_unix.cpp` is the port |
 | `src/wsm-core/include/wsm/secret_file.hpp` | replace | P1 | DPAPI → files with mode 0600 in `$XDG_DATA_HOME/quince`, same module name (spec 5.2) |
 | `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file |
-| `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp` |
+| `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp`; P1 done A2 |
 | `src/wsm-core/include/wsm/vm_manager.hpp` | port | P1 | |
 | `src/wsm-core/src/host_probe.cpp` | replace | P1 | see `host_probe.hpp` |
 | `src/wsm-core/src/qmp_unix.cpp` | port | P1 | Winsock AF_UNIX → POSIX sockets |
@@ -73,7 +73,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-proto/CMakeLists.txt` | builds | P0 | |
 | `src/wsm-proto/include/wsm/protocol.hpp` | builds | P0 | |
 | `src/wsm-runtime/CMakeLists.txt` | port | P0 | Linux CMake build; drop `wsm.rc`, manifest, updater, manager launcher; K1 adds `vm_paths.cpp`, `reims_args.cpp`, links `wsm-core`, `Threads::Threads` |
-| `src/wsm-runtime/include/wsm/api_router.hpp` | port | P1 | `is_qemu_image(std::wstring_view)` |
+| `src/wsm-runtime/include/wsm/api_router.hpp` | port | P1 | `is_qemu_image(std::string_view)`; P1 done A2 |
 | `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait |
@@ -146,7 +146,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
 | `src/wsm-runtime/include/wsm/wsmac_config.hpp` | port | P1 | `%USERPROFILE%\.wsmacconfig` → `$XDG_CONFIG_HOME/quince`; P1 done K1 |
 | `src/wsm-runtime/include/wsm/wsmd_routes.hpp` | port | P1 | |
-| `src/wsm-runtime/src/api_router.cpp` | port | P1 | |
+| `src/wsm-runtime/src/api_router.cpp` | port | P1 | P1 done A2 |
 | `src/wsm-runtime/src/app_installer.cpp` | port | P3 | |
 | `src/wsm-runtime/src/app_registry.cpp` | port | P3 | |
 | `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp` |
@@ -264,7 +264,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-sim-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac_api_client_tests.cpp` | port | P1 | |
-| `tests/wsmac_api_router_tests.cpp` | port | P1 | |
+| `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2 |
 | `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include |
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P3 | |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |

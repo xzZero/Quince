@@ -41,8 +41,9 @@ struct Route {
 // Decides whether a request came from the macOS guest.
 using GuestDetector = std::function<bool(const HttpRequest&)>;
 
-// True when the image file name starts with "qemu-system" (any QEMU, also WSM's own).
-bool is_qemu_image(std::wstring_view image_path);
+// True when the image file name (after the last '/') starts with "qemu-system", case-sensitive
+// (any QEMU, also Quince's own).
+bool is_qemu_image(std::string_view image_path);
 // The default GuestDetector. False for an in-process request (peer_port 0). Otherwise true
 // unless the client end of the loopback connection is owned by a process that is not QEMU:
 // QEMU's slirp carries the guest's connections to 10.0.2.2, and an owner that cannot be

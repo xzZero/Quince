@@ -4,10 +4,13 @@
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <optional>
 #include <thread>
+
+#include <unistd.h>
 
 namespace wsm::http {
 
@@ -112,26 +115,21 @@ ApiRouter::ApiRouter(std::string token, uint16_t port)
 
 void ApiRouter::add(Route r) { routes_.push_back(std::move(r)); }
 
-bool is_qemu_image(std::wstring_view image_path) {
-    const size_t slash = image_path.find_last_of(L"\\/");
-    const std::wstring_view name = slash == std::wstring_view::npos ? image_path : image_path.substr(slash + 1);
-    constexpr std::wstring_view prefix = L"qemu-system";
-    return name.size() > prefix.size() &&
-           CompareStringOrdinal(name.data(), static_cast<int>(prefix.size()), prefix.data(), static_cast<int>(prefix.size()), TRUE) == CSTR_EQUAL;
+bool is_qemu_image(std::string_view image_path) {
+    const size_t slash = image_path.rfind('/');
+    const std::string_view name = slash == std::string_view::npos ? image_path : image_path.substr(slash + 1);
+    constexpr std::string_view prefix = "qemu-system";
+    return name.size() > prefix.size() && name.starts_with(prefix);   // case-sensitive: Linux names
 }
 
 bool peer_is_guest(const HttpRequest& req) {
     if (req.peer_port == 0) return false;
     const auto owner = wsm::core::loopback_tcp_owner(req.peer_port, req.local_port);
-    if (!owner) return true;
-    if (*owner == GetCurrentProcessId()) return false;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, *owner);
-    if (!process) return true;
-    std::wstring image(32768, L'\0');
-    DWORD length = static_cast<DWORD>(image.size());
-    const bool named = QueryFullProcessImageNameW(process, 0, image.data(), &length) != 0;
-    CloseHandle(process);
-    return !named || is_qemu_image(std::wstring_view(image.data(), length));
+    if (!owner) return true;   // another user's process, or a socket we cannot see: fail closed
+    if (*owner == getpid()) return false;
+    std::error_code ec;
+    const std::filesystem::path image = std::filesystem::read_symlink("/proc/" + std::to_string(*owner) + "/exe", ec);
+    return ec || is_qemu_image(image.string());
 }
 
 HttpResponse ApiRouter::dispatch(const HttpRequest& req) const {

@@ -3,6 +3,7 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/wsm/version.hpp.in"
 
 # The portable core; P1 adds ported sources here.
 add_library(quince-core STATIC
+    src/api_router.cpp
     src/gpu_choice.cpp
     src/http_message.cpp
     src/job_runner.cpp
