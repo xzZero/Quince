@@ -1,5 +1,6 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/doc_types.hpp"
 #include "wsm/icon_png.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
@@ -8,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <map>
@@ -55,14 +57,7 @@ bool has_control(const std::string& s) {
     return false;
 }
 
-bool mime_ok(const std::string& t) {
-    const auto slash = t.find('/');
-    if (slash == std::string::npos || slash == 0 || slash + 1 == t.size()) return false;
-    for (char c : t)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '+' || c == '-'))
-            return false;
-    return t.find('/', slash + 1) == std::string::npos;
-}
+bool mime_ok(const std::string& t) { return valid_mime_type(t); }
 
 std::string read_all(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -182,10 +177,13 @@ void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo
     fs::create_directories(lp.apps_dir, ec);
     std::map<std::string, std::string> wanted;   // file name -> text
     for (const auto& a : apps) {
+        auto types = a.mime_types;   // sorted and unique whatever the registry held
+        std::sort(types.begin(), types.end());
+        types.erase(std::unique(types.begin(), types.end()), types.end());
         if (install_icons && valid_desktop_bundle_id(a.id)) install_icons(a.id);   // before the entry: Icon= may point at the fallback file
         const fs::path own = custom_icon_file(lp.icons_dir, a.id);
         std::error_code iec;
-        const std::string text = desktop_entry_text({a.id, a.name, {}, !own.empty() && fs::is_regular_file(own, iec) ? own.string() : std::string()}, lp.launcher_exe);
+        const std::string text = desktop_entry_text({a.id, a.name, types, !own.empty() && fs::is_regular_file(own, iec) ? own.string() : std::string()}, lp.launcher_exe);
         if (text.empty()) continue;
         wanted[desktop_file_id(a.id)] = text;
     }

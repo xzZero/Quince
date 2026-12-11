@@ -12,6 +12,7 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/icon_png.hpp"
+#include "wsm/doc_types.hpp"
 #include "wsm/http_server.hpp"
 #include "wsm/interop_token.hpp"
 #include "wsm/job_runner.hpp"
@@ -195,8 +196,29 @@ int main() {
             if (!pngs.empty()) { std::lock_guard<std::mutex> lk(icons_mu); fetched_icons[a.id] = std::move(pngs); }
         }
     };
+    // P3 L3: document types from the guest's Info.plist, once per app, before its launcher is written.
+    const auto fetch_doc_types = [&](const std::string& id) {
+        wsm::runtime::AppBundleInfo a;
+        { std::lock_guard<std::mutex> lk(apps_mu); if (!apps.find(id, a)) return; }
+        if (!a.mime_types.empty() || !a.bundle_path.ends_with(".app") || !guest_link.connected()) return;
+        const auto g = guest_ssh();
+        std::string out;
+        if (!g || wsm::runtime::guest_exec(*g, wsm::runtime::guest_doc_types_command(a.bundle_path), 20000, &out) != 0) return;
+        std::ifstream gf("/usr/share/mime/globs2", std::ios::binary);
+        std::string globs((std::istreambuf_iterator<char>(gf)), {});
+        if (globs.size() > (8u << 20)) globs.clear();
+        a.mime_types = wsm::runtime::mime_types_from_plist_text(out, globs);
+        if (a.mime_types.empty()) return;
+        std::lock_guard<std::mutex> lk(apps_mu);
+        wsm::runtime::AppBundleInfo cur;
+        if (!apps.find(id, cur)) return;
+        cur.mime_types = a.mime_types;
+        apps.upsert(cur);
+        apps.save();
+    };
     launchers.sync();
     installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) {
+        for (const auto& id : ids) fetch_doc_types(id);
         launchers.on_installed(ids, open_after);
     };
     ctx.on_app_removed = [&](const wsm::runtime::AppBundleInfo& gone) { launchers.on_app_removed(gone); };

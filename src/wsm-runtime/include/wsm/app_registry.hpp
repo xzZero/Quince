@@ -25,6 +25,7 @@ struct AppBundleInfo {
     std::string icon_path;         // Resolved Contents/Resources/<icon>.icns
     BinaryArch arch = BinaryArch::Unknown;
     bool requires_arm64_translation = false;
+    std::vector<std::string> mime_types;   // P3 L3: sorted, from CFBundleDocumentTypes; MimeType= of the launcher
 };
 
 // A bundle id the guest reported, safe to put in a file name: 1 to 255 characters of

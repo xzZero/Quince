@@ -207,6 +207,10 @@ add_executable(quince_desktop_entry_tests quince_desktop_entry_tests.cpp)
 target_link_libraries(quince_desktop_entry_tests PRIVATE quince-core)
 add_test(NAME quince_desktop_entry_tests COMMAND quince_desktop_entry_tests)
 # P3 L2: guest app icons, validated and rebuilt (PNGs built with zlib in the test).
+add_executable(quince_doc_types_tests quince_doc_types_tests.cpp)
+target_link_libraries(quince_doc_types_tests PRIVATE quince-core)
+add_test(NAME quince_doc_types_tests COMMAND quince_doc_types_tests)
+
 add_executable(quince_icon_png_tests quince_icon_png_tests.cpp)
 target_link_libraries(quince_icon_png_tests PRIVATE quince-core ZLIB::ZLIB)
 add_test(NAME quince_icon_png_tests COMMAND quince_icon_png_tests)
