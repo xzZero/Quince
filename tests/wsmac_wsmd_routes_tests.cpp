@@ -597,14 +597,22 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"port":17621})").status == 400);
         CHECK(post(R"({"port":17622})").status == 400);
         CHECK(post(R"({"port":65536})").status == 400 && post(R"({"port":"2522"})").status == 400 && post(R"({"port":2522.5})").status == 400);
-        const int busy = wsm::runtime::pick_free_ssh_port(0);
-        {
+        {   // An ephemeral port, so it differs from the instance's own (which is never probed).
             const int s = socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in a{};
-            a.sin_family = AF_INET; a.sin_port = htons(static_cast<uint16_t>(busy)); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            CHECK(bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(s, 1) == 0);
+            socklen_t alen = sizeof a;
+            a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            CHECK(bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(s, 1) == 0 && getsockname(s, reinterpret_cast<sockaddr*>(&a), &alen) == 0);
+            const int busy = ntohs(a.sin_port);
             CHECK(post("{\"port\":" + std::to_string(busy) + "}").status == 400);   // in use
             close(s);
+        }
+        {   // H1: another instance's vm.toml holds the port, so the bind probe (stopped) says free but it is refused.
+            const fs::path other = root_path / "runtime" / "reims-ctl" / "vms" / "n3-other";
+            fs::create_directories(other);
+            std::ofstream(other / "vm.toml") << "name = \"n3-other\"\n[network]\nssh_port = 2533\n";
+            CHECK(post(R"({"port":2533})").status == 400);
+            fs::remove_all(other);
         }
         CHECK(slurp(calls.string()).empty());   // nothing was saved by a refusal
         auto set = post(R"({"port":2522})");

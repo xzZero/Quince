@@ -1129,9 +1129,11 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (port == wsm::core::api_port() || port == wsm::core::webdav_port()) return fail(400, "Port " + std::to_string(port) + " is one of Quince's own ports.");
         for (const int rule : tcp_rule_ports())
             if (rule == port) return fail(400, "Port " + std::to_string(port) + " is a host port in your port rules.");
+        if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the port applies at the next start.");
+        for (const int other : other_instances_ssh_ports(ctx.root, vm))
+            if (other == port) return fail(400, "Port " + std::to_string(port) + " is the SSH port of another macOS instance.");
         if (port != runtime_ssh_port(ctx.root, vm.name) && !tcp_port_free(static_cast<int>(port)))
             return fail(400, "Port " + std::to_string(port) + " is already in use on this computer.");
-        if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the port applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
         if (ctx.runtime.reims_command(wsm::runtime::set_ssh_port_args(vm, static_cast<int>(port))) != 0) return fail(500, "Quince couldn't save the SSH port.");
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
