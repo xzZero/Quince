@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -54,7 +55,7 @@ public:
 
 private:
     bool connect_locked(uint32_t timeout_ms);
-    bool read_line_locked(std::string& line);
+    bool read_line_locked(std::string& line, std::chrono::steady_clock::time_point deadline);
     std::string own_, fallback_;
     int sock_ = -1;
     std::string buf_;
