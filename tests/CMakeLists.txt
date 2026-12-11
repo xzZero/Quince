@@ -148,13 +148,18 @@ else()
     message(WARNING "node not found: the Manager JS tests are not registered")
 endif()
 
+# A2: quince argument parsing and control verbs (the control tests serve the API in-process).
+foreach(_t wsmac_cli_args_tests wsmac_cli_control_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE wsmac-cli-lib quince-core)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac-interop-shim-tests.sh
     wsmac-keychain-tests.sh
     wsmac_bundle_id_tests.cpp
-    wsmac_cli_args_tests.cpp
-    wsmac_cli_control_tests.cpp
     wsmac_devtools_tests.cpp
     wsmac_env_tests.cpp
     wsmac_git_credential_tests.cpp

@@ -194,13 +194,13 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-bench/CMakeLists.txt` | port | P3 | development tool, never packaged; links DXGI/psapi |
 | `src/wsmac-bench/include/wsmac_bench/stats.hpp` | builds | P0 | pure statistics; `wsmac_bench_tests` |
 | `src/wsmac-bench/main.cpp` | port | P3 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland |
-| `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1 |
-| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | |
-| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | |
-| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | |
+| `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2 |
+| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide) |
+| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2 |
+| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2 |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | |
-| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port() |
+| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches) |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | |
@@ -276,8 +276,8 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
-| `tests/wsmac_cli_args_tests.cpp` | port | P2 | |
-| `tests/wsmac_cli_control_tests.cpp` | port | P2 | |
+| `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2 |
+| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2 |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |

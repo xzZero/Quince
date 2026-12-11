@@ -1,6 +1,7 @@
 add_library(wsmac-cli-lib STATIC
     src/remote_command.cpp
-    # shortcut: added in A2: src/cli_args.cpp src/cli_control.cpp
+    src/cli_args.cpp
+    src/cli_control.cpp
     # shortcut: added in B2: src/session.cpp
     # shortcut: added in C3: src/cwd.cpp
     # shortcut: added in D3: src/wsmacenv.cpp
@@ -17,5 +18,7 @@ if(NOT WSMAC_CLI_NAME MATCHES "^[A-Za-z0-9_-]+$")
     message(FATAL_ERROR "kUserCliExe not found in wsm/product.hpp")
 endif()
 
-# shortcut: added in A2: add_executable(wsmac src/main.cpp), linked to wsmac-cli-lib,
-# OUTPUT_NAME "${WSMAC_CLI_NAME}", written to ${CMAKE_BINARY_DIR}/bin beside quinced.
+# Written to ${CMAKE_BINARY_DIR}/bin (CMAKE_RUNTIME_OUTPUT_DIRECTORY) beside quinced, which ensure_service trusts.
+add_executable(wsmac src/main.cpp)
+target_link_libraries(wsmac PRIVATE wsmac-cli-lib)
+set_target_properties(wsmac PROPERTIES OUTPUT_NAME "${WSMAC_CLI_NAME}")

@@ -26,9 +26,9 @@ enum class Verb { Help, Version, Status, Shutdown, Terminate, Run, Shell, SshPro
 struct Options {
     Verb verb = Verb::Shell;
     bool exec = false;                    // -e / --exec: no shell interpretation
-    std::optional<std::wstring> cd;       // --cd <dir>; "~" = guest home
+    std::optional<std::string> cd;        // --cd <dir>; "~" = guest home
     std::optional<std::string> user;      // -u / --user, already checked against ^[a-z_][a-z0-9_-]{0,31}$
-    std::vector<std::wstring> args;       // command words; for PathTool: {mode (-u|-w|-m), path}
+    std::vector<std::string> args;        // command words; for PathTool: {mode (-g|-l), path}
     bool remove = false;                  // --integrate --remove
     bool verbose = false;                 // -l -v: state and macOS columns (P3 L1)
     bool online = false;                  // -l -o / --list --online: macOS versions
@@ -51,12 +51,7 @@ struct Options {
 
 struct ParseResult { Options opt; std::string error; };   // error non-empty = usage error, exit 2
 
-std::string to_utf8(const std::wstring&);
-
-ParseResult parse_args(const std::vector<std::wstring>& argv);   // argv[0] excluded
-// For each word of a Windows command line, split as the CRT splits argv (argv[0] included): true
-// when its raw text holds a double quote, so the user quoted it (wsl.exe-like joining).
-std::vector<bool> quoted_words(const std::wstring& command_line);
+ParseResult parse_args(const std::vector<std::string>& argv);   // argv[0] excluded
 
 // The guest working folder (C3): --cd ~ or a guest path as is; --cd <Windows path> mapped; without
 // --cd the Windows folder when it lies inside a share. Otherwise "~", and one line on notice.
@@ -85,7 +80,6 @@ std::optional<IntegratePaths> integrate_paths(const std::string& root, const std
 // file was not edited since; otherwise it keeps the edits. Both are safe to repeat.
 bool integrate(const IntegratePaths& p, std::ostream& err);
 bool integrate_remove(const IntegratePaths& p, std::ostream& err);
-std::string wsmac_profile_guid();   // "{...}", UUIDv5, the same on every run
 // --ssh-proxy: copies in -> 127.0.0.1:port and back to out until the guest closes. 0, or 255 when
 // nothing answers on port.
 int relay_ssh(void* in, void* out, uint16_t port);
@@ -94,7 +88,7 @@ std::string resolve_guest_cwd(const Options& o, const std::wstring& windows_cwd,
                               std::ostream& notice);
 
 // Runs a verb that needs no guest session and returns the exit code. Text written to out and
-// err is UTF-8. token is the API bearer token ("" if unknown); port is wsmacd's API port.
+// err is UTF-8. token is the API bearer token ("" if unknown); port is quinced's API port.
 // shares: what --path maps through.
 int run_control(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                 const std::vector<wsm::runtime::Share>& shares = {});
@@ -204,14 +198,10 @@ StdHandles process_std_handles();
 std::vector<std::wstring> session_argv(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command);
 
 // Runs the remote command and returns the exit code to use. 255 with an unreachable guest prints
-// why to std::cerr. Ctrl+C (interrupt_session) is handled while it runs. guest_running (when set)
+// why to std::cerr. Ctrl+C is handled while it runs. guest_running (when set)
 // is asked after a 255 or 127 that the ssh probe could not explain: false means macOS is going
 // down (L-230), so the session was cut.
 int run_session(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command, const std::string& run_id,
                 StdHandles handles = process_std_handles(), const std::function<bool()>& guest_running = {});
-
-// What Ctrl+C does to the running session. Pty: nothing (ssh.exe forwards it). Pipe: first
-// SIGINT, then SIGTERM to the guest run, then ssh.exe is killed. No session: nothing.
-void interrupt_session();
 
 } // namespace wsmac
