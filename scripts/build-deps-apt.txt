@@ -1,0 +1,14 @@
+build-essential
+ca-certificates
+cmake
+curl
+git
+libepoxy-dev
+libglib2.0-dev
+libpixman-1-dev
+libslirp-dev
+libudev-dev
+meson
+ninja-build
+pkg-config
+python3-venv

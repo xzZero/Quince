@@ -244,6 +244,7 @@ P7 iOS, P8 release and packaging.
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
+| `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
@@ -343,7 +344,8 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
 | `scripts/cmake-sdl-wrapper.sh` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: Apache-2.0 |
-| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
+| `scripts/build-qemu-reims.sh` | port | P1 | Linux KVM build, reproducible (P8 B2): pinned sources, patches in QEMU-SOURCES.txt order, SHA256SUMS |
+| `scripts/build-deps-apt.txt` | builds | P8 | apt packages of the QEMU build (P0 A3 list); CI installs them with `--snapshot $UBUNTU_SNAPSHOT`; added by P8 B2 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
 | `scripts/msys2-clang64.lock` | delete | P0 | MSYS2 |

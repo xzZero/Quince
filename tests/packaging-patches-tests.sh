@@ -17,4 +17,20 @@ done < <(grep -E '^\s*[a-z0-9-]+\.patch [0-9a-f]{64}$' "$list")
 for p in qemu-reims-kernel70.patch reims-ctl-kernel70.patch; do [[ -n ${seen[$p]:-} ]] || fail "$p not listed"; done
 grep -A2 "^Build helpers" "$list" | grep -q "scripts/cmake-sdl-wrapper.sh" || fail "cmake-sdl-wrapper.sh not listed under Build helpers"
 bash -n "$root/scripts/cmake-sdl-wrapper.sh" || fail "cmake-sdl-wrapper.sh syntax"
+# P8 B2: the pinned Rust toolchain is the one reims-vgpu's rust-toolchain.toml names.
+pins=$root/scripts/reims-pins.env
+want=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$root/tests/fixtures/reims-rust-toolchain.toml")
+have=$(sed -n 's/^RUST_TOOLCHAIN=//p' "$pins")
+[[ -n $want && $have == "$want" ]] || fail "pins_rust_matches_toolchain: RUST_TOOLCHAIN '$have' != channel '$want'"
+grep -q '^UBUNTU_SNAPSHOT=[0-9]\{8\}T[0-9]\{6\}Z$' "$pins" || fail "UBUNTU_SNAPSHOT missing in reims-pins.env"
+# build_script_dry: the plan is printed in list order and nothing is written.
+b=$root/scripts/build-qemu-reims.sh
+! grep -qiE 'msys|whpx|\.exe' "$b" || fail "build script names msys, whpx or .exe"
+dry=$(WORK=$root/build/dry-should-not-exist QUINCE_BUILD_DRY=1 bash "$b" 2>&1) || fail "dry run exit"
+got=$(grep -o '^patch [a-z0-9-]*\.patch' <<<"$dry" | cut -d' ' -f2)
+[[ $got == "$(grep -oE '^ *[a-z0-9-]+\.patch [0-9a-f]{64}$' "$list" | awk '{print $1}')" ]] || fail "dry run patch order differs from QEMU-SOURCES.txt"
+for s in 'CMAKE=' '--remap-path-prefix=' '-ffile-prefix-map' '$ORIGIN/../lib' 'SOURCE_DATE_EPOCH='; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks $s"; done
+[[ $(grep -o -- '--remap-path-prefix=' <<<"$dry" | wc -l) -ge 2 ]] || fail "dry run lacks both remap flags"
+[[ ! -e $root/build/dry-should-not-exist ]] || fail "dry run created WORK"
+grep -qx 'liburing-dev' "$root/scripts/build-deps-apt.txt" 2>/dev/null || [[ -s $root/scripts/build-deps-apt.txt ]] || fail "build-deps-apt.txt missing"
 exit $rc
