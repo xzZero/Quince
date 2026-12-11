@@ -40,24 +40,40 @@ struct Reply {
     std::string content_type;  // the Content-Type header value, empty when absent
 };
 
-// quinced.service's MainPID (systemctl --user show -p MainPID --value), 0 when unreadable or the
-// unit is not running. Absolute path, no shell.
-inline pid_t unit_main_pid() {
+// quinced.service's MainPID (systemctl --user show -p MainPID --value), 0 when unreadable, not
+// running or when `systemctl` does not answer within `timeout` (then it is ended). Absolute path, no shell.
+inline pid_t unit_main_pid_from(const std::string& systemctl, std::chrono::milliseconds timeout) {
     int out = -1;
     wsm::runtime::SpawnOptions o;
     o.stdout_read = &out;
-    const pid_t pid = wsm::runtime::spawn_owned({"/usr/bin/systemctl", "--user", "show", "-p", "MainPID", "--value",
+    const pid_t pid = wsm::runtime::spawn_owned({systemctl, "--user", "show", "-p", "MainPID", "--value",
                                                  wsm::product::kDaemonUnit}, o);
     if (pid < 0) return 0;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     char buf[32] = {};
-    const ssize_t n = out >= 0 ? read(out, buf, sizeof(buf) - 1) : -1;   // a few digits and a newline
+    size_t len = 0;
+    bool timed_out = false;
+    while (out >= 0 && len < sizeof(buf) - 1) {   // a few digits and a newline; read to EOF
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) { timed_out = true; break; }
+        pollfd p{out, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(std::min<long long>(left, 1000)));
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) break;
+        if (r == 0) continue;
+        const ssize_t n = read(out, buf + len, sizeof(buf) - 1 - len);
+        if (n <= 0) break;
+        len += static_cast<size_t>(n);
+    }
     if (out >= 0) close(out);
+    if (timed_out) { wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200)); return 0; }
     const auto rc = wsm::runtime::wait_owned(pid, std::chrono::seconds(5));
     if (!rc) wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200));
     char* end = nullptr;
-    const long v = n > 0 && rc == 0 ? std::strtol(buf, &end, 10) : 0;
+    const long v = len > 0 && rc == 0 ? std::strtol(buf, &end, 10) : 0;
     return v > 0 && end != buf ? static_cast<pid_t>(v) : 0;
 }
+inline pid_t unit_main_pid() { return unit_main_pid_from("/usr/bin/systemctl", std::chrono::seconds(5)); }
 
 // AppImage mode only: the listener is the unit's own quinced (it runs from another mount, so its
 // file differs from this run's) when every owner is the unit's MainPID and runs as this user. Not

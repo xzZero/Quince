@@ -123,6 +123,25 @@ static int run() {
     CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, yes, [] { return pid_t(0); }).empty()); // same file still passes
     unsetenv("APPIMAGE");
     CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty()); // not an AppImage: unchanged
+    // A hung systemctl must not block the CLI: the read has a deadline, and the child is ended.
+    {
+        const std::string dir = std::filesystem::temp_directory_path().string() + "/mainpid-" + std::to_string(getpid());
+        std::filesystem::create_directories(dir);
+        const auto stub = [&](const char* name, const char* body) {
+            const std::string p = dir + "/" + name;
+            std::ofstream(p) << "#!/bin/sh\n" << body << "\n";
+            std::filesystem::permissions(p, std::filesystem::perms::owner_all);
+            return p;
+        };
+        CHECK(wsm::api::unit_main_pid_from(stub("ok", "echo 4242"), 5s) == 4242);
+        CHECK(wsm::api::unit_main_pid_from(stub("zero", "echo 0"), 5s) == 0);
+        CHECK(wsm::api::unit_main_pid_from(stub("junk", "echo nope"), 5s) == 0);
+        CHECK(wsm::api::unit_main_pid_from(dir + "/missing", 5s) == 0);
+        const auto t0 = steady_clock::now();
+        CHECK(wsm::api::unit_main_pid_from(stub("hang", "exec sleep 30"), 300ms) == 0);
+        CHECK(steady_clock::now() - t0 < 5s);
+        std::filesystem::remove_all(dir);
+    }
     server.stop();
     CHECK(!wsm::core::tcp_listener_owner(port));
 
