@@ -255,6 +255,23 @@ int main(int argc, char** argv) {
         });
         CHECK(c.ok && c.online && c.calls.find("--installer " + dmg.string() + " ") != std::string::npos);
     }
+    {   // L-114: only the online installer's staging call carries the flag
+        using wsm::runtime::stage_installer_command;
+        CHECK(stage_installer_command(true) == "WSM_INSTALL_ONLINE=1 sh /tmp/wsm-stage-installer.sh \"$V\"");
+        CHECK(stage_installer_command(false) == "sh /tmp/wsm-stage-installer.sh \"$V\"");
+        // online install wait: disk 0 -> 15 (download) -> 30 (prepared) -> 32.5 GB (first boot), rising, under 92 %
+        using wsm::runtime::install_wait_percent;
+        double last = 0;
+        for (const uint64_t gb10 : {0, 150, 300, 325}) {
+            const double pct = install_wait_percent(gb10 * 100000000ull);
+            CHECK(pct >= 58 && pct < 92 && (gb10 == 0 || pct > last));
+            last = pct;
+        }
+        CHECK(install_wait_percent(100ull << 30) == 92);
+        // cap: 4 h offline; online adds the download at 1 MB/s (Sequoia 17 GB: +17000 s)
+        CHECK(wsm::runtime::install_wait_cap_s(false, 17000000000ull) == 4 * 3600);
+        CHECK(wsm::runtime::install_wait_cap_s(true, 17000000000ull) == 4 * 3600 + 17000);
+    }
     unsetenv("XDG_CONFIG_HOME");
     fs::remove_all(base);
     std::cout << "wsmac_setup_payload_tests passed\n";

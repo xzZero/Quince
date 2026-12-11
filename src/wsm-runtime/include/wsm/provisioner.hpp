@@ -189,4 +189,13 @@ private:
 
 const char* prov_state_name(ProvState s);
 
+// L-114: the copy step's guest call of the staging script ($V = the target volume). The online
+// installer passes WSM_INSTALL_ONLINE=1: nothing is staged, Recovery's own app downloads macOS.
+std::string stage_installer_command(bool online);
+// The install wait's percent (58..92) from the disk's growth since startosinstall began.
+double install_wait_percent(uint64_t grown_bytes);
+// The install wait's cap in seconds (before wait_s scaling): 4 h, plus for the online installer
+// its in-guest download at a slow 1 MB/s, since a slow link alone can pass 4 h.
+int install_wait_cap_s(bool online, uint64_t download_bytes);
+
 } // namespace wsm::runtime

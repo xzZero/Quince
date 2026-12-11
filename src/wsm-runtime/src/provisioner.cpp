@@ -95,6 +95,23 @@ const char* prov_state_name(ProvState s) {
     return "unknown";
 }
 
+std::string stage_installer_command(bool online) {
+    return std::string(online ? "WSM_INSTALL_ONLINE=1 " : "") + "sh /tmp/wsm-stage-installer.sh \"$V\"";
+}
+
+double install_wait_percent(uint64_t grown_bytes) {
+    // From startosinstall to first boot the disk grows ~38 GB on Tahoe (~19 GB preparing, ~19 GB
+    // installing; measured on the D: test runs, with and without the staged copy). The old
+    // 14 GB divisor reached 92 % after a third of the install and then sat there for an hour.
+    // The online route (L-114) grows ~32.5 GB from an empty disk, download included: ~87 %.
+    const double grown = static_cast<double>(grown_bytes) / (36.0 * 1024 * 1024 * 1024);
+    return std::min(92.0, 58 + grown * 34);
+}
+
+int install_wait_cap_s(bool online, uint64_t download_bytes) {
+    return 4 * 3600 + (online ? static_cast<int>(download_bytes / 1000000) : 0);
+}
+
 Provisioner::Provisioner(std::string root) : root_(std::move(root)) {
     selected_ = active_vm(root_);
     macos_ = recorded_macos(selected_).value_or("tahoe");
@@ -926,11 +943,16 @@ bool Provisioner::step_install() {
     if (!guest_shell(pick_target)) { fail("WSMac couldn't check the prepared disk. Save a diagnostic report."); return false; }
     if (verdict(60 * slow_, "disk selection", nullptr) != Verdict::Green) { fail("The prepared disk wasn't available to the installer."); return false; }
 
-    set(ProvState::CopyingInstaller, 50, "Copying the installer", "This takes a few minutes");
+    const auto pl = plan();
+    const bool online = pl.reuse_installer && pl.installer_online;
+    char about[64];
+    snprintf(about, sizeof(about), "About %.0f GB, inside the macOS installer", static_cast<double>(pl.download_bytes) / 1e9);
+    if (online) set(ProvState::CopyingInstaller, 50, "Downloading macOS from Apple", about);
+    else set(ProvState::CopyingInstaller, 50, "Copying the installer", "This takes a few minutes");
     const std::string stage_script = script_to_tmp("wsm-stage-installer.sh", stick);
     if (stage_script.empty()) { fail("The installer preparation script is missing. Repair the WSMac installation."); return false; }
     if (!guest_shell("(\n" + pick_target + " &&\n" + stage_script +
-                " &&\nsh /tmp/wsm-stage-installer.sh \"$V\"\n) > /tmp/wsm-copy.log 2>&1",
+                " &&\n" + stage_installer_command(online) + "\n) > /tmp/wsm-copy.log 2>&1",
                 "/tmp/wsm-copy.log")) {
         fail("WSMac couldn't send the installer copy command. Save a diagnostic report."); return false;
     }
@@ -942,7 +964,7 @@ bool Provisioner::step_install() {
     const auto copy = verdict(wait_s(7200), "installer copy", [&](int t) {
         {
             std::lock_guard<std::mutex> l(mu_); snap_.percent = 50 + std::min(7.0, t / 60.0);
-            snap_.detail = "Preparing the local installer; " + std::to_string(t / 60) + " min elapsed. Your downloaded installer is kept.";
+            if (!online) snap_.detail = "Preparing the local installer; " + std::to_string(t / 60) + " min elapsed. Your downloaded installer is kept.";
         }
         std::string reply;
         if (wsm::core::QmpUnixClient(qmp_sock()).execute("{\"execute\":\"query-blockstats\"}", reply, 3000))
@@ -959,7 +981,10 @@ bool Provisioner::step_install() {
              " minutes. Close other heavy programs and press Try again. Your downloaded installer is kept.");
         return false;
     }
-    if (copy != Verdict::Green) { fail("The macOS installer couldn't be copied to the disk."); return false; }
+    if (copy != Verdict::Green) {
+        fail(online ? "Recovery's macOS installer app wasn't found on the installer image." : "The macOS installer couldn't be copied to the disk.");
+        return false;
+    }
 
     // License acceptance was given explicitly by the user in the setup wizard (recorded in
     // runtime/config/license-acceptance.json) before begin() could be called.
@@ -972,7 +997,7 @@ bool Provisioner::step_install() {
                 // the installer disk, stage the normal copy onto the target and run that one.
                 "[ -n \"$A\" ] && { \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\" || "
                 "{ case \"$A\" in \"$V\"/*) false;; esac && echo 'No-copy installer refused; copying it' && "
-                "WSM_STAGE_COPY=1 sh /tmp/wsm-stage-installer.sh \"$V\" && A=$(cat /tmp/wsm-installer-app) && "
+                "WSM_STAGE_COPY=1 " + stage_installer_command(online) + " && A=$(cat /tmp/wsm-installer-app) && "
                 "\"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"; }; } > /tmp/wsm-install.log 2>&1",
                 "/tmp/wsm-install.log")) {
         fail("WSMac couldn't start the macOS installation command. Save a diagnostic report."); return false;
@@ -1004,7 +1029,12 @@ bool Provisioner::step_wait_first_boot() {
     const uint64_t written = fully_written_bytes(*macos_profile(setup_macos()));   // Tahoe: 36 GB (L-312)
     const int dark_limit = (disk_bytes() >= written ? 10 * 60 : 45 * 60) * slow_;
     uint64_t dark_size = 0;         // disk size when it went dark
-    for (int t = 0; t < wait_s(4 * 3600);) {
+    // L-114: the online installer downloads macOS inside startosinstall first (then ~12 min of quiet
+    // validation under a lit Terminal, which no rule below treats as a stall).
+    const auto pl = plan();
+    const bool online = pl.reuse_installer && pl.installer_online;
+    const int cap = wait_s(install_wait_cap_s(online, pl.download_bytes));
+    for (int t = 0; t < cap;) {
         if (!first_poll) {
             const int interval = t < 180 ? 5 : 10;
             pause_ms(interval * 1000);
@@ -1014,8 +1044,9 @@ bool Provisioner::step_wait_first_boot() {
         if (t / 60 != last_detail_minute) {
             last_detail_minute = t / 60;
             std::lock_guard<std::mutex> l(mu_);
-            snap_.detail = "macOS is installing and may restart several times. Waiting for initial setup; " +
-                           std::to_string(t / 60) + " min elapsed.";
+            snap_.detail = std::string(online ? "macOS downloads from Apple, then installs and may restart several times. "
+                                              : "macOS is installing and may restart several times. ") +
+                           "Waiting for initial setup; " + std::to_string(t / 60) + " min elapsed.";
         }
         if (!vm_running()) {  // the guest powered off rather than restarting: start it again
             log("runtime stopped during install; starting it again");
@@ -1104,18 +1135,15 @@ bool Provisioner::step_wait_first_boot() {
             fs::create_directories((fs::path(root_) / "logs").string(), ec);
             fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/installer-error-screen.ppm").string(),
                           fs::copy_options::overwrite_existing, ec);
-            fail("The macOS installer reported an error before first boot. Save a diagnostic report.");
+            fail(online ? "Downloading or installing macOS from Apple failed before first boot. Check the network connection, then press Try again."
+                        : "The macOS installer reported an error before first boot. Save a diagnostic report.");
             return false;
         }
         uint64_t now = disk_bytes();
         const uint64_t grown_bytes = now > start ? now - start : 0;
-        // From startosinstall to first boot the disk grows ~38 GB on Tahoe (~19 GB preparing, ~19 GB
-        // installing; measured on the D: test runs, with and without the staged copy). The old
-        // 14 GB divisor reached 92 % after a third of the install and then sat there for an hour.
-        double grown = static_cast<double>(grown_bytes) / (36.0 * 1024 * 1024 * 1024);
         {
             std::lock_guard<std::mutex> l(mu_);
-            snap_.percent = std::max(snap_.percent, std::min(92.0, 58 + grown * 34));
+            snap_.percent = std::max(snap_.percent, install_wait_percent(grown_bytes));
         }
         // A quiet qcow2 may still be actively written within already allocated blocks. Recovery
         // Terminal remaining on screen means startosinstall has not reached first boot yet.
@@ -1133,7 +1161,7 @@ bool Provisioner::step_wait_first_boot() {
             q.send_key_qcode("shift");
         }
     }
-    fail("Installing macOS took longer than " + std::to_string(wait_s(4 * 3600) / 3600) + " hours and was stopped." + wsm::runtime::nested_vm_note());
+    fail("Installing macOS took longer than " + std::to_string(cap / 3600) + " hours and was stopped." + wsm::runtime::nested_vm_note());
     return false;
 }
 

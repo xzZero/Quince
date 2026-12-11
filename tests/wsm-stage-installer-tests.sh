@@ -128,4 +128,27 @@ FAST_FREE=290000 FAST_NO_APP=1 sh "$script" "$fast_target" "$package"
 cmp "$package" "$fast_target/Applications/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg"
 echo "$fast_target/Applications/Install macOS Tahoe.app" | cmp - "$app_file"
 rm -f "$app_file"
-echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback'
+# L-114 online installer (Recovery's own app downloads macOS): explicit flag only, nothing staged.
+recovery="$base/recovery"
+online_app="$recovery/Install macOS Sequoia.app"
+mkdir -p "$recovery/Install macOS Broken.app" "$online_app/Contents/Resources"
+printf '#!/bin/sh\nexit 0\n' > "$online_app/Contents/Resources/startosinstall"
+chmod +x "$online_app/Contents/Resources/startosinstall"
+online_target="$base/Online HD"
+mkdir -p "$online_target"
+calls_before=$(wc -l < "$base/calls")
+out=$(WSM_INSTALL_ONLINE=1 WSM_RECOVERY_ROOT="$recovery" sh "$script" "$online_target" "$base/no.pkg")
+echo "$online_app" | cmp - "$app_file"
+[ "$out" = 'Online installer: Recovery downloads macOS from Apple' ]
+[ "$(wc -l < "$base/calls")" = "$calls_before" ]
+[ -z "$(ls -A "$online_target")" ]
+rm -f "$app_file"
+if WSM_INSTALL_ONLINE=1 WSM_RECOVERY_ROOT="$base/no-recovery" sh "$script" "$online_target" 2>/dev/null; then echo 'FAIL: online without an app'; exit 1; fi
+[ ! -e "$app_file" ]
+if WSM_INSTALL_ONLINE=1 WSM_STAGE_COPY=1 WSM_RECOVERY_ROOT="$recovery" sh "$script" "$online_target" 2>/dev/null; then echo 'FAIL: online copy'; exit 1; fi
+[ ! -e "$app_file" ]
+# Without the flag a missing package still fails: never an accidental 16-20 GB download.
+err=$(WSM_RECOVERY_ROOT="$recovery" sh "$script" "$online_target" "$base/no.pkg" 2>&1) && { echo 'FAIL: missing package ignored'; exit 1; }
+[ "$err" = "Missing installer package: $base/no.pkg" ]
+[ ! -e "$app_file" ]
+echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback, online installer'
