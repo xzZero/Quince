@@ -760,6 +760,16 @@ bool Provisioner::step_create_runtime() {
             fail("macOS couldn't be prepared. Save a diagnostic report to check what went wrong, then try again.");
         return false;
     }
+    {   // L-114: the route goes with the installer disk just attached; later steps read only this.
+        const fs::path marker = fs::path(vm_dir_) / "wsm-installer-online";
+        std::error_code ec;
+        fs::remove(marker, ec);
+        if (p.installer_online) {
+            fs::create_directories(vm_dir_, ec);
+            std::ofstream out(marker.string(), std::ios::binary);
+            if (!(out << "online\n") || !out.flush()) { fail("Quince couldn't record the macOS installer type. Save a diagnostic report."); return false; }
+        }
+    }
     reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=1");
     // Keep the entire 128 GiB qcow2 L2 metadata table (16 MiB) in RAM during installation so
     // macOS's ~200 GB of install I/O never thrashes the host filesystem with metadata seeks.
@@ -824,6 +834,11 @@ std::string Provisioner::script_to_tmp(const std::string& name, bool stick) cons
 bool Provisioner::start_vm(std::string& out, std::string& gpu_err) const {
     return start_with_gpu_fallback(VmPaths{root_, vm_}, [this](const std::string& a, std::string* o) { return reims(a, o); },
                                    [this](const std::string& line) { log(line); }, out, gpu_err);
+}
+
+bool Provisioner::installer_online() const {
+    std::error_code ec;
+    return fs::exists(fs::path(vm_dir_) / "wsm-installer-online", ec);
 }
 
 int Provisioner::wait_s(int base_s) const {
@@ -943,10 +958,10 @@ bool Provisioner::step_install() {
     if (!guest_shell(pick_target)) { fail("WSMac couldn't check the prepared disk. Save a diagnostic report."); return false; }
     if (verdict(60 * slow_, "disk selection", nullptr) != Verdict::Green) { fail("The prepared disk wasn't available to the installer."); return false; }
 
-    const auto pl = plan();
-    const bool online = pl.reuse_installer && pl.installer_online;
+    const bool online = installer_online();
     char about[64];
-    snprintf(about, sizeof(about), "About %.0f GB, inside the macOS installer", static_cast<double>(pl.download_bytes) / 1e9);
+    snprintf(about, sizeof(about), "About %.0f GB, inside the macOS installer",
+             static_cast<double>(macos_profile(setup_macos())->download_bytes) / 1e9);
     if (online) set(ProvState::CopyingInstaller, 50, "Downloading macOS from Apple", about);
     else set(ProvState::CopyingInstaller, 50, "Copying the installer", "This takes a few minutes");
     const std::string stage_script = script_to_tmp("wsm-stage-installer.sh", stick);
@@ -982,7 +997,7 @@ bool Provisioner::step_install() {
         return false;
     }
     if (copy != Verdict::Green) {
-        fail(online ? "Recovery's macOS installer app wasn't found on the installer image." : "The macOS installer couldn't be copied to the disk.");
+        fail(online ? "Recovery's macOS installer couldn't be prepared." : "The macOS installer couldn't be copied to the disk.");
         return false;
     }
 
@@ -991,14 +1006,17 @@ bool Provisioner::step_install() {
     set(ProvState::Installing, 58, "Installing macOS", "Your PC can be used normally meanwhile");
     // The stage script names the app it verified (on the target, or on the installer disk
     // when nothing had to be copied); an older script leaves only the target's app.
+    // startosinstall restarts the VM when it succeeds. If it refuses the no-copy app on the
+    // installer disk, stage the normal copy onto the target and run that one. The online route
+    // has no copy: its failure (no network, say) stays the failure.
+    const std::string copy_fallback = online ? std::string("false") :
+        "{ case \"$A\" in \"$V\"/*) false;; esac && echo 'No-copy installer refused; copying it' && "
+        "WSM_STAGE_COPY=1 " + stage_installer_command(false) + " && A=$(cat /tmp/wsm-installer-app) && "
+        "\"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"; }";
     if (!guest_shell(pick_target + " && A=$(cat /tmp/wsm-installer-app 2>/dev/null); "
                 "[ -x \"$A/Contents/Resources/startosinstall\" ] || A=$(ls -d \"$V\"/Applications/Install\\ macOS*.app | head -1); "
-                // startosinstall restarts the VM when it succeeds. If it refuses the no-copy app on
-                // the installer disk, stage the normal copy onto the target and run that one.
-                "[ -n \"$A\" ] && { \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\" || "
-                "{ case \"$A\" in \"$V\"/*) false;; esac && echo 'No-copy installer refused; copying it' && "
-                "WSM_STAGE_COPY=1 " + stage_installer_command(online) + " && A=$(cat /tmp/wsm-installer-app) && "
-                "\"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"; }; } > /tmp/wsm-install.log 2>&1",
+                "[ -n \"$A\" ] && { \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\" || " +
+                copy_fallback + "; } > /tmp/wsm-install.log 2>&1",
                 "/tmp/wsm-install.log")) {
         fail("WSMac couldn't start the macOS installation command. Save a diagnostic report."); return false;
     }
@@ -1031,9 +1049,8 @@ bool Provisioner::step_wait_first_boot() {
     uint64_t dark_size = 0;         // disk size when it went dark
     // L-114: the online installer downloads macOS inside startosinstall first (then ~12 min of quiet
     // validation under a lit Terminal, which no rule below treats as a stall).
-    const auto pl = plan();
-    const bool online = pl.reuse_installer && pl.installer_online;
-    const int cap = wait_s(install_wait_cap_s(online, pl.download_bytes));
+    const bool online = installer_online();
+    const int cap = wait_s(install_wait_cap_s(online, macos_profile(setup_macos())->download_bytes));
     for (int t = 0; t < cap;) {
         if (!first_poll) {
             const int interval = t < 180 ? 5 : 10;

@@ -135,6 +135,9 @@ private:
     bool start_vm(std::string& out, std::string& gpu_err) const;   // start with the GPU fallback (TD-52)
     int wait_s(int base_s) const;           // a long wait scaled by drive kind and emulation (TD-15)
     bool wait_for_first_sign_in();
+    // L-114: the installer route recorded when the runtime was created (wsm-installer-online in the
+    // VM folder), never re-derived from the installers folder: Try again keeps the attached disk's route.
+    bool installer_online() const;
     bool click_blue_button(int* clicked_step = nullptr); // Apple's first-run "Get Started"/"Continue", if on screen
 
     // helpers
