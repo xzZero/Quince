@@ -8,6 +8,7 @@
 //   WSMAC_FAKE_SSH_PROBE_RC   exit code with -n (stop and probe calls) instead of WSMAC_FAKE_SSH_RC
 //   WSMAC_FAKE_SSH_PROBE_FD   an fd number of the parent's; logs "probe:open" if it was inherited, else "probe:closed"
 //   WSMAC_FAKE_SSH_SKIP_STDIN set: never read stdin (a guest that exits before reading its input)
+//   WSMAC_FAKE_SSH_CAT_STDOUT stdout in place of WSMAC_FAKE_SSH_STDOUT when the remote command is "cat -- ..."
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -41,7 +42,9 @@ int main(int argc, char** argv) {
             std::fclose(f);
         }
     }
-    if (const char* out = std::getenv("WSMAC_FAKE_SSH_STDOUT")) { std::fputs(out, stdout); std::fflush(stdout); }
+    const char* cat = std::getenv("WSMAC_FAKE_SSH_CAT_STDOUT");
+    if (cat && std::string(argv[argc - 1]).rfind("cat -- ", 0) == 0) { std::fputs(cat, stdout); std::fflush(stdout); }
+    else if (const char* out = std::getenv("WSMAC_FAKE_SSH_STDOUT")) { std::fputs(out, stdout); std::fflush(stdout); }
     if (const char* err = std::getenv("WSMAC_FAKE_SSH_STDERR")) std::fputs(err, stderr);
     if (const char* ms = std::getenv("WSMAC_FAKE_SSH_SLEEP_MS"); ms && !no_stdin)
         std::this_thread::sleep_for(std::chrono::milliseconds(std::strtoul(ms, nullptr, 10)));

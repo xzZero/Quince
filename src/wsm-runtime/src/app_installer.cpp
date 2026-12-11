@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -64,8 +65,9 @@ std::string stem_of(const std::string& name) {
 }
 
 // Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino).
+// O_NONBLOCK: a FIFO swapped in after the check must not hang the worker (it is then refused).
 int open_checked(const fs::path& p, uint64_t dev, uint64_t ino) {
-    const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     struct stat st{};
     if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_dev) == dev &&
         static_cast<uint64_t>(st.st_ino) == ino)
@@ -107,8 +109,11 @@ std::variant<InstallSource, std::string> check_install_source(const std::string&
     struct stat st{};
     if (!kind || ::stat(canonical.c_str(), &st) != 0 || (*kind == InstallKind::App ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)))
         return std::string("Quince installs .dmg, .pkg, .mpkg, .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz and .xip files and .app folders.");
-    // 3. Never a protected path (keys, secrets, the data root...).
-    if (path_is_protected(canonical, protected_paths)) return std::string("Quince doesn't read files from that folder.");
+    // 3. Never a protected path (keys, secrets, the data root...), nor a .app folder holding one
+    //    (tar would pack it).
+    const auto holds = [&](const fs::path& p) { return *kind == InstallKind::App && path_is_protected(p, {canonical}); };
+    if (path_is_protected(canonical, protected_paths) || std::any_of(protected_paths.begin(), protected_paths.end(), holds))
+        return std::string("Quince doesn't read files from that folder.");
     // 4. Without the user's own pick, only a file in a shared folder.
     if (!chosen_by_user && share_guest_path(shares, canonical).empty())
         return std::string("That file isn't in a shared folder. Choose it in Quince to install it.");
@@ -285,7 +290,10 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
     std::vector<std::string> ids, names;
     for (const auto& a : found) {
         const std::string png = app_icon_file(root_, a.id, ".png");
-        if (guest_copy_from(*g, a.png, png, 8ull << 20, 60000) && !is_png(png)) fs::remove(png, ec);
+        // Checked before it replaces the icon, so a non-PNG never sits at the served path.
+        const std::string fresh = png + ".new";
+        if (guest_copy_from(*g, a.png, fresh, 8ull << 20, 60000) && is_png(fresh)) fs::rename(fresh, png, ec);
+        fs::remove(fresh, ec);
         AppBundleInfo info;
         info.id = a.id;
         info.name = a.name;

@@ -118,6 +118,11 @@ static int run(const fs::path& tmp) {
         fs::create_directories(S / "Real App.app" / "Contents");
         const auto app = std::get<InstallSource>(check_install_source((S / "Real App.app").string(), false, shares, prot));
         CHECK(app.kind == InstallKind::App && app.remote_name == "Real_App.app.tar");
+        // A .app folder that holds a protected path is refused: tar would pack it.
+        fs::create_directories(S / "Box.app");
+        const auto prot_in = share_protected_paths(root, S / "Box.app" / "bin", tmp / "ui");
+        CHECK(std::holds_alternative<std::string>(check_install_source((S / "Box.app").string(), true, shares, prot_in)));
+        CHECK(std::holds_alternative<InstallSource>(check_install_source((S / "Box.app").string(), true, shares, prot)));
     }
 
     // The runtime: a vm.toml and a qemu.pid naming this process, whose exe is "Quince's QEMU".
@@ -183,6 +188,34 @@ static int run(const fs::path& tmp) {
                 CHECK(remote.find("inbox/My App") == std::string::npos);
         }
         CHECK(copied && ran);
+    }
+    {   // The icon: a PNG from the guest is kept; a later non-PNG never replaces it (checked before rename).
+        const fs::path icon = app_icon_file(root.string(), "com.example.Hello", ".png");
+        const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + "pixels";
+        setenv("WSMAC_FAKE_SSH_CAT_STDOUT", png.c_str(), 1);
+        CHECK(installer.start(ok) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        AppBundleInfo hello;
+        CHECK(installer.status().ok && slurp(icon) == png && registry.find("com.example.Hello", hello) && hello.icon_path == icon.string());
+        setenv("WSMAC_FAKE_SSH_CAT_STDOUT", "not a png", 1);
+        CHECK(installer.start(ok) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(installer.status().ok && slurp(icon) == png);
+        for (const auto& e : fs::directory_iterator(icon.parent_path())) CHECK(e.path() == icon);   // no .new left
+        unsetenv("WSMAC_FAKE_SSH_CAT_STDOUT");
+    }
+    {   // A file swapped after its check is refused (TOCTOU); a FIFO in its place never hangs the worker.
+        const auto checked = std::get<InstallSource>(check_install_source((S / "x.zip").string(), true, shares, prot));
+        fs::remove(S / "x.zip");
+        CHECK(::mkfifo((S / "x.zip").c_str(), 0600) == 0);
+        CHECK(installer.start(checked) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installer.status().error.find("changed after it was checked") != std::string::npos);
+        std::ofstream(S / "swap") << dmg_bytes;   // made while x.zip exists: a new inode
+        fs::rename(S / "swap", S / "x.zip");
+        CHECK(installer.start(checked) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installer.status().error.find("changed after it was checked") != std::string::npos);
     }
     {   // Without consent: no prefix. And an APP line with id ../../etc is skipped.
         fs::remove(log);
