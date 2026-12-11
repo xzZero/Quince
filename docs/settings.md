@@ -128,7 +128,7 @@ Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a 
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Version and graphics | Every page header, the library and About (read only) | | The running instance's macOS version and graphics mode, such as "macOS Tahoe 26 · reims Metal". |
+| Version and graphics | Every page header, the library and About (read only); each row in Settings > macOS instances and the version list | | The macOS version and its graphics mode: "macOS Tahoe 26 · reims Metal" (Tahoe, with reims Metal) or "macOS Sequoia 15 · fallback display, no Metal" (Sequoia and Sonoma). Picking a version without Metal for a new instance shows the no-Metal note (L-312) before setup starts. |
 | Default instance | Settings > macOS instances ("Make default"); `quince --set-default <name>` | `wsmac-default` | The instance that Quince runs. The page is hidden until Quince has the instances API. |
 
 ## Developer and About

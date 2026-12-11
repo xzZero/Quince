@@ -168,7 +168,7 @@ function world(over = {}) {
   // L-320: an import whose export named no known version is not shown as Tahoe or as a bare slug.
   check($("instance-imp").textContent.includes("macOS (version unknown)"), "unknown instance row: " + $("instance-imp").textContent);
   check($("make-default-work").disabled === true && $("make-default-wsmac-default").disabled === true, "Make default disabled while running / for the default");
-  check($("versions-list").textContent === "macOS Tahoe, macOS Sonoma (not verified)", "versions: " + $("versions-list").textContent);
+  check($("versions-list").textContent === "macOS Tahoe Set upmacOS Sonoma (not verified) Set up", "versions: " + $("versions-list").textContent);
 
   // ---- L-322: the Graphics row shows at once, as loading, while reims-ctl lists the GPUs (over 1.5 s) ----
   $("gpu-row").hidden = true;   // as index.html has it

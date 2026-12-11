@@ -928,11 +928,22 @@ $("disk-apply").onclick = async () => {
   refreshRuntime();
 };
 
+// ---------- macOS version and GPU badge (P3 B1) ----------
+// The GPU part comes from reims-ctl's own `graphics` value, never from the version name; any other
+// value (or none) gives no GPU part. Version 0 drops the number.
+const GPU_TEXT = { "reims-vgpu": "reims Metal", "vmware-svga": "fallback display, no Metal" };
+function versionBadge(name, version, graphics) {
+  const base = (name || "macOS") + (version ? ` ${version}` : "");
+  return Object.hasOwn(GPU_TEXT, graphics) ? `${base} · ${GPU_TEXT[graphics]}` : base;
+}
+const NO_METAL = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
+
 // ---------- About ----------
 // Quince has no updater (spec 2 non-goal): the package manager updates it. The version is quinced's.
 async function refreshAbout() {
   let h; try { h = await api("/api/health"); } catch { return; }
   $("about").textContent = h && h.version ? `Quince ${h.version}` : "Quince";
+  try { const vm = await api("/api/vm/status"); if (vm.macos_name) $("about-macos").textContent = versionBadge(vm.macos_name, vm.macos_version, vm.graphics); } catch { /* no status: no line */ }
 }
 
 async function refreshUiScale() {
@@ -1280,7 +1291,18 @@ async function refreshInstances(focusName) {
   let r, v;
   try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
-  $("versions-list").textContent = versions.length ? versions.map((x) => x.name + (x.supported ? "" : " (not verified)")).join(", ") : "—";
+  // Each version is a row with its GPU text; "Set up" opens the new-instance form (B1).
+  if (versions.length) {
+    $("versions-list").replaceChildren(...versions.filter((x) => x && typeof x.slug === "string").map((x) => {
+      const row = document.createElement("div");
+      row.append(versionBadge(x.name, 0, x.graphics) + (x.supported ? "" : " (not verified)") + " ");
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = `pick-version-${x.slug}`;
+      b.textContent = "Set up"; b.setAttribute("aria-label", `Set up a new ${x.name} instance`);
+      b.onclick = () => pickVersion(x);
+      row.append(b);
+      return row;
+    }));
+  } else $("versions-list").textContent = "—";
   const list = $("instances-list");
   if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
   // The default can change only while no macOS runs (wsmacd answers 409 otherwise).
@@ -1296,7 +1318,7 @@ async function refreshInstances(focusName) {
     const title = document.createElement("div"); title.className = "row-title"; title.textContent = i.name;
     if (i.name === r.default) { const b = document.createElement("span"); b.className = "badge"; b.textContent = "Default"; title.append(" ", b); }
     const sub = document.createElement("div"); sub.className = "row-sub";
-    const macos = (i.macos_name || "macOS") + (i.macos_version ? ` ${i.macos_version}` : "");
+    const macos = versionBadge(i.macos_name, i.macos_version, i.graphics);
     const inUse = state.instance && i.name === state.instance && i.name !== r.default ? " · In use" : "";
     sub.textContent = `${macos} · ${i.ready ? INSTANCE_STATE[i.state] || i.state : "Not set up"}${inUse}`;
     text.append(title, sub);
@@ -1319,6 +1341,28 @@ async function refreshInstances(focusName) {
   const el = keep && document.getElementById(keep);
   if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
 }
+
+// New instance: pick a version, read the no-Metal note (L-312), then start setup (POST /api/setup/begin).
+let pickedVersion = null;
+function pickVersion(x) {
+  pickedVersion = x.slug;
+  $("new-instance").hidden = false;
+  $("new-instance-note").hidden = x.graphics !== "vmware-svga";
+  $("new-instance-note").textContent = NO_METAL;
+  $("new-instance-name").focus();
+}
+$("new-instance-start").onclick = async () => {
+  const name = $("new-instance-name").value;
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) { toast("Name the instance with up to 32 lowercase letters, digits or hyphens.", "bad"); return; }
+  if (!$("new-instance-licence").checked) { toast("Accept the macOS licence to set up macOS.", "bad"); return; }
+  if (!pickedVersion) return;
+  const b = $("new-instance-start"); b.disabled = true;
+  let r; try { r = await api("/api/setup/begin", { method: "POST", json: { instance: name, macos: pickedVersion, license_accepted: true, via: "setup wizard" } }); } catch { r = null; }
+  b.disabled = false;
+  const ok = r && r.ok !== false;
+  toast(ok ? `Setting up ${name}.` : (r && r.error) || "Couldn't start the setup.", ok ? "" : "bad");
+  if (ok) $("new-instance").hidden = true;
+};
 
 // File access for wsmac (C0, L-314): Quince opens the pane in macOS and reads the result; the user
 // turns Full Disk Access for sshd-keygen-wrapper on or off there.
@@ -1447,7 +1491,7 @@ async function refreshRuntime() {
     // States and Make default follow a start or stop; "In use" follows a switch of wsmacd's instance.
     if (currentPage === "instances" && (state.runtime !== was || state.instance !== wasInstance)) refreshInstances();
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
-    if (vm.macos_name) $("rt-version").textContent = vm.macos_name;   // the instance's recorded macOS (L-313)
+    if (vm.macos_name) $("empty-version").textContent = $("rt-version").textContent = versionBadge(vm.macos_name, vm.macos_version, vm.graphics);   // the instance's recorded macOS (L-313) and GPU mode (B1)
     if (vm.ram_mb) {
       const used = vm.working_set_mb || 0;
       $("rt-mem").textContent = used

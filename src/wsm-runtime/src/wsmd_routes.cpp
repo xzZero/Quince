@@ -743,7 +743,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto vm = ctx.runtime.current();
         const json body{{"state", state}, {"working_set_mb", rt.working_set_mb},
                         {"vm_exists", std::filesystem::exists(vm.vm_toml())}, {"instance", rt.instance},
-                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"pid", rt.pid},
+                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"macos", instance_macos(vm)},
+                        {"macos_version", macos_profile(instance_macos(vm)) ? macos_profile(instance_macos(vm))->major : 0}, {"pid", rt.pid},
                         {"ssh_port", runtime_ssh_port(ctx.root, rt.instance)}, {"qmp_reachable", rt.qmp_reachable},
                         {"guest_connected", connected}, {"vcpus", vcpus}, {"ram_mb", ram_mb},
                         // P3 W7: Mac windows on the desktop now, and whether a host display is connected (never connects).

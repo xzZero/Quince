@@ -381,6 +381,10 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(vs2.at("instance") == "sonoma" && vs2.at("ssh_port") == 53299 && vs2.at("vcpus") == 2);
         CHECK(vs2.at("macos_name") == "macOS Sonoma");   // L-313: the Manager's label
         CHECK(vs2.at("graphics") == "vmware-svga");      // K5: Sonoma runs the fallback display
+        CHECK(vs2.at("macos") == "sonoma" && vs2.at("macos_version") == 14);   // B1: the same keys as an /api/instances item
+        std::ofstream(sonoma.config_dir() / "macos", std::ios::trunc) << "nosuch";
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("macos_version") == 0);   // unknown slug
+        std::ofstream(sonoma.config_dir() / "macos", std::ios::trunc) << "sonoma";
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/setup/progress", H)).body).at("instance") == "sonoma");
         CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"vm":"Bad_Name"})")).status == 400);
         // L-318: setup's manual key, click and frame routes drive the selected instance's QMP socket.

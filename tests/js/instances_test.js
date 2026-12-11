@@ -15,10 +15,10 @@ function world(over = {}) {
   const s = {
     vm: "stopped", active: "wsmac-default", def: "wsmac-default", posts: [], gets: [],
     list: [
-      { name: "wsmac-default", state: "stopped", macos: "tahoe", macos_name: "macOS Tahoe", macos_version: 26, ready: true },
+      { name: "wsmac-default", state: "stopped", macos: "tahoe", macos_name: "macOS Tahoe", macos_version: 26, graphics: "reims-vgpu", ready: true },
       { name: "work", state: "stopped", macos: "sonoma", macos_name: "macOS Sonoma", macos_version: 14, ready: true },
       { name: "imp", state: "stopped", macos: "unknown", macos_name: "macOS (version unknown)", macos_version: 0, ready: true },
-      { name: "new", state: "stopped", macos: "sequoia", macos_name: "macOS Sequoia", macos_version: 15, ready: false },
+      { name: "new", state: "stopped", macos: "sequoia", macos_name: "macOS Sequoia", macos_version: 15, graphics: "vmware-svga", ready: false },
     ],
     ...over,
   };
@@ -31,7 +31,7 @@ function world(over = {}) {
       s.def = s.active = body.name; return reply({ ok: true });
     }
     if (path === "/api/instances") return reply({ default: s.def, instances: s.list });
-    if (path === "/api/versions") return reply({ online: false, versions: [{ slug: "tahoe", name: "macOS Tahoe", supported: true }] });
+    if (path === "/api/versions") return reply({ online: false, versions: [{ slug: "tahoe", name: "macOS Tahoe", supported: true, graphics: "reims-vgpu" }, { slug: "sonoma", name: "macOS Sonoma", supported: true, graphics: "vmware-svga" }] });
     if (path === "/api/vm/status") return reply({ state: s.vm, instance: s.active, macos_name: "macOS Tahoe" });
     if (path === "/api/windows" || path === "/api/apps") return reply([]);
     return reply({});
@@ -51,9 +51,32 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   // ---- rows: macOS name and version from wsmacd, state, default badge ----
   check(rowOf(w, "work").textContent.includes("macOS Sonoma 14 · Stopped"), "work row: " + rowOf(w, "work").textContent);
   check(rowOf(w, "imp").textContent.includes("macOS (version unknown) · Stopped"), "unknown version row: " + rowOf(w, "imp").textContent);
-  check(rowOf(w, "new").textContent.includes("macOS Sequoia 15 · Not set up"), "not set up row: " + rowOf(w, "new").textContent);
+  check(rowOf(w, "new").textContent.includes("macOS Sequoia 15 · fallback display, no Metal · Not set up"), "not set up row: " + rowOf(w, "new").textContent);
   check(rowOf(w, "wsmac-default").textContent.includes("Default") && !rowOf(w, "work").textContent.includes("Default"), "only the default has the badge");
 
+
+  // ---- P3 B1: GPU badges on rows, and the version picker ----
+  check(rowOf(w, "wsmac-default").textContent.includes("macOS Tahoe 26 · reims Metal · "), "tahoe row badge: " + rowOf(w, "wsmac-default").textContent);
+  check(!rowOf(w, "work").textContent.includes("Metal"), "no graphics from wsmacd: no GPU part");
+  const pickers = $("versions-list").children;
+  check(pickers.length === 2 && pickers[0].textContent.includes("macOS Tahoe · reims Metal") && pickers[1].textContent.includes("macOS Sonoma · fallback display, no Metal"), "picker rows: " + $("versions-list").textContent);
+  s.posts.length = 0;
+  await $("pick-version-tahoe").click(); await settle();
+  check($("new-instance-note").hidden === true, "reims entry: no Metal warning");
+  await $("pick-version-sonoma").click(); await settle();
+  const L312 = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
+  check($("new-instance-note").hidden === false && $("new-instance-note").textContent === L312, "L-312 text: " + $("new-instance-note").textContent);
+  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "nothing sent before Start");
+  $("new-instance-name").value = "Bad Name!"; $("new-instance-licence").checked = true;
+  await $("new-instance-start").click(); await settle();
+  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "invalid name refused in the page");
+  $("new-instance-name").value = "work2"; $("new-instance-licence").checked = false;
+  await $("new-instance-start").click(); await settle();
+  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "licence must be accepted");
+  $("new-instance-licence").checked = true;
+  await $("new-instance-start").click(); await settle();
+  const begin = s.posts.find((p) => p.path === "/api/setup/begin");
+  check(begin && begin.body.instance === "work2" && begin.body.macos === "sonoma" && begin.body.license_accepted === true, "begin body: " + JSON.stringify(begin));
   // ---- Narrator: one name per button; the row can take focus ----
   check($("make-default-work").getAttribute("aria-label") === "Make work the default instance", "button name: " + $("make-default-work").getAttribute("aria-label"));
   check(rowOf(w, "work").getAttribute("tabindex") === "-1", "row focusable from script only (keyboard order unchanged)");

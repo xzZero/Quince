@@ -65,6 +65,7 @@
         <span></span>
       </div>
       <h2>Bring your first Mac app</h2>
+      <p class="row-sub" id="empty-version"></p>
       <p>Drop a <kbd>.dmg</kbd>, <kbd>.pkg</kbd>, <kbd>.zip</kbd> or <kbd>.app</kbd> here, or double-click one in Files. It lands in the app grid and opens in its own window.</p>
       <button class="btn primary" id="empty-add">Choose a file</button>
     </section>
@@ -527,7 +528,13 @@
           <div id="instances-list"></div>
           <p class="row-sub" id="instances-note" hidden></p>
           <p class="row-sub">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
-          <div class="row"><div><div class="row-title">macOS versions</div><div class="row-sub" id="versions-list">—</div></div></div>
+          <div class="row stacked"><div class="row-title">macOS versions</div><div id="versions-list" class="row-sub">—</div></div>
+          <div class="row stacked" id="new-instance" hidden>
+            <p class="row-sub" id="new-instance-note" hidden></p>
+            <label class="row-sub">Instance name <input type="text" id="new-instance-name" maxlength="32" autocomplete="off" /></label>
+            <label class="row-sub"><input type="checkbox" id="new-instance-licence" /> I accept the <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.</label>
+            <button class="btn primary" id="new-instance-start">Start setup</button>
+          </div>
           <div class="row stacked" id="macos-account-settings" hidden>
             <div class="password-settings">
               <div class="row-title">Runtime password</div>
@@ -572,6 +579,7 @@
         <section class="page" id="page-about" aria-labelledby="page-about-title" hidden>
           <h2 id="page-about-title" tabindex="-1">About</h2>
           <p class="about"><img src="/ui/quince.png" alt="" /><span id="about">Quince</span></p>
+          <p class="row-sub" id="about-macos"></p>
           <p class="row-sub" id="about-credits">Runs macOS apps on Linux. Based on WSMac. Quince is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
           <p class="row-sub" id="about-licences">Licences: Quince code, and the code it is built on, is under Apache-2.0. Third-party parts keep their own licences, such as QEMU (GPL-2.0) and reims; see THIRD_PARTY_NOTICES.md and LICENSES/ in Quince's source.</p>
           <p class="row-sub" id="about-update">Quince has no updater: update it with your package.</p>
