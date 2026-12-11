@@ -86,7 +86,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/gpu_choice.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_app_path.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_clock.hpp` | port | P1 | `gmtime_s` → `gmtime_r` |
-| `src/wsm-runtime/include/wsm/guest_link.hpp` | port | P1 | new in P1 G1: headless `GuestLink`, `ShareMounter`, `mount_guest_share` (moved from `window_streamer`); P1 done G1 |
+| `src/wsm-runtime/include/wsm/guest_link.hpp` | builds | P1 | new in P1 G1: headless `GuestLink`, `ShareMounter`, `mount_guest_share` (moved from `window_streamer`); P1 done G1 |
 | `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`) |
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1 |
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6 |
@@ -98,7 +98,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
 | `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9) |
-| `src/wsm-runtime/include/wsm/interop_token.hpp` | port | P1 | new in P1 G1: interop token moved from `interop.hpp`, `secret_file` Regenerate; P1 done G1 |
+| `src/wsm-runtime/include/wsm/interop_token.hpp` | builds | P1 | new in P1 G1: interop token moved from `interop.hpp`, `secret_file` Regenerate; P1 done G1 |
 | `src/wsm-runtime/include/wsm/job_runner.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/keyboard_map.hpp` | port | P1 | created by P1 from the pure part of `input_map.hpp`; P1 done K1 |
 | `src/wsm-runtime/include/wsm/keychain.hpp` | port | P2 | signing identities into the guest keychain for Xcode builds |
@@ -153,7 +153,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/app_registry.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp` |
 | `src/wsm-runtime/src/gpu_choice.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/guest_link.cpp` | port | P1 | new in P1 G1; P1 done G1 |
+| `src/wsm-runtime/src/guest_link.cpp` | builds | P1 | new in P1 G1; P1 done G1 |
 | `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | P1 done G1 |
 | `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings; P1 done G1 |
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
@@ -286,7 +286,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_git_credential_tests.cpp` | port | P2 | |
 | `tests/wsmac_gpu_choice_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_guest_clock_tests.cpp` | port | P1 | |
-| `tests/wsmac_guest_link_tests.cpp` | port | P1 | new in P1 G1; P1 done G1 |
+| `tests/wsmac_guest_link_tests.cpp` | builds | P1 | new in P1 G1; P1 done G1 |
 | `tests/wsmac_guest_setup_tests.cpp` | port | P1 | P1 done G1 |
 | `tests/wsmac_host_proxy_tests.cpp` | builds | P0 | P1 done G1 |
 | `tests/wsmac_http_message_tests.cpp` | builds | P0 | |
