@@ -40,6 +40,17 @@ static int run(const fs::path& base) {
     CHECK(again.find("com.example.tab", b));
     CHECK(b.name == a.name && b.bundle_path == a.bundle_path && b.icon_path == a.icon_path);
     CHECK(b.arch == wsm::runtime::BinaryArch::Arm64 && b.requires_arm64_translation);
+    {   // moved from wsm_app_sync_tests: quotes, braces and an apostrophe survive a save and reload
+        wsm::runtime::AppBundleInfo q;
+        q.id = "com.example.app"; q.name = "An \"App\" {Example}";
+        q.bundle_path = "/Applications/Alice's App.app"; q.executable_path = q.bundle_path;
+        again.upsert(q);
+        CHECK(again.save());
+        wsm::runtime::AppRegistry reopened(file);
+        wsm::runtime::AppBundleInfo found;
+        CHECK(reopened.load() && reopened.find(q.id, found));
+        CHECK(found.name == q.name && found.bundle_path == q.bundle_path);
+    }
 
     { std::ofstream(file, std::ios::trunc) << "{not json"; }
     wsm::runtime::AppRegistry broken(file);

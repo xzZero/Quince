@@ -166,7 +166,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | `tool_path`, `/proc` RSS and meminfo, CLI-only `[runtime] graphics`; storage-move guard deferred to P3 D1; P1 done C1 |
-| `src/wsm-runtime/src/runtime_password.cpp` | port | P1 | DPAPI → `secret_file` 0600 file (spec 5.2) |
+| `src/wsm-runtime/src/runtime_password.cpp` | port | P1 | DPAPI → `secret_file` 0600 file (spec 5.2); P1 done E2 |
 | `src/wsm-runtime/src/runtime_storage.cpp` | port | P1 | |
 | `src/wsm-runtime/src/setup_assistant.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/setup_assistant_templates.inc` | builds | P0 | included by `setup_assistant.cpp` |
@@ -244,7 +244,7 @@ P7 iOS, P8 release and packaging.
 | `tests/t2/storage_move_t2.cpp` | port | P4 | |
 | `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run |
 | `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test |
-| `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use |
+| `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done E2 |
 | `tests/wsm_child_process_tests.cpp` | port | P1 | P1 done C0 |
 | `tests/wsm_core_tests.cpp` | port | P1 | drop its `compositor.hpp` and `shell_integration` parts |
 | `tests/wsm_fullscreen_tests.cpp` | delete | P0 | tests `wsm-compositor` |

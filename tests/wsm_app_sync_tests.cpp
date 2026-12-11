@@ -1,7 +1,7 @@
-#include "wsm/app_registry.hpp"
 #include "wsm/product.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/runtime_password.hpp"
+#include "wsm/secret_file.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/setup_memory.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -19,11 +19,15 @@
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
 #include "wsm/window_focus.hpp"
-#include "wsm/updater.hpp"
 #include "wsm/ssh_port.hpp"
-#include <windows.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <algorithm>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -35,8 +39,6 @@ bool change_runtime_password_with_runner(const std::string&, const std::string&,
                                          int (*)(const std::string&, const std::string&));
 bool reconcile_runtime_password_with_runner(const std::string&, std::string&,
                                             int (*)(const std::string&, const std::string&));
-bool create_app_shortcuts_in(const std::string&, const std::string&, const std::string&,
-                             const std::filesystem::path&, const std::filesystem::path&, std::string&);
 }
 namespace fs = std::filesystem;
 static int guest_result = 0;
@@ -65,30 +67,24 @@ int main() {
     CHECK(clicks.size() == 4 && clicks[0] == "click-position,left-down");
     CHECK(clicks[1] == "left-up" && clicks[2] == "right-down" && clicks[3] == "right-up");
     CHECK(synchronized_input_batches({"Mfirst", "Mlast"}) == std::vector<std::string>{"last"});
-    CHECK(compare_versions("0.2.5", "0.2.4") == 1 && compare_versions("v0.2.4", "0.2.4") == 0);
-    CHECK(compare_versions("0.10.0", "0.9.9") == 1 && compare_versions("0.2", "0.2.1") == -1);
-    CHECK(compare_versions("0.3.0-beta", "0.3.0") == 0);
     CHECK(pick_free_ssh_port(0) > 0);
     {   // L-214: a service listening on [::1]:p only makes p busy too (skipped without IPv6 loopback).
-        WSADATA wsa{};
-        WSAStartup(MAKEWORD(2, 2), &wsa);
-        SOCKET v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-        DWORD v6only = 1;
-        if (v6 != INVALID_SOCKET) setsockopt(v6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+        const int v6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        const int v6only = 1;
+        if (v6 >= 0) setsockopt(v6, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof v6only);
         sockaddr_in6 a{};
         a.sin6_family = AF_INET6;
         a.sin6_addr = in6addr_loopback;
-        int len = sizeof(a);
-        if (v6 != INVALID_SOCKET && bind(v6, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(v6, 1) == 0 &&
+        socklen_t len = sizeof(a);
+        if (v6 >= 0 && bind(v6, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(v6, 1) == 0 &&
             getsockname(v6, reinterpret_cast<sockaddr*>(&a), &len) == 0) {
             const bool busy = !tcp_port_free(ntohs(a.sin6_port));
-            closesocket(v6);
+            close(v6);
             CHECK(busy);
         } else {
             std::cout << "IPv6 loopback unavailable: L-214 check skipped\n";
-            if (v6 != INVALID_SOCKET) closesocket(v6);
+            if (v6 >= 0) close(v6);
         }
-        WSACleanup();
     }
     {
         const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
@@ -440,33 +436,32 @@ int main() {
         }
     }
 
-    const fs::path root = fs::temp_directory_path() / ("wsm-app-sync-test-" + std::to_string(GetCurrentProcessId()));
+    const fs::path root = fs::temp_directory_path() / ("wsm-app-sync-test-" + std::to_string(getpid()));
     CHECK(!fs::exists(root));
     const auto standalone_ssh = root / "Standalone OpenSSH";
     fs::create_directories(standalone_ssh);
-    for (auto name : {"ssh.exe", "scp.exe", "ssh-keygen.exe"}) { std::ofstream(standalone_ssh / name) << "test fixture"; }
-    CHECK(find_ssh_tool("ssh", {root / "missing", standalone_ssh}) == fs::absolute(standalone_ssh / "ssh.exe"));
-    CHECK(find_ssh_tool("scp", {standalone_ssh}) == fs::absolute(standalone_ssh / "scp.exe"));
-    CHECK(find_ssh_tool("ssh-keygen", {standalone_ssh}) == fs::absolute(standalone_ssh / "ssh-keygen.exe"));
+    for (auto name : {"ssh", "scp", "ssh-keygen"}) { std::ofstream(standalone_ssh / name) << "test fixture"; }
+    CHECK(find_ssh_tool("ssh", {root / "missing", standalone_ssh}) == fs::absolute(standalone_ssh / "ssh"));
+    CHECK(find_ssh_tool("scp", {standalone_ssh}) == fs::absolute(standalone_ssh / "scp"));
+    CHECK(find_ssh_tool("ssh-keygen", {standalone_ssh}) == fs::absolute(standalone_ssh / "ssh-keygen"));
     CHECK(find_ssh_tool("../ssh", {standalone_ssh}).empty());
     CHECK(find_ssh_tool("ssh", {root / "missing"}).empty());
-    wchar_t own_executable[32768]{};
-    CHECK(GetModuleFileNameW(nullptr, own_executable, 32768) != 0);
-    CHECK(process_runs_executable(GetCurrentProcessId(), own_executable));
-    CHECK(!process_runs_executable(GetCurrentProcessId(), standalone_ssh / "ssh.exe"));
+    const fs::path own_executable = fs::read_symlink("/proc/self/exe");
+    CHECK(process_runs_executable(getpid(), own_executable));
+    CHECK(!process_runs_executable(getpid(), standalone_ssh / "ssh"));
     CHECK(!process_runs_executable(0, own_executable));
-    // WSM runs its own qemu-system-x86_64.exe: a process with the same image name but another path
-    // (here: this test, against a copy of itself) must not count as this install's runtime.
+    // Quince runs its own qemu-system-x86_64: a process with the same image name but another file
+    // (here: a copy of this test) must not count as this install's runtime.
     {
         const auto own_pids = processes_running_executable(own_executable);
-        CHECK(std::find(own_pids.begin(), own_pids.end(), GetCurrentProcessId()) != own_pids.end());
-        const fs::path other_install = root / "other-install" / fs::path(own_executable).filename();
+        CHECK(std::find(own_pids.begin(), own_pids.end(), getpid()) != own_pids.end());
+        const fs::path other_install = root / "other-install" / own_executable.filename();
         fs::create_directories(other_install.parent_path());
         CHECK(fs::copy_file(own_executable, other_install));
         const auto other_pids = processes_running_executable(other_install);
-        CHECK(std::find(other_pids.begin(), other_pids.end(), GetCurrentProcessId()) == other_pids.end());
+        CHECK(std::find(other_pids.begin(), other_pids.end(), getpid()) == other_pids.end());
         fs::remove(other_install); fs::remove(other_install.parent_path());
-        CHECK(runtime_qemu_executable("C:\\X") == fs::path("C:\\X\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe"));
+        CHECK(runtime_qemu_executable("/X") == fs::path("/X/runtime/reims-ctl/qemu/current/bin/qemu-system-x86_64"));
     }
     CHECK(qmp_status_name("{\"return\":{\"status\": \"paused\",\"running\":false}}") == "paused");
     CHECK(qmp_status_name("{\"return\":{\"status\":\"running\"}}") == "running");
@@ -475,7 +470,7 @@ int main() {
     CHECK(unexpected_setup_stop("guest-panicked"));
     CHECK(!unexpected_setup_stop("running"));
     CHECK(!unexpected_setup_stop("shutdown"));
-    for (auto name : {"ssh.exe", "scp.exe", "ssh-keygen.exe"}) fs::remove(standalone_ssh / name);
+    for (auto name : {"ssh", "scp", "ssh-keygen"}) fs::remove(standalone_ssh / name);
     fs::remove(standalone_ssh);
     fs::create_directories(root / "runtime" / "config" / "guest");
     CHECK(!wsm::core::QmpUnixClient((root / "missing-qmp.sock").string()).type_ascii_text("test"));
@@ -484,34 +479,16 @@ int main() {
     { std::ofstream(ssh_key) << "test key"; }
     CHECK(ssh_private_key_path(root.string()) == ssh_key.string());
     CHECK(restrict_to_current_account(ssh_key));
-    char previous_local[MAX_PATH]{};
-    const DWORD previous_len = GetEnvironmentVariableA("LOCALAPPDATA", previous_local, MAX_PATH);
-    CHECK(previous_len > 0 && previous_len < MAX_PATH);
-    CHECK(SetEnvironmentVariableA("LOCALAPPDATA", root.string().c_str()));
-    const std::string copy = ssh_private_key_path_impl(root.string(), true);
-    CHECK(!copy.empty() && fs::path(copy) != ssh_key && same_key_contents(ssh_key, copy));
-    const auto root2 = root / "second-install";
-    fs::create_directories(root2 / "runtime" / "config" / "guest");
-    const auto key2 = root2 / "runtime" / "config" / "guest" / "id_ed25519";
-    { std::ofstream(key2) << "different key"; }
-    const std::string copy2 = ssh_private_key_path_impl(root2.string(), true);
-    CHECK(!copy2.empty() && copy2 != copy && same_key_contents(key2, copy2));
-    // L-317: each instance's key has its own copy; the per-instance ssh entries use them side by side.
+    {   // the key is used in place, never copied; a loose mode is tightened to 0600
+        struct stat st{};
+        CHECK(::stat(ssh_key.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+    }
+    // L-317: each instance has its own key file in its guest dir.
     const VmPaths sonoma{root, "sonoma-t"};
     fs::create_directories(sonoma.guest_dir());
     { std::ofstream(sonoma.guest_dir() / "id_ed25519") << "sonoma key"; }
-    const std::string copy3 = ssh_private_key_path_impl(sonoma, true);
-    CHECK(!copy3.empty() && copy3 != copy && same_key_contents(sonoma.guest_dir() / "id_ed25519", copy3));
-    CHECK(same_key_contents(ssh_key, ssh_private_key_path_impl(root.string(), true)));   // the default's copy is kept
     CHECK(ssh_private_key_path(sonoma) == (sonoma.guest_dir() / "id_ed25519").string());
-    fs::remove(fs::path(copy3)); fs::remove(fs::path(copy3).parent_path());
     fs::remove_all(root / "runtime" / "config" / "instances");
-    CHECK(SetEnvironmentVariableA("LOCALAPPDATA", previous_local));
-    fs::remove(fs::path(copy)); fs::remove(fs::path(copy).parent_path());
-    fs::remove(fs::path(copy2)); fs::remove(fs::path(copy2).parent_path());
-    fs::remove(root / "WSMac" / "ssh"); fs::remove(root / "WSMac");
-    fs::remove(key2); fs::remove(key2.parent_path()); fs::remove(key2.parent_path().parent_path());
-    fs::remove(key2.parent_path().parent_path().parent_path()); fs::remove(root2);
     fs::remove(ssh_key);
     CHECK(should_isolate_reims_registry(root));
     const auto vm_dir = root / "runtime" / "reims-ctl" / "vms" / wsm::product::kVmName;
@@ -530,27 +507,7 @@ int main() {
     CHECK(fs::exists(redirected / "report.txt"));
     { std::ifstream in(redirected / "report.txt"); std::string content; std::getline(in, content); CHECK(content == "setup log content"); }
     CHECK(!write_diagnostic_report({root / "missing-desktop"}, "report.txt", "x", report_path));
-    const auto programs = root / "start", desktop = root / "desktop";
-    fs::create_directories(programs); fs::create_directories(desktop);
-    { std::ofstream(programs / "Sketch.lnk") << "existing Windows shortcut";
-      std::ofstream(desktop / "Sketch.lnk") << "existing Windows shortcut"; }
-    std::string link;
-    CHECK(create_app_shortcuts_in("Sketch", "com.example.sketch", "", programs, desktop, link));
-    CHECK(fs::exists(programs / "Sketch (macOS).lnk"));
-    CHECK(fs::exists(desktop / "Sketch (macOS).lnk"));
-    { std::ifstream f(desktop / "Sketch.lnk"); std::string content; std::getline(f, content); CHECK(content == "existing Windows shortcut"); }
-    CHECK(create_app_shortcuts_in("Sketch", "com.example.sketch", "", programs, desktop, link));
-    CHECK(!fs::exists(desktop / "Sketch (macOS 2).lnk"));
-    CHECK(create_app_shortcuts_in("Čarobnjak", "com.example.unicode", "", programs, desktop, link));
-    CHECK(fs::exists(desktop / L"Čarobnjak.lnk"));
-    const auto db = (root / "apps.json").string();
-    AppRegistry apps(db);
-    AppBundleInfo app; app.id = "com.example.app"; app.name = "An \"App\" {Example}";
-    app.bundle_path = "/Applications/Alice's App.app"; app.executable_path = app.bundle_path;
-    apps.upsert(app); CHECK(apps.save());
-    AppRegistry reopened(db); CHECK(reopened.load());
-    AppBundleInfo found; CHECK(reopened.find(app.id, found));
-    CHECK(found.name == app.name && found.bundle_path == app.bundle_path);
+    fs::remove(redirected / "report.txt"); fs::remove(redirected);
 
     // L-320: /etc/kcpassword as `od -An -v -tx1` prints it, back to the password. "abc" is
     // 61 62 63 00 + 8 padding NULs, XORed with Apple's key 7d 89 52 23 d2 bc dd ea a3 b9 1f.
@@ -603,39 +560,38 @@ int main() {
     CHECK(change_runtime_password_with_runner(root.string(), "fourth password 000", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "fourth password 000");
-    // E2 (TD-10): the runtime password at rest. Moved here from wsmac_secret_tests by A3 (the
-    // secret file is now a 0600 file, no DPAPI); it still asserts DPAPI bytes and E2 rewrites it for Linux.
+    // E2 (TD-10): the runtime password at rest is a 0600 file.
     {
-        const auto slurp = [](const fs::path& f) {
-            std::ifstream in(f, std::ios::binary);
-            return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const auto mode_of = [](const fs::path& f) {
+            struct stat st{};
+            return ::stat(f.c_str(), &st) == 0 ? static_cast<int>(st.st_mode & 0777) : -1;
         };
         const std::string r = root.string();
         const auto guest = root / "runtime" / "config" / "guest";
         std::string pw, err;
-        { std::ofstream(guest / "password", std::ios::binary | std::ios::trunc) << "original123"; }   // P0-era plaintext
-        CHECK(read_runtime_password(r, pw, err) && pw == "original123");
-        CHECK(slurp(guest / "password").rfind("WSMACDPAPI1\n", 0) == 0);           // migrated
-        CHECK(slurp(guest / "password").find("original123") == std::string::npos);
+        { std::ofstream(guest / "password", std::ios::binary | std::ios::trunc) << "original123"; ::chmod((guest / "password").c_str(), 0600); }
         CHECK(read_runtime_password(r, pw, err) && pw == "original123");
         const auto macos_ok = [](const std::string&, const std::string&) { return 0; };
         CHECK(change_runtime_password_with_runner(r, "new password 123", err, macos_ok));
-        CHECK(slurp(guest / "password").find("new password 123") == std::string::npos);
+        CHECK(mode_of(guest / "password") == 0600 && !fs::exists(guest / "password.pending"));
         CHECK(read_runtime_password(r, pw, err) && pw == "new password 123");
-        { std::ofstream(guest / "password.pending", std::ios::binary) << "pending pass 1"; }   // legacy pending
+        // A pending entry that is neither readable nor removable is another change in progress.
+        fs::create_directories(guest / "password.pending" / "busy");
+        CHECK(!change_runtime_password_with_runner(r, "other password 456", err, macos_ok));
+        CHECK(err.find("Another password change is in progress") == 0);
+        fs::remove_all(guest / "password.pending");
+        // A password left readable by others is read and tightened (SecretPolicy::Tighten).
+        ::chmod((guest / "password").c_str(), 0644);
+        CHECK(read_runtime_password(r, pw, err) && pw == "new password 123");
+        CHECK(mode_of(guest / "password") == 0600);
+        // A pending file written by a crashed change is 0600 too and reconciles.
+        CHECK(!change_runtime_password_with_runner(r, "pending pass 1", err, [](const std::string&, const std::string& s) { return s == "exit 0\n" ? 0 : 255; }));
+        CHECK(mode_of(guest / "password.pending") == 0600);
         CHECK(reconcile_runtime_password_with_runner(r, err, macos_ok));
         CHECK(!fs::exists(guest / "password.pending"));
-        CHECK(slurp(guest / "password").find("pending pass 1") == std::string::npos);
         CHECK(read_runtime_password(r, pw, err) && pw == "pending pass 1");
     }
-    fs::remove(programs / "Sketch.lnk"); fs::remove(programs / "Sketch (macOS).lnk");
-    fs::remove(desktop / "Sketch.lnk"); fs::remove(desktop / "Sketch (macOS).lnk");
-    fs::remove(programs / L"Čarobnjak.lnk"); fs::remove(desktop / L"Čarobnjak.lnk");
-    fs::remove(programs); fs::remove(desktop);
-    fs::remove(redirected / "report.txt"); fs::remove(redirected);
-    fs::remove(password_file); fs::remove(root / "apps.json");
-    fs::remove(root / "runtime" / "config" / "guest"); fs::remove(root / "runtime" / "config");
-    fs::remove(root / "runtime"); fs::remove(root);
-    std::cout << "App paths, registry and password transaction tests passed.\n";
+    fs::remove_all(root);
+    std::cout << "App paths and password transaction tests passed.\n";
     return 0;
 }
