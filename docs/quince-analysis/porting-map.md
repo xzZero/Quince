@@ -280,10 +280,10 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2 |
-| `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2 |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1; P2 done D1 (xdg-open allow) |
+| `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
 | `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1; P2 done X2 |
 | `tests/wsmac_env_tests.cpp` | port | P2 | P2 done D3 |

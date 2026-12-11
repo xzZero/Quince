@@ -59,6 +59,7 @@ int main() {
         CHECK(cwd({"pwd"}, b + "/real/l") == "~" && note.str() == hint(b + "/real/l"));       // link out of the share
         CHECK(cwd({"pwd"}, b + "/out") == "~" && note.str() == hint(b + "/out"));
         CHECK(cwd({"pwd"}, b + "/gone") == "~" && note.str() == hint(b + "/gone"));           // no such folder
+        CHECK(cwd({"pwd"}, "") == "~" && note.str() == hint("the current folder"));          // a deleted cwd: no path
         return 0;
     }();
     fs::remove_all(base);

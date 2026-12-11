@@ -29,7 +29,8 @@ std::string resolve_guest_cwd(const Options& o, const std::string& host_cwd, con
         if (const auto guest = map_host_path(dir, shares)) return *guest;
         if (o.cd) return *o.cd;   // not a shared host folder: a guest path, used as is
     }
-    notice << "quince: " << dir << " is not in a shared folder; starting in ~\n";
+    // An empty host_cwd: the current folder was deleted, so it has no path to name.
+    notice << "quince: " << (dir.empty() && !o.cd ? "the current folder" : dir) << " is not in a shared folder; starting in ~\n";
     return "~";
 }
 
