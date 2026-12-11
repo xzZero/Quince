@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     // -u root
     auto u = spec({"id"});
     u.user = "root";
-    // L1: sudo resets the environment, so LANG and WSMACENV are set again inside, through env.
+    // L1: sudo resets the environment, so LANG and QUINCEENV's variables are set again inside, through env.
     CHECK(build_remote_command(u) == kHead + "sudo -n -H -u 'root' /usr/bin/env 'LANG=en_US.UTF-8' /bin/zsh -l -c 'id'" + kTail);
     u.env = {{"FOO", "a b"}, {"LANG", "de_DE.UTF-8"}};
     CHECK(build_remote_command(u) == kHead + "export FOO='a b'; export LANG='de_DE.UTF-8'; sudo -n -H -u 'root' "

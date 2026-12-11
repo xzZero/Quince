@@ -167,7 +167,7 @@ std::string pidfile_path(const std::string& run_id);   // "/tmp/wsmac-run-<id>.p
 std::string stop_command(const std::string& run_id, int sig /*2 or 15*/);
 
 // An absolute host path -> its guest path: realpath of the path and of the share roots first, so a link
-// out of a share never maps. nullopt: not inside a share.
+// out of a share never maps. nullopt: not inside a share, or does not exist (realpath fails).
 std::optional<std::string> map_host_path(const std::string& host, const std::vector<wsm::runtime::Share>& shares);
 
 // QUINCEENV: "NAME[/flags]:..." lists the only host variables sent to the guest (none by default).

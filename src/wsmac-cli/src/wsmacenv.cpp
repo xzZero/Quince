@@ -51,7 +51,7 @@ std::vector<std::pair<std::string, std::string>> quinceenv_vars(
             out = *value;
         }
         if (!mapped) {
-            warn << "quince: QUINCEENV: skipping " << name << " (not inside a share)\n";
+            warn << "quince: QUINCEENV: skipping " << name << " (not an existing path inside a share)\n";
             continue;
         }
         env.emplace_back(name, out);

@@ -39,7 +39,7 @@ int main() {
     const std::map<std::string, std::string> host = {
         {"GOPATH", b + "/Quince-share/go"}, {"FOO", "a'b"}, {"EVIL", "`id`\nx"}, {"BAD-NAME", "x"},
         {"LIST", b + "/Quince-share/a:" + b + "/data/b"}, {"ETC", "/etc"}, {"OUT", "w"}, {"UML", "\xc3\xbc"},
-        {"REL", "go"}, {"LISTBAD", b + "/Quince-share/a:/etc"},
+        {"REL", "go"}, {"LISTBAD", b + "/Quince-share/a:/etc"}, {"NEW", b + "/Quince-share/not-yet"},
     };
     std::string warnings;
     const auto vars = [&](const std::string& spec) {
@@ -70,6 +70,8 @@ int main() {
         CHECK(vars("FOO/pl").empty() && !warnings.empty());                             // /p and /l conflict
         CHECK(vars("ETC/p").empty() && warnings.find("ETC") != std::string::npos);      // not in a share
         CHECK(vars("REL/p").empty() && warnings.find("REL") != std::string::npos);      // relative
+        // A path in a share that does not exist (yet) cannot be resolved: the warning says so.
+        CHECK(vars("NEW/p").empty() && warnings == "quince: QUINCEENV: skipping NEW (not an existing path inside a share)\n");
         CHECK(vars("LISTBAD/l").empty() && warnings.find("LISTBAD") != std::string::npos);
         CHECK(vars("PATH:HOME:AWS_SECRET_ACCESS_KEY").empty());   // nothing leaves unless named
         return 0;

@@ -50,11 +50,11 @@ std::string build_remote_command(const RemoteSpec& spec) {
 
     // trap 'true', not trap '': an ignored signal stays ignored across exec, a handler does not,
     // so the child dies with 130 while this wrapper survives to report it (ssh would say 255).
-    // HUP keeps its default (L-221): when the PTY closes (wsmac or its console was killed) this
+    // HUP keeps its default (L-221): when the PTY closes (quince or its terminal was killed) this
     // wrapper, the session's controlling process, dies and the kernel hangs up the command too.
     // A trap would wait for the command to end first. The pid file then stays in /tmp.
     // Pipe mode has no tty, so nothing hangs up (L-222): a watchdog polls the sshd parent and,
-    // once it is gone (wsmac.exe and ssh.exe killed), hangs up this wrapper's process group.
+    // once it is gone (quince and ssh killed), hangs up this wrapper's process group.
     // Its stdio is /dev/null so it never holds the ssh channel open.
     std::string cmd = "trap 'true' INT TERM; printf %s $$ > " + pidfile +
                       "; wsmac_pp=$PPID; ( while kill -0 $wsmac_pp 2>/dev/null; do sleep 1; done; kill -HUP -- -$$ ) "
@@ -87,7 +87,7 @@ std::string build_remote_command(const RemoteSpec& spec) {
         }
         cmd += cd + wait + " || { printf 'wsmac: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
     }
-    // sudo resets the environment, so the target user's shell gets LANG and WSMACENV through env.
+    // sudo resets the environment, so the target user's shell gets LANG and QUINCEENV's variables through env.
     if (spec.user) cmd += "sudo -n -H -u " + guest_shell_quote(*spec.user) + " /usr/bin/env" + env_args + " ";
     cmd += "/bin/zsh -l";
     if (!spec.words.empty()) {
