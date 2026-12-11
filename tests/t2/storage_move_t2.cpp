@@ -7,7 +7,8 @@
 //   storage_move_t2 move     <root> <folder> [crash=<step>:<n>] [cancel=<percent>]
 //   storage_move_t2 resume   <root> [crash=<step>:<n>]
 //   storage_move_t2 rollback <root>
-//   storage_move_t2 prove    <root>     (what the first ssh sign-in does: mark_move_proven)
+//   storage_move_t2 prove    <root>     (the first sign-in: mark_move_proven, with this process as
+//                                        move-a's QEMU holding its disk from the new place open)
 //   storage_move_t2 cleanup  <root>     ("Delete old copy")
 //   storage_move_t2 state    <root>
 // crash=<step>:<n> ends the process (SIGKILL) at the n-th MoveEnv::keep_going call for <step>
@@ -150,7 +151,15 @@ int main(int argc, char** argv) {
     json r;
     if (cmd == "rollback") r = rollback_move(root);
     else if (cmd == "cleanup") r = cleanup_move(root);
-    else if (cmd == "prove") { mark_move_proven(root); r = {{"ok", true}}; }
+    else if (cmd == "prove") {
+        const auto vm = root / "runtime/reims-ctl/vms/move-a";
+        std::ofstream(vm / "qemu.pid", std::ios::trunc) << getpid();
+        std::ifstream disk(vm / "disk.qcow2", std::ios::binary);   // through the link: the new place
+        mark_move_proven(root);
+        fs::remove(vm / "qemu.pid");
+        const auto j = read_move_journal(root);
+        r = {{"ok", j && j->value("proven", false)}};
+    }
     else if (cmd == "state") {
         const auto j = read_move_journal(root);
         r = {{"journal", j ? json{{"state", j->at("state")}, {"proven", j->value("proven", false)}, {"from", j->value("from", "")},

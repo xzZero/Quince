@@ -864,6 +864,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         blocked = post("/api/setup/begin", R"({"license_accepted":true})");
         CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        blocked = post("/api/setup/repair", "{}");   // I1: it starts macOS itself
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);   // not switched
         CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump()).status == 409);   // one at a time
         // M1: resource, GPU and disk changes wait for the move too (instance routes: P4)
@@ -877,6 +879,9 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         }
         sj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/storage", H)).body);
         CHECK(sj.at("move").at("state") == "copying");
+        std::ofstream(journal, std::ios::trunc) << R"({"state":"switching","to":"/x/Quince-Runtime","src":[],"files":[],"dirs":[]})";
+        CHECK(post("/api/settings/storage/move/rollback", "{}").status == 202);   // I3: a switch can be rolled back
+        std::this_thread::sleep_for(200ms);   // the job (this journal has no links to put back) ends
         std::ofstream(journal, std::ios::trunc) << R"({"state":"switched","proven":false,"to":"/x/Quince-Runtime","src":[]})";
         CHECK(error_of(post("/api/settings/storage/cleanup", "{}")) == "Start macOS once from the new location first.");
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
