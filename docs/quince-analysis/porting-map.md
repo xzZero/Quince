@@ -291,7 +291,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
-| `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
+| `tests/quince_desktop_entry_tests.cpp` | builds | P3 | new in P3 L1; holds the ported wsmac_bundle_id_tests checks |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |

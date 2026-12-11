@@ -201,6 +201,11 @@ add_test(NAME wsmac_env_tests COMMAND wsmac_env_tests)
 add_executable(wsmac_integrate_tests wsmac_integrate_tests.cpp)
 target_link_libraries(wsmac_integrate_tests PRIVATE wsmac-cli-lib quince-core)
 add_test(NAME wsmac_integrate_tests COMMAND wsmac_integrate_tests)
+
+# P3 L1: .desktop launchers (also holds the ported wsmac_bundle_id checks).
+add_executable(quince_desktop_entry_tests quince_desktop_entry_tests.cpp)
+target_link_libraries(quince_desktop_entry_tests PRIVATE quince-core)
+add_test(NAME quince_desktop_entry_tests COMMAND quince_desktop_entry_tests)
 # D1: guest-to-Linux interop (plan, launch argv) and its routes; the host git credential run (R1).
 foreach(_t wsmac_interop_tests wsmac_wsmd_routes_interop_tests wsmac_git_credential_tests)
     add_executable(${_t} ${_t}.cpp)
@@ -230,7 +235,6 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac_bundle_id_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
     wsmac_port_rules_tests.cpp

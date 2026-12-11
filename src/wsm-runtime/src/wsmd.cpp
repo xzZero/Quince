@@ -1,6 +1,7 @@
 // quinced: the headless Quince daemon (systemd user unit). One per data root; the API on
 // 127.0.0.1, the WebDAV share for the guest, the guest link and the idle supervisor. SIGTERM,
 // SIGINT or SIGHUP (or POST /api/quit) is the one exit path, and it shuts macOS down first.
+#include "wsm/api_client.hpp"
 #include "wsm/api_router.hpp"
 #include "wsm/api_token.hpp"
 #include "wsm/app_installer.hpp"
@@ -21,6 +22,7 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/shell_integration.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/single_instance.hpp"
@@ -164,6 +166,13 @@ int main() {
     wsm::runtime::JobRunner jobs;
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
+    // P3 L1: the .desktop launchers follow the registry: at start, after an install, and when an app is removed.
+    wsm::runtime::LauncherSync launchers{wsm::runtime::launcher_paths(),
+        [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); }, {}, {}, {},
+        [&](const std::string& id) { wsm::api::request("POST", "/api/apps/launch", *api_token, nlohmann::json{{"id", id}}.dump(), 10000, port); }};
+    launchers.sync();
+    installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) { launchers.on_installed(ids, open_after); };
+    ctx.on_app_removed = [&](const wsm::runtime::AppBundleInfo& gone) { launchers.on_app_removed(gone); };
     ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };

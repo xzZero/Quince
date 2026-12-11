@@ -27,6 +27,7 @@ add_library(quince-core STATIC
     src/runtime_storage.cpp
     src/setup_assistant.cpp
     src/share_policy.cpp
+    src/shell_integration.cpp
     src/vm_paths.cpp
     src/vm_toml.cpp
     src/webdav_server.cpp

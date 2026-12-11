@@ -1,24 +1,55 @@
 #pragma once
+// P3 L1: .desktop launchers for the installed Mac apps, written only under $XDG_DATA_HOME.
+#include "wsm/app_registry.hpp"
+
+#include <filesystem>
+#include <functional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace wsm::runtime {
 
-// Extracts the highest-resolution PNG chunk (ic10/ic09/ic08/ic07) from an Apple .icns file
-// and writes a valid Windows .ico file (PNG-in-ICO format supported since Windows Vista).
-bool convert_icns_to_ico(const std::string& icns_path, const std::string& ico_out_path);
+std::string desktop_file_id(std::string_view bundle);   // "quince.<bundle>.desktop"
 
-// Adds an installed Mac app to the Start menu (top level) and the Desktop with its own icon and
-// taskbar identity. The shortcuts run wsmaclaunch.exe <bundle_id>, which wakes the runtime if needed.
-bool create_app_start_menu_shortcut(const std::string& app_name,
-                                    const std::string& bundle_id,
-                                    const std::string& ico_path,
-                                    std::string& out_lnk_path);
+// Desktop Entry string value from guest text: invalid UTF-8 -> U+FFFD; C0, DEL and C1 -> ' '; trimmed;
+// '\' -> "\\"; at most 128 bytes (cut at a UTF-8 boundary); "" -> fallback.
+std::string desktop_string(std::string_view s, std::string_view fallback);
 
-// Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
-// so double-clicking them in Windows Explorer invokes `wsmaclaunch.exe --install "%1"` (no admin required).
-// Removes the Start menu and Desktop shortcuts of an app.
-void remove_app_shortcuts(const std::string& app_name, const std::string& bundle_id);
+// "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
+std::string desktop_exec_quote(const std::string& path);
 
-bool register_windows_shell_associations(const std::string& wsm_exe_path, std::string& err);
+struct DesktopEntry { std::string bundle_id, name; std::vector<std::string> mime_types; };
+// "" when the bundle id is not a valid_desktop_bundle_id or the launcher path holds a control character.
+std::string desktop_entry_text(const DesktopEntry&, const std::filesystem::path& launcher_exe);
+
+struct LauncherPaths { std::filesystem::path apps_dir, icons_dir, launcher_exe, manager_exe; };   // $XDG_DATA_HOME/{applications,icons/hicolor}
+LauncherPaths launcher_paths();   // real XDG dirs and the sibling binaries; tests build their own
+
+using RunFn = std::function<int(const std::vector<std::string>&)>;
+
+// Makes apps_dir hold exactly one quince.<id>.desktop per registered app (plus the Manager and
+// quince-install entries) and removes our stale ones, calling remove_icons for each. A file without
+// "X-Quince-Bundle=<id>" is never overwritten or removed. Writes go through a temp file in the same dir
+// plus rename. Then update-desktop-database -q <apps_dir> through run (default: spawn, 10 s).
+void sync_app_launchers(const LauncherPaths&, const std::vector<AppBundleInfo>& apps,
+                        const std::function<void(const std::string& bundle_id)>& install_icons,
+                        const std::function<void(const std::string& bundle_id)>& remove_icons = {},
+                        const RunFn& run = {});
+
+// The J13 hooks (WsmdContext::on_app_removed, AppInstaller::on_installed): the launchers follow the registry.
+struct LauncherSync {
+    LauncherPaths paths;
+    std::function<std::vector<AppBundleInfo>()> list;   // the registry, under its lock
+    std::function<void(const std::string&)> install_icons, remove_icons;   // L2
+    RunFn run;
+    std::function<void(const std::string& bundle_id)> launch;   // POST /api/apps/launch
+    void sync(const std::string& except = {}) const;
+    void on_installed(const std::vector<std::string>& ids, bool open_after) const;   // sync, then open the first app
+    void on_app_removed(const AppBundleInfo& gone) const { sync(gone.id); }   // the registry still lists it
+};
+
+// xdg-mime default for the two Apple types (true), or drops our lines from $XDG_CONFIG_HOME/mimeapps.list (false).
+bool set_install_associations(bool on, const RunFn& run = {}, const std::filesystem::path& mimeapps = {});
 
 } // namespace wsm::runtime
