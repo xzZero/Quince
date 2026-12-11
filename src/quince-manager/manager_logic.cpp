@@ -64,6 +64,10 @@ Nav navigation(std::string_view uri, bool user_gesture) {
     return Nav::Deny;
 }
 
+bool drop_path_ok(std::string_view p) {
+    return !p.empty() && p.size() <= 4096 && p[0] == '/' && std::none_of(p.begin(), p.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
+
 BridgeMsg parse_bridge(std::string_view m) {
     constexpr std::string_view set = "runtime-password:set:";
     if (m == "runtime-password:get") return {BridgeMsg::PasswordGet, {}};

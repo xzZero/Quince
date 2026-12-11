@@ -27,6 +27,10 @@ std::string proxy_request_error(const ProxyRequest&);
 enum class Nav { Load, External, Deny };
 Nav navigation(std::string_view uri, bool user_gesture);   // Load: quince://app/*; External: http(s) with a gesture; else Deny
 
+// A dropped file's path the Manager may hand to the page (which runs the one install): absolute, at most
+// 4096 bytes, no control characters.
+bool drop_path_ok(std::string_view path);
+
 struct BridgeMsg { enum Kind { PasswordGet, PasswordSet, Theme, Quit, Capabilities, Ignore } kind; std::string arg; };
 // "runtime-password:get"; "runtime-password:set:<pw>" (pw may hold ':'); "runtime-password:capabilities";
 // "theme:light|dark|system"; "quit"; else Ignore

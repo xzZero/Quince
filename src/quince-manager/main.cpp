@@ -292,6 +292,10 @@ void password_message(const BridgeMsg& m) {
         return;
     }
     if (m.kind == BridgeMsg::PasswordSet) {
+        if (m.arg.size() > 256) {
+            receive(json{{"type", "runtimePassword"}, {"action", "set"}, {"ok", false}, {"message", "Use a password of at most 256 characters."}});
+            return;
+        }
         for (unsigned char c : m.arg)
             if (c < 32 || c > 126) {
                 receive(json{{"type", "runtimePassword"}, {"action", "set"}, {"ok", false},
@@ -379,18 +383,14 @@ gboolean on_decide_policy(WebKitWebView*, WebKitPolicyDecision* decision, WebKit
     return TRUE;
 }
 
-struct Install { std::string token, path; };
-
 gboolean on_drop(GtkDropTarget*, const GValue* value, double, double, gpointer) {
     if (g.phase != Phase::Running) return FALSE;
     GSList* files = gdk_file_list_get_files(static_cast<GdkFileList*>(g_value_get_boxed(value)));
     for (GSList* f = files; f; f = f->next) {
         char* path = g_file_get_path(G_FILE(f->data));
         if (!path) continue;
-        off_main<Install>(nullptr, Install{g.token, path}, [](Install& i) {
-            wsm::api::request("POST", "/api/apps/install", i.token, json{{"path", i.path}, {"chosen_by_user", true}}.dump(-1, ' ', false, json::error_handler_t::replace),
-                              30000, wsm::core::api_port());
-        }, [](Install& i) { receive(json{{"installPath", i.path}}); });
+        // The host only forwards the path; the page runs the one install and shows its result.
+        if (drop_path_ok(path)) receive(json{{"installPath", std::string(path)}});
         g_free(path);
     }
     g_slist_free(files);

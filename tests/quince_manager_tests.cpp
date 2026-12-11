@@ -128,6 +128,11 @@ int main() {
     // A start while quinced quits waits (beta.1's vectors stay in wsmac_lifecycle_tests).
     CHECK(wsm::core::manager_start_action(true, true, 1000, 90000) == wsm::core::ManagerStart::Wait);
 
+    // A drop hands the page one validated path; the host never posts the install itself.
+    CHECK(drop_path_ok("/home/u/Apps/Foo.dmg") && drop_path_ok("/a b/ü.pkg"));
+    CHECK(!drop_path_ok("") && !drop_path_ok("rel/x.dmg") && !drop_path_ok("/a\nb") && !drop_path_ok(std::string("/a\0b", 4)) && !drop_path_ok("/a\x7f"));
+    CHECK(!drop_path_ok("/" + std::string(4096, 'x')));
+
     std::cout << "quince_manager_tests: ok\n";
     return 0;
 }

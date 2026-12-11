@@ -171,7 +171,7 @@ int main() {
     // P3 M1 (L-326): the quit marker before the signal, so the Manager that asked waits for this
     // process (and a Manager started meanwhile waits too) instead of talking to a daemon about to exit.
     const std::string quit_dir = wsm::runtime::runtime_socket_dir(wsm_root);
-    ctx.request_quit = [&quit_dir] { wsm::manager::write_quit_marker(quit_dir, getpid()); kill(getpid(), SIGTERM); };
+    ctx.request_quit = [quit_dir] { wsm::manager::write_quit_marker(quit_dir, getpid()); kill(getpid(), SIGTERM); };
     // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
     // P2 E2: localhost forwarding. Polls guest_link every 500 ms on its own thread (I15); an active
     // forward holds off the idle pause, and /api/forwards lists the ports.

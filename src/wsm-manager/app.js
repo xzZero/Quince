@@ -334,10 +334,10 @@ async function addBuiltin(b) {
   pollInstall();
 }
 
-async function installFile(path) {
+async function installFile(path, chosen = false) {
   const name = path.split(/[\\/]/).pop();
   let r;
-  try { r = await api("/api/apps/install", { method: "POST", json: { path } }); }
+  try { r = await api("/api/apps/install", { method: "POST", json: chosen ? { path, chosen_by_user: true } : { path } }); }
   catch { toast("WSMac's background service isn't responding. Close and reopen WSMac.", "bad"); return; }
   if (!r.ok) { toast(r.error || `Couldn't install ${name}.`, "bad"); return; }
   state.install = { running: true, job: r.job, percent: 2, stage: "Getting ready", file: name };
@@ -378,7 +378,7 @@ async function pollInstall() {
 // Drop a Mac app anywhere on the window to install it. The page can't see file paths, so it
 // hands the files to WSM's window, which posts the real path back.
 window.chrome?.webview?.addEventListener("message", (e) => {
-  if (e.data?.installPath) installFile(e.data.installPath);
+  if (e.data?.installPath) installFile(e.data.installPath, true);   // the host only forwards the dropped path
   if (e.data?.type !== "runtimePassword") return;
   const message = $("password-message");
   if (e.data.action === "capabilities") {
