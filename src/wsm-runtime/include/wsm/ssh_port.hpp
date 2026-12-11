@@ -40,7 +40,6 @@ inline int runtime_ssh_port(const std::string& root, const std::string& vm = {})
 // bind fails for any other reason than "in use" or "access denied") counts as free there.
 // udp: the same for UDP sockets. any: the wildcard addresses (0.0.0.0, [::]) instead of loopback.
 inline bool port_free(int port, bool udp = false, bool any = false) {
-    // shortcut: the POSIX socket calls only, so C1's runtime_host builds; E3 owns this file and its tests.
     const auto bind_errno = [&](const sockaddr* a, socklen_t len) {   // 0 when the bind worked
         const int s = socket(a->sa_family, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC, 0);
         if (s < 0) return errno;

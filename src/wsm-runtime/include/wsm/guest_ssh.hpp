@@ -1,24 +1,35 @@
 #pragma once
-// How host tools reach the guest's sshd (P2): the ssh.exe path, the guest key, the pinned host
-// key file and the port, plus the ssh options and Windows command-line quoting for CreateProcessW.
+// How host tools reach the guest's sshd: the system ssh, the guest key, the pinned host key file
+// and the port, the hardened ssh options, and guest_exec, the one guest-command helper.
+#include "wsm/child_processes.hpp"
+#include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
+#include "wsm/tcp_owner.hpp"
 
-#include <windows.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <unistd.h>
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iostream>
 #include <string>
 #include <vector>
 
 namespace wsm::runtime {
 
 struct GuestSsh {
-    std::filesystem::path ssh_exe;      // empty: ssh.exe not found
+    std::filesystem::path ssh_exe;      // empty: ssh not found
     std::filesystem::path key;          // empty: no guest key
     std::filesystem::path known_hosts;  // pinned guest host key, under kGuestHostKeyAlias
     int port = wsm::product::kSshDefaultPort;
+    std::filesystem::path qemu_exe;     // Quince's QEMU, which must serve `port` before the key is pinned
 };
 
 // known_hosts is P1 E3's pinned file; setup forgets it when the VM is re-created (TD-12).
@@ -28,51 +39,96 @@ inline GuestSsh guest_ssh_for_root(const std::string& root) {
     g.key = ssh_private_key_path(root);
     g.known_hosts = guest_known_hosts(root);
     g.port = runtime_ssh_port(root);
+    g.qemu_exe = runtime_qemu_executable(root);
     return g;
 }
 
-// Every option is its own argv element, so nothing here is split by a shell. The known_hosts
-// path is quoted inside its -o value (UserKnownHostsFile="<path>") because ssh splits that value
-// on spaces; the same form as P1 E3's ssh_trust_options. ssh expands %-tokens in both paths, so a
-// literal % is written as %%.
-inline std::vector<std::wstring> guest_ssh_options(const GuestSsh& g) {
-    const std::string alias = wsm::product::kGuestHostKeyAlias;
-    const auto escape = [](const std::wstring& s) {
-        std::wstring out;
-        for (wchar_t c : s) out += c == L'%' ? std::wstring(L"%%") : std::wstring(1, c);
-        return out;
-    };
-    return {L"-i", escape(g.key.wstring()), L"-p", std::to_wstring(g.port),
-            L"-o", L"IdentitiesOnly=yes", L"-o", L"BatchMode=yes",
-            L"-o", L"StrictHostKeyChecking=accept-new",
-            L"-o", L"UserKnownHostsFile=\"" + escape(g.known_hosts.wstring()) + L"\"",
-            L"-o", L"HostKeyAlias=" + std::wstring(alias.begin(), alias.end()),
-            L"-o", L"ConnectTimeout=10", L"-o", L"ServerAliveInterval=10", L"-o", L"ServerAliveCountMax=3",
-            L"-o", L"LogLevel=ERROR"};
+// Hardening, key and port, then the pinned host key. No -T or -t: callers add one.
+inline std::vector<std::string> guest_ssh_options(const GuestSsh& g, bool strict = false) {
+    auto a = ssh_hardening_args();
+    a.insert(a.end(), {"-i", ssh_percent_escape(g.key.string()), "-p", std::to_string(g.port)});
+    const auto trust = ssh_trust_args(g.known_hosts, strict);
+    a.insert(a.end(), trust.begin(), trust.end());
+    return a;
 }
 
-// Joins argv so that CommandLineToArgvW (and the MSVC CRT) gives back the same strings.
-// argv[0] is the program path, which cannot contain '"'.
-inline std::wstring windows_command_line(const std::vector<std::wstring>& argv) {
-    std::wstring line;
-    for (size_t i = 0; i < argv.size(); ++i) {
-        const std::wstring& a = argv[i];
-        if (i) line += L' ';
-        if (i == 0) { line += L'"' + a + L'"'; continue; }
-        if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos) { line += a; continue; }
-        line += L'"';
-        size_t backslashes = 0;
-        for (wchar_t c : a) {
-            if (c == L'\\') { ++backslashes; continue; }
-            // Backslashes before a quote are doubled, and the quote is escaped.
-            line.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-            backslashes = 0;
-            line += c;
+// True when known_hosts holds a key for the alias (HashKnownHosts=no keeps it readable).
+inline bool guest_host_key_pinned(const std::filesystem::path& known_hosts) {
+    const std::string alias = wsm::product::kGuestHostKeyAlias;
+    std::ifstream in(known_hosts);
+    for (std::string line; std::getline(in, line);)
+        if (line.rfind(alias + " ", 0) == 0 || line.rfind("[" + alias + "]:", 0) == 0) return true;
+    return false;
+}
+
+// ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>. stdin_text == nullptr: -n (stdin
+// /dev/null); otherwise the text is written to ssh's stdin. *out gets stdout (stderr is dropped).
+// Returns the exit code, or -1 on timeout (the ssh is killed), spawn failure, or a refused first
+// connection: before the host key is pinned, the port must be served by Quince's QEMU, so
+// accept-new never pins a key offered by another program squatting on the port (Important 10).
+inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
+                      std::string* out = nullptr, const std::string* stdin_text = nullptr) {
+    if (out) out->clear();
+    if (!guest_host_key_pinned(g.known_hosts)) {
+        const auto owner = wsm::core::tcp_listener_owner(static_cast<uint16_t>(g.port));
+        if (!owner || !process_runs_executable(*owner, g.qemu_exe)) {
+            std::cerr << "[ssh] SSH port " << g.port << " is not served by Quince's QEMU; refusing the first connection\n";
+            return -1;
         }
-        line.append(backslashes * 2, L'\\');  // before the closing quote
-        line += L'"';
     }
-    return line;
+    std::vector<std::string> argv = {g.ssh_exe.string(), "-T"};
+    if (!stdin_text) argv.push_back("-n");
+    const auto opts = guest_ssh_options(g);
+    argv.insert(argv.end(), opts.begin(), opts.end());
+    argv.insert(argv.end(), {"--", "wsm@127.0.0.1", remote});
+
+    int out_fd = -1, in_fd = -1;
+    // spawn_owned_ssh / spawn_owned_ssh_stdin with both pipes at once (stdin text and *out together).
+    const pid_t pid = detail::spawn_ssh(argv, out ? &out_fd : nullptr, stdin_text ? &in_fd : nullptr);
+    if (pid < 0) return -1;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto left_ms = [&] {
+        const auto d = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        return d.count() > 0 ? d : std::chrono::milliseconds(0);
+    };
+    // A guest that exits before reading its stdin must not kill this process with SIGPIPE.
+    sigset_t pipe_set, old_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+    size_t written = 0;
+    if (in_fd >= 0) {
+        fcntl(in_fd, F_SETFL, fcntl(in_fd, F_GETFL) | O_NONBLOCK);
+        if (stdin_text->empty()) { close(in_fd); in_fd = -1; }
+    }
+    bool timed_out = false;
+    while (in_fd >= 0 || out_fd >= 0) {
+        const auto left = left_ms();
+        if (left.count() == 0) { timed_out = true; break; }
+        pollfd p[2] = {{in_fd, POLLOUT, 0}, {out_fd, POLLIN, 0}};   // a negative fd is skipped
+        const int n = poll(p, 2, static_cast<int>(std::min<long long>(left.count(), INT_MAX)));
+        if (n < 0 && errno != EINTR) break;
+        if (n <= 0) continue;
+        if (in_fd >= 0 && p[0].revents) {
+            const ssize_t w = write(in_fd, stdin_text->data() + written, stdin_text->size() - written);
+            if (w > 0) written += static_cast<size_t>(w);
+            if ((w < 0 && errno != EAGAIN && errno != EINTR) || written == stdin_text->size()) { close(in_fd); in_fd = -1; }
+        }
+        if (out_fd >= 0 && p[1].revents) {
+            char buf[4096];
+            const ssize_t r = read(out_fd, buf, sizeof buf);
+            if (r > 0) out->append(buf, static_cast<size_t>(r));
+            else if (r == 0 || (errno != EAGAIN && errno != EINTR)) { close(out_fd); out_fd = -1; }
+        }
+    }
+    if (in_fd >= 0) close(in_fd);
+    if (out_fd >= 0) close(out_fd);
+    timespec zero{};
+    while (sigtimedwait(&pipe_set, nullptr, &zero) > 0) {}   // drop a SIGPIPE raised by our write
+    pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
+    const auto rc = timed_out ? std::nullopt : wait_owned(pid, left_ms());
+    if (!rc) { kill_owned(pid); return -1; }
+    return *rc;
 }
 
 } // namespace wsm::runtime

@@ -127,7 +127,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | C1 ported the socket calls (build only, untested); E3 owns the rest |
+| `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`) |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600 |
 | `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33) |
 | `src/wsm-runtime/include/wsm/storage_move.hpp` | port | P4 | `std::wstring` volume fs |

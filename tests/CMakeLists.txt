@@ -44,6 +44,11 @@ target_link_libraries(wsm_child_process_tests PRIVATE quince-core)
 target_compile_definitions(wsm_child_process_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(wsm_child_process_tests wsmac_fake_ssh)
 add_test(NAME wsm_child_process_tests COMMAND wsm_child_process_tests)
+add_executable(wsmac_ssh_tests wsmac_ssh_tests.cpp)
+target_link_libraries(wsmac_ssh_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_ssh_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(wsmac_ssh_tests wsmac_fake_ssh)
+add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh)
@@ -116,7 +121,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_session_tests.cpp
     wsmac_setup_payload_tests.cpp
     wsmac_share_mount_tests.cpp
-    wsmac_ssh_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
     wsmac_webdav_tests.cpp
