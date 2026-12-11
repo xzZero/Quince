@@ -695,8 +695,14 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         return snapshot_command(o, token, port, out, err);
     case Verb::Quit:
         break;   // main runs it: it needs the process check
-    case Verb::Devtools:
+    case Verb::Devtools: {   // upstream's main: start macOS first, then the job (run_devtools waits for the guest)
+        const auto start = wsm::api::run_job("/api/vm/start", json::object(), token, 905000, port);
+        if (!start || !start->is_object() || !start->value("ok", false)) {
+            err << "quince: the macOS runtime didn't start.\n";
+            return 255;
+        }
         return run_devtools(token, port, out, err);
+    }
     case Verb::XcodeInstall:
         return run_xcode_install(o, token, port, out, err);
     case Verb::SetDefault: {

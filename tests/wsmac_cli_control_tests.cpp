@@ -89,11 +89,11 @@ static int run() {
         return json_response(200, {{"state", paused ? "paused" : guest_up ? "running" : "waiting_for_guest"}, {"ssh_port", 53223}, {"instance", "sequoia-t"}, {"guest_connected", guest_up.load()}});
     }});
     // L-228: start on a paused (crashed) runtime is what makes wsmacd restart it.
+    std::atomic<bool> start_fails{false};   // set: the start job (id 8) fails and nothing boots
     router.add({"POST", "/api/vm/start", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
-        paused = false;
-        guest_up = true;
-        return json_response(202, {{"job", 7}});
+        if (!start_fails) { paused = false; guest_up = true; }
+        return json_response(202, {{"job", 8}});
     }});
     router.add({"GET", "/api/health", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
@@ -110,8 +110,12 @@ static int run() {
         record(r);
         return json_response(202, {{"job", 7}});
     }});
-    router.add({"GET", "/api/jobs", [&](const HttpRequest&, const nlohmann::json&) {
+    router.add({"GET", "/api/jobs", [&](const HttpRequest& r, const nlohmann::json&) {
         std::lock_guard<std::mutex> l(mu);
+        if (r.query == "id=8")
+            return json_response(200, {{"id", 8}, {"state", "done"},
+                                       {"result", start_fails ? nlohmann::json{{"ok", false}, {"error", "x-start-failed"}}
+                                                              : nlohmann::json{{"ok", true}, {"state", "running"}}}});
         if (!job_stages.empty()) {
             const std::string stage = job_stages.front();
             job_stages.erase(job_stages.begin());
@@ -422,9 +426,26 @@ static int run() {
                                              std::string("POST /api/devtools/install")) == 0);
             // Each stage once, also when two polls in a row report the same one (X2-m1).
             { std::lock_guard<std::mutex> l(mu); job_stages = {"Installing the Command Line Tools.", "Installing the Command Line Tools.", "Installing MacPorts."}; }
+            guest_up = false;   // FW I-1: macOS is not running; --devtools starts it before the job
+            const auto at_dt = calls.size();
             auto good = ctl({"--devtools", "--accept-license"}, tok, port);
             CHECK(good.rc == 0 && good.out == "Installing the Command Line Tools.\nInstalling MacPorts.\n"
                                               "Command Line Tools 26.1 and MacPorts 2.12.7 are installed.\n");
+            {
+                const std::vector<std::string> dt_seen(calls.begin() + static_cast<std::ptrdiff_t>(at_dt), calls.end());
+                const auto vm_start = std::find(dt_seen.begin(), dt_seen.end(), "POST /api/vm/start");
+                const auto dt_job = std::find(dt_seen.begin(), dt_seen.end(), "POST /api/devtools/install");
+                CHECK(vm_start != dt_seen.end() && dt_job != dt_seen.end() && vm_start < dt_job);
+            }
+            start_fails = true;
+            guest_up = false;
+            const auto at_nostart = calls.size();
+            auto nostart = ctl({"--devtools", "--accept-license"}, tok, port);
+            CHECK(nostart.rc == 255 && has(nostart.err, "the macOS runtime didn't start") &&
+                  std::count(calls.begin() + static_cast<std::ptrdiff_t>(at_nostart), calls.end(),
+                             std::string("POST /api/devtools/install")) == 0);
+            start_fails = false;
+            guest_up = true;
             { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "MacPorts' installer has the wrong SHA-256 (00)."}}; }
             auto bad = ctl({"--devtools", "--accept-license"}, tok, port);
             CHECK(bad.rc == 1 && has(bad.err, "wrong SHA-256"));
