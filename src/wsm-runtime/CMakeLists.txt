@@ -62,14 +62,15 @@ foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activa
         DEPENDS "${WL_PROTOCOLS}/${_x}.xml" VERBATIM)
     list(APPEND _wl_c "${_wl_gen}/${_n}-protocol.c" "${_wl_gen}/${_n}-client-protocol.h")
 endforeach()
-add_library(quince-wayland STATIC src/wayland_display.cpp ${_wl_c})
+add_library(quince-wayland STATIC src/wayland_display.cpp src/wayland_host.cpp ${_wl_c})
 target_include_directories(quince-wayland PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_wl_gen}" ${WAYLAND_INCLUDE_DIRS})
-# --no-as-needed: nothing calls libwayland yet (W1 does); the daemon still links it so a missing library fails at install.
-target_link_libraries(quince-wayland PUBLIC "-Wl,--push-state,--no-as-needed" ${WAYLAND_LIBRARIES} "-Wl,--pop-state")
+target_link_libraries(quince-wayland PUBLIC ${WAYLAND_LIBRARIES})
 
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)
 target_link_libraries(quinced PRIVATE quince-core quince-wayland)
+# shortcut: --no-as-needed until W7 calls WaylandHost::connect from quinced; drop it then.
+target_link_options(quinced PRIVATE "LINKER:--no-as-needed")
 install(TARGETS quinced)
 
 # C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.

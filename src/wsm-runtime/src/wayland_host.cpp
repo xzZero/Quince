@@ -1,0 +1,781 @@
+#include "wsm/wayland_host.hpp"
+
+#include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
+
+#include <wayland-client.h>
+#include <wayland-cursor.h>
+
+#include <linux/input-event-codes.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <thread>
+
+namespace wsm::desktop {
+
+// ---- pure parts ----
+
+namespace {
+void free_buf(ShmRing::Buf& b) {
+    if (b.data) ::munmap(b.data, b.size);
+    if (b.fd >= 0) ::close(b.fd);
+}
+} // namespace
+
+ShmRing::~ShmRing() {
+    for (auto& b : bufs_) free_buf(b);
+}
+
+uint8_t* ShmRing::acquire(int w, int h) {
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return nullptr;
+    if (w != w_ || h != h_) {   // busy ones stay until the compositor releases them
+        for (auto it = bufs_.begin(); it != bufs_.end();) {
+            if (it->busy) { it->retired = true; ++it; }
+            else { free_buf(*it); it = bufs_.erase(it); }
+        }
+        w_ = w;
+        h_ = h;
+    }
+    int live = 0;
+    for (auto& b : bufs_) {
+        if (b.retired) continue;
+        ++live;
+        if (!b.busy) { b.busy = true; last_ = b.id; return b.data; }
+    }
+    if (live >= 2) return nullptr;
+    Buf b;
+    b.w = w;
+    b.h = h;
+    b.size = size_t(w) * size_t(h) * 4;
+    b.fd = ::memfd_create("quince-shm", MFD_CLOEXEC);
+    if (b.fd < 0) return nullptr;
+    void* p = ::ftruncate(b.fd, off_t(b.size)) == 0 ? ::mmap(nullptr, b.size, PROT_READ | PROT_WRITE, MAP_SHARED, b.fd, 0) : MAP_FAILED;
+    if (p == MAP_FAILED) { ::close(b.fd); return nullptr; }
+    b.data = static_cast<uint8_t*>(p);
+    b.id = next_id_++;
+    b.busy = true;
+    last_ = b.id;
+    bufs_.push_back(b);
+    return b.data;
+}
+
+void ShmRing::released(int index) {
+    for (auto it = bufs_.begin(); it != bufs_.end(); ++it) {
+        if (it->id != index) continue;
+        it->busy = false;
+        if (it->retired) { free_buf(*it); bufs_.erase(it); }
+        return;
+    }
+}
+
+const ShmRing::Buf* ShmRing::find(int index) const {
+    for (auto& b : bufs_) if (b.id == index) return &b;
+    return nullptr;
+}
+
+bool SurfaceQueue::offer() {
+    if (pacer_.may_commit() && !waiting_) return true;
+    if (waiting_) ++stats_.skipped;
+    waiting_ = true;
+    return false;
+}
+
+bool SurfaceQueue::frame_done() {
+    pacer_.frame_done();
+    bool w = waiting_;
+    waiting_ = false;
+    return w;
+}
+
+void SurfaceQueue::committed() {
+    pacer_.committed();
+    ++stats_.presented;
+}
+
+// ---- the host ----
+
+namespace {
+
+Rect clamp(Rect r, int w, int h) {
+    int x0 = std::max(0, r.x), y0 = std::max(0, r.y);
+    int x1 = std::min(w, r.x + std::max(0, r.w)), y1 = std::min(h, r.y + std::max(0, r.h));
+    return x1 > x0 && y1 > y0 ? Rect{x0, y0, x1 - x0, y1 - y0} : Rect{};
+}
+Rect unite(Rect a, Rect b) {
+    if (a.w <= 0 || a.h <= 0) return b;
+    if (b.w <= 0 || b.h <= 0) return a;
+    int x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
+    return {x0, y0, std::max(a.x + a.w, b.x + b.w) - x0, std::max(a.y + a.h, b.y + b.h) - y0};
+}
+void copy_rows(uint8_t* dst, const uint8_t* src, int w, int h, int stride) {
+    for (int y = 0; y < h; ++y) std::memcpy(dst + size_t(y) * w * 4, src + size_t(y) * stride, size_t(w) * 4);
+}
+const char* qemu_button(uint32_t b) {
+    switch (b) {
+    case BTN_LEFT: return "left";
+    case BTN_RIGHT: return "right";
+    case BTN_MIDDLE: return "middle";
+    case BTN_SIDE: return "side";
+    case BTN_EXTRA: return "extra";
+    default: return nullptr;
+    }
+}
+
+struct Surface {
+    WaylandHost::Impl* host = nullptr;
+    WinDesc d;
+    uint64_t gen = 0;   // tells a re-created window with the same id apart
+    wl_surface* surf = nullptr;
+    wp_viewport* vp = nullptr;
+    xdg_surface* xs = nullptr;
+    xdg_toplevel* top = nullptr;
+    xdg_popup* pop = nullptr;
+    wl_callback* cb = nullptr;
+    zwp_keyboard_shortcuts_inhibitor_v1* inhib = nullptr;
+    bool configured = false;
+    // Under Impl::mu (present runs on the streamer's thread):
+    ShmRing ring;
+    SurfaceQueue q;
+    std::map<int, wl_buffer*> bufs;   // ring id -> wl_buffer (Wayland thread only)
+    std::vector<uint8_t> spill;       // the latest frame not yet in a buffer
+    bool spill_pending = false;
+    int fw = 0, fh = 0;               // size of the latest frame
+    Rect damage;                      // union of dirty since the last commit
+};
+
+struct TokenReq { WaylandHost::Impl* host; uint64_t id; };
+
+} // namespace
+
+struct WaylandHost::Impl {
+    HostEvents ev;
+    wl_display* dpy = nullptr;
+    wl_registry* reg = nullptr;
+    wl_compositor* comp = nullptr;
+    wl_shm* shm = nullptr;
+    xdg_wm_base* wm = nullptr;
+    uint32_t wm_ver = 0;
+    wp_viewporter* vpr = nullptr;
+    wl_seat* seat = nullptr;
+    uint32_t seat_ver = 0;
+    wl_pointer* ptr = nullptr;
+    wl_keyboard* kbd = nullptr;
+    xdg_activation_v1* act = nullptr;
+    zwp_keyboard_shortcuts_inhibit_manager_v1* inhm = nullptr;
+    wl_cursor_theme* ctheme = nullptr;
+    wl_surface* csurf = nullptr;
+    int chx = 0, chy = 0;
+    int efd = -1;
+    std::thread th;
+    std::atomic<bool> stop{false};
+    // shortcut: fixed at 1 (Auto); W7 wires the Display setting (/api/settings/ui-scale) in.
+    float scale = 1.0f;
+
+    mutable std::mutex mu;   // guards wins (written on the Wayland thread only), tasks, lost, Surface queue state
+    std::map<uint64_t, std::unique_ptr<Surface>> wins;
+    std::vector<std::function<void()>> tasks;
+    bool lost = false;
+    uint64_t next_gen = 1;
+
+    // Wayland thread only.
+    uint64_t ptr_focus = 0, kbd_focus = 0;
+    uint32_t last_serial = 0, press_serial = 0;
+    double ax[2] = {0, 0}, a120[2] = {0, 0};
+    bool has120[2] = {false, false};
+    bool inhibit = false;
+
+    ~Impl();
+    void post(std::function<void()> f);
+    Surface* get(uint64_t id) { auto it = wins.find(id); return it == wins.end() ? nullptr : it->second.get(); }
+    int lp(int pt) const { return std::max(1, int(std::lround(pt * scale))); }
+    void run();
+    void drop_all();
+    void free_surface(Surface& s);
+    void do_upsert(const WinDesc& d);
+    void do_destroy(uint64_t id);
+    xdg_positioner* positioner(const WinDesc& d, const Surface& parent);
+    void commit_locked(Surface& s, int buf_id);
+    void try_flush(Surface& s);
+    void set_inhibitor(Surface& s);
+    void flush_scroll();
+};
+
+// ---- listeners ----
+
+namespace {
+using Impl = WaylandHost::Impl;
+Surface* of(wl_surface* s) { return s ? static_cast<Surface*>(wl_surface_get_user_data(s)) : nullptr; }
+
+const wl_buffer_listener kBuffer = {[](void* data, wl_buffer* b) {
+    auto* s = static_cast<Surface*>(data);
+    std::lock_guard<std::mutex> l(s->host->mu);
+    for (auto it = s->bufs.begin(); it != s->bufs.end(); ++it) {
+        if (it->second != b) continue;
+        s->ring.released(it->first);
+        if (!s->ring.find(it->first)) { wl_buffer_destroy(b); s->bufs.erase(it); }
+        break;
+    }
+    s->host->try_flush(*s);
+}};
+
+const wl_callback_listener kFrame = {[](void* data, wl_callback* cb, uint32_t) {
+    auto* s = static_cast<Surface*>(data);
+    wl_callback_destroy(cb);
+    s->cb = nullptr;
+    std::lock_guard<std::mutex> l(s->host->mu);
+    s->q.frame_done();
+    s->host->try_flush(*s);
+}};
+
+const xdg_wm_base_listener kWm = {[](void*, xdg_wm_base* wm, uint32_t serial) { xdg_wm_base_pong(wm, serial); }};
+
+const xdg_surface_listener kXdgSurface = {[](void* data, xdg_surface* xs, uint32_t serial) {
+    auto* s = static_cast<Surface*>(data);
+    xdg_surface_ack_configure(xs, serial);
+    std::lock_guard<std::mutex> l(s->host->mu);
+    s->configured = true;
+    s->host->try_flush(*s);
+}};
+
+xdg_toplevel_listener make_toplevel_listener() {
+    xdg_toplevel_listener t{};
+    t.configure = [](void* data, xdg_toplevel*, int32_t w, int32_t h, wl_array* states) {
+        auto* s = static_cast<Surface*>(data);
+        WinState st = WinState::Normal;
+        auto* v = static_cast<const uint32_t*>(states->data);
+        for (size_t i = 0; i < states->size / sizeof(uint32_t); ++i) {
+            if (v[i] == XDG_TOPLEVEL_STATE_FULLSCREEN) st = WinState::Fullscreen;
+            else if (v[i] == XDG_TOPLEVEL_STATE_MAXIMIZED && st != WinState::Fullscreen) st = WinState::Maximized;
+        }
+        Impl* h_ = s->host;
+        if (h_->ev.configure)
+            h_->ev.configure(s->d.id, int(std::lround(w / h_->scale)), int(std::lround(h / h_->scale)), st);
+    };
+    t.close = [](void* data, xdg_toplevel*) {
+        auto* s = static_cast<Surface*>(data);
+        if (s->host->ev.close) s->host->ev.close(s->d.id);
+    };
+    t.configure_bounds = [](void*, xdg_toplevel*, int32_t, int32_t) {};
+    t.wm_capabilities = [](void*, xdg_toplevel*, wl_array*) {};
+    return t;
+}
+const xdg_toplevel_listener kToplevel = make_toplevel_listener();
+
+// No grab: popup_done only comes when the compositor drops the popup; the guest owns the menu's life.
+const xdg_popup_listener kPopup = {
+    [](void*, xdg_popup*, int32_t, int32_t, int32_t, int32_t) {},
+    [](void*, xdg_popup*) {},
+    [](void*, xdg_popup*, uint32_t) {},
+};
+
+const xdg_activation_token_v1_listener kToken = {[](void* data, xdg_activation_token_v1* tok, const char* token) {
+    auto* r = static_cast<TokenReq*>(data);
+    if (Surface* s = r->host->get(r->id); s && r->host->act) xdg_activation_v1_activate(r->host->act, token, s->surf);
+    xdg_activation_token_v1_destroy(tok);
+    delete r;
+}};
+
+wl_pointer_listener make_pointer_listener() {
+    wl_pointer_listener p{};
+    p.enter = [](void* data, wl_pointer* ptr, uint32_t serial, wl_surface* surf, wl_fixed_t x, wl_fixed_t y) {
+        auto* h = static_cast<Impl*>(data);
+        Surface* s = of(surf);
+        if (!s) return;
+        h->ptr_focus = s->d.id;
+        if (h->csurf) wl_pointer_set_cursor(ptr, serial, h->csurf, h->chx, h->chy);
+        if (h->ev.pointer) h->ev.pointer(s->d.id, wl_fixed_to_double(x) / h->scale, wl_fixed_to_double(y) / h->scale);
+    };
+    p.leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) { static_cast<Impl*>(data)->ptr_focus = 0; };
+    p.motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+        auto* h = static_cast<Impl*>(data);
+        if (h->ptr_focus && h->ev.pointer) h->ev.pointer(h->ptr_focus, wl_fixed_to_double(x) / h->scale, wl_fixed_to_double(y) / h->scale);
+    };
+    p.button = [](void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state) {
+        auto* h = static_cast<Impl*>(data);
+        bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+        h->last_serial = serial;
+        if (down) h->press_serial = serial;
+        const char* name = qemu_button(button);
+        if (h->ptr_focus && name && h->ev.button) h->ev.button(h->ptr_focus, name, down);
+    };
+    p.axis = [](void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t v) {
+        auto* h = static_cast<Impl*>(data);
+        h->ax[axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? 0 : 1] += wl_fixed_to_double(v);
+        if (h->seat_ver < WL_POINTER_FRAME_SINCE_VERSION) h->flush_scroll();
+    };
+    p.frame = [](void* data, wl_pointer*) { static_cast<Impl*>(data)->flush_scroll(); };
+    p.axis_source = [](void*, wl_pointer*, uint32_t) {};
+    p.axis_stop = [](void*, wl_pointer*, uint32_t, uint32_t) {};
+    p.axis_discrete = [](void*, wl_pointer*, uint32_t, int32_t) {};
+    p.axis_value120 = [](void* data, wl_pointer*, uint32_t axis, int32_t v120) {
+        auto* h = static_cast<Impl*>(data);
+        int i = axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? 0 : 1;
+        h->a120[i] += v120;
+        h->has120[i] = true;
+    };
+    return p;
+}
+const wl_pointer_listener kPointer = make_pointer_listener();
+
+wl_keyboard_listener make_keyboard_listener() {
+    wl_keyboard_listener k{};
+    k.keymap = [](void*, wl_keyboard*, uint32_t, int32_t fd, uint32_t) { ::close(fd); };   // keys go as evdev codes
+    k.enter = [](void* data, wl_keyboard*, uint32_t serial, wl_surface* surf, wl_array*) {
+        auto* h = static_cast<Impl*>(data);
+        Surface* s = of(surf);
+        if (!s) return;
+        h->kbd_focus = s->d.id;
+        h->last_serial = serial;
+        if (h->ev.focus) h->ev.focus(s->d.id, true);
+    };
+    k.leave = [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
+        auto* h = static_cast<Impl*>(data);
+        uint64_t id = h->kbd_focus;
+        h->kbd_focus = 0;
+        if (id && h->ev.focus) h->ev.focus(id, false);
+    };
+    k.key = [](void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state) {
+        auto* h = static_cast<Impl*>(data);
+        h->last_serial = serial;
+        if (h->kbd_focus && h->ev.key) h->ev.key(h->kbd_focus, key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
+    };
+    k.modifiers = [](void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {};
+    k.repeat_info = [](void*, wl_keyboard*, int32_t, int32_t) {};   // macOS repeats a held key itself
+    return k;
+}
+const wl_keyboard_listener kKeyboard = make_keyboard_listener();
+
+const wl_seat_listener kSeat = {
+    [](void* data, wl_seat* seat, uint32_t caps) {
+        auto* h = static_cast<Impl*>(data);
+        bool p = caps & WL_SEAT_CAPABILITY_POINTER, k = caps & WL_SEAT_CAPABILITY_KEYBOARD;
+        if (p && !h->ptr) { h->ptr = wl_seat_get_pointer(seat); wl_pointer_add_listener(h->ptr, &kPointer, h); }
+        if (!p && h->ptr) { wl_pointer_destroy(h->ptr); h->ptr = nullptr; }
+        if (k && !h->kbd) { h->kbd = wl_seat_get_keyboard(seat); wl_keyboard_add_listener(h->kbd, &kKeyboard, h); }
+        if (!k && h->kbd) { wl_keyboard_destroy(h->kbd); h->kbd = nullptr; }
+    },
+    [](void*, wl_seat*, const char*) {},
+};
+
+const wl_registry_listener kRegistry = {
+    [](void* data, wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
+        auto* h = static_cast<Impl*>(data);
+        std::string i = iface;
+        if (i == wl_compositor_interface.name && ver >= 4)
+            h->comp = static_cast<wl_compositor*>(wl_registry_bind(reg, name, &wl_compositor_interface, 4));
+        else if (i == wl_shm_interface.name)
+            h->shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
+        else if (i == xdg_wm_base_interface.name) {
+            h->wm_ver = std::min(ver, 5u);
+            h->wm = static_cast<xdg_wm_base*>(wl_registry_bind(reg, name, &xdg_wm_base_interface, h->wm_ver));
+            xdg_wm_base_add_listener(h->wm, &kWm, h);
+        } else if (i == wp_viewporter_interface.name)
+            h->vpr = static_cast<wp_viewporter*>(wl_registry_bind(reg, name, &wp_viewporter_interface, 1));
+        else if (i == wl_seat_interface.name && !h->seat) {
+            h->seat_ver = std::min(ver, 8u);
+            h->seat = static_cast<wl_seat*>(wl_registry_bind(reg, name, &wl_seat_interface, h->seat_ver));
+            wl_seat_add_listener(h->seat, &kSeat, h);
+        } else if (i == xdg_activation_v1_interface.name)
+            h->act = static_cast<xdg_activation_v1*>(wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1));
+        else if (i == zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name)
+            h->inhm = static_cast<zwp_keyboard_shortcuts_inhibit_manager_v1*>(
+                wl_registry_bind(reg, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
+    },
+    [](void*, wl_registry*, uint32_t) {},
+};
+
+} // namespace
+
+// ---- Impl ----
+
+void Impl::flush_scroll() {
+    double d[2];
+    for (int i = 0; i < 2; ++i) d[i] = has120[i] ? a120[i] / 120.0 : ax[i] / 15.0;
+    ax[0] = ax[1] = a120[0] = a120[1] = 0;
+    has120[0] = has120[1] = false;
+    if ((d[0] != 0 || d[1] != 0) && ptr_focus && ev.scroll) ev.scroll(ptr_focus, d[0], d[1]);
+}
+
+void Impl::post(std::function<void()> f) {
+    {
+        std::lock_guard<std::mutex> l(mu);
+        if (lost) return;
+        tasks.push_back(std::move(f));
+    }
+    uint64_t one = 1;
+    if (::write(efd, &one, sizeof one) < 0) {}   // a full counter still wakes the loop
+}
+
+void Impl::commit_locked(Surface& s, int buf_id) {
+    const ShmRing::Buf* b = s.ring.find(buf_id);
+    if (!b) return;
+    for (auto it = s.bufs.begin(); it != s.bufs.end();) {   // buffers the ring dropped on a size change
+        if (s.ring.find(it->first)) { ++it; continue; }
+        wl_buffer_destroy(it->second);
+        it = s.bufs.erase(it);
+    }
+    wl_buffer*& wb = s.bufs[buf_id];
+    if (!wb) {   // one pool per ring buffer, never per frame
+        wl_shm_pool* pool = wl_shm_create_pool(shm, b->fd, int32_t(b->size));
+        wb = wl_shm_pool_create_buffer(pool, 0, b->w, b->h, b->w * 4, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        wl_buffer_add_listener(wb, &kBuffer, &s);
+    }
+    wl_surface_attach(s.surf, wb, 0, 0);
+    wl_surface_damage_buffer(s.surf, s.damage.x, s.damage.y, s.damage.w, s.damage.h);
+    s.damage = {};
+    if (!s.cb) {
+        s.cb = wl_surface_frame(s.surf);
+        wl_callback_add_listener(s.cb, &kFrame, &s);
+    }
+    wl_surface_commit(s.surf);
+}
+
+void Impl::try_flush(Surface& s) {
+    if (!s.spill_pending || !s.configured || !s.q.may_commit()) return;
+    uint8_t* dst = s.ring.acquire(s.fw, s.fh);
+    if (!dst) return;   // retried on the next buffer release
+    std::memcpy(dst, s.spill.data(), size_t(s.fw) * s.fh * 4);
+    s.spill_pending = false;
+    s.q.committed();
+    commit_locked(s, s.ring.last());
+}
+
+xdg_positioner* Impl::positioner(const WinDesc& d, const Surface& parent) {
+    xdg_positioner* p = xdg_wm_base_create_positioner(wm);
+    xdg_positioner_set_size(p, lp(d.w_pt), lp(d.h_pt));
+    int x = std::clamp(int(std::lround(d.x_pt * scale)), 0, lp(parent.d.w_pt) - 1);
+    if (d.above_parent) {
+        xdg_positioner_set_anchor_rect(p, x, 0, 1, 1);
+        xdg_positioner_set_anchor(p, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+        xdg_positioner_set_gravity(p, XDG_POSITIONER_GRAVITY_TOP_RIGHT);   // above the top edge, left edge at x
+    } else {
+        int y = std::clamp(int(std::lround(d.y_pt * scale)), 0, lp(parent.d.h_pt) - 1);
+        xdg_positioner_set_anchor_rect(p, x, y, 1, 1);
+        xdg_positioner_set_anchor(p, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+        xdg_positioner_set_gravity(p, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    }
+    xdg_positioner_set_constraint_adjustment(p, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+                                                    XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y |
+                                                    XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
+    return p;
+}
+
+void Impl::set_inhibitor(Surface& s) {
+    if (!s.top) return;
+    if (inhibit && !s.inhib && inhm && seat)
+        s.inhib = zwp_keyboard_shortcuts_inhibit_manager_v1_inhibit_shortcuts(inhm, s.surf, seat);
+    else if (!inhibit && s.inhib) {
+        zwp_keyboard_shortcuts_inhibitor_v1_destroy(s.inhib);
+        s.inhib = nullptr;
+    }
+}
+
+void Impl::do_upsert(const WinDesc& d) {
+    if (Surface* s = get(d.id)) {
+        const WinDesc old = s->d;
+        s->d = d;
+        if (s->top && d.title != old.title) xdg_toplevel_set_title(s->top, d.title.c_str());
+        if (s->top && d.parent != old.parent) {
+            Surface* p = get(d.parent);
+            xdg_toplevel_set_parent(s->top, p && p->top ? p->top : nullptr);
+        }
+        if (d.w_pt != old.w_pt || d.h_pt != old.h_pt) wp_viewport_set_destination(s->vp, lp(d.w_pt), lp(d.h_pt));
+        bool moved = d.x_pt != old.x_pt || d.y_pt != old.y_pt || d.w_pt != old.w_pt || d.h_pt != old.h_pt || d.above_parent != old.above_parent;
+        if (s->pop && moved && wm_ver >= XDG_POPUP_REPOSITION_SINCE_VERSION) {
+            if (Surface* p = get(d.parent)) {
+                xdg_positioner* pos = positioner(d, *p);
+                xdg_popup_reposition(s->pop, pos, 0);
+                xdg_positioner_destroy(pos);
+            }
+        }
+        wl_surface_commit(s->surf);
+        return;
+    }
+    Surface* parent = get(d.parent);
+    if (d.popup && (!parent || !parent->xs)) return;   // a popup needs its parent
+    auto s = std::make_unique<Surface>();
+    s->host = this;
+    s->d = d;
+    s->surf = wl_compositor_create_surface(comp);
+    wl_surface_set_user_data(s->surf, s.get());
+    s->vp = wp_viewporter_get_viewport(vpr, s->surf);
+    wp_viewport_set_destination(s->vp, lp(d.w_pt), lp(d.h_pt));
+    s->xs = xdg_wm_base_get_xdg_surface(wm, s->surf);
+    xdg_surface_add_listener(s->xs, &kXdgSurface, s.get());
+    if (d.popup) {
+        xdg_positioner* pos = positioner(d, *parent);
+        s->pop = xdg_surface_get_popup(s->xs, parent->xs, pos);
+        xdg_positioner_destroy(pos);
+        xdg_popup_add_listener(s->pop, &kPopup, s.get());
+    } else {
+        s->top = xdg_surface_get_toplevel(s->xs);
+        xdg_toplevel_add_listener(s->top, &kToplevel, s.get());
+        xdg_toplevel_set_app_id(s->top, d.app_id.c_str());
+        xdg_toplevel_set_title(s->top, d.title.c_str());
+        if (parent && parent->top) xdg_toplevel_set_parent(s->top, parent->top);
+        set_inhibitor(*s);
+    }
+    wl_surface_commit(s->surf);   // no buffer until the first configure
+    std::lock_guard<std::mutex> l(mu);
+    s->gen = next_gen++;
+    wins[d.id] = std::move(s);
+}
+
+void Impl::free_surface(Surface& s) {
+    if (s.inhib) zwp_keyboard_shortcuts_inhibitor_v1_destroy(s.inhib);
+    if (s.cb) wl_callback_destroy(s.cb);
+    if (s.pop) xdg_popup_destroy(s.pop);
+    if (s.top) xdg_toplevel_destroy(s.top);
+    if (s.xs) xdg_surface_destroy(s.xs);
+    if (s.vp) wp_viewport_destroy(s.vp);
+    for (auto& [id, b] : s.bufs) wl_buffer_destroy(b);
+    s.bufs.clear();
+    if (s.surf) wl_surface_destroy(s.surf);
+    s.inhib = nullptr; s.cb = nullptr; s.pop = nullptr; s.top = nullptr; s.xs = nullptr; s.vp = nullptr; s.surf = nullptr;
+}
+
+void Impl::do_destroy(uint64_t id) {
+    std::vector<std::unique_ptr<Surface>> gone;   // child popups first (xdg-shell order)
+    {
+        std::lock_guard<std::mutex> l(mu);
+        for (auto it = wins.begin(); it != wins.end();) {
+            if (it->second->pop && it->second->d.parent == id) { gone.push_back(std::move(it->second)); it = wins.erase(it); }
+            else ++it;
+        }
+        if (auto it = wins.find(id); it != wins.end()) { gone.push_back(std::move(it->second)); wins.erase(it); }
+    }
+    for (auto& s : gone) free_surface(*s);
+}
+
+void Impl::drop_all() {
+    std::map<uint64_t, std::unique_ptr<Surface>> gone;
+    {
+        std::lock_guard<std::mutex> l(mu);
+        lost = true;
+        tasks.clear();
+        gone.swap(wins);
+    }
+    for (auto& [id, s] : gone) if (s->pop) free_surface(*s);
+    for (auto& [id, s] : gone) if (s->surf) free_surface(*s);
+    ptr_focus = kbd_focus = 0;
+}
+
+void Impl::run() {
+    ::pthread_setname_np(::pthread_self(), "wsmac-wayland");
+    const int dfd = wl_display_get_fd(dpy);
+    while (!stop) {
+        std::vector<std::function<void()>> todo;
+        {
+            std::lock_guard<std::mutex> l(mu);
+            todo.swap(tasks);
+        }
+        for (auto& t : todo) t();
+        if (wl_display_dispatch_pending(dpy) < 0) break;
+        bool want_out = false;
+        if (wl_display_flush(dpy) < 0) {
+            if (errno != EAGAIN) break;
+            want_out = true;
+        }
+        if (wl_display_prepare_read(dpy) != 0) continue;   // events already queued
+        pollfd p[2] = {{dfd, short(POLLIN | (want_out ? POLLOUT : 0)), 0}, {efd, POLLIN, 0}};
+        if (::poll(p, 2, -1) < 0) {
+            wl_display_cancel_read(dpy);
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (p[0].revents & POLLIN) {
+            if (wl_display_read_events(dpy) < 0) break;
+        } else {
+            wl_display_cancel_read(dpy);
+            if (p[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        }
+        if (p[1].revents & POLLIN) {
+            uint64_t v;
+            if (::read(efd, &v, sizeof v) < 0) {}
+        }
+    }
+    if (stop) return;
+    // wl_display error or hang-up: forget every window; the owner may connect() again.
+    drop_all();
+    if (ev.display_lost) ev.display_lost();
+}
+
+Impl::~Impl() {
+    if (th.joinable()) {
+        stop = true;
+        uint64_t one = 1;
+        if (::write(efd, &one, sizeof one) < 0) {}
+        th.join();
+    }
+    if (dpy) {
+        for (auto& [id, s] : wins) if (s->pop) free_surface(*s);
+        for (auto& [id, s] : wins) if (s->surf) free_surface(*s);
+        wins.clear();
+        if (csurf) wl_surface_destroy(csurf);
+        if (ctheme) wl_cursor_theme_destroy(ctheme);
+        if (ptr) wl_pointer_destroy(ptr);
+        if (kbd) wl_keyboard_destroy(kbd);
+        if (seat) wl_seat_destroy(seat);
+        if (inhm) zwp_keyboard_shortcuts_inhibit_manager_v1_destroy(inhm);
+        if (act) xdg_activation_v1_destroy(act);
+        if (vpr) wp_viewporter_destroy(vpr);
+        if (wm) xdg_wm_base_destroy(wm);
+        if (shm) wl_shm_destroy(shm);
+        if (comp) wl_compositor_destroy(comp);
+        if (reg) wl_registry_destroy(reg);
+        wl_display_flush(dpy);
+        wl_display_disconnect(dpy);
+    }
+    if (efd >= 0) ::close(efd);
+}
+
+// ---- WaylandHost ----
+
+WaylandHost::WaylandHost(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+WaylandHost::~WaylandHost() = default;
+
+std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, HostEvents ev) {
+    if (display.empty()) return nullptr;
+    auto im = std::make_unique<Impl>();
+    im->ev = std::move(ev);
+    im->dpy = wl_display_connect(display.c_str());
+    if (!im->dpy) return nullptr;
+    im->reg = wl_display_get_registry(im->dpy);
+    wl_registry_add_listener(im->reg, &kRegistry, im.get());
+    if (wl_display_roundtrip(im->dpy) < 0 || !im->comp || !im->shm || !im->wm || !im->vpr) return nullptr;
+    im->efd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (im->efd < 0) return nullptr;
+    // The theme's "default" pointer (L-307: not macOS's cursor shape).
+    const char* size_env = std::getenv("XCURSOR_SIZE");
+    int size = size_env ? std::atoi(size_env) : 0;
+    im->ctheme = wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), size > 0 && size <= 256 ? size : 24, im->shm);
+    wl_cursor* c = im->ctheme ? wl_cursor_theme_get_cursor(im->ctheme, "default") : nullptr;
+    if (im->ctheme && !c) c = wl_cursor_theme_get_cursor(im->ctheme, "left_ptr");
+    if (c && c->image_count > 0) {
+        wl_cursor_image* img = c->images[0];
+        im->csurf = wl_compositor_create_surface(im->comp);
+        wl_surface_attach(im->csurf, wl_cursor_image_get_buffer(img), 0, 0);
+        wl_surface_damage_buffer(im->csurf, 0, 0, int32_t(img->width), int32_t(img->height));
+        wl_surface_commit(im->csurf);
+        im->chx = int(img->hotspot_x);
+        im->chy = int(img->hotspot_y);
+    }
+    Impl* raw = im.get();
+    im->th = std::thread([raw] { raw->run(); });
+    return std::unique_ptr<WaylandHost>(new WaylandHost(std::move(im)));
+}
+
+void WaylandHost::upsert(const WinDesc& d) {
+    impl_->post([h = impl_.get(), d] { h->do_upsert(d); });
+}
+
+void WaylandHost::destroy(uint64_t id) {
+    impl_->post([h = impl_.get(), id] { h->do_destroy(id); });
+}
+
+bool WaylandHost::present(uint64_t id, int w, int h, int stride, const uint8_t* bgra, Rect dirty) {
+    if (!bgra || w <= 0 || h <= 0 || w > 16384 || h > 16384 || stride < w * 4) return false;
+    Impl& m = *impl_;
+    std::lock_guard<std::mutex> l(m.mu);
+    if (m.lost) return false;
+    Surface* s = m.get(id);
+    if (!s) return false;
+    if (w != s->fw || h != s->fh) {
+        s->fw = w;
+        s->fh = h;
+        s->damage = {0, 0, w, h};
+    } else {
+        s->damage = unite(s->damage, clamp(dirty, w, h));
+    }
+    bool now = s->configured && s->q.offer();
+    uint8_t* dst = now ? s->ring.acquire(w, h) : nullptr;
+    if (!dst) {
+        // shortcut: a frame dropped while no buffer is free (both still held) is not counted as skipped; rare.
+        s->spill.resize(size_t(w) * h * 4);
+        copy_rows(s->spill.data(), bgra, w, h, stride);
+        s->spill_pending = true;
+        return false;
+    }
+    // shortcut: full-frame copy into the ring buffer; per-buffer damage age if P5 shows the copy cost.
+    copy_rows(dst, bgra, w, h, stride);
+    s->spill_pending = false;
+    s->q.committed();
+    m.tasks.push_back([hm = &m, id, gen = s->gen, buf = s->ring.last()] {
+        std::lock_guard<std::mutex> l2(hm->mu);
+        if (Surface* t = hm->get(id); t && t->gen == gen) hm->commit_locked(*t, buf);
+    });
+    uint64_t one = 1;
+    if (::write(m.efd, &one, sizeof one) < 0) {}
+    return true;
+}
+
+float WaylandHost::ui_scale() const { return impl_->scale; }
+
+void WaylandHost::set_state(uint64_t id, WinState st) {
+    impl_->post([h = impl_.get(), id, st] {
+        Surface* s = h->get(id);
+        if (!s || !s->top) return;
+        switch (st) {
+        case WinState::Minimized: xdg_toplevel_set_minimized(s->top); break;
+        case WinState::Maximized: xdg_toplevel_set_maximized(s->top); break;
+        case WinState::Fullscreen: xdg_toplevel_set_fullscreen(s->top, nullptr); break;
+        case WinState::Normal:
+            xdg_toplevel_unset_fullscreen(s->top);
+            xdg_toplevel_unset_maximized(s->top);
+            break;
+        }
+    });
+}
+
+void WaylandHost::move_by_user(uint64_t id) {
+    impl_->post([h = impl_.get(), id] {
+        Surface* s = h->get(id);
+        if (s && s->top && h->seat && h->press_serial) xdg_toplevel_move(s->top, h->seat, h->press_serial);
+    });
+}
+
+void WaylandHost::activate(uint64_t id, const std::string& token) {
+    impl_->post([h = impl_.get(), id, token] {
+        Surface* s = h->get(id);
+        if (!s || !h->act) return;
+        if (!token.empty()) { xdg_activation_v1_activate(h->act, token.c_str(), s->surf); return; }
+        xdg_activation_token_v1* tok = xdg_activation_v1_get_activation_token(h->act);
+        if (h->seat && h->last_serial) xdg_activation_token_v1_set_serial(tok, h->last_serial, h->seat);
+        if (Surface* f = h->get(h->kbd_focus)) xdg_activation_token_v1_set_surface(tok, f->surf);
+        xdg_activation_token_v1_add_listener(tok, &kToken, new TokenReq{h, id});
+        xdg_activation_token_v1_commit(tok);
+    });
+}
+
+// W5 brings the wl_data_device clipboard; until then guest text is not offered to the host.
+void WaylandHost::set_clipboard_text(const std::string&) {}
+
+void WaylandHost::inhibit_shortcuts(bool on) {
+    impl_->post([h = impl_.get(), on] {
+        h->inhibit = on;
+        for (auto& [id, s] : h->wins) h->set_inhibitor(*s);
+    });
+}
+
+WindowSink::Stats WaylandHost::stats(uint64_t id) const {
+    std::lock_guard<std::mutex> l(impl_->mu);
+    auto it = impl_->wins.find(id);
+    return it == impl_->wins.end() ? Stats{} : it->second->q.stats();
+}
+
+} // namespace wsm::desktop

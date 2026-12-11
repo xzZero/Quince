@@ -144,6 +144,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/vm_toml.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/webdav_server.hpp` | port | P1 | Windows share wording, `~/Windows` → `/Volumes/Quince-share`; P1 done E1 |
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
+| `src/wsm-runtime/include/wsm/window_sink.hpp` | builds | P3 | new in P3 W1: `WindowSink`, `WinDesc` (the streamer's view of the desktop; replaces `RootlessCompositor`) |
+| `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
 | `src/wsm-runtime/include/wsm/wsmac_config.hpp` | port | P1 | `%USERPROFILE%\.wsmacconfig` → `$XDG_CONFIG_HOME/quince`; P1 done K1; P2 done D1 (interop.allow default xdg-open, code; F-09); P2 done F1 |
@@ -181,6 +183,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/vm_paths.cpp` | port | P1 | P1 done K1 |
 | `src/wsm-runtime/src/vm_toml.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
+| `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
@@ -245,6 +248,8 @@ P7 iOS, P8 release and packaging.
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
+| `tests/quince_wayland_host_tests.cpp` | builds | P3 | new in P3 W1 |
+| `tests/support/fake_sink.hpp` | builds | P3 | new in P3 W1: `FakeSink` for the streamer tests (W2 to W7) |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |

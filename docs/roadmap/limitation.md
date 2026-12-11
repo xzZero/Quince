@@ -42,6 +42,10 @@ WSMac history: see upstream.
 - **L-209 A hard-killed `quince` can leave the terminal raw.** In a terminal session `ssh -tt` puts the tty in raw mode; `quince` saves the mode first and puts it back once ssh has ended, also when it had to SIGKILL ssh. A `quince` that is itself SIGKILLed cannot do that, so the terminal may stay raw (no echo, no line editing). Workaround: type `stty sane` and press Enter (or `reset`). Fix: none planned (no process can act on its own SIGKILL).
 - **L-210 QUINCEENV values are visible to other local users.** The variables `QUINCEENV` names travel to the guest inside the remote command, which is an argument of the host `ssh` process; while the command runs, any local user can read them from `/proc/<pid>/cmdline` (and `ps`). Workaround: do not pass secrets (tokens, passwords) through `QUINCEENV`; put them in a guest file or the guest keychain instead. Fix: P8 (send the environment over ssh's stdin or `SendEnv`, never argv).
 
+### P3
+
+- **L-307 The pointer is the host arrow.** Over a Mac window the pointer is the cursor theme's `default` shape (`libwayland-cursor`), not the shape macOS draws: no I-beam over text, no resize arrows at window edges, no custom app cursors. Clicks still land where the arrow points. Workaround: none. Fix: send the guest's cursor shape to the host (after P3).
+
 ## Resolved
 
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.

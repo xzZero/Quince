@@ -136,6 +136,10 @@ add_test(NAME quince_t2_env_lanes COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT
 add_executable(quince_wayland_display_tests quince_wayland_display_tests.cpp)
 target_link_libraries(quince_wayland_display_tests PRIVATE quince-wayland)
 add_test(NAME quince_wayland_display_tests COMMAND quince_wayland_display_tests)
+# W1: WaylandHost pure parts, display loss over a socketpair peer, FakeSink lines (no compositor).
+add_executable(quince_wayland_host_tests quince_wayland_host_tests.cpp)
+target_link_libraries(quince_wayland_host_tests PRIVATE quince-wayland)
+add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)
