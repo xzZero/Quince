@@ -155,7 +155,7 @@ static int run(const fs::path& base) {
         CHECK(count.load() == 1 && last.load());
     }
     {   // abandon() (quinced's shutdown) never waits for a mount in flight. m is leaked on purpose,
-        // as quinced _exits: the detached worker still uses it after its mount returns. LeakSanitizer
+        // as quinced _exits: the detached worker uses it after its mount returns. LeakSanitizer
         // reports this one ShareMounter: intended; suppress it there, never delete m here.
         static std::atomic<bool> in_mount{false};
         auto* m = new ShareMounter([](bool) { in_mount = true; std::this_thread::sleep_for(400ms); }, [] { return false; });

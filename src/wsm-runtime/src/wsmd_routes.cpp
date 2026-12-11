@@ -171,7 +171,8 @@ Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false
 Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job(ctx, std::move(kind), std::move(work), true); }
 
 // A log line with every /<32 or 64 hex>/ URL segment (API, share and interop tokens), every
-// [name_]token=<...> query or fragment value (token=, api_token=, access_token=...) and every "Bearer <...>" value replaced by <redacted>.
+// [name_]token=<...> query or fragment value (token=, api_token=, access_token=...) and every
+// "Bearer <...>" value replaced by <redacted>.
 std::string redact_log_line(const std::string& line) {
     static const std::regex hex_segment("/[0-9A-Fa-f]{32}([0-9A-Fa-f]{32})?(?=[/\\s\"'?&#]|$)");
     static const std::regex token_param("([?&#][A-Za-z_]*token=)[^&#\\s\"']+", std::regex::icase);
