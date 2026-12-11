@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -126,8 +127,16 @@ static int run() {
     failed = wsm::api::ensure_service(empty_dir, port, 3, start_false, yes);   // no unit, no <dir>/quinced
     CHECK(failed.find("quinced.service") != std::string::npos && failed.find(std::to_string(port)) != std::string::npos);
     CHECK(steady_clock::now() - t2 < 2500ms && starts == 1);
+    // S1 (A1 minor): no executable <dir>/quinced: fails at once, naming the path (no 100 ms polls).
+    CHECK(failed.find((empty_dir / "quinced").string() + " is not an executable file") != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 100ms);
     setenv("QUINCE_ROOT", empty_dir.c_str(), 1);   // a dev root: the unit would not see it
     CHECK(!wsm::api::ensure_service(empty_dir, port, 3, start_false, yes).empty() && starts == 1);
+    std::ofstream(empty_dir / "quinced") << "#!/bin/sh\n";   // a plain file, not executable
+    t2 = steady_clock::now();
+    failed = wsm::api::ensure_service(empty_dir, port, 3, start_false, yes);
+    CHECK(failed.find((empty_dir / "quinced").string() + " is not an executable file") != std::string::npos);
+    CHECK(steady_clock::now() - t2 < 100ms && starts == 1);
     unsetenv("QUINCE_ROOT");
     std::error_code ec;
     std::filesystem::remove_all(empty_dir, ec);

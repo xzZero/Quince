@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <nlohmann/json.hpp>
@@ -148,8 +149,8 @@ inline bool start_quinced_unit() {
 // <exe_dir>/quinced is trusted (verify). When nothing answers, starts quinced.service (skipped
 // under QUINCE_ROOT: the unit runs with the manager's environment, not this root), else spawns
 // <exe_dir>/quinced detached with the CLI's environment, then waits polls x (100 ms + a 300 ms
-// probe). Returns "" when quinced serves port, else the reason. A second concurrent spawn exits
-// on quinced's single-instance lock.
+// probe). Returns "" when quinced serves port, else the reason (at once when <exe_dir>/quinced is
+// not an executable file). A second concurrent spawn exits on quinced's single-instance lock.
 inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t port = wsm::product::kApiPort, int polls = 100,
                                   const std::function<bool()>& start_unit = start_quinced_unit,
                                   const std::function<bool(const std::filesystem::path&, uint16_t)>& verify = wsm::core::verify_api_listener) {
@@ -158,16 +159,21 @@ inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t
     auto up = [port] { return request("GET", "/api/health", {}, {}, 300, port).status != 0; };
     auto verified = [&]() -> std::string {
         if (verify(daemon, port)) return {};   // same file, same user
+        // Also when quinced.service runs another install's quinced (its ExecStart is not <exe_dir>).
         return "Another program, not this Quince's quinced, is listening on " + where + ". The API token is not sent to it.";
     };
     const std::string failed = "Quince's service (" + std::string(wsm::product::kDaemonUnit) + ") didn't start on " + where + ".";
     // A relative or empty dir would let env search PATH for quinced (F-07).
     if (!exe_dir.is_absolute()) return failed;
     if (up()) return verified();
-    if ((wsm::core::dev_root_set() || !start_unit()) &&
-        wsm::runtime::spawn_detached({"/usr/bin/env", "-u", "INVOCATION_ID", "-u", "JOURNAL_STREAM", "-u", "QUINCEENV",
-                                      daemon.string()}, "/") < 0)   // cwd /: keeps no directory busy
-        return failed;
+    if (wsm::core::dev_root_set() || !start_unit()) {
+        struct stat st {};
+        if (::stat(daemon.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || ::access(daemon.c_str(), X_OK) != 0)
+            return failed + " " + daemon.string() + " is not an executable file.";
+        if (wsm::runtime::spawn_detached({"/usr/bin/env", "-u", "INVOCATION_ID", "-u", "JOURNAL_STREAM", "-u", "QUINCEENV",
+                                          daemon.string()}, "/") < 0)   // cwd /: keeps no directory busy
+            return failed;
+    }
     for (int i = 0; i < polls; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (up()) return verified();
