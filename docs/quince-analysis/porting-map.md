@@ -248,6 +248,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
+| `tests/t2/fixtures/HelloMac/` | builds | P2 | new in P2 G2: minimal macOS app project that case 14 builds with `xcodebuild` in the guest |
 | `tests/t2/installer-t2.ps1` | delete | P0 | PowerShell, Inno installer |
 | `tests/t2/quince-conformance.sh` | builds | P2 | new in P2 B4: manual T2 conformance run (M2.2 cases), not in CTest or CI; P2 done B4 |
 | `tests/t2/quince-t2-env.sh` | builds | P2 | new in P2 B4: T2 lane environment and transient quinced start; P2 done B4 |

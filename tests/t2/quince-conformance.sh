@@ -159,6 +159,23 @@ wait "$pid"; rc=$?
 [ $rc -eq 0 ] && [ "$(echo $states | tr ' ' '\n' | sort -u)" = ready ] && result PASS 11-idle "$states" ||
     result FAIL 11-idle "rc $rc, states:$states"
 
+# 14 (G2) xcodebuild builds a sample macOS app; SKIP when the guest has no Xcode (G1).
+if ! "$Q" xcodebuild -version </dev/null >/dev/null 2>&1; then
+    echo "SKIP 14 (no xcodebuild in the guest)"
+else
+    t0=$(now_ms)
+    "$Q" rm -rf '~/HelloMac' '~/hello-build' </dev/null >/dev/null 2>&1
+    tar c -C "$(dirname "$(readlink -f "$0")")/fixtures" HelloMac | "$Q" tar x -C '~' >/dev/null 2>&1
+    "$Q" --cd '~/HelloMac' xcodebuild -project HelloMac.xcodeproj -target HelloMac -configuration Debug \
+        CODE_SIGNING_ALLOWED=NO 'SYMROOT=$HOME/hello-build' build </dev/null >"$T/out14" 2>&1; rc=$?
+    out=$("$Q" '~/hello-build/Debug/HelloMac.app/Contents/MacOS/HelloMac' --print </dev/null 2>"$T/err14"); rc2=$?
+    if [ $rc -eq 0 ] && grep -q '\*\* BUILD SUCCEEDED \*\*' "$T/out14" && [ $rc2 -eq 0 ] && [ "$out" = 'hello from macOS' ]; then
+        result PASS 14-xcodebuild "$(( $(now_ms) - t0 )) ms"
+    else
+        result FAIL 14-xcodebuild "build rc $rc ($(tail -c 300 "$T/out14" | tr '\n' ' ')), run rc $rc2: $out $(tail -c 300 "$T/err14" | tr '\n' ' ')"
+    fi
+fi
+
 # 15 (D2) interop shim -> host route. It opens a host file manager window and writes one test
 # file into the served share (from /api/shares; the share folder itself is never made or removed).
 if [ "${QUINCE_T2_INTEROP:-}" != 1 ] || [ "$LANE" != a ]; then
