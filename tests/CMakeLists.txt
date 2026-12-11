@@ -2,8 +2,8 @@ set(QUINCE_DEV_ROOT "$ENV{HOME}/Working_2/.quince-dev" CACHE PATH "Root for test
 foreach(_d tmp data config cache)
     file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/${_d}")
 endforeach()
-file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/run")
-file(CHMOD "${QUINCE_DEV_ROOT}/run" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home")
+file(CHMOD "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 
 add_executable(quince_test_sandbox_check quince_test_sandbox_check.cpp)
 target_compile_definitions(quince_test_sandbox_check PRIVATE QUINCE_DEV_ROOT="${QUINCE_DEV_ROOT}")
@@ -20,6 +20,7 @@ target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/
 target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh)
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -32,6 +33,7 @@ foreach(_s IN ITEMS
         "wsmac-sim-tests.sh|src/wsm-guest/agent/wsmac-sim.sh")
     string(REPLACE "|" ";" _p "${_s}")
     list(GET _p 0 _test)
+    list(APPEND _sh_registered ${_test})
     list(GET _p 1 _script)
     string(REGEX REPLACE "\\.sh$" "" _name "${_test}")
     string(REPLACE "-" "_" _name "${_name}")
@@ -54,7 +56,93 @@ else()
     message(WARNING "node not found: the Manager JS tests are not registered")
 endif()
 
-# One call: every test above gets the sandbox env.
+# Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
+set(QUINCE_TESTS_NOT_PORTED
+    wsm_app_sync_tests.cpp
+    wsm_child_process_tests.cpp
+    wsm_core_tests.cpp
+    wsm_qmp_inheritance_tests.cpp
+    wsm_qmp_input_tests.cpp
+    wsm_recovery_script_tests.cpp
+    wsm_runtime_storage_tests.cpp
+    wsmac-guest-setup-tests.sh
+    wsmac-interop-shim-tests.sh
+    wsmac-keychain-tests.sh
+    wsmac_api_client_tests.cpp
+    wsmac_api_router_tests.cpp
+    wsmac_app_registry_json_tests.cpp
+    wsmac_bundle_id_tests.cpp
+    wsmac_cli_args_tests.cpp
+    wsmac_cli_control_tests.cpp
+    wsmac_config_tests.cpp
+    wsmac_desktop_probe_tests.cpp
+    wsmac_env_tests.cpp
+    wsmac_git_credential_tests.cpp
+    wsmac_gpu_choice_tests.cpp
+    wsmac_guest_clock_tests.cpp
+    wsmac_guest_setup_tests.cpp
+    wsmac_http_server_tests.cpp
+    wsmac_input_map_tests.cpp
+    wsmac_instance_archive_tests.cpp
+    wsmac_instance_snapshot_tests.cpp
+    wsmac_integrate_tests.cpp
+    wsmac_interop_tests.cpp
+    wsmac_job_runner_tests.cpp
+    wsmac_keychain_tests.cpp
+    wsmac_lifecycle_tests.cpp
+    wsmac_log_rotation_tests.cpp
+    wsmac_macos_profile_tests.cpp
+    wsmac_paths_tests.cpp
+    wsmac_port_forwarder_tests.cpp
+    wsmac_port_rules_tests.cpp
+    wsmac_product_tests.cpp
+    wsmac_recovery_robust_tests.cpp
+    wsmac_reims_args_tests.cpp
+    wsmac_reims_runner_tests.cpp
+    wsmac_remote_command_tests.cpp
+    wsmac_resource_change_tests.cpp
+    wsmac_runtime_sockets_tests.cpp
+    wsmac_secret_tests.cpp
+    wsmac_session_tests.cpp
+    wsmac_setup_payload_tests.cpp
+    wsmac_share_mount_tests.cpp
+    wsmac_ssh_tests.cpp
+    wsmac_storage_move_tests.cpp
+    wsmac_usb_filter_tests.cpp
+    wsmac_vm_paths_tests.cpp
+    wsmac_vm_toml_tests.cpp
+    wsmac_webdav_tests.cpp
+    wsmac_wsmd_routes_tests.cpp
+    wsmacpath-tests.sh
+)
+
+# Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.
 get_directory_property(_all_tests TESTS)
+file(GLOB _sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/wsm_*_tests.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/*-tests.sh")
+foreach(_f IN LISTS _sources)
+    set(_registered FALSE)
+    if(_f MATCHES "\\.cpp$")
+        string(REGEX REPLACE "\\.cpp$" "" _n "${_f}")
+        if(TARGET ${_n})   # not the test name: wsmac-git-credential-tests.sh registers wsmac_git_credential_tests
+            set(_registered TRUE)
+        endif()
+    else()
+        if(_f IN_LIST _sh_registered)   # a test's COMMAND is not readable, so the .sh registrations are recorded
+            set(_registered TRUE)
+        endif()
+    endif()
+    if(_f IN_LIST QUINCE_TESTS_NOT_PORTED)
+        if(_registered)
+            message(FATAL_ERROR "tests/${_f} is registered: remove it from QUINCE_TESTS_NOT_PORTED")
+        endif()
+    elseif(NOT _registered)
+        message(FATAL_ERROR "tests/${_f} is neither a registered test nor in QUINCE_TESTS_NOT_PORTED")
+    endif()
+endforeach()
+
+# One call: every test above gets the sandbox env.
 set_tests_properties(${_all_tests} PROPERTIES ENVIRONMENT
-    "TMPDIR=${QUINCE_DEV_ROOT}/tmp;XDG_DATA_HOME=${QUINCE_DEV_ROOT}/data;XDG_CONFIG_HOME=${QUINCE_DEV_ROOT}/config;XDG_CACHE_HOME=${QUINCE_DEV_ROOT}/cache;XDG_RUNTIME_DIR=${QUINCE_DEV_ROOT}/run")
+    "TMPDIR=${QUINCE_DEV_ROOT}/tmp;XDG_DATA_HOME=${QUINCE_DEV_ROOT}/data;XDG_CONFIG_HOME=${QUINCE_DEV_ROOT}/config;XDG_CACHE_HOME=${QUINCE_DEV_ROOT}/cache;XDG_RUNTIME_DIR=${QUINCE_DEV_ROOT}/run;HOME=${QUINCE_DEV_ROOT}/home"
+    ENVIRONMENT_MODIFICATION "QUINCE_ROOT=unset:;WAYLAND_DISPLAY=unset:;DISPLAY=unset:")
