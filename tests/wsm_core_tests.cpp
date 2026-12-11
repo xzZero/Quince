@@ -75,6 +75,7 @@ int main() {
     WSM_CHECK(wsm::core::host_report_to_json(rep).find("\"kvm\"") != std::string::npos);
     // A data root not made yet reports its nearest existing parent's free space, not 0.
     WSM_CHECK(wsm::core::probe_host_system((tmp / "no" / "such" / "root").string()).storage_free_bytes > 0);
+    WSM_CHECK(wsm::core::probe_host_system("no-such-dir/root").storage_free_bytes > 0);   // relative: from the cwd
 
     // QEMU command builder uses KVM.
     wsm::core::VmConfig cfg;

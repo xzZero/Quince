@@ -172,7 +172,7 @@ HostSystemReport probe_host_system(const std::string& wsm_root) {
     r.avail_ram_bytes = host_avail_ram_bytes();
     std::error_code ec;
     // A root not made yet (before setup) has no space() of its own: ask its nearest existing parent.
-    auto dir = std::filesystem::path(wsm_root);
+    auto dir = std::filesystem::absolute(wsm_root, ec);   // a relative root walks up to the cwd, not to ""
     while (!dir.empty() && !std::filesystem::exists(dir, ec) && dir.has_parent_path() && dir.parent_path() != dir) dir = dir.parent_path();
     const auto sp = std::filesystem::space(dir, ec);
     if (!ec) r.storage_free_bytes = sp.available;
