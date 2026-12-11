@@ -71,3 +71,11 @@ inline wsm::http::Handler serial_job(WsmdContext& ctx, JobKind kind, wsm::http::
 }
 
 } // namespace wsm::runtime::routes_internal
+
+namespace wsm::runtime {
+// Runs a shell command in macOS (run_guest_command of wsmd_routes.cpp): its exit code, -1 when not connected.
+using GuestCommand = std::function<int(const std::string&, std::string*)>;
+// P3 D1 (wsmd_routes_storage.cpp): /api/settings/storage*, /api/settings/disk and /api/vm/compact.
+// register_wsmd_routes calls it.
+void register_storage_routes(wsm::http::ApiRouter& router, WsmdContext& ctx, GuestCommand guest_command);
+} // namespace wsm::runtime

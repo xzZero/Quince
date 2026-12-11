@@ -29,12 +29,17 @@ add_library(quince-core STATIC
     src/share_policy.cpp
     src/icon_png.cpp
     src/shell_integration.cpp
+    src/storage_move.cpp
     src/vm_paths.cpp
     src/vm_toml.cpp
     src/webdav_server.cpp
     src/wsmd_routes.cpp
     src/wsmd_routes_interop.cpp
+    src/wsmd_routes_storage.cpp
 )
+# P3 D1: the storage move hashes every byte of every VM disk twice; unoptimised, SHA-256 runs at
+# about 36 MB/s, so a 32 GB disk took about 30 minutes of CPU per pass (measured).
+set_source_files_properties(src/storage_move.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 target_include_directories(quince-core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_BINARY_DIR}/generated"

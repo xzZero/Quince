@@ -1,6 +1,7 @@
 // quinced's API routes on the ApiRouter (P1 Task A5a): the core group. Bodies are JSON objects
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
-// instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
+// instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase; the
+// storage group (P3 D1) is in wsmd_routes_storage.cpp, registered at the end of register_wsmd_routes.
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
@@ -27,6 +28,7 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/version.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/wsmac_config.hpp"
 #include "wsm/resource_change.hpp"
 
@@ -382,6 +384,13 @@ std::string portal_pick(const std::string& title, const std::string& options) {
 }
 
 void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    // M1 (P3 D1): a storage move in progress (or a damaged record of one) holds starts, setup and
+    // every resource, GPU and disk change: macOS must not start on half-moved files.
+    const auto move_wait = [&ctx]() -> std::optional<HttpResponse> {
+        const auto why = wsm::runtime::move_block_reason(std::filesystem::path(ctx.root));
+        if (why.empty()) return std::nullopt;
+        return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
+    };
     const Handler index_page = [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         std::string html = read_file_text((std::filesystem::path(ctx.ui_dir) / "index.html").string());
@@ -454,9 +463,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, false, false});
 
-    r.add({"POST", "/api/setup/begin", [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/setup/begin", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         if (ctx.jobs.serial_busy()) return busy_response();   // never beside a VM job (L-106)
+        if (auto w = move_wait()) return *w;
         if (ctx.runtime.reims_ctl_state() == "missing")   // TD-07: checked at wsmacd startup
             return http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"WSMac's reims-ctl is missing or broken. Repair the WSMac installation.\"}");
         const auto bad = [](const std::string& why) {
@@ -754,7 +764,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, false, false});
 
-    r.add({"POST", "/api/vm/start", serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/vm/start", [move_wait, start = serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         ctx.guest_link.note_activity();
         std::string start_err;
@@ -766,7 +776,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                  "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
         }
         return resp;
-    }), kDefault, true, false});
+    })](const HttpRequest& req, const json& j) {
+        if (auto w = move_wait()) return *w;   // an unfinished storage move
+        return start(req, j);
+    }, kDefault, true, false});
 
     r.add({"POST", "/api/vm/sleep", serial_job(ctx, fixed_kind("vm-sleep"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
@@ -1004,7 +1017,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, true, false});
 
     // Checked before the job starts, so a bad body is a 400 at once (never a job that fails).
-    r.add({"POST", "/api/settings/resources", [host_mib_now, max_cpus_now, job = serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/resources", [host_mib_now, max_cpus_now, move_wait, job = serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
         // R1: saved for the next start, or applied now by a restart the user agreed to.
         int old_cpus = 0;
         uint64_t old_mib = 0;
@@ -1030,6 +1043,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (mib < 4096) return bad("Memory must be at least 4 GB: macOS needs it.");
         if (mib > cap) return bad(cap < 4096 ? "This computer has too little memory for macOS: it needs 8 GB or more."
                                              : "Memory can be at most " + std::to_string(cap / 1024) + " GB: Linux keeps 4 GB.");
+        if (auto w = move_wait()) return *w;
         return job(req, j);
     }, kDefault, true, false});
 
@@ -1047,8 +1061,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(200, json{{"gpus", list}, {"selected", sel ? json(*sel) : json("auto")}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/gpu", [&ctx, gpu_list](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/gpu", [&ctx, gpu_list, move_wait](const HttpRequest& req, const json& j) {
         auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+        if (auto w = move_wait()) return *w;
         const auto vm = ctx.runtime.current();
         std::string choice;
         if (j.contains("gpu") && j["gpu"].is_string() && j["gpu"] == "auto") choice = "auto";
@@ -1322,6 +1337,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!status) return http_response(404, "Not Found", "{\"ok\":false,\"error\":\"Unknown job.\"}");
         return wsm::http::json_response(200, *status);
     }, kDefault, false, false});
+
+    register_storage_routes(r, ctx, [&ctx](const std::string& command, std::string* out) { return run_guest_command(ctx, command, out); });
 }
 
 } // namespace wsm::runtime

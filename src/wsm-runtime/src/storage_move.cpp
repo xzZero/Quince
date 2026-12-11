@@ -1,14 +1,24 @@
 #include "wsm/storage_move.hpp"
 
+#include "wsm/drive_kind.hpp"
 #include "wsm/runtime_storage.hpp"
+#include "wsm/secret_file.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/vm_paths.hpp"
 
-#include <windows.h>
-#include <bcrypt.h>
+#include <fcntl.h>
+#include <linux/magic.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 
 #include <algorithm>
-#include <cwctype>
+#include <array>
+#include <cerrno>
+#include <cstring>
 #include <fstream>
 #include <memory>
 
@@ -19,52 +29,34 @@ using nlohmann::json;
 namespace {
 
 constexpr const char* kNames[3] = {"vms", "installers", "tmp"};
-constexpr DWORD kChunk = 8u << 20;   // a multiple of every sector size, for unbuffered reads
+constexpr const char* kRuntimeDir = "Quince-Runtime";
+constexpr size_t kChunk = 8u << 20;
 
 fs::path link_path(const fs::path& root, int i) {
     return i == 2 ? root / "cache" / "tmp" : root / "runtime" / "reims-ctl" / kNames[i];
 }
+// The switch's temporary symlink beside a storage link.
+fs::path new_link_path(const fs::path& link) { return fs::path(link).concat(".quince-new"); }
 
-std::string u8(const fs::path& p) {
-    const auto s = p.u8string();
-    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
-fs::path from_u8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+std::string u8(const fs::path& p) { return p.string(); }
+fs::path from_u8(const std::string& s) { return fs::path(s); }
 
-DWORD attrs_of(const fs::path& p) { return GetFileAttributesW(p.c_str()); }
 bool is_link(const fs::path& p) {
-    const DWORD a = attrs_of(p);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+    std::error_code ec;
+    return fs::is_symlink(fs::symlink_status(p, ec));
+}
+bool lexists(const fs::path& p) {
+    struct stat st{};
+    return ::lstat(p.c_str(), &st) == 0;
 }
 
-std::wstring folded(const fs::path& path) {
-    auto value = fs::absolute(path).lexically_normal().make_preferred().wstring();
-    while (value.size() > 3 && value.back() == L'\\') value.pop_back();
-    std::transform(value.begin(), value.end(), value.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-    return value;
-}
+// a equals b or lies under it, by component.
 bool same_or_under(const fs::path& a, const fs::path& b) {
-    const auto x = folded(a), y = folded(b);
-    return x == y || x.rfind(y + L"\\", 0) == 0;
+    const auto rel = a.lexically_normal().lexically_relative(b.lexically_normal());
+    return !rel.empty() && *rel.begin() != "..";
 }
-
-// Where a junction leads (its final path), or the path itself for a real folder.
-fs::path final_path(const fs::path& p) {
-    HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return p;
-    std::wstring out(32768, L'\0');
-    const DWORD n = GetFinalPathNameByHandleW(h, out.data(), static_cast<DWORD>(out.size()), FILE_NAME_NORMALIZED);
-    CloseHandle(h);
-    if (n == 0 || n >= out.size()) return p;
-    out.resize(n);
-    if (out.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + out.substr(8);
-    if (out.rfind(L"\\\\?\\", 0) == 0) return out.substr(4);
-    return out;
-}
-
-// The path as Windows resolves it (junctions, symlinks, 8.3 names) with any missing tail; the
-// path itself when it can't be resolved (UNC). Every overlap check compares these (H1).
+// The path as Linux resolves it (symlinks, "..") with any missing tail; every overlap check
+// compares these (H1).
 fs::path real(const fs::path& p) {
     const auto f = share_final_path(p);
     return f ? fs::path(*f) : p;
@@ -73,92 +65,97 @@ bool overlap(const fs::path& a, const fs::path& b) {
     const auto x = real(a), y = real(b);
     return same_or_under(x, y) || same_or_under(y, x);
 }
-// True when the path or one of its existing ancestors is a junction or symbolic link.
-bool link_on_the_way(fs::path p) {
-    for (; !p.empty(); p = p.parent_path()) {
-        if (is_link(p)) return true;
-        if (p == p.root_path()) break;
-    }
-    return false;
-}
 
+// FIPS 180-4 SHA-256. No crypto library is a dependency of quince-core, and the copy needs only this.
 class Sha256 {
 public:
-    Sha256() {
-        if (BCryptOpenAlgorithmProvider(&alg_, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) alg_ = nullptr;
-        if (alg_ && BCryptCreateHash(alg_, &hash_, nullptr, 0, nullptr, 0, 0) < 0) hash_ = nullptr;
+    void add(const void* data, size_t n) {
+        const auto* p = static_cast<const unsigned char*>(data);
+        total_ += n;
+        while (n) {
+            const size_t take = std::min(n, size_t(64) - used_);
+            std::memcpy(buf_ + used_, p, take);
+            used_ += take; p += take; n -= take;
+            if (used_ == 64) { block(buf_); used_ = 0; }
+        }
     }
-    ~Sha256() {
-        if (hash_) BCryptDestroyHash(hash_);
-        if (alg_) BCryptCloseAlgorithmProvider(alg_, 0);
-    }
-    bool ok() const { return hash_ != nullptr; }
-    void add(const void* data, DWORD n) { BCryptHashData(hash_, static_cast<PUCHAR>(const_cast<void*>(data)), n, 0); }
     std::string hex() {
-        unsigned char d[32]{};
-        if (BCryptFinishHash(hash_, d, sizeof(d), 0) < 0) return {};
+        const uint64_t bits = total_ * 8;
+        const unsigned char pad = 0x80, zero = 0;
+        add(&pad, 1);
+        while (used_ != 56) add(&zero, 1);
+        unsigned char len[8];
+        for (int i = 0; i < 8; ++i) len[i] = static_cast<unsigned char>(bits >> (56 - 8 * i));
+        add(len, 8);
         static const char* digits = "0123456789abcdef";
         std::string s;
-        for (unsigned char c : d) { s += digits[c >> 4]; s += digits[c & 15]; }
+        for (uint32_t v : h_)
+            for (int i = 28; i >= 0; i -= 4) s += digits[(v >> i) & 15];
         return s;
     }
 
 private:
-    BCRYPT_ALG_HANDLE alg_ = nullptr;
-    BCRYPT_HASH_HANDLE hash_ = nullptr;
+    static uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+    void block(const unsigned char* b) {
+        static constexpr uint32_t k[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+            0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+            0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+            0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+            0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+            0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = uint32_t(b[4 * i]) << 24 | uint32_t(b[4 * i + 1]) << 16 | uint32_t(b[4 * i + 2]) << 8 | b[4 * i + 3];
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h_[0], bb = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], h = h_[7];
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t t1 = h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+            const uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c));
+            h = g; g = f; f = e; e = d + t1; d = c; c = bb; bb = a; a = t1 + t2;
+        }
+        h_[0] += a; h_[1] += bb; h_[2] += c; h_[3] += d; h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+    }
+    uint32_t h_[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    unsigned char buf_[64]{};
+    size_t used_ = 0;
+    uint64_t total_ = 0;
 };
 
-struct Handle {
-    HANDLE h;
-    explicit Handle(HANDLE x) : h(x) {}
-    ~Handle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
-    bool ok() const { return h != INVALID_HANDLE_VALUE; }
+struct Fd {
+    int fd;
+    explicit Fd(int f) : fd(f) {}
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    ~Fd() { if (fd >= 0) ::close(fd); }
 };
 
-// The files and folders a move copies: no links, sockets or pid files (they belong to a
-// running QEMU, and a link's target is not ours to copy).
+// The files and folders a move copies: regular files and folders only. No symlinks (their target
+// is not ours to copy), sockets, fifos, devices, or QEMU's pid and socket files.
 void walk(const fs::path& base, const fs::path& rel, json& files, json& dirs) {
-    WIN32_FIND_DATAW d;
-    HANDLE h = FindFirstFileW((base / rel / L"*").c_str(), &d);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        const std::wstring name = d.cFileName;
-        if (name == L"." || name == L"..") continue;
-        if (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
-        const fs::path r = rel / name;
-        if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+    std::error_code ec;
+    for (fs::directory_iterator it(base / rel, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto st = it->symlink_status(ec);
+        if (ec) { ec.clear(); continue; }
+        const fs::path r = rel / it->path().filename();
+        if (fs::is_directory(st)) {
             dirs.push_back(u8(r));
             walk(base, r, files, dirs);
-            continue;
+        } else if (fs::is_regular_file(st) && r.filename() != "qemu.pid" && r.extension() != ".sock") {
+            files.push_back({{"rel", u8(r)}, {"size", static_cast<uint64_t>(it->file_size(ec))}, {"sha256", ""}, {"done", false}});
         }
-        if (name == L"qemu.pid" || fs::path(name).extension() == L".sock") continue;
-        files.push_back({{"rel", u8(r)}, {"size", (uint64_t(d.nFileSizeHigh) << 32) | d.nFileSizeLow}, {"sha256", ""}, {"done", false}});
-    } while (FindNextFileW(h, &d));
-    FindClose(h);
-}
-
-bool save(const fs::path& root, const json& j) {
-    const auto path = move_journal_path(root), tmp = fs::path(path).concat(L".tmp");
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << j.dump(1);
-        out.flush();
-        if (!out) return false;
     }
-    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 }
 
+// Atomically (temp file, fsync, rename, fsync of the folder), 0600.
+bool save(const fs::path& root, const json& j) { return wsm::core::write_secret_file(move_journal_path(root), j.dump(1)); }
 bool write_storage_path(const fs::path& root, const fs::path& target) {
-    const auto path = root / "runtime" / "config" / "storage-path.txt", tmp = fs::path(path).concat(L".tmp");
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << u8(target) << '\n';
-        out.flush();
-        if (!out) return false;
-    }
-    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    return wsm::core::write_secret_file(root / "runtime" / "config" / "storage-path.txt", u8(target) + "\n");
 }
 
 json fail(const std::string& why) { return {{"ok", false}, {"error", why}}; }
@@ -172,7 +169,7 @@ struct Ctl {
     bool step(const char* s) const { return !env.keep_going || env.keep_going(s); }
 };
 
-// The storage-relative path "vms\a\disk.qcow2" under the move's source or destination.
+// The storage-relative path "vms/a/disk.qcow2" under the move's source.
 fs::path source_of(const json& j, const std::string& rel) {
     const auto r = from_u8(rel);
     const auto top = r.begin()->string();
@@ -181,91 +178,128 @@ fs::path source_of(const json& j, const std::string& rel) {
     return {};
 }
 
-enum class Copy { Ok, Failed, Cancelled };
-
-Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint64_t& done, uint64_t total, std::string& hex) {
-    Handle in(CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    const fs::path part = fs::path(dst).concat(L".part");
-    if (!in.ok()) return Copy::Failed;
-    Copy result = Copy::Ok;
-    {
-        Handle out(CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-        Sha256 sha;
-        if (!out.ok() || !sha.ok()) return Copy::Failed;
-        std::vector<char> buf(kChunk);
-        for (;;) {
-            if (ctl.cancelled()) { result = Copy::Cancelled; break; }
-            DWORD got = 0, put = 0;
-            if (!ReadFile(in.h, buf.data(), kChunk, &got, nullptr)) { result = Copy::Failed; break; }
-            if (got == 0) break;
-            sha.add(buf.data(), got);
-            if (!WriteFile(out.h, buf.data(), got, &put, nullptr) || put != got) { result = Copy::Failed; break; }
-            done += got;
-            ctl.progress(static_cast<int>(total ? done * 80 / total : 0), "Copying");
-        }
-        if (result == Copy::Ok && !FlushFileBuffers(out.h)) result = Copy::Failed;
-        if (result == Copy::Ok) hex = sha.hex();
+bool write_all(int fd, const char* p, size_t n) {
+    while (n) {
+        const ssize_t put = ::write(fd, p, n);
+        if (put < 0 && errno == EINTR) continue;
+        if (put <= 0) return false;
+        p += put; n -= static_cast<size_t>(put);
     }
-    if (result != Copy::Ok || hex.empty()) { DeleteFileW(part.c_str()); return result == Copy::Ok ? Copy::Failed : result; }
-    return MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? Copy::Ok : Copy::Failed;
+    return true;
 }
 
-// The destination file's SHA-256 read from the disk, not the cache (unbuffered reads).
+enum class Copy { Ok, Failed, Cancelled };
+
+// src -> dst.part (hashed while read, fsynced, the source's mode) -> rename to dst.
+Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint64_t& done, uint64_t total, std::string& hex) {
+    Fd in(::open(src.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    struct stat st{};
+    if (in.fd < 0 || ::fstat(in.fd, &st) != 0 || !S_ISREG(st.st_mode)) return Copy::Failed;
+    const fs::path part = fs::path(dst).concat(".part");
+    Copy result = Copy::Ok;
+    {
+        Fd out(::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600));
+        if (out.fd < 0) return Copy::Failed;
+        Sha256 sha;
+        std::unique_ptr<char[]> buf(new char[kChunk]);
+        for (;;) {
+            if (ctl.cancelled()) { result = Copy::Cancelled; break; }
+            const ssize_t got = ::read(in.fd, buf.get(), kChunk);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0) { result = Copy::Failed; break; }
+            if (got == 0) break;
+            sha.add(buf.get(), static_cast<size_t>(got));
+            if (!write_all(out.fd, buf.get(), static_cast<size_t>(got))) { result = Copy::Failed; break; }
+            done += static_cast<uint64_t>(got);
+            ctl.progress(static_cast<int>(total ? done * 80 / total : 0), "Copying");
+        }
+        if (result == Copy::Ok && (::fchmod(out.fd, st.st_mode & 07777) != 0 || ::fsync(out.fd) != 0)) result = Copy::Failed;
+        if (result == Copy::Ok) hex = sha.hex();
+    }
+    if (result != Copy::Ok) { ::unlink(part.c_str()); return result; }
+    if (::rename(part.c_str(), dst.c_str()) != 0) return Copy::Failed;
+    wsm::core::secret_detail::fsync_dir(dst.parent_path());
+    return Copy::Ok;
+}
+
+// The destination file's SHA-256 read from the disk, not the page cache (its clean pages dropped).
 std::string disk_hash(const fs::path& p, uint64_t& size) {
-    Handle in(CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                          FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    Fd in(::open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    if (in.fd < 0) return {};
+    ::posix_fadvise(in.fd, 0, 0, POSIX_FADV_DONTNEED);
     Sha256 sha;
-    if (!in.ok() || !sha.ok()) return {};
-    std::unique_ptr<void, void (*)(void*)> buf(VirtualAlloc(nullptr, kChunk, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE),
-                                               [](void* b) { if (b) VirtualFree(b, 0, MEM_RELEASE); });
-    if (!buf) return {};
+    std::unique_ptr<char[]> buf(new char[kChunk]);
     size = 0;
     for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(in.h, buf.get(), kChunk, &got, nullptr)) return {};
+        const ssize_t got = ::read(in.fd, buf.get(), kChunk);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) return {};
         if (got == 0) break;
-        sha.add(buf.get(), got);
-        size += got;
+        sha.add(buf.get(), static_cast<size_t>(got));
+        size += static_cast<uint64_t>(got);
     }
     return sha.hex();
 }
 
+// Before the switch only: deletes what this move wrote in the destination; the links and the
+// original were never touched. Anything else in the destination stays.
 json rollback(const fs::path& root, const json& j) {
     const auto to = from_u8(j.at("to").get<std::string>());
-    if (j.value("same_volume", false)) {
-        for (int i = 0; i < 3; ++i) {
-            if (!j.at("renamed")[i].get<bool>()) continue;
-            const auto src = from_u8(j.at("src")[i].get<std::string>());
-            if (!MoveFileExW((to / kNames[i]).c_str(), src.c_str(), 0)) return fail("WSMac couldn't put a folder back. Nothing was deleted.");
-        }
-    } else {
-        // Only what this move wrote; anything else in the destination stays.
-        const auto gone = [](const fs::path& p) {
-            if (DeleteFileW(p.c_str())) return true;
-            const DWORD e = GetLastError();
-            return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
-        };
-        bool all = true;
-        for (const auto& f : j.at("files")) {
-            const auto p = to / from_u8(f.at("rel").get<std::string>());
-            all = gone(p) && all;
-            all = gone(fs::path(p).concat(L".part")) && all;
-        }
-        // L-321 T2: the journal stays, so the leftover is reported and a second roll back can finish.
-        if (!all) return fail("WSMac couldn't delete all of the partial copy in " + u8(to) + ". Close programs using it and roll back again.");
-        const auto& dirs = j.at("dirs");
-        for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) RemoveDirectoryW((to / from_u8(it->get<std::string>())).c_str());
+    const auto gone = [](const fs::path& p) { return ::unlink(p.c_str()) == 0 || errno == ENOENT || errno == ENOTDIR; };
+    bool all = true;
+    for (const auto& f : j.at("files")) {
+        const auto p = to / from_u8(f.at("rel").get<std::string>());
+        all = gone(p) && all;
+        all = gone(fs::path(p).concat(".part")) && all;
     }
-    for (const char* n : kNames) RemoveDirectoryW((to / n).c_str());
-    RemoveDirectoryW(to.c_str());
+    // L-321 T2: the journal stays, so the leftover is reported and a second roll back can finish.
+    if (!all) return fail("Quince couldn't delete all of the partial copy in " + u8(to) + ". Check the folder's permissions and roll back again.");
+    const auto& dirs = j.at("dirs");
+    for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) ::rmdir((to / from_u8(it->get<std::string>())).c_str());
+    for (const char* n : kNames) ::rmdir((to / n).c_str());
+    ::rmdir(to.c_str());   // only when empty
     std::error_code ec;
     fs::remove(move_journal_path(root), ec);
     return {{"ok", true}};
 }
 
+// One storage link to its new target, atomically: a symlink made at <link>.quince-new, then
+// rename() over the old link, or for a plain folder (no storage chosen at setup) an exchange of
+// the two (RENAME_EXCHANGE), after which the folder is kept as <link>.pre-move. The link is the
+// old storage or the new one at every moment, never missing.
+std::string switch_link(const fs::path& root, json& j, int i, const fs::path& target, const Ctl& ctl, bool& stopped) {
+    const auto link = link_path(root, i), tmp = new_link_path(link);
+    const auto old = from_u8(j.at("old")[i].get<std::string>());
+    const std::string again = "Quince couldn't switch to the new location. Resume the move.";
+    // A crash after the exchange left the old folder at tmp: it becomes the old copy now.
+    if (lexists(tmp) && !is_link(tmp)) {
+        if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, old.c_str(), RENAME_NOREPLACE) != 0)
+            return "Quince couldn't keep the old copy at " + u8(old) + ". Resume the move.";
+        wsm::core::secret_detail::fsync_dir(link.parent_path());
+    }
+    std::error_code ec;
+    if (is_link(link) && fs::read_symlink(link, ec) == target) return {};   // done by an earlier pass
+    ::unlink(tmp.c_str());   // a symlink left by a crashed pass
+    if (::symlink(target.c_str(), tmp.c_str()) != 0) return again;
+    if (!ctl.step("link-dir")) { stopped = true; return {}; }
+    if (is_link(link) || !lexists(link)) {
+        if (::rename(tmp.c_str(), link.c_str()) != 0) return again;
+    } else {
+        struct stat st{};
+        if (::lstat(link.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return "Quince couldn't switch to the new location: " + u8(link) + " isn't a folder.";
+        if (lexists(old)) return "Quince couldn't switch to the new location: " + u8(old) + " is in the way. Move it elsewhere and resume.";
+        if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, link.c_str(), RENAME_EXCHANGE) != 0) return again;
+        wsm::core::secret_detail::fsync_dir(link.parent_path());
+        if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, old.c_str(), RENAME_NOREPLACE) != 0)
+            return "Quince couldn't keep the old copy at " + u8(old) + ". Resume the move.";
+    }
+    wsm::core::secret_detail::fsync_dir(link.parent_path());
+    if (!ctl.step("link")) stopped = true;
+    return {};
+}
+
 json run(const fs::path& root, json& j, const Ctl& ctl) {
     const auto to = from_u8(j.at("to").get<std::string>());
-    const bool same = j.value("same_volume", false);
     const json interrupted = fail("The storage move was interrupted. Resume it or roll it back.");
     auto cancelled = [&] {
         const auto r = rollback(root, j);
@@ -274,146 +308,138 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
     std::error_code ec;
     if (j.at("state") == "copying") {
         ctl.cancellable(true);
-        fs::create_directories(to, ec);
-        if (same) {
-            for (int i = 0; i < 3; ++i) {
-                if (j.at("renamed")[i].get<bool>()) continue;
-                if (ctl.cancelled()) return cancelled();
-                const auto src = from_u8(j.at("src")[i].get<std::string>()), dst = to / kNames[i];
-                if (fs::exists(src, ec) && !fs::exists(dst, ec)) {
-                    if (!MoveFileExW(src.c_str(), dst.c_str(), 0))
-                        return fail("WSMac couldn't move " + std::string(kNames[i]) + ". Close programs that use WSMac's files and resume.");
-                } else if (!fs::exists(dst, ec)) {
-                    fs::create_directories(dst, ec);
-                }
-                j["renamed"][i] = true;
-                if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
-                if (!ctl.step("file")) return interrupted;
+        if (!lexists(to) && !wsm::core::ensure_private_dir(to)) return fail("Quince couldn't create " + u8(to) + ".");
+        for (const char* n : kNames) fs::create_directories(to / n, ec);
+        for (const auto& d : j.at("dirs")) {
+            const auto rel = d.get<std::string>();
+            fs::create_directories(to / from_u8(rel), ec);
+            const auto mode = fs::status(source_of(j, rel), ec).permissions();
+            if (!ec) fs::permissions(to / from_u8(rel), mode | fs::perms::owner_all, ec);   // the copy must stay writable by us
+        }
+        uint64_t total = 0, done = 0;
+        for (const auto& f : j.at("files")) {
+            total += f.at("size").get<uint64_t>();
+            // A crash leaves a half-written .part; it is never the file itself.
+            ::unlink((to / from_u8(f.at("rel").get<std::string>())).concat(".part").c_str());
+        }
+        for (auto& f : j["files"]) {
+            if (ctl.cancelled()) return cancelled();
+            const auto rel = f.at("rel").get<std::string>();
+            const auto dst = to / from_u8(rel);
+            if (f.at("done").get<bool>() && fs::file_size(dst, ec) == f.at("size").get<uint64_t>() && !ec) {
+                done += f.at("size").get<uint64_t>();
+                continue;
             }
-        } else {
-            for (const char* n : kNames) fs::create_directories(to / n, ec);
-            for (const auto& d : j.at("dirs")) fs::create_directories(to / from_u8(d.get<std::string>()), ec);
-            uint64_t total = 0, done = 0;
-            for (const auto& f : j.at("files")) {
-                total += f.at("size").get<uint64_t>();
-                // A crash leaves a half-written .part; it is never the file itself.
-                DeleteFileW((to / from_u8(f.at("rel").get<std::string>())).concat(L".part").c_str());
-            }
-            for (auto& f : j["files"]) {
-                const auto rel = f.at("rel").get<std::string>();
-                const auto dst = to / from_u8(rel);
-                if (f.at("done").get<bool>() && fs::file_size(dst, ec) == f.at("size").get<uint64_t>() && !ec) {
-                    done += f.at("size").get<uint64_t>();
-                    continue;
-                }
-                std::string hex;
-                const Copy c = copy_hashed(source_of(j, rel), dst, ctl, done, total, hex);
-                if (c == Copy::Cancelled) return cancelled();
-                if (c == Copy::Failed) return fail("WSMac couldn't copy " + rel + ". Check the drive and resume.");
-                f["sha256"] = hex;
-                f["done"] = true;
-                if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
-                if (!ctl.step("file")) return interrupted;
-            }
+            std::string hex;
+            const Copy c = copy_hashed(source_of(j, rel), dst, ctl, done, total, hex);
+            if (c == Copy::Cancelled) return cancelled();
+            if (c == Copy::Failed) return fail("Quince couldn't copy " + rel + ". Check the drive and resume.");
+            f["sha256"] = hex;
+            f["done"] = true;
+            if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
+            if (!ctl.step("file")) return interrupted;
         }
         j["state"] = "copied";
-        if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
+        if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
         if (!ctl.step("copied")) return interrupted;
     }
     if (j.at("state") == "copied") {
-        if (!same) {
-            uint64_t total = 0, done = 0;
-            for (const auto& f : j.at("files")) total += f.at("size").get<uint64_t>();
-            for (auto& f : j["files"]) {
-                if (ctl.cancelled()) return cancelled();
-                const auto rel = f.at("rel").get<std::string>();
-                uint64_t size = 0;
-                const auto hex = disk_hash(to / from_u8(rel), size);
-                if (hex.empty() || hex != f.at("sha256").get<std::string>() || size != f.at("size").get<uint64_t>()) {
-                    f["done"] = false;
-                    j["state"] = "copying";
-                    save(root, j);
-                    return fail("A copied file didn't match the original (" + rel + "). Resume to copy it again, or roll back.");
-                }
-                done += size;
-                ctl.progress(static_cast<int>(80 + (total ? done * 19 / total : 19)), "Checking the copy");
+        uint64_t total = 0, done = 0;
+        for (const auto& f : j.at("files")) total += f.at("size").get<uint64_t>();
+        for (auto& f : j["files"]) {
+            if (ctl.cancelled()) return cancelled();
+            const auto rel = f.at("rel").get<std::string>();
+            uint64_t size = 0;
+            const auto hex = disk_hash(to / from_u8(rel), size);
+            if (hex.empty() || hex != f.at("sha256").get<std::string>() || size != f.at("size").get<uint64_t>()) {
+                f["done"] = false;
+                j["state"] = "copying";
+                save(root, j);
+                return fail("A copied file didn't match the original (" + rel + "). Resume to copy it again, or roll back.");
             }
+            done += size;
+            ctl.progress(static_cast<int>(80 + (total ? done * 19 / total : 19)), "Checking the copy");
         }
         ctl.cancellable(false);
         j["state"] = "switching";
-        if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
+        if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
         if (!ctl.step("switching")) return interrupted;
     }
     if (j.at("state") == "switching") {
         ctl.progress(99, "Switching to the new location");
-        // M2: what each link was before the first pass, so a resume knows a plain folder at a
-        // link is its own empty leftover (crash before make_junction), not the storage.
-        if (!j.contains("was_junction")) {
-            j["was_junction"] = {is_link(link_path(root, 0)), is_link(link_path(root, 1)), is_link(link_path(root, 2))};
-            j["premoved"] = {false, false, false};
-            if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
-        }
         for (int i = 0; i < 3; ++i) {
-            const auto link = link_path(root, i), target = to / kNames[i];
+            const auto target = to / kNames[i];
             fs::create_directories(target, ec);
-            if (is_link(link)) {
-                if (fs::equivalent(link, target, ec)) continue;
-                if (!RemoveDirectoryW(link.c_str())) return fail("WSMac couldn't switch to the new location. Resume the move.");
-            } else if (fs::exists(link, ec)) {
-                if (!j.at("was_junction")[i].get<bool>() && !j.at("premoved")[i].get<bool>()) {
-                    // A real folder (no storage was chosen at setup): it becomes the old copy, once.
-                    const auto old = from_u8(j.at("old")[i].get<std::string>());
-                    if (!MoveFileExW(link.c_str(), old.c_str(), 0))
-                        return fail("WSMac couldn't switch to the new location. Close programs that use WSMac's files and resume.");
-                    j["premoved"][i] = true;
-                    if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
-                } else if (!RemoveDirectoryW(link.c_str())) {   // only ever empty: ours from a crashed pass
-                    return fail("WSMac couldn't switch to the new location: " + u8(link) + " isn't empty. Resume the move.");
-                }
-            }
-            fs::create_directories(link, ec);
-            if (!ctl.step("link-dir")) return interrupted;
-            if (!make_junction(link, target)) return fail("WSMac couldn't switch to the new location. Resume the move.");
-            if (!ctl.step("link")) return interrupted;
+            bool stopped = false;
+            if (const auto why = switch_link(root, j, i, target, ctl, stopped); !why.empty()) return fail(why);
+            if (stopped) return interrupted;
         }
-        if (!write_storage_path(root, to)) return fail("WSMac couldn't record the new location. Resume the move.");
+        if (!write_storage_path(root, to)) return fail("Quince couldn't record the new location. Resume the move.");
         j["state"] = "switched";
-        if (!save(root, j)) return fail("WSMac couldn't save the move's progress.");
+        if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
     }
     ctl.progress(100, "Done");
-    if (same) fs::remove(move_journal_path(root), ec);   // a rename leaves no old copy behind
-    return {{"ok", true}, {"path", u8(to)}, {"same_volume", same}};
+    return {{"ok", true}, {"path", u8(to)}, {"same_volume", j.value("same_volume", false)}};
+}
+
+// "ext4", "xfs", ... for a statfs f_type; the hex value when unknown.
+std::string fs_type_name(long type) {
+    switch (static_cast<unsigned long>(type)) {
+    case EXT4_SUPER_MAGIC: return "ext4";   // ext2 and ext3 share it
+    case XFS_SUPER_MAGIC: return "xfs";
+    case BTRFS_SUPER_MAGIC: return "btrfs";
+    case MSDOS_SUPER_MAGIC: return "vfat";
+    case 0x2011BAB0UL: return "exfat";
+    case 0x5346544EUL: return "ntfs";     // the old kernel driver
+    case 0x7366746EUL: return "ntfs3";
+    case FUSE_SUPER_MAGIC: return "fuseblk";
+    case NFS_SUPER_MAGIC: return "nfs";
+    case CIFS_SUPER_MAGIC: case SMB2_SUPER_MAGIC: return "cifs";
+    case TMPFS_MAGIC: return "tmpfs";
+    case OVERLAYFS_SUPER_MAGIC: return "overlay";
+    case SQUASHFS_MAGIC: return "squashfs";
+    case PROC_SUPER_MAGIC: return "proc";
+    case SYSFS_MAGIC: return "sysfs";
+    default: {
+        char hex[32];
+        snprintf(hex, sizeof(hex), "0x%lx", static_cast<unsigned long>(type));
+        return hex;
+    }
+    }
+}
+
+// /sys/block/<disk>/removable of the device holding p ("1": a card reader, a USB stick).
+bool removable(const fs::path& p) {
+    struct stat st{};
+    if (::stat(p.c_str(), &st) != 0) return false;
+    std::error_code ec;
+    auto dev = fs::canonical("/sys/dev/block/" + std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev)), ec);
+    if (ec) return false;   // no device (btrfs subvolume, network): drive_kind judges it
+    if (fs::exists(dev / "partition", ec)) dev = dev.parent_path();
+    std::ifstream f(dev / "removable");
+    char c = 0;
+    return (f >> c) && c == '1';
 }
 
 } // namespace
 
 MoveEnv real_move_env() {
     MoveEnv e;
-    const auto volume = [](const fs::path& p) {
-        std::wstring v(MAX_PATH + 1, L'\0');
-        if (!GetVolumePathNameW(existing_ancestor(p).c_str(), v.data(), static_cast<DWORD>(v.size()))) return std::wstring();
-        v.resize(wcslen(v.c_str()));
-        return v;
+    e.free_bytes = [](const fs::path& p) -> uint64_t {
+        struct statvfs v{};
+        return ::statvfs(existing_ancestor(p).c_str(), &v) == 0 ? uint64_t(v.f_bavail) * v.f_frsize : 0;
     };
-    e.free_bytes = [](const fs::path& p) {
-        ULARGE_INTEGER free{};
-        return GetDiskFreeSpaceExW(existing_ancestor(p).c_str(), &free, nullptr, nullptr) ? free.QuadPart : 0;
+    e.volume_fs = [](const fs::path& p) {
+        struct statfs s{};
+        return ::statfs(existing_ancestor(p).c_str(), &s) == 0 ? fs_type_name(s.f_type) : std::string("unknown");
     };
-    e.volume_fs = [volume](const fs::path& p) {
-        wchar_t name[MAX_PATH + 1]{};
-        const auto v = volume(p);
-        return !v.empty() && GetVolumeInformationW(v.c_str(), nullptr, 0, nullptr, nullptr, nullptr, name, MAX_PATH + 1)
-                   ? std::wstring(name) : std::wstring();
+    e.fixed_drive = [](const fs::path& p) {
+        const auto a = existing_ancestor(p);
+        return drive_kind(a.string()) != "usb" && !removable(a);
     };
-    e.fixed_drive = [volume](const fs::path& p) {
-        const auto v = volume(p);
-        return !v.empty() && GetDriveTypeW(v.c_str()) == DRIVE_FIXED;
-    };
-    e.same_volume = [volume](const fs::path& a, const fs::path& b) {
-        DWORD sa = 0, sb = 0;
-        const auto va = volume(a), vb = volume(b);
-        return !va.empty() && !vb.empty() && GetVolumeInformationW(va.c_str(), nullptr, 0, &sa, nullptr, nullptr, nullptr, 0) &&
-               GetVolumeInformationW(vb.c_str(), nullptr, 0, &sb, nullptr, nullptr, nullptr, 0) && sa == sb;
+    e.same_volume = [](const fs::path& a, const fs::path& b) {
+        struct stat sa{}, sb{};
+        return ::stat(existing_ancestor(a).c_str(), &sa) == 0 && ::stat(existing_ancestor(b).c_str(), &sb) == 0 && sa.st_dev == sb.st_dev;
     };
     return e;
 }
@@ -458,7 +484,7 @@ uint64_t storage_used_bytes(const fs::path& root) {
     uint64_t total = 0;
     for (int i = 0; i < 2; ++i) {
         json files = json::array(), dirs = json::array();
-        walk(final_path(link_path(root, i)), {}, files, dirs);
+        walk(real(link_path(root, i)), {}, files, dirs);
         for (const auto& f : files) total += f.at("size").get<uint64_t>();
     }
     return total;
@@ -466,37 +492,49 @@ uint64_t storage_used_bytes(const fs::path& root) {
 
 std::string check_move_destination(const fs::path& root, const fs::path& picked,
                                    const std::vector<fs::path>& share_roots, const MoveEnv& env) {
-    if (!picked.is_absolute() || !picked.has_root_name() || picked.native().rfind(L"\\\\", 0) == 0)
-        return "Choose a folder on a local drive, by its full path.";
-    const auto lexical = picked.lexically_normal();
-    if (lexical == lexical.root_path() || lexical.relative_path().empty()) return "Choose a folder, not a whole drive.";
-    // H1: a junction, symlink or 8.3 name must not hide where the folder really is.
-    if (link_on_the_way(lexical)) return "Choose a folder that is not reached through a junction or symbolic link.";
-    const auto resolved = share_final_path(lexical);
-    if (!resolved) return "Choose a folder on a local drive, by its full path.";
-    const fs::path chosen = *resolved;
-    if (chosen == chosen.root_path() || chosen.relative_path().empty()) return "Choose a folder, not a whole drive.";
-    const auto target = chosen / "WSMac-Runtime";
-    if (overlap(target, root)) return "Choose a folder outside WSMac's own folder.";
+    if (!picked.is_absolute()) return "Choose a folder by its full path.";
+    auto lexical = picked.lexically_normal();
+    if (!lexical.has_filename() && lexical != lexical.root_path()) lexical = lexical.parent_path();   // "/a/b/"
+    if (lexical == lexical.root_path()) return "Choose a folder, not the whole file system.";
+    // H1: a link at the folder itself could be pointed elsewhere later; links above it are resolved.
+    if (is_link(lexical) || is_link(lexical / kRuntimeDir)) return "Choose a folder that is not a symbolic link.";
+    const fs::path chosen = real(lexical);
+    if (chosen == chosen.root_path()) return "Choose a folder, not the whole file system.";
+    for (const char* sys : {"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr"})
+        if (same_or_under(chosen, sys)) return "Choose a folder in your home folder or on a data drive, not a system folder.";
+    const auto target = chosen / kRuntimeDir;
+    if (overlap(target, root)) return "Choose a folder outside Quince's own folder.";
     for (int i = 0; i < 3; ++i)
-        if (overlap(target, final_path(link_path(root, i)))) return "Choose a folder outside the current storage.";
+        if (overlap(target, real(link_path(root, i)))) return "Choose a folder outside the current storage.";
     if (overlap(target, runtime_storage_path(root))) return "Choose a folder outside the current storage.";
     for (const auto& s : share_roots)
-        if (overlap(target, s)) return "Choose a folder that is not shared with macOS. WSMac's storage is never shared.";
+        if (overlap(target, s)) return "Choose a folder that is not shared with macOS. Quince's storage is never shared.";
+    for (const auto& p : share_protected_paths(root, {}, {}))
+        if (overlap(target, p)) return "Choose another folder: Quince keeps " + u8(p) + " private.";
+    // Owned by this user (or made by Quince, 0700): another user's folder is not ours to fill.
+    struct stat st{};
+    if (::stat(chosen.c_str(), &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) return "Choose a folder, not a file.";
+        if (st.st_uid != ::geteuid()) return "Choose a folder you own.";
+        if (::access(chosen.c_str(), W_OK) != 0) return "Quince can't write to that folder.";
+    } else if (::access(existing_ancestor(chosen).c_str(), W_OK) != 0) {
+        return "Quince can't create a folder there. Choose a folder you own.";
+    }
+    if (::lstat(target.c_str(), &st) == 0 && (!S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()))
+        return "The folder already holds a Quince-Runtime that isn't a folder of yours.";
     if (!env.fixed_drive(chosen)) return "Choose a folder on an internal drive. External drives are not supported yet.";
     const auto fs_name = env.volume_fs(chosen);
-    if (_wcsicmp(fs_name.c_str(), L"NTFS") != 0 && _wcsicmp(fs_name.c_str(), L"ReFS") != 0)
-        return "Choose a folder on an NTFS drive.";
+    if (fs_name != "ext4" && fs_name != "xfs" && fs_name != "btrfs")
+        return "Choose a folder on an ext4, XFS or Btrfs drive. This one is " + fs_name + ".";
     std::error_code ec;
-    if (fs::exists(target, ec) && !fs::is_empty(target, ec)) return "The folder already holds a WSMac-Runtime folder that isn't empty.";
-    if (!env.same_volume(final_path(link_path(root, 0)), chosen)) {
-        const uint64_t used = storage_used_bytes(root);
-        const uint64_t need = used + std::max<uint64_t>(5000000000ull, used / 10);
-        if (env.free_bytes(chosen) < need) {
-            char gb[32];
-            snprintf(gb, sizeof(gb), "%.1f", static_cast<double>(need) / 1e9);
-            return std::string("The drive needs about ") + gb + " GB of free space.";
-        }
+    if (fs::exists(target, ec) && !fs::is_empty(target, ec)) return "The folder already holds a Quince-Runtime folder that isn't empty.";
+    // Always a copy (the original stays until Cleanup), on the same drive too.
+    const uint64_t used = storage_used_bytes(root);
+    const uint64_t need = used + used / 10;
+    if (env.free_bytes(chosen) < need) {
+        char gb[32];
+        snprintf(gb, sizeof(gb), "%.1f", static_cast<double>(need) / 1e9);
+        return std::string("The drive needs about ") + gb + " GB of free space.";
     }
     return {};
 }
@@ -508,18 +546,23 @@ json move_storage(const fs::path& root, const fs::path& picked, const std::vecto
     if (fs::exists(move_journal_path(root), jec))
         return fail(read_move_journal(root) ? "A storage move is already in progress. Resume it or roll it back." : kMoveJournalDamaged);
     if (const auto why = check_move_destination(root, picked, share_roots, env); !why.empty()) return fail(why);
-    const auto to = real(picked.lexically_normal()) / "WSMac-Runtime";   // the checked, final path
+    auto lexical = picked.lexically_normal();
+    if (!lexical.has_filename()) lexical = lexical.parent_path();
+    const auto chosen = real(lexical);
+    const auto to = chosen / kRuntimeDir;   // the checked, final path
     json j = {{"state", "copying"}, {"from", u8(runtime_storage_path(root))}, {"to", u8(to)}, {"proven", false},
-              {"src", json::array()}, {"old", json::array()}, {"renamed", {false, false, false}},
-              {"files", json::array()}, {"dirs", json::array()}};
+              {"src", json::array()}, {"old", json::array()}, {"files", json::array()}, {"dirs", json::array()}};
     for (int i = 0; i < 3; ++i) {
         const auto link = link_path(root, i);
-        const bool junction = is_link(link);
-        const auto src = junction ? final_path(link) : link;
+        const bool linked = is_link(link);
+        const auto src = linked ? real(link) : link;
         j["src"].push_back(u8(src));
-        j["old"].push_back(u8(junction ? src : fs::path(link).concat(L".pre-move")));
+        j["old"].push_back(u8(linked ? src : fs::path(link).concat(".pre-move")));
+        // A plain folder is kept beside its link: an old copy left there must not be replaced.
+        if (!linked && lexists(fs::path(link).concat(".pre-move")))
+            return fail("Move or delete " + u8(fs::path(link).concat(".pre-move")) + " first: it is left from an earlier move.");
     }
-    // Paths in files and dirs are storage-relative: "vms\a\disk.qcow2". tmp is a cache: not copied.
+    // Paths in files and dirs are storage-relative: "vms/a/disk.qcow2". tmp is a cache: not copied.
     json files = json::array(), dirs = json::array();
     for (int i = 0; i < 2; ++i) {
         dirs.push_back(kNames[i]);
@@ -533,8 +576,9 @@ json move_storage(const fs::path& root, const fs::path& picked, const std::vecto
     uint64_t bytes = 0;
     for (const auto& f : files) bytes += f.at("size").get<uint64_t>();
     j["old_copy_bytes"] = bytes;
-    j["same_volume"] = env.same_volume(from_u8(j["src"][0].get<std::string>()), picked);
-    if (!save(root, j)) return fail("WSMac couldn't start the move: its progress file can't be written.");
+    j["same_volume"] = env.same_volume(from_u8(j["src"][0].get<std::string>()), chosen);   // for the record: a copy either way
+    if (!lexists(chosen) && !wsm::core::ensure_private_dir(chosen)) return fail("Quince couldn't create " + u8(chosen) + ".");
+    if (!save(root, j)) return fail("Quince couldn't start the move: its progress file can't be written.");
     return run(root, j, Ctl{control, env});
 }
 
@@ -562,17 +606,17 @@ json cleanup_move(const fs::path& root) {
     const auto to = from_u8(j->at("to").get<std::string>());
     std::vector<fs::path> old;
     for (const auto& p : j->at("old")) old.push_back(from_u8(p.get<std::string>()));
-    if (old.size() != 3) return fail("WSMac's storage move record is damaged, so nothing was deleted.");
-    // H1: compared as Windows resolves them; any overlap and nothing is deleted.
+    if (old.size() != 3) return fail("Quince's storage move record is damaged, so nothing was deleted.");
+    // H1: compared as Linux resolves them; any overlap and nothing is deleted.
     for (const auto& o : old)
         if (o.empty() || overlap(o, to))
-            return fail("The old copy and the new storage overlap, so WSMac deleted nothing. Save a diagnostic report.");
+            return fail("The old copy and the new storage overlap, so Quince deleted nothing. Save a diagnostic report.");
     // M1: only the files and folders the move listed; anything else in the old copy stays.
     const auto in_old = [&](const std::string& rel, fs::path& path, int& i) {
         const auto r = from_u8(rel);
         for (i = 0; i < 2; ++i)
-            if (r.begin()->native() == fs::path(kNames[i]).native()) {
-                path = old[i] / r.lexically_relative(*r.begin());
+            if (*r.begin() == kNames[i]) {
+                path = (old[i] / r.lexically_relative(*r.begin())).lexically_normal();
                 return true;
             }
         return false;
@@ -582,52 +626,46 @@ json cleanup_move(const fs::path& root) {
         fs::path path;
         int i = 0;
         if (!in_old(f.at("rel").get<std::string>(), path, i)) continue;
-        const DWORD a = attrs_of(path);
-        if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
+        struct stat st{};
+        if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
         if (!same_or_under(real(path), real(old[i]))) continue;   // a folder on the way was swapped for a link
-        std::error_code ec;
-        const auto size = fs::file_size(path, ec);
-        if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
-        if (!DeleteFileW(path.c_str())) return fail("WSMac couldn't delete all of the old copy. Close programs using it and try again.");
-        if (!ec) bytes += size;
+        if (::unlink(path.c_str()) != 0) return fail("Quince couldn't delete all of the old copy. Check its permissions and try again.");
+        bytes += static_cast<uint64_t>(st.st_size);
     }
     const auto dirs = j->value("dirs", json::array());
     for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {   // deepest first; a folder that isn't empty stays
         fs::path path;
         int i = 0;
-        if (in_old(it->get<std::string>(), path, i) && !is_link(path)) RemoveDirectoryW(path.c_str());
+        if (!in_old(it->get<std::string>(), path, i) || is_link(path)) continue;
+        // L-13: a symlink the move skipped goes itself (unlink), never what it leads to.
+        std::error_code ec;
+        for (fs::directory_iterator d(path, ec), end; !ec && d != end; d.increment(ec))
+            if (d->is_symlink(ec)) ::unlink(d->path().c_str());
+        ::rmdir(path.c_str());
     }
-    for (const auto& o : old) if (!is_link(o)) RemoveDirectoryW(o.c_str());   // only when empty
-    RemoveDirectoryW(from_u8(j->value("from", "")).c_str());   // only when empty
+    // The old temp folder is Quince's own cache (never copied): it goes whole, links not followed (L-13).
+    if (!is_link(old[2]) && !remove_tree_no_follow(old[2])) return fail("Quince couldn't delete all of the old copy's temp folder " + u8(old[2]) + ".");
+    for (const auto& o : old) if (!is_link(o)) ::rmdir(o.c_str());   // only when empty
+    if (const auto from = from_u8(j->value("from", "")); !from.empty() && !is_link(from)) ::rmdir(from.c_str());
     std::error_code ec;
     fs::remove(move_journal_path(root), ec);
     return {{"ok", true}, {"freed_bytes", bytes}};
 }
 
 bool remove_tree_no_follow(const fs::path& path, uint64_t* bytes) {
-    const DWORD a = attrs_of(path);
-    if (a == INVALID_FILE_ATTRIBUTES) return true;
-    if (a & FILE_ATTRIBUTE_REPARSE_POINT)   // the link only, never its target
-        return (a & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryW(path.c_str()) != FALSE : DeleteFileW(path.c_str()) != FALSE;
-    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
-        std::error_code ec;
-        const auto size = fs::file_size(path, ec);
-        if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
-        if (!DeleteFileW(path.c_str())) return false;
-        if (bytes && !ec) *bytes += size;
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) {   // a file, or a link itself: never its target
+        if (::unlink(path.c_str()) != 0) return false;
+        if (bytes && S_ISREG(st.st_mode)) *bytes += static_cast<uint64_t>(st.st_size);
         return true;
     }
     bool ok = true;
-    WIN32_FIND_DATAW d;
-    HANDLE h = FindFirstFileW((path / L"*").c_str(), &d);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            const std::wstring name = d.cFileName;
-            if (name != L"." && name != L"..") ok = remove_tree_no_follow(path / name, bytes) && ok;
-        } while (FindNextFileW(h, &d));
-        FindClose(h);
-    }
-    return RemoveDirectoryW(path.c_str()) != FALSE && ok;
+    std::error_code ec;
+    std::vector<fs::path> entries;
+    for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) entries.push_back(it->path());
+    for (const auto& e : entries) ok = remove_tree_no_follow(e, bytes) && ok;
+    return ::rmdir(path.c_str()) == 0 && ok;
 }
 
 } // namespace wsm::runtime

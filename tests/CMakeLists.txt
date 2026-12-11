@@ -28,7 +28,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
         wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests
-        wsmac_input_map_tests)
+        wsmac_input_map_tests wsmac_storage_move_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -264,13 +264,16 @@ add_dependencies(wsmac_keychain_tests wsmac_fake_ssh)
 add_test(NAME wsmac_keychain_tests COMMAND wsmac_keychain_tests)
 list(APPEND _sh_registered wsmac-keychain-tests.sh)
 
+# The storage move's crash harness (beta.1 L-321, P3 D1): a manual T2 tool, not a CTest test.
+add_executable(storage_move_t2 EXCLUDE_FROM_ALL t2/storage_move_t2.cpp)
+target_link_libraries(storage_move_t2 PRIVATE quince-core)
+
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
-    wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )
