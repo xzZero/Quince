@@ -371,7 +371,7 @@ static std::string start_failure(const std::string& out, const std::string& fall
 static std::string start_failure_text(const std::string& out, const std::string& fallback) {
     if (out.find("Unable to find a Vulkan driver") != std::string::npos || out.find("rt-refused-vulkan") != std::string::npos ||
         out.find("vkCreateInstance failed") != std::string::npos)
-        return "This PC's graphics driver has no Vulkan support, which WSMac's macOS graphics need. Install your "
+        return "This PC's graphics driver has no Vulkan support, which Quince's macOS graphics need. Install your "
                "distribution's Vulkan driver for your graphics card (Mesa for Intel and AMD, or NVIDIA's driver), "
                "then try again.";
     if (out.find("failed to initialize kvm") != std::string::npos || out.find("Could not access KVM kernel module") != std::string::npos ||
@@ -692,7 +692,7 @@ bool Provisioner::step_create_runtime() {
     if (p.reuse_installer && p.installer_online) {
         set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
         const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path, cancel_);
-        if (got.empty()) { fail("WSMac couldn't check the macOS installer " + p.installer_path + "."); return false; }
+        if (got.empty()) { fail("Quince couldn't check the macOS installer " + p.installer_path + "."); return false; }
         if (got != want) { fail("The macOS installer " + p.installer_path + " does not match its recorded SHA-256."); return false; }
     }
     if (!p.reuse_installer && !reims_catalog_has(setup_macos())) {
@@ -1194,7 +1194,7 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
     const fs::path guest = current().guest_dir();
     const fs::path key = guest / "id_ed25519", pwfile = guest / "password";
     std::error_code ec;
-    if (!wsm::core::ensure_private_dir(guest)) { err = "WSMac couldn't create its private runtime folder."; return false; }
+    if (!wsm::core::ensure_private_dir(guest)) { err = "Quince couldn't create its private runtime folder."; return false; }
     // The runtime's SSH key: made once, on this PC, never shipped. (No E3 ssh options apply to key generation.)
     if (!fs::exists(key, ec)) {
         const int rc = run_quiet({system_tool("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "wsm-runtime", "-f", key.string()}, 60000);
@@ -1205,7 +1205,7 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
     // The runtime account's password (only for auto-login; WSM itself logs in with the key).
     // Kept in a 0600 file (TD-10, E2); the payload below must hold it in plain text for Recovery.
     const auto stored_pw = wsm::core::read_secret_file(pwfile, wsm::core::SecretPolicy::Tighten);
-    if (!stored_pw && fs::exists(fs::symlink_status(pwfile, ec))) { err = "WSMac can't read the saved runtime password on this account."; return false; }
+    if (!stored_pw && fs::exists(fs::symlink_status(pwfile, ec))) { err = "Quince can't read the saved runtime password on this account."; return false; }
     std::string pw = stored_pw.value_or("");
     while (!pw.empty() && (pw.back() == '\n' || pw.back() == '\r' || pw.back() == ' ')) pw.pop_back();
     const bool new_pw = pw.empty();
@@ -1227,7 +1227,7 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
     if (!wsm::core::ensure_private_dir(d) || !write_private_file(d / "authorized_keys", read_all(key.string() + ".pub")) ||
         !wsm::core::write_secret_file(d / "password", pw) || !write_private_file(d / "kcpassword", kcpassword(pw)) ||
         (new_pw && !write_private_file(d / "password-new", "1")) || !write_private_file(d / "wsm-offline-setup.sh", script)) {
-        err = "WSMac couldn't write its setup files. Check that the WSMac folder is writable.";
+        err = "Quince couldn't write its setup files. Check that the Quince data folder is writable.";
         return false;
     }
     return true;
