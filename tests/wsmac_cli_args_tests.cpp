@@ -280,6 +280,19 @@ int main() {
               is_error({"--clone", "a", "b", "c"}));
     }
     CHECK(P({"--quit"}).opt.verb == Verb::Quit && is_error({"--quit", "now"}));   // P5 Q1
+    {   // FW M-8: verbs whose quinced routes come in P4 are named (main exits 2); the rest run.
+        const auto later = [](const Args& a) { return wsmac::later_release_verb(P(a).opt); };
+        CHECK(later({"--export", "a", "f.tar"}) == "--export" && later({"--import", "a", "f.tar"}) == "--import" &&
+              later({"--import-in-place", "a", "d"}) == "--import-in-place" && later({"--clone", "a", "b"}) == "--clone" &&
+              later({"--snapshot", "a"}) == "--snapshot" && later({"--restore", "a", "s"}) == "--restore" &&
+              later({"--snapshot-delete", "a", "s"}) == "--snapshot-delete" && later({"--unregister", "a"}) == "--unregister" &&
+              later({"--set-default", "a"}) == "--set-default" && later({"--move-storage", "--resume"}) == "--move-storage" &&
+              later({"--resize-disk", "160G"}) == "--resize-disk" && later({"-l"}) == "--list" &&
+              later({"-l", "-v"}) == "--list" && later({"-l", "--usb"}) == "--list --usb");
+        for (const Args& a : {Args{"-l", "-o"}, Args{"--status"}, Args{"--devtools", "--accept-license"}, Args{"--repair", "a"},
+                              Args{"--set-resources", "--cpus", "4"}, Args{"uname"}, Args{"--keychain-unlock"}})
+            CHECK(!later(a));
+    }
 
     std::cout << "wsmac_cli_args_tests passed\n";
     return 0;

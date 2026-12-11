@@ -197,12 +197,12 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-bench/include/wsmac_bench/stats.hpp` | builds | P0 | pure statistics; `wsmac_bench_tests` |
 | `src/wsmac-bench/main.cpp` | port | P3 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland |
 | `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2; P2 done B2 (session.cpp built); P2 done C3 (cwd.cpp built); P2 done D3 (wsmacenv.cpp built) |
-| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1; P2 done P2SYNC (kDevtoolsWaitMs) |
-| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1 |
-| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC |
+| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1; P2 done P2SYNC (kDevtoolsWaitMs); P2 done FW |
+| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW |
+| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | realpath of the folder and the share roots, then host_to_guest; P2 done C3; P2 done D3 (map_host_path shared) |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2 |
-| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2 |
+| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2; P2 done FW |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1; P2 done FW (quince: wrapper messages) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | system ssh via spawn_owned, self-pipe SIGINT/SIGTERM/SIGHUP, guest_exec stop and probe; P2 done B2 |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | QUINCEENV (names, /p /l via map_host_path); P2 done D3 |
@@ -281,8 +281,8 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
-| `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2 |
-| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC |
+| `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
+| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1; P2 done D1 (xdg-open allow) |
 | `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |

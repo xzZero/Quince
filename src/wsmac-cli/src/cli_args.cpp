@@ -223,6 +223,24 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
     return r;
 }
 
+std::optional<std::string> later_release_verb(const Options& o) {
+    switch (o.verb) {
+    case Verb::List: return o.online ? std::nullopt : std::optional<std::string>(o.usb ? "--list --usb" : "--list");
+    case Verb::Unregister: return "--unregister";
+    case Verb::Export: return "--export";
+    case Verb::Import: return "--import";
+    case Verb::ImportInPlace: return "--import-in-place";
+    case Verb::Clone: return "--clone";
+    case Verb::Snapshot: return "--snapshot";
+    case Verb::Restore: return "--restore";
+    case Verb::SnapshotDelete: return "--snapshot-delete";
+    case Verb::SetDefault: return "--set-default";
+    case Verb::MoveStorage: return "--move-storage";
+    case Verb::ResizeDisk: return "--resize-disk";
+    default: return std::nullopt;
+    }
+}
+
 std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg) {
     if (o.user) return o.user;
     if (cfg.user_default != "wsm") return cfg.user_default;
