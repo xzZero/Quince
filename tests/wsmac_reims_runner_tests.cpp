@@ -147,6 +147,10 @@ int main(int argc, char** argv) {
         fs::create_directories(vm_dir);
         fs::create_directories(h / "config/quince");
         setenv("XDG_CONFIG_HOME", (h / "config").c_str(), 1);
+        // These checks cover the no-socket-dir path (E4: extra args then hold only -display); the
+        // socket args are runtime_sockets_tests' business.
+        const std::string saved_rt = getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "";
+        unsetenv("XDG_RUNTIME_DIR");
         const auto conf = [&](const char* g) { std::ofstream(h / "config/quince/quince.conf") << "[runtime]\ngraphics = " << g << "\n"; };
         const auto toml = [&](const char* extra) { std::ofstream(vm_dir / "vm.toml") << "name = \"quince-default\"\ncpus = 4\nmemory_mib = 5120\n" << extra; };
         const auto start_log = [&](wsm::runtime::RuntimeHost& host) {
@@ -175,6 +179,7 @@ int main(int argc, char** argv) {
         CHECK(l.find("runtime.graphics") != npos && l.find("runtime.graphics") == l.rfind("runtime.graphics"));
         CHECK(l.find("--graphics") == npos && l.find("--extra-args") == npos);
         unsetenv("XDG_CONFIG_HOME");
+        if (!saved_rt.empty()) setenv("XDG_RUNTIME_DIR", saved_rt.c_str(), 1);
         fs::remove_all(h);
     }
 
