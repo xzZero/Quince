@@ -166,6 +166,7 @@ static int run() {
     CHECK(eventually([] { return watchers().size() == 1; }));
     const Argv watcher = watchers()[0].argv;
     CHECK(has(watcher, "-T") && !has(watcher, "-N") && has(watcher, "BatchMode=yes"));
+    CHECK(has(watcher, "StrictHostKeyChecking=yes"));   // S1 (E2 minor): never accept-new
     CHECK(watcher.back() == wsm::runtime::port_watch_command());
 
     // P 3000: exactly one forward, bound to 127.0.0.1 only. 22 is never forwarded, 5173 is
@@ -178,6 +179,7 @@ static int run() {
     const auto fw = forwards()[0];
     CHECK(has(fw.argv, "-F") && has(fw.argv, "/dev/null") && has(fw.argv, "-L"));
     CHECK(has(fw.argv, "127.0.0.1:3000:localhost:3000") && has(fw.argv, "ExitOnForwardFailure=yes"));
+    CHECK(has(fw.argv, "StrictHostKeyChecking=yes"));
     CHECK(fw.argv[fw.argv.size() - 1] == "wsm@127.0.0.1" && fw.argv[fw.argv.size() - 2] == "--");
     CHECK(f.forwarded() == std::vector<uint16_t>{3000} && f.active());
     CHECK(!idle());                                  // an active forward holds off the idle pause
@@ -234,6 +236,16 @@ static int run() {
     feed(many);                                      // the same report again: no new lines, no new children
     std::this_thread::sleep_for(300ms);
     CHECK(log_count(": limit") == 100 - static_cast<long>(PortForwarder::kMaxForwards));
+    CHECK(f.forwarded().size() == PortForwarder::kMaxForwards && forwards().size() - base == PortForwarder::kMaxForwards);
+
+    // S1 (E2 minor): a report of more than 1024 ports is dropped whole (no quadratic diff, no
+    // line per port), logged once; the forwards stay.
+    std::string flood = "P";
+    for (int p = 20000; p <= 20000 + static_cast<int>(PortForwarder::kMaxReportPorts); ++p) flood += " " + std::to_string(p);
+    feed(flood + "\n" + flood + "\n");
+    CHECK(eventually([&] { return log_count("over 1024") == 1; }));
+    std::this_thread::sleep_for(300ms);
+    CHECK(log_count("over 1024") == 1 && log_count("2000") == 0);
     CHECK(f.forwarded().size() == PortForwarder::kMaxForwards && forwards().size() - base == PortForwarder::kMaxForwards);
 
     // stop() kills and reaps everything and returns in under 2 s.

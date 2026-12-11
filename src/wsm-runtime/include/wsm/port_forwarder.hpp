@@ -46,6 +46,7 @@ public:
 
     static constexpr size_t kMaxForwards = 64;   // M1, L-204: a guest cannot make quinced start unbounded ssh children
     static constexpr size_t kMaxNewPerReport = 4;   // stays under sshd's MaxStartups (10:30:100)
+    static constexpr size_t kMaxReportPorts = 1024;   // a longer report is dropped whole (no quadratic diff, no log flood)
 
     void start();
     void stop();   // SIGTERM to every child, SIGKILL after 1 s, reaps all and joins; safe to call twice
@@ -72,6 +73,7 @@ private:
     bool stop_ = false;
     std::map<uint16_t, pid_t> forwards_;    // guarded by mu_
     std::set<uint16_t> skipped_, failed_;   // loop thread only: not retried or re-logged until unreported
+    bool flood_logged_ = false;             // loop thread only: an over-long report was logged (once per connection)
     std::thread thread_;
 };
 

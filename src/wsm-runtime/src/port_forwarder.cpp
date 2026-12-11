@@ -21,7 +21,7 @@ constexpr std::chrono::milliseconds kGrace{1000};
 std::vector<std::string> ssh_argv(const GuestSsh& g, const std::vector<std::string>& head, const std::string& remote) {
     std::vector<std::string> argv = {g.ssh_exe.string()};
     argv.insert(argv.end(), head.begin(), head.end());
-    for (auto& o : guest_ssh_options(g)) argv.push_back(std::move(o));
+    for (auto& o : guest_ssh_options(g, /*strict=*/true)) argv.push_back(std::move(o));   // loop() waits for the pinned key
     argv.push_back("--");
     argv.push_back(kDestination);
     if (!remote.empty()) argv.push_back(remote);
@@ -87,6 +87,7 @@ void PortForwarder::kill_forwards(pid_t watcher) {
         kill_owned(pid, std::max(std::chrono::milliseconds(0), std::chrono::duration_cast<std::chrono::milliseconds>(
                                                                    deadline - std::chrono::steady_clock::now())));
     skipped_.clear();
+    flood_logged_ = false;
     failed_.clear();
 }
 
@@ -157,6 +158,11 @@ void PortForwarder::watch(const GuestSsh& g, const WsmacConfig& cfg) {
 }
 
 void PortForwarder::on_report(const GuestSsh& g, const std::vector<uint16_t>& reported, const WsmacConfig& cfg) {
+    if (reported.size() > kMaxReportPorts) {
+        if (!flood_logged_) log_("dropped a port report: over " + std::to_string(kMaxReportPorts) + " ports");
+        flood_logged_ = true;
+        return;
+    }
     std::vector<uint16_t> excluded = cfg.network_exclude_ports;
     // B-5: a manual TCP rule owns its host port. Read fresh, so a rule added while macOS runs counts.
     for (const auto& r : config_().port_rules)
