@@ -1,8 +1,10 @@
 #pragma once
+#include <fcntl.h>
 #include <pwd.h>
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
@@ -83,17 +85,31 @@ inline std::string resolve_wsm_root() {
     return data.empty() ? std::string() : (data / wsm::product::kDataDirName).string();
 }
 
-// Writes root.txt; refuses a relative path.
+// Writes root.txt (temp file, fsync, rename); refuses a relative path or one with a line break
+// (root.txt holds one line).
 inline bool save_wsm_root(const std::string& new_root) {
     namespace fs = std::filesystem;
-    if (!fs::path(new_root).is_absolute()) return false;
+    if (!fs::path(new_root).is_absolute() || new_root.find_first_of("\r\n") != std::string::npos) return false;
     const fs::path cfg = root_txt_path();
     if (cfg.empty()) return false;
     std::error_code ec;
     fs::create_directories(cfg.parent_path(), ec);
-    std::ofstream f(cfg, std::ios::trunc);
-    f << new_root << "\n";
-    return static_cast<bool>(f.flush());
+    const fs::path tmp = cfg.string() + ".tmp-" + std::to_string(getpid());
+    const std::string text = new_root + "\n";
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) return false;
+    bool ok = true;
+    for (size_t off = 0; ok && off < text.size();) {
+        const ssize_t n = write(fd, text.data() + off, text.size() - off);
+        if (n > 0) off += static_cast<size_t>(n);
+        else if (n < 0 && errno == EINTR) continue;
+        else ok = false;
+    }
+    ok = ok && fsync(fd) == 0;
+    ok = close(fd) == 0 && ok;
+    if (ok) fs::rename(tmp, cfg, ec);
+    if (!ok || ec) { fs::remove(tmp, ec); return false; }
+    return true;
 }
 
 inline std::filesystem::path exe_dir() {
@@ -130,6 +146,10 @@ inline std::filesystem::path tool_path(std::string_view name, const std::filesys
 // reims-ctl's qmp_socket_in (3731afd, crates/reims-ctl/src/vm.rs:1021-1043) with its runtime dirs
 // (paths.rs:106-121). Quince only computes the path; reims-ctl makes the socket.
 inline std::filesystem::path qmp_socket_path(const std::filesystem::path& vm_dir, std::string_view vm_name) {
+    // Only an instance-like name ([a-z0-9-], 1-63): it becomes a file name under the runtime dir.
+    if (vm_name.empty() || vm_name.size() > 63) return {};
+    for (char c : vm_name)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return {};
     namespace fs = std::filesystem;
     constexpr size_t kSocketPathMax = 103;
     const fs::path own = vm_dir / "qmp.sock";

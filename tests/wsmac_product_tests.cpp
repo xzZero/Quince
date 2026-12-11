@@ -80,8 +80,10 @@ int main(int argc, char** argv) {
     fs::create_directories(temp / "data" / "WSMac");                        // a WSMac/WSM data dir is never picked up
     CHECK(wsm::core::resolve_wsm_root() == (temp / "data" / "quince").string());
     CHECK(!wsm::core::save_wsm_root("rel/q"));                              // relative refused
+    CHECK(!wsm::core::save_wsm_root((temp / "a\nb").string()) && !wsm::core::save_wsm_root((temp / "a\rb").string()));   // one line only
     CHECK(wsm::core::save_wsm_root((temp / "big disk" / "q").string()));
     CHECK(wsm::core::resolve_wsm_root() == (temp / "big disk" / "q").string());
+    CHECK(!fs::exists((temp / "config/quince/root.txt.tmp-").string() + std::to_string(getpid())));   // written via a temp file, renamed
     setenv("QUINCE_ROOT", "relative/root", 1);                              // skipped, next step wins
     CHECK(wsm::core::resolve_wsm_root() == (temp / "big disk" / "q").string());
     setenv("QUINCE_ROOT", (temp / "env").c_str(), 1);

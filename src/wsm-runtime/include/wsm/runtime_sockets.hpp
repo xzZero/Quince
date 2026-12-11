@@ -22,7 +22,8 @@ inline bool unix_socket_path_fits(const std::string& path) { return path.size() 
 // "" when vnc.sock, in.sock and cap.sock in socket_dir (runtime_socket_dir) fit AF_UNIX;
 // otherwise what to tell the user.
 inline std::string runtime_socket_problem(const std::string& socket_dir) {
-    if (socket_dir.empty()) return "WSMac couldn't find your local app data folder, where the runtime's sockets go.";
+    // E4: replaces this with its checked-dir message once runtime_socket_dir is ported.
+    if (socket_dir.empty()) return "Quince couldn't determine its runtime socket folder ($XDG_RUNTIME_DIR).";
     for (const char* name : {"\\vnc.sock", "\\in.sock", "\\cap.sock"})
         if (!unix_socket_path_fits(socket_dir + name))
             return "Your Windows profile folder path is too long for the runtime's sockets (" + socket_dir +

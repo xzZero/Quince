@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 
@@ -64,9 +65,16 @@ int main() {
     CHECK(qmp_socket_path(d99, "quince-default") == d99 / "qmp.sock");
     CHECK(qmp_socket_path(d100, "quince-default") == "/run/user/1000/reims-ctl/quince-default.qmp");
     CHECK(qmp_socket_path(d111, "quince-default") == "/run/user/1000/reims-ctl/quince-default.qmp");
-    // A name too long for "<name>.qmp": 16 hex of FNV-1a of the name (as reims-ctl's
-    // every_name_has_a_qmp_socket_that_binds, vm.rs:1200, names its sockets).
-    CHECK(qmp_socket_path(d100, std::string(96, 'n')) == "/run/user/1000/reims-ctl/412eb06ca7bf74a5.qmp");
+    // Where "<name>.qmp" does not fit: 16 hex of FNV-1a of the name (as reims-ctl's
+    // every_name_has_a_qmp_socket_that_binds, vm.rs:1200, names its sockets). The longest name
+    // (63) needs a runtime dir longer than /run/user/1000 to reach this.
+    const std::string long_rt = "/run/user/1000/" + std::string(26, 'r');
+    setenv("XDG_RUNTIME_DIR", long_rt.c_str(), 1);
+    CHECK(qmp_socket_path(d100, std::string(63, 'n')) == long_rt + "/reims-ctl/cf08b0f6233bc6a9.qmp");
+    setenv("XDG_RUNTIME_DIR", "/run/user/1000", 1);
+    // Only [a-z0-9-] names, 1-63: anything else would leave the runtime dir or is no instance.
+    for (const std::string& bad : std::initializer_list<std::string>{"../x", "/x", "Bad Name", "", std::string(64, 'n')}) CHECK(qmp_socket_path(d100, bad).empty());
+    CHECK(qmp_socket_path(d99, "../x").empty());
     // Parallel lanes under one long root never share a socket.
     const fs::path long_root = fs::path("/home/someone") / std::string(70, 'r');
     CHECK(vm_paths(long_root, "quince-b")->qmp_sock() != vm_paths(long_root, "quince-c")->qmp_sock());

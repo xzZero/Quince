@@ -39,7 +39,10 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/assets/icons")   # P3 M2 creates it
         COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/assets/icons" "${_quince_assets}/icons")
     install(DIRECTORY assets/icons/ DESTINATION share/quince/icons)
 endif()
-add_custom_target(quince-assets ALL ${_quince_asset_cmds} VERBATIM)
+# Remove the staged dirs first, so a file deleted from the source does not stay staged.
+add_custom_target(quince-assets ALL
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_quince_assets}/guest" "${_quince_assets}/manager" "${_quince_assets}/icons"
+    ${_quince_asset_cmds} VERBATIM)
 
 add_subdirectory(src/wsm-runtime)
 
