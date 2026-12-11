@@ -35,8 +35,6 @@ add_executable(wsm_child_process_tests wsm_child_process_tests.cpp)
 target_link_libraries(wsm_child_process_tests PRIVATE quince-core)
 target_compile_definitions(wsm_child_process_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(wsm_child_process_tests wsmac_fake_ssh)
-# GCC 13 warns on designated initializers that omit members with default initializers (GCC 14 does not).
-target_compile_options(wsm_child_process_tests PRIVATE -Wno-missing-field-initializers)
 add_test(NAME wsm_child_process_tests COMMAND wsm_child_process_tests)
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)

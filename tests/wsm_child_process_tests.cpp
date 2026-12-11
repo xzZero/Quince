@@ -2,6 +2,8 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -12,6 +14,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono;
 using namespace std::chrono_literals;
@@ -127,6 +130,36 @@ int main(int argc, char** argv) {
         CHECK(steady_clock::now() - t0 < 3s && kill(s, 0) == -1);
         close(out);
     }
+    {   // kill_owned: a grandchild that ignores SIGTERM dies with the group once the leader has exited
+        pid_t s = spawn_owned({"/bin/sh", "-c", "(trap '' TERM; exec /bin/sleep 60) & echo $!; wait"}, {.stdout_read = &out});
+        const pid_t grandchild = static_cast<pid_t>(std::atoi(read_line(out).c_str()));
+        close(out);
+        CHECK(grandchild > 0 && kill(grandchild, 0) == 0);
+        std::this_thread::sleep_for(100ms);   // the subshell's trap is set before exec sleep
+        auto t0 = steady_clock::now(); kill_owned(s, 5s);
+        CHECK(steady_clock::now() - t0 < 1s && kill(s, 0) == -1);
+        const auto deadline = steady_clock::now() + 2s;
+        while (!gone(grandchild) && steady_clock::now() < deadline) std::this_thread::sleep_for(20ms);
+        CHECK(gone(grandchild));
+    }
+    {   // wait_owned without a pidfd (EMFILE): still waits, still times out, still reaps
+        pid_t quick = spawn_owned({"/bin/sh", "-c", "sleep 0.2; exit 7"});
+        pid_t slow = spawn_owned({"/bin/sleep", "60"});
+        rlimit old{};
+        getrlimit(RLIMIT_NOFILE, &old);
+        rlimit low = old;
+        low.rlim_cur = 64;
+        setrlimit(RLIMIT_NOFILE, &low);
+        std::vector<int> filler;
+        for (int fd; (fd = open("/dev/null", O_RDONLY | O_CLOEXEC)) >= 0;) filler.push_back(fd);
+        CHECK(syscall(SYS_pidfd_open, quick, 0) == -1 && errno == EMFILE);
+        CHECK(wait_owned(quick, 5s) == 7);
+        CHECK(!wait_owned(slow, 100ms) && kill(slow, 0) == 0);
+        kill_owned(slow, 5s);
+        for (int fd : filler) close(fd);
+        setrlimit(RLIMIT_NOFILE, &old);
+        CHECK(kill(quick, 0) == -1 && kill(slow, 0) == -1);   // both reaped: no zombies left
+    }
     {   // fds without O_CLOEXEC are not inherited
         // no O_CLOEXEC on purpose; fd 200, since ls itself opens the lowest free fd for the directory
         const int keep = 200, opened = open("/dev/null", O_RDONLY);
@@ -155,6 +188,7 @@ int main(int argc, char** argv) {
         std::filesystem::remove(log);
         setenv("WSMAC_FAKE_SSH_LOG", log.c_str(), 1);
         setenv("WSMAC_FAKE_SSH_STDOUT", "out\n", 1);
+        setenv("WSMAC_FAKE_SSH_STDERR", "Warning: Permanently added 'host'\n", 1);   // never on the stdout pipe
         setenv("WSMAC_FAKE_SSH_RC", "4", 1);
         setenv("WSMAC_FAKE_SSH_PROBE_RC", "5", 1);
         setenv("DISPLAY", ":0", 1);
@@ -163,7 +197,13 @@ int main(int argc, char** argv) {
         pid_t a = spawn_owned_ssh({WSMAC_FAKE_SSH, "-n", "host", "env"}, &out);
         CHECK(a > 0 && read_all(out) == "out\n" && wait_owned(a, 5s) == 5);   // -n: PROBE_RC
         int in = -1;
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "300", 1);   // keeps b alive while its fds are checked
         pid_t b = spawn_owned_ssh_stdin({WSMAC_FAKE_SSH, "host"}, &in);
+        const auto fd_target = [&](int fd) {
+            std::error_code ec;
+            return std::filesystem::read_symlink("/proc/" + std::to_string(b) + "/fd/" + std::to_string(fd), ec).string();
+        };
+        CHECK(fd_target(1) == "/dev/null" && fd_target(2) == "/dev/null");   // stdout and stderr: /dev/null
         CHECK(b > 0 && write(in, "payload", 7) == 7);
         close(in);
         CHECK(wait_owned(b, 5s) == 4);
@@ -174,7 +214,8 @@ int main(int argc, char** argv) {
         pid_t e = spawn_owned_ssh({"/bin/sh", "-c", "echo ${DISPLAY-none}"}, &out);   // ssh spawns drop DISPLAY
         CHECK(read_all(out) == "none\n" && wait_owned(e, 5s) == 0);
         for (const char* n : {"WSMAC_FAKE_SSH_LOG", "WSMAC_FAKE_SSH_STDOUT", "WSMAC_FAKE_SSH_RC", "WSMAC_FAKE_SSH_PROBE_RC",
-                              "WSMAC_FAKE_SSH_PROBE_FD", "DISPLAY"}) unsetenv(n);
+                              "WSMAC_FAKE_SSH_PROBE_FD", "WSMAC_FAKE_SSH_STDERR",
+                              "WSMAC_FAKE_SSH_SLEEP_MS", "DISPLAY"}) unsetenv(n);
         close(probe);
         std::filesystem::remove(log);
     }

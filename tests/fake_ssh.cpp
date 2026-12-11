@@ -2,6 +2,7 @@
 //   WSMAC_FAKE_SSH_LOG        file to append to: "pid:<pid>", "arg:<argv[i]>" lines, then, unless -n is
 //                             given, "--stdin--" and every stdin byte, then "--end--"
 //   WSMAC_FAKE_SSH_STDOUT     text written to stdout
+//   WSMAC_FAKE_SSH_STDERR     text written to stderr (as real ssh writes warnings)
 //   WSMAC_FAKE_SSH_SLEEP_MS   sleep before exiting; skipped with -n (the stop and probe calls)
 //   WSMAC_FAKE_SSH_RC         exit code (default 0)
 //   WSMAC_FAKE_SSH_PROBE_RC   exit code with -n (stop and probe calls) instead of WSMAC_FAKE_SSH_RC
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
         }
     }
     if (const char* out = std::getenv("WSMAC_FAKE_SSH_STDOUT")) { std::fputs(out, stdout); std::fflush(stdout); }
+    if (const char* err = std::getenv("WSMAC_FAKE_SSH_STDERR")) std::fputs(err, stderr);
     if (const char* ms = std::getenv("WSMAC_FAKE_SSH_SLEEP_MS"); ms && !no_stdin)
         std::this_thread::sleep_for(std::chrono::milliseconds(std::strtoul(ms, nullptr, 10)));
     const char* probe_rc = std::getenv("WSMAC_FAKE_SSH_PROBE_RC");

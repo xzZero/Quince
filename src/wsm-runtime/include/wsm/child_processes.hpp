@@ -3,7 +3,8 @@
 //
 // Before fork, spawn_owned builds everything the child needs: argv, envp (environ, then the `env`
 // overrides, then every `unset_env` name removed; the child's whole environment is that envp), the
-// cwd string and the fd numbers. Between fork and execve the child calls only async-signal-safe
+// cwd string and the fd numbers. plan() reads environ without a lock: quinced does no setenv/putenv
+// after startup (pass per-child values in `env` instead). Between fork and execve the child calls only async-signal-safe
 // functions (quinced is multi-threaded). In the child, in order:
 //   1. setpgid(0, 0) when own_process_group;
 //   2. prctl(PR_SET_PDEATHSIG, SIGKILL) plus the getppid() check when die_with_parent;
@@ -12,7 +13,8 @@
 //      ever runs in the child);
 //   4. dup2 the pipes and every stdio[i] >= 0 onto fd i. stdin is /dev/null unless stdin_write or
 //      stdio[0] is set; stdout/stderr are the stdout_read pipe, stdio[1]/stdio[2], or inherited.
-//      The caller keeps ownership of the stdio fds;
+//      The caller keeps ownership of the stdio fds. Sources are first copied to fds >= 3, so a pipe or
+//      stdio fd numbered 0-2 (the caller had 0/1/2 closed) is not clobbered by another dup2;
 //   5. close_range(3, ~0U, 0) (except the CLOEXEC pipe that reports an exec failure);
 //   6. chdir when cwd is set;
 //   7. execve(argv[0]): absolute paths only; a relative argv[0] returns -1 (EINVAL) before any fork.
@@ -26,7 +28,8 @@
 // One reaper: a pid is reaped only by wait_owned, called by the thread that owns the child (or by
 // kill_owned, which calls it). stop_child_processes only signals. A pid leaves the tracked set in
 // the same locked step that reaps it, and is signalled only while tracked, so a recycled id is
-// never signalled.
+// never signalled. wait_owned waits on a pidfd (or polls waitid when pidfd_open fails), then reaps
+// with waitpid(WNOHANG): nothing blocks while children_mutex is held.
 //
 // A QEMU started by `reims-ctl start` is not in quinced's groups after reims-ctl exits: it survives
 // a quinced crash, and a KillMode=mixed stop reaches it through the cgroup.
@@ -219,15 +222,15 @@ inline pid_t spawn_detached(const std::vector<std::string>& argv) {
     detail::ExecPlan p;
     if (!detail::plan(p, argv, {}, {})) return -1;
     const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
-    int pp[2] = {-1, -1};
-    if (null_fd < 0 || pipe2(pp, O_CLOEXEC) != 0) {
+    int pid_pipe[2] = {-1, -1}, err[2] = {-1, -1};   // separate pipes: a pid is never read as an errno
+    if (null_fd < 0 || pipe2(pid_pipe, O_CLOEXEC) != 0 || pipe2(err, O_CLOEXEC) != 0) {
         const int e = errno;
-        detail::close_fds({null_fd, pp[0], pp[1]});
+        detail::close_fds({null_fd, pid_pipe[0], pid_pipe[1], err[0], err[1]});
         errno = e;
         return -1;
     }
     p.fds = {null_fd, null_fd, null_fd};
-    p.err_fd = pp[1];
+    p.err_fd = err[1];
     sigset_t all, old;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &old);
@@ -236,67 +239,98 @@ inline pid_t spawn_detached(const std::vector<std::string>& argv) {
         setsid();
         const pid_t grandchild = fork();
         if (grandchild == 0) detail::exec_child(p);
-        if (write(pp[1], &grandchild, sizeof grandchild) < 0) {}
+        if (write(pid_pipe[1], &grandchild, sizeof grandchild) < 0) {}
         _exit(0);
     }
     const int fork_errno = errno;
     pthread_sigmask(SIG_SETMASK, &old, nullptr);
-    detail::close_fds({null_fd, pp[1]});
-    if (mid < 0) { close(pp[0]); errno = fork_errno; return -1; }
+    detail::close_fds({null_fd, pid_pipe[1], err[1]});
+    if (mid < 0) { detail::close_fds({pid_pipe[0], err[0]}); errno = fork_errno; return -1; }
     pid_t grandchild = -1;
     ssize_t n;
-    while ((n = read(pp[0], &grandchild, sizeof grandchild)) < 0 && errno == EINTR) {}
-    const int child_errno = n == static_cast<ssize_t>(sizeof grandchild) && grandchild > 0
-                                ? detail::read_exec_errno(pp[0]) : EAGAIN;
-    close(pp[0]);
+    while ((n = read(pid_pipe[0], &grandchild, sizeof grandchild)) < 0 && errno == EINTR) {}
+    const bool forked = n == static_cast<ssize_t>(sizeof grandchild) && grandchild > 0;
+    const int child_errno = forked ? detail::read_exec_errno(err[0]) : EAGAIN;
+    detail::close_fds({pid_pipe[0], err[0]});
     while (waitpid(mid, nullptr, 0) < 0 && errno == EINTR) {}
     if (child_errno) { errno = child_errno; return -1; }
     return grandchild;
 }
 
-// Exit code, 128+signal for a signal; nullopt on timeout (child left running) or for a pid that is
-// not an unreaped child.
-inline std::optional<int> wait_owned(pid_t pid, std::chrono::milliseconds timeout) {
+namespace detail {
+// True once pid has exited (still a zombie: not reaped). False on timeout, or if pid is not our child.
+inline bool wait_exit(pid_t pid, std::chrono::milliseconds timeout) {
     using namespace std::chrono;
-    const int pidfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
-    if (pidfd < 0) return std::nullopt;
     timeout = std::clamp(timeout, milliseconds(0), duration_cast<milliseconds>(hours(24 * 365)));
     const auto deadline = steady_clock::now() + timeout;
+    int pidfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+    if (pidfd < 0 && errno == ESRCH) return false;
     for (;;) {
-        const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
-        pollfd pfd{pidfd, POLLIN, 0};
-        const int r = poll(&pfd, 1, static_cast<int>(std::clamp<long long>(left, 0, INT_MAX)));
-        if (r > 0) break;
-        if (r == 0 || errno != EINTR) { close(pidfd); return std::nullopt; }
+        const auto left = std::max<long long>(0, duration_cast<milliseconds>(deadline - steady_clock::now()).count());
+        if (pidfd >= 0) {
+            pollfd pfd{pidfd, POLLIN, 0};
+            const int r = poll(&pfd, 1, static_cast<int>(std::min<long long>(left, INT_MAX)));
+            if (r < 0 && errno == EINTR) continue;
+            close(pidfd);
+            if (r >= 0) return r > 0;
+            pidfd = -1;   // poll failed: fall back to polling waitid below
+            continue;
+        }
+        // No pidfd (EMFILE, ENOSYS, ...): poll without reaping; a pidfd failure is never a timeout.
+        siginfo_t si{};
+        if (waitid(P_PID, static_cast<id_t>(pid), &si, WEXITED | WNOHANG | WNOWAIT) != 0) {
+            if (errno == EINTR) continue;
+            return false;   // ECHILD: not our child
+        }
+        if (si.si_pid == pid) return true;
+        if (left == 0) return false;
+        std::this_thread::sleep_for(milliseconds(std::min<long long>(left, 10)));
     }
-    close(pidfd);
+}
+
+// Reaps an exited pid and untracks it in the same locked step. WNOHANG: never blocks under the lock.
+inline std::optional<int> reap(pid_t pid) {
+    std::lock_guard<std::mutex> lock(children_mutex);
     int status = 0;
     pid_t r;
-    {
-        std::lock_guard<std::mutex> lock(detail::children_mutex);
-        while ((r = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}   // exited: returns at once
-        detail::children.erase(pid);
-    }
+    while ((r = waitpid(pid, &status, WNOHANG)) < 0 && errno == EINTR) {}
+    if (r == 0) return std::nullopt;   // still running
+    children.erase(pid);               // reaped, or ECHILD (not ours): either way never signal it again
     if (r != pid) return std::nullopt;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-// SIGTERM to the group (or the pid when !own_process_group), SIGKILL after grace, then reaps.
-inline void kill_owned(pid_t pid, std::chrono::milliseconds grace = std::chrono::seconds(5)) {
-    const auto signal = [pid](int sig) {
-        std::lock_guard<std::mutex> lock(detail::children_mutex);
-        const auto it = detail::children.find(pid);
-        if (it == detail::children.end()) return false;   // reaped already: the id may be recycled
-        kill(it->second ? -pid : pid, sig);
-        return true;
-    };
-    if (!signal(SIGTERM)) return;
-    if (wait_owned(pid, grace)) return;
-    if (signal(SIGKILL)) wait_owned(pid, std::chrono::milliseconds::max());
+// Sends sig to the tracked pid's group (or the pid when !own_process_group). False if untracked.
+inline bool signal_owned(pid_t pid, int sig) {
+    std::lock_guard<std::mutex> lock(children_mutex);
+    const auto it = children.find(pid);
+    if (it == children.end()) return false;   // reaped already: the id may be recycled
+    kill(it->second ? -pid : pid, sig);
+    return true;
+}
+} // namespace detail
+
+// Exit code, 128+signal for a signal; nullopt on timeout (child left running) or for a pid that is
+// not an unreaped child.
+inline std::optional<int> wait_owned(pid_t pid, std::chrono::milliseconds timeout) {
+    return detail::wait_exit(pid, timeout) ? detail::reap(pid) : std::nullopt;
 }
 
-// Signal every tracked group: SIGTERM, a 5 s grace, SIGKILL. Never reaps. No owned spawn succeeds
-// afterwards (ECANCELED).
+// SIGTERM to the group (or the pid when !own_process_group), SIGKILL after grace, then reaps. Once the
+// leader has exited, and before it is reaped (its zombie still pins the pgid), the group gets SIGKILL,
+// so a grandchild that ignored SIGTERM dies too.
+inline void kill_owned(pid_t pid, std::chrono::milliseconds grace = std::chrono::seconds(5)) {
+    if (!detail::signal_owned(pid, SIGTERM)) return;
+    if (!detail::wait_exit(pid, grace)) {
+        detail::signal_owned(pid, SIGKILL);
+        detail::wait_exit(pid, std::chrono::milliseconds::max());
+    }
+    detail::signal_owned(pid, SIGKILL);
+    detail::reap(pid);
+}
+
+// Signal every tracked group: SIGTERM, a 5 s grace, SIGKILL. Never reaps: the final SIGKILL reaches
+// every group whose leader is unreaped, exited or not. No owned spawn succeeds afterwards (ECANCELED).
 inline void stop_child_processes() {
     const auto signal_all = [](int sig) {
         std::lock_guard<std::mutex> lock(detail::children_mutex);
@@ -318,18 +352,39 @@ inline void stop_child_processes() {
     signal_all(SIGKILL);
 }
 
-inline pid_t spawn_owned_ssh(const std::vector<std::string>& argv, int* stdout_read) {
-    SpawnOptions o;
-    o.stdout_read = stdout_read;
-    o.unset_env = kHeadlessUnsetEnv;
-    return spawn_owned(argv, o);
-}
-// stdin from a pipe (*stdin_write); stdout and stderr inherited.
-inline pid_t spawn_owned_ssh_stdin(const std::vector<std::string>& argv, int* stdin_write) {
+namespace detail {
+// WSMac's ssh stdio: stdout to a pipe (or /dev/null), stderr always /dev/null, so ssh's warnings never
+// reach a parser of stdout (PortForwarder) or the journal.
+inline pid_t spawn_ssh(const std::vector<std::string>& argv, int* stdout_read, int* stdin_write) {
+    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    int out[2] = {-1, -1};
+    if (null_fd < 0 || (stdout_read && pipe2(out, O_CLOEXEC) != 0)) {
+        const int e = errno;
+        close_fds({null_fd, out[0], out[1]});
+        errno = e;
+        return -1;
+    }
     SpawnOptions o;
     o.stdin_write = stdin_write;
+    o.stdio = {-1, stdout_read ? out[1] : null_fd, null_fd};
     o.unset_env = kHeadlessUnsetEnv;
-    return spawn_owned(argv, o);
+    const pid_t pid = spawn_owned(argv, o);
+    const int e = errno;
+    close_fds({null_fd, out[1]});
+    if (pid < 0) close_fds({out[0]});
+    else if (stdout_read) *stdout_read = out[0];
+    errno = e;
+    return pid;
+}
+} // namespace detail
+
+// stdout to a pipe (*stdout_read), stderr to /dev/null, stdin /dev/null.
+inline pid_t spawn_owned_ssh(const std::vector<std::string>& argv, int* stdout_read) {
+    return detail::spawn_ssh(argv, stdout_read, nullptr);
+}
+// stdin from a pipe (*stdin_write), stdout and stderr to /dev/null.
+inline pid_t spawn_owned_ssh_stdin(const std::vector<std::string>& argv, int* stdin_write) {
+    return detail::spawn_ssh(argv, nullptr, stdin_write);
 }
 
 } // namespace wsm::runtime
