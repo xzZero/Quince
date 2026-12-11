@@ -29,6 +29,7 @@
 #include "wsm/runtime_sockets.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/single_instance.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wayland_display.hpp"
@@ -195,6 +196,9 @@ int main() {
         },
         [&] { return provisioner.busy(); });
     guest_link.subscribe([&](bool up) { mounter.request(up); });
+    // P3 D1: macOS answering over ssh from a moved storage proves the move (its old copy may now
+    // be deleted). Here too, not only in the streamer: a headless or CLI-only quinced never starts it.
+    guest_link.subscribe([&](bool up) { if (up) wsm::runtime::mark_move_proven(wsm_root); });
     guest_link.start();
 
     std::atomic<int64_t> cli_keepalive_ms{0};
