@@ -82,13 +82,13 @@ inline std::mutex& port_rules_mutex() {
 }
 
 // Host ports no rule may take: Quince's API and file share, P1's SSH range (new instances' SSH forwards)
-// and the instance's own SSH port. Either protocol; "" = not reserved.
-inline std::string reserved_port_error(uint16_t p, int ssh_port) {
+// and the instance's own SSH port (TCP only: the forward is TCP). "" = not reserved.
+inline std::string reserved_port_error(uint16_t p, int ssh_port, bool udp) {
     const std::string port = std::to_string(p);
     const std::string tail = ". Choose another host port.";
     if (p == wsm::product::kApiPort) return "Port " + port + " is reserved for Quince's API" + tail;
     if (p == wsm::product::kWebDavPort) return "Port " + port + " is reserved for Quince's file share" + tail;
-    if (p == ssh_port) return "Port " + port + " is reserved for macOS's SSH access" + tail;
+    if (!udp && p == ssh_port) return "Port " + port + " is reserved for macOS's SSH access" + tail;
     if (p >= wsm::product::kSshRangeFirst && p <= wsm::product::kSshRangeLast)
         return "Port " + port + " is reserved for Quince's SSH ports (" + std::to_string(wsm::product::kSshRangeFirst) + "-" +
                std::to_string(wsm::product::kSshRangeLast) + ")" + tail;
@@ -101,7 +101,7 @@ inline std::string port_rule_error(const PortRule& r, const std::vector<PortRule
                                    const std::vector<uint16_t>& auto_forwarded, int ssh_port, const PortProbe& free) {
     const std::string port = std::to_string(r.host_port);
     if (!r.host_port || !r.guest_port) return "Ports are numbers from 1 to 65535.";
-    if (const auto why = reserved_port_error(r.host_port, ssh_port); !why.empty()) return why;
+    if (const auto why = reserved_port_error(r.host_port, ssh_port, r.udp); !why.empty()) return why;
     if (std::any_of(existing.begin(), existing.end(), [&](const PortRule& o) { return o.udp == r.udp && o.host_port == r.host_port; }))
         return std::string("There is already a ") + (r.udp ? "UDP" : "TCP") + " rule for host port " + port + ".";
     if (existing.size() >= kMaxPortRules) return "Quince allows at most " + std::to_string(kMaxPortRules) + " rules.";
@@ -176,7 +176,7 @@ public:
                 log("rule " + port_rule_text(r) + " skipped: it is " + instance + "'s SSH port");
                 continue;
             }
-            if (const auto why = reserved_port_error(r.host_port, 0); !why.empty() && r.host_port != ssh_port) {   // a hand-written rule
+            if (const auto why = reserved_port_error(r.host_port, ssh_port, r.udp); !why.empty()) {   // a hand-written rule; the same test as ports/add
                 log("rule " + port_rule_text(r) + " skipped: " + why);
                 continue;
             }
@@ -197,6 +197,15 @@ inline void sync_port_rules(PortRuleSync& sync, const RtStatus& rs, const std::s
                             const std::function<void(const std::string&)>& log) {
     sync.tick(rs.pid, rs.instance, runtime_ssh_port(root, rs.instance),
               [] { return load_wsmac_config(wsmac_config_path()).port_rules; }, hmp, free, log);
+}
+
+// What quinced's supervise loop runs every 5 s: reads the runtime's state and puts the saved rules into a new
+// QEMU once its QMP answers (a pass that can't reach QMP is retried by the next). Returns the state it read.
+inline RtStatus port_rule_pass(PortRuleSync& sync, RuntimeHost& runtime, const std::string& root, const PortProbe& free,
+                               const std::function<void(const std::string&)>& log) {
+    const RtStatus rs = runtime.status();
+    sync_port_rules(sync, rs, root, runtime_hmp(runtime), free, log);
+    return rs;
 }
 
 } // namespace wsm::runtime

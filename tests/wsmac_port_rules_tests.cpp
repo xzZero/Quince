@@ -1,6 +1,7 @@
 // Manual port forwarding rules (B-5): the exact HMP command lines, the QMP wrapping, the checks
 // a new rule must pass, the apply-once-per-QEMU sync, and the UDP / IPv6 free-port probe. No
 // QEMU runs; only loopback sockets are bound.
+#include "wsm/conf_file.hpp"
 #include "wsm/port_rules.hpp"
 
 #include <arpa/inet.h>
@@ -13,9 +14,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <string>
 #include <vector>
 
+#define CHECK_VOID(cond) do { if (!(cond)) { std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; std::abort(); } } while (0)
 #define CHECK(cond) do { \
     if (!(cond)) { \
         std::cerr << "CHECK FAILED at line " << __LINE__ << ": " #cond "\n"; \
@@ -24,6 +27,9 @@
 } while (0)
 
 using wsm::runtime::PortRule;
+using wsm::runtime::ConfResult;
+using wsm::runtime::read_conf_file;
+using wsm::runtime::update_conf_file;
 
 namespace {
 
@@ -79,6 +85,7 @@ int main() {
     };
     CHECK(err({false, 8080, 80, false}).empty());
     CHECK(err({true, 2222, 22, false}).empty());                            // UDP may share a TCP rule's port
+    CHECK(err({true, 2322, 53, false}).empty());                            // the SSH forward is TCP: UDP on its port is fine (add and start agree)
     CHECK(err({false, 0, 80, false}) == "Ports are numbers from 1 to 65535.");
     CHECK(err({false, 80, 0, false}) == "Ports are numbers from 1 to 65535.");
     CHECK(err({false, 17621, 80, false}) == "Port 17621 is reserved for Quince's API. Choose another host port.");
@@ -185,6 +192,41 @@ int main() {
         else CHECK(instance_ssh_port(tmp.string(), *vm_paths(tmp, "b")) != wsm::product::kSshRangeFirst);
         std::error_code ec;
         std::filesystem::remove_all(tmp, ec);
+    }
+
+    {   // A hand-written rule on a reserved port is skipped at start, for either protocol (the same test as add); a UDP
+        // rule on the instance's SSH port is not (its forward is TCP).
+        std::vector<std::string> log;
+        PortRuleSync sync;
+        sync.tick(400, "a", 2322,
+                  [] { return std::vector<PortRule>{{true, 54230, 53, false}, {false, 17621, 80, false}, {true, 2322, 53, false}, {false, 9000, 80, false}}; },
+                  hmp, all_free, [&](const std::string& s) { log.push_back(s); });
+        CHECK(log.size() == 4 && log[0].find("skipped: Port 54230 is reserved") != std::string::npos &&
+              log[1].find("skipped: Port 17621 is reserved") != std::string::npos && log[2] == "rule udp:2322:53 applied" && log[3] == "rule tcp:9000:80 applied");
+    }
+    {   // Two writers of quince.conf (settings and ports routes) go through update_conf_file: neither loses the other's change.
+        const auto dir = std::filesystem::temp_directory_path() / ("quince-conf-lock-" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        const auto conf = dir / "quince.conf";
+        const auto writer = [&](const char* section) {
+            for (int i = 0; i < 150; ++i)
+                CHECK_VOID(update_conf_file(conf, [&](std::string& text) {
+                    text = set_wsmac_config_value(text, section, "k" + std::to_string(i), "v");
+                    return true;
+                }) == ConfResult::Saved);
+        };
+        std::thread a(writer, "network"), b(writer, "ports");
+        a.join();
+        b.join();
+        std::string text;
+        CHECK(read_conf_file(conf, text));
+        for (int i = 0; i < 150; ++i)
+            CHECK(text.find("k" + std::to_string(i) + " = v") != std::string::npos);
+        CHECK(std::count(text.begin(), text.end(), '\n') >= 300 && text.find("[network]") != std::string::npos && text.find("[ports]") != std::string::npos);
+        std::string refused_text;
+        CHECK(update_conf_file(conf, [&](std::string& t) { refused_text = t; t += "junk"; return false; }) == ConfResult::Refused);
+        CHECK(read_conf_file(conf, text) && text == refused_text);   // refused: nothing written
+        std::filesystem::remove_all(dir);
     }
 
     // The probe: a UDP port held on [::1] or 127.0.0.1 only is busy (L-214 for UDP); a LAN rule

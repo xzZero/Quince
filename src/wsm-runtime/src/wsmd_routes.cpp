@@ -1,6 +1,7 @@
 // quinced's API routes on the ApiRouter (P1 Task A5a): the core group. Bodies are JSON objects
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
 // instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
+#include "wsm/conf_file.hpp"
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
@@ -842,42 +843,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             {"applies", applies}});
     }, kDefault, true, false});
 
-    // The whole file ("" when missing); false when it exists but can't be read.
-    const auto read_wsmacconfig = [](const std::filesystem::path& path, std::string& text) {
-        text.clear();
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec)) return true;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return false;
-        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        return true;
-    };
-    const auto write_wsmacconfig = [](const std::filesystem::path& path, const std::string& text) {
-        // L3: a symlinked .wsmacconfig keeps its link; the file it points to is replaced.
-        auto write_to = path;
-        {
-            std::error_code ec;
-            if (std::filesystem::is_symlink(path, ec))
-                if (const auto target = wsm::runtime::share_final_path(path)) write_to = std::filesystem::path(*target);
-        }
-        // Temp file next to it, then one replace: a crash never leaves half a config.
-        const std::string tmp = write_to.string() + ".wsmac-tmp";
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(write_to.parent_path(), ec);
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            out << text;
-            if (!out.flush()) return false;
-        }
-        if (std::rename(tmp.c_str(), write_to.c_str()) != 0) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-        return true;
-    };
-
-    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8, read_wsmacconfig, write_wsmacconfig](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8](const HttpRequest& req, const json& j) {
         auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
         if (!j.contains("key") || !j["key"].is_string() || !j.contains("value")) return fail(400, "Send a key and a value.");
         const std::string key = j["key"].get<std::string>();
@@ -885,24 +851,34 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const std::string value = v.is_boolean() ? (v.get<bool>() ? "true" : "false") : v.is_string() ? v.get<std::string>() : std::string("\x01");
         if (const auto why = wsmac_config_value_error(key, value); !why.empty()) return fail(400, key + ": " + why);
         const auto path = wsmac_config_path();
-        std::string text;
-        if (!read_wsmacconfig(path, text)) return fail(500, "WSMac can't read " + path_utf8(path) + ".");
         const auto dot = key.find('.');
-        // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
-        // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
-        bool capture_turned_on = false;
-        if (key == "keyboard.preset" && value == "mac-style") {
-            const auto before = parse_wsmac_config(text).keyboard;
-            capture_turned_on = !before.mac_style && !before.capture_system_keys;
+        // Read, change and write under conf_mutex(), as the ports routes do.
+        bool capture_turned_on = false, keyboard = false;
+        std::string refusal;
+        WsmacConfig next;
+        switch (update_conf_file(path, [&](std::string& text) {
+            // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
+            // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
+            if (key == "keyboard.preset" && value == "mac-style") {
+                const auto before = parse_wsmac_config(text).keyboard;
+                capture_turned_on = !before.mac_style && !before.capture_system_keys;
+            }
+            text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
+            if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
+            // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
+            keyboard = key.rfind("keyboard.", 0) == 0;
+            next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
+            if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end()) {
+                refusal = key + ": this change leaves no Command key. Set another key to command first.";
+                return false;
+            }
+            return true;
+        })) {
+            case ConfResult::CannotRead: return fail(500, "WSMac can't read " + path_utf8(path) + ".");
+            case ConfResult::Refused: return fail(400, refusal);
+            case ConfResult::CannotWrite: return fail(500, "WSMac can't write " + path_utf8(path) + ".");
+            case ConfResult::Saved: break;
         }
-        text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
-        if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
-        // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
-        const bool keyboard = key.rfind("keyboard.", 0) == 0;
-        const auto next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
-        if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end())
-            return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
-        if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});

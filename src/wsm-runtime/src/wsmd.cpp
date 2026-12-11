@@ -353,11 +353,10 @@ int main() {
         wsm::runtime::PortRuleSync port_rule_sync;   // N1 (B-5): manual port rules, once per QEMU process
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(5));
-            const auto rs = runtime.status();
-            const auto st = rs.state;
             // Applies the saved rules to each new QEMU as soon as its QMP answers (a failed pass is retried).
-            wsm::runtime::sync_port_rules(port_rule_sync, rs, wsm_root, wsm::runtime::runtime_hmp(runtime), wsm::runtime::port_rule_free,
-                                          [&](const std::string& line) { wsm::runtime::append_log(runtime_log, "port rules: " + line + "\n"); });
+            const auto rs = wsm::runtime::port_rule_pass(port_rule_sync, runtime, wsm_root, wsm::runtime::port_rule_free,
+                [&](const std::string& line) { wsm::runtime::append_log(runtime_log, "port rules: " + line + "\n"); });
+            const auto st = rs.state;
             {
                 const int64_t wall = clock_ms(CLOCK_REALTIME), mono = clock_ms(CLOCK_MONOTONIC);
                 const bool slept = wsm::runtime::host_slept(wall - last_wall, mono - last_mono);

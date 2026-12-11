@@ -14,12 +14,17 @@
 #include "support/fake_sink.hpp"
 
 #include <arpa/inet.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -97,9 +102,66 @@ static int pure_checks(const fs::path& root) {
     return 0;
 }
 
+// A QMP peer on a unix socket, as QEMU's: the greeting, qmp_capabilities and query-status answered, every
+// human-monitor-command line recorded. Serves one connection at a time (the client opens one per command).
+struct FakeQmp {
+    int lis = -1;
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::mutex m;
+    std::vector<std::string> hmp;
+    bool start(const std::string& path) {
+        std::error_code ec;
+        fs::create_directories(fs::path(path).parent_path(), ec);
+        ::unlink(path.c_str());
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        if (path.size() >= sizeof a.sun_path) return false;
+        std::memcpy(a.sun_path, path.c_str(), path.size());
+        lis = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (lis < 0 || bind(lis, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(lis, 4) != 0) return false;
+        th = std::thread([this] {
+            while (!stop) {
+                pollfd p{lis, POLLIN, 0};
+                if (poll(&p, 1, 50) <= 0) continue;
+                const int c = accept(lis, nullptr, nullptr);
+                if (c < 0) continue;
+                timeval tv{2, 0};
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                const std::string greeting = "{\"QMP\": {\"version\": {}, \"capabilities\": []}}\r\n";
+                if (write(c, greeting.data(), greeting.size()) < 0) { close(c); continue; }
+                std::string buf;
+                char ch;
+                while (read(c, &ch, 1) == 1) {
+                    if (ch != '\n') { buf.push_back(ch); continue; }
+                    const auto cmd = json::parse(buf, nullptr, false);
+                    buf.clear();
+                    std::string reply = "{\"return\": {}}\r\n";
+                    const std::string exec = cmd.is_object() ? cmd.value("execute", "") : "";
+                    if (exec == "query-status") reply = "{\"return\": {\"status\": \"running\", \"running\": true}}\r\n";
+                    if (exec == "human-monitor-command") {
+                        std::lock_guard<std::mutex> l(m);
+                        hmp.push_back(cmd["arguments"]["command-line"].get<std::string>());
+                        reply = "{\"return\": \"\"}\r\n";
+                    }
+                    if (write(c, reply.data(), reply.size()) < 0) break;
+                }
+                close(c);
+            }
+        });
+        return true;
+    }
+    std::vector<std::string> lines() { std::lock_guard<std::mutex> l(m); return hmp; }
+    ~FakeQmp() {
+        stop = true;
+        if (th.joinable()) th.join();
+        if (lis >= 0) close(lis);
+    }
+};
+
 // N1: the port-rules routes (beta.1's checks with Linux values: quince.conf, 17621, 127.0.0.1) and the
 // re-apply at each start. QEMU is a fake HMP.
-static int port_rule_checks(const fs::path& root_path, wsm::runtime::WsmdContext& ctx, wsm::runtime::RuntimeHost& runtime,
+static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_path, wsm::runtime::WsmdContext& ctx, wsm::runtime::RuntimeHost& runtime,
                             wsm::http::ApiRouter& router, const Headers& H, const std::string& token) {
     const std::string root = root_path.string();
     const Headers json_ct = {{"content-type", "application/json"}};
@@ -237,31 +299,65 @@ static int port_rule_checks(const fs::path& root_path, wsm::runtime::WsmdContext
             CHECK(full.status == 400 && error_of(full).find("at most 64") != std::string::npos);
         }
 
-        // A start re-applies the saved rules: fake reims-ctl starts macOS, and the first tick that sees the
-        // new QEMU process puts both rules into it (the HMP log has both); the same process is not redone.
-        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:2222:22, udp:5000:5001:lan\n";
-        {
-            std::string why;
-            runtime.ensure_running(why);   // reims-ctl start (the fake); it leaves no QEMU of ours, so the pid below is the fake's
-            sent.clear();
-            wsm::runtime::PortRuleSync sync;
-            wsm::runtime::RtStatus st;
-            st.pid = 4242;
-            st.instance = wsm::product::kVmName;
-            std::vector<std::string> log;
-            const auto tick = [&] { wsm::runtime::sync_port_rules(sync, st, root, ctx.hmp, ctx.port_probe, [&](const std::string& s) { log.push_back(s); }); };
-            tick();
-            CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22", "hostfwd_add net0 udp:0.0.0.0:5000-:5001"}));
-            tick();
-            CHECK(sent.size() == 2);
-            st.pid = 4243;   // the next start
-            tick();
-            CHECK(sent.size() == 4);
-        }
+        // remove while QMP is unreachable: refused with 503, the rule stays listed and saved, nothing is
+        // claimed closed; once QMP answers again the same remove works.
+        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:2222:22\n";
+        running = true;
+        CHECK(add(R"({"protocol":"tcp","host_port":9100,"guest_port":91})").status == 200);   // applied to this QEMU
+        running = false;
+        const std::string kept = file();
+        const auto stuck = remove(R"({"protocol":"tcp","host_port":9100})");
+        CHECK(stuck.status == 503 && error_of(stuck).find("can't reach macOS") != std::string::npos);
+        CHECK(file() == kept && file().find("tcp:9100:91") != std::string::npos);
+        running = true;
+        CHECK(remove(R"({"protocol":"tcp","host_port":9100})").status == 200 && file().find("9100") == std::string::npos);
 
+        // A UDP rule on the instance's SSH port is not refused (the SSH forward is TCP): add and start agree.
+        const int ssh = wsm::runtime::runtime_ssh_port(root);
+        CHECK(add(R"({"protocol":"udp","guest_port":53,"host_port":)" + std::to_string(ssh) + "}").status == 200);
+        CHECK(remove(R"({"protocol":"udp","host_port":)" + std::to_string(ssh) + "}").status == 200);
         ctx.hmp = nullptr;
         ctx.port_probe = nullptr;
         ctx.forwarded_ports = nullptr;
+    }
+
+    // A real start re-applies the saved rules. fake reims-ctl starts macOS; a process that is the install's
+    // qemu binary then appears (no QMP yet: Starting); when a QMP peer answers, one pass of the loop quinced
+    // runs every 5 s (port_rule_pass) puts both saved rules into it. The peer records the hostfwd_add lines.
+    {
+        const auto conf = wsm::runtime::wsmac_config_path();
+        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:2222:22, udp:5000:5001:lan\n";
+        std::string why;
+        CHECK(runtime.ensure_running(why));
+        const fs::path qemu = wsm::runtime::runtime_qemu_executable(root_path);
+        fs::create_directories(qemu.parent_path());
+        fs::copy_file(fake_reims, qemu, fs::copy_options::overwrite_existing);
+        const pid_t qpid = fork();
+        if (qpid == 0) { execl(qemu.c_str(), qemu.c_str(), "sleep", "60000", nullptr); _exit(127); }
+        CHECK(qpid > 0);
+        std::ofstream(fs::path(runtime.current().vm_dir()) / "qemu.pid") << qpid << "\n";
+        for (int i = 0; i < 200 && runtime.pid() != static_cast<uint32_t>(qpid); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(runtime.pid() == static_cast<uint32_t>(qpid));
+        const wsm::runtime::PortProbe all_free = [](const wsm::runtime::PortRule&) { return true; };
+        std::vector<std::string> log;
+        wsm::runtime::PortRuleSync sync;
+        const auto pass = [&] { return wsm::runtime::port_rule_pass(sync, runtime, root, all_free, [&](const std::string& s) { log.push_back(s); }); };
+        FakeQmp qmp;
+        CHECK(pass().state == wsm::runtime::RtState::Starting && qmp.lines().empty());   // QMP not answering yet
+        CHECK(qmp.start(runtime.qmp_socket()));                                           // the edge: QMP answers
+        const auto up = pass();
+        CHECK(up.state == wsm::runtime::RtState::Running);
+        CHECK((qmp.lines() == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22", "hostfwd_add net0 udp:0.0.0.0:5000-:5001"}));
+        pass();
+        CHECK(qmp.lines().size() == 2);   // the same QEMU: nothing again
+        CHECK((log == std::vector<std::string>{"rule tcp:2222:22 applied", "rule udp:5000:5001:lan applied"}));
+        kill(qpid, SIGKILL);
+        waitpid(qpid, nullptr, 0);
+        fs::remove(fs::path(runtime.current().vm_dir()) / "qemu.pid");
+        // The supervise loop must call it: quinced's wiring is port_rule_pass, not a copy of the tick.
+        std::ifstream wsmd(fs::path(__FILE__).parent_path().parent_path() / "src" / "wsm-runtime" / "src" / "wsmd.cpp");
+        const std::string wsmd_src((std::istreambuf_iterator<char>(wsmd)), {});
+        CHECK(wsmd_src.find("wsm::runtime::port_rule_pass(port_rule_sync, runtime, wsm_root,") != std::string::npos);
     }
     return 0;
 }
@@ -513,7 +609,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         CHECK(sw.is_array() && sw.size() == 2);
         CHECK(json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("open_windows") == 2);
     }
-    if (const int rc = port_rule_checks(root_path, ctx, runtime, router, H, token)) return rc;
+    if (const int rc = port_rule_checks(fake_reims, root_path, ctx, runtime, router, H, token)) return rc;
     streamer.stop();
     return 0;
 }

@@ -110,6 +110,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/port_forward.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | P2 done E2 |
 | `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp`; P3 done N1 |
+| `src/wsm-runtime/include/wsm/conf_file.hpp` | builds | P3 | new in N1: quince.conf read-modify-write under one mutex (settings and ports routes) |
 | `src/wsm-runtime/include/wsm/progress_watch.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a |
 | `src/wsm-runtime/include/wsm/qemu_extra_args.hpp` | builds | P0 | |
