@@ -40,6 +40,8 @@ int main() {
     std::ofstream(tmp / "fakekvm") << "x";
     auto notkvm = wsm::core::probe_kvm((tmp / "fakekvm").c_str());  // opens, ioctl fails
     WSM_CHECK(notkvm.device_present && !notkvm.device_usable && notkvm.failed_step == "api");
+    fs::create_directories(tmp / "dirkvm");   // open gives EISDIR: not a kvm-group problem
+    WSM_CHECK(wsm::core::probe_kvm((tmp / "dirkvm").c_str()).failed_step == "device");
     if (geteuid() != 0) {  // root ignores mode 0
         chmod((tmp / "fakekvm").c_str(), 0);
         auto denied = wsm::core::probe_kvm((tmp / "fakekvm").c_str());

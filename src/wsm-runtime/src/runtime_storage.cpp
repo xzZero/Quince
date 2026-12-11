@@ -10,7 +10,8 @@ namespace fs = std::filesystem;
 bool make_storage_link(const fs::path& link, const fs::path& target) {
     std::error_code ec;
     if (fs::is_directory(link, ec) && !fs::is_symlink(link, ec)) fs::remove(link, ec);  // empty by the caller's check
-    if (ec) return false;
+    if (ec && ec != std::errc::no_such_file_or_directory) return false;   // a missing link is made below
+    ec.clear();
     fs::create_directory_symlink(fs::absolute(target), link, ec);
     return !ec;
 }

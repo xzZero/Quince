@@ -37,6 +37,7 @@ int main() {
     CHECK(fs::exists(other_root / "runtime/reims-ctl/vms/existing.qcow2"));
     CHECK(!wsm::runtime::select_runtime_storage(base / "unsafe", base / "unsafe/cache/tmp/child", error));
     CHECK(!wsm::runtime::select_runtime_storage(base / "rootcase", "/", error));
+    CHECK(wsm::runtime::make_storage_link(base / "fresh-link", target) && fs::is_symlink(base / "fresh-link"));   // nothing there yet
 
     // drive_kind_of_dev on a fake sysfs.
     const auto sys = base / "sys";

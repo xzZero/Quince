@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -44,7 +45,9 @@ std::string read_first_line(const std::filesystem::path& p) {
 }
 
 std::string read_os_version() {
+    // os-release(5): /etc/os-release, else /usr/lib/os-release.
     std::ifstream f("/etc/os-release");
+    if (!f) f.open("/usr/lib/os-release");
     std::string line;
     while (std::getline(f, line)) {
         if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
@@ -70,8 +73,9 @@ KvmCapabilities probe_kvm(const char* device) {
     caps.device_present = true;
     const int fd = open(device, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
+        // Only a permission error is fixed by the kvm group; anything else is a device problem.
+        caps.failed_step = errno == EACCES || errno == EPERM ? "access" : "device";
         caps.error_detail = std::strerror(errno);
-        caps.failed_step = "access";
         return caps;
     }
     const int version = ioctl(fd, KVM_GET_API_VERSION, 0);
