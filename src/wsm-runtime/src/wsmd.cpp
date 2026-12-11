@@ -15,6 +15,7 @@
 #include "wsm/job_runner.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/port_forwarder.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/reims_contract.hpp"
 #include "wsm/reims_registry.hpp"
@@ -167,10 +168,19 @@ int main() {
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };
     // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
+    // P2 E2: localhost forwarding. Polls guest_link every 500 ms on its own thread (I15); an active
+    // forward holds off the idle pause, and /api/forwards lists the ports.
+    wsm::runtime::PortForwarder forwarder(
+        guest_ssh, wsm::runtime::spawn_owned_ssh, [&] { return guest_link.connected(); },
+        [] { return wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()); },
+        [&](const std::string& s) { wsm::runtime::append_log(runtime_log, "forward: " + s + "\n"); });
+    ctx.forwarded_ports = [&] { return forwarder.forwarded(); };
+    ctx.extra_busy = [&] { return forwarder.active(); };
     ctx.interop_token = wsm::runtime::load_or_create_interop_token(wsm_root);
     if (ctx.interop_token.empty()) std::cerr << "[quinced] Interop is off: cannot create or read the interop token\n";
     wsm::runtime::register_wsmd_routes(router, ctx);
     wsm::runtime::register_interop_routes(router, ctx);
+    forwarder.start();
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
 
@@ -243,7 +253,7 @@ int main() {
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
             // P3: windows come from the window streamer; headless there are none.
             const int64_t keepalive = cli_keepalive_ms.load();
-            const bool busy = provisioner.busy() || installer.busy() || app_sync_busy.load() || (ctx.extra_busy && ctx.extra_busy());
+            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), app_sync_busy.load(), ctx.extra_busy);
             const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
@@ -310,6 +320,7 @@ int main() {
         for (int i = 0; i < 600 && provisioner.busy(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     server.stop();
+    forwarder.stop();   // kills and reaps every forward (< 2 s) before its thread exits (I15)
     guest_link.stop();
     mounter.abandon();   // an in-flight mount (ssh, up to ~150 s) is killed by stop_child_processes
     if (runtime.pid()) {

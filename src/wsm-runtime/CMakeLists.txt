@@ -16,6 +16,7 @@ add_library(quince-core STATIC
     src/job_runner.cpp
     src/keychain.cpp
     src/macos_profile.cpp
+    src/port_forwarder.cpp
     src/reims_args.cpp
     src/reims_runner.cpp
     src/resource_change.cpp

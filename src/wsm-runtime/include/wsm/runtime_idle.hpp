@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 namespace wsm::runtime {
@@ -10,6 +11,11 @@ inline bool runtime_idle_ready(bool running, bool desktop_ready, size_t windows,
                                int64_t quiet_ms, int64_t since_cli_keepalive_ms) {
     return running && desktop_ready && windows == 0 && !busy && quiet_ms > 180000 &&
            since_cli_keepalive_ms >= 90000;
+}
+// quinced's busy input to runtime_idle_ready: setup, an install, the app sync, or extra_busy (P2 E2:
+// a localhost forward is active).
+inline bool runtime_busy(bool provisioner, bool installer, bool app_sync, const std::function<bool()>& extra_busy) {
+    return provisioner || installer || app_sync || (extra_busy && extra_busy());
 }
 inline bool compact_requested(std::string_view marker) {
     return marker == "asked\n" || marker == "asked\r\n" || marker == "asked";

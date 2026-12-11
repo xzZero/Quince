@@ -182,6 +182,10 @@ add_test(NAME wsmac_interop_tests COMMAND wsmac_interop_tests)
 add_test(NAME wsmac_wsmd_routes_interop_tests COMMAND wsmac_wsmd_routes_interop_tests)
 # wsmac-git-credential-tests.sh has the name wsmac_git_credential_tests (the guest helper).
 add_test(NAME wsmac_git_credential_host_tests COMMAND wsmac_git_credential_tests)
+# E2: the port forwarder (sleep children in place of ssh, the watcher fed through a pipe).
+add_executable(wsmac_port_forwarder_tests wsmac_port_forwarder_tests.cpp)
+target_link_libraries(wsmac_port_forwarder_tests PRIVATE quince-core)
+add_test(NAME wsmac_port_forwarder_tests COMMAND wsmac_port_forwarder_tests)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
@@ -193,7 +197,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_instance_snapshot_tests.cpp
     wsmac_integrate_tests.cpp
     wsmac_keychain_tests.cpp
-    wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
