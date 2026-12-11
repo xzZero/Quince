@@ -125,6 +125,14 @@ bool is_mac_litter(const std::string& name) {
            name == ".Spotlight-V100" || name == ".Trashes" || name == ".fseventsd" || name == ".hidden";
 }
 
+// The share token check: time depends only on the length, never on where a guess goes wrong.
+bool same_token(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 // PUT writes "<name>.wsmac-put-<16 hex>.tmp" first (TD-22); a listing never shows one.
 bool is_put_temp(const std::string& name) {
     return name.find(".wsmac-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
@@ -623,7 +631,7 @@ void WebDavServer::serve(int s) {
         const bool well_formed = split_path(path, segs);
         Target t;
         const std::vector<Share> shared = shares();
-        const bool ok_path = well_formed && !segs.empty() && segs[0] == token_ &&
+        const bool ok_path = well_formed && !segs.empty() && same_token(segs[0], token_) &&
                              map_path(std::vector<std::string>(segs.begin() + 1, segs.end()), shared, t);
         std::string out;
 
