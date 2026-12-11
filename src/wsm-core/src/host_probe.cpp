@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -204,3 +205,87 @@ std::string host_report_to_json(const HostSystemReport& r) {
 }
 
 } // namespace wsm::core
+
+namespace wsm::core {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+bool has_module(const fs::path& rel_dir) {
+    std::error_code ec;
+    auto is_ko = [](const fs::path& p) { return p.filename().string().rfind("nvidia.ko", 0) == 0; };
+    // one level below kernel/nvidia-*: nvidia-595/bits/nvidia.ko.sig does not count
+    for (const auto& d : fs::directory_iterator(rel_dir / "kernel", ec)) {
+        if (d.path().filename().string().rfind("nvidia-", 0) != 0) continue;
+        std::error_code e2;
+        for (const auto& f : fs::directory_iterator(d.path(), e2))
+            if (f.is_regular_file(e2) && is_ko(f.path())) return true;
+    }
+    std::error_code e3;
+    for (const auto& f : fs::directory_iterator(rel_dir / "updates/dkms", e3))
+        if (f.is_regular_file(e3) && is_ko(f.path())) return true;
+    return false;
+}
+
+}  // namespace
+
+NvidiaCheck check_nvidia(const NvidiaRoots& roots, const std::string& kernel_release,
+                         const std::function<const char*(const char*)>& get_env) {
+    NvidiaCheck c;
+    c.kernel = kernel_release;
+    std::error_code ec;
+    std::vector<fs::path> devs;
+    for (const auto& e : fs::directory_iterator(roots.sys / "bus/pci/devices", ec)) devs.push_back(e.path());
+    std::sort(devs.begin(), devs.end());
+    for (const auto& d : devs) {
+        if (read_first_line(d / "vendor") == "0x10de" && read_first_line(d / "class").rfind("0x03", 0) == 0) {
+            c.pci = d.filename().string();
+            c.power = read_first_line(d / "power/control") + "/" + read_first_line(d / "power/runtime_status");
+            break;
+        }
+    }
+    if (c.pci.empty()) { c.state = "none"; return c; }
+
+    for (const auto& r : fs::directory_iterator(roots.lib_modules, ec))
+        if (r.is_directory(ec) && has_module(r.path())) c.module_kernels.push_back(r.path().filename().string());
+    std::sort(c.module_kernels.begin(), c.module_kernels.end());
+    c.module = read_first_line(roots.sys / "module/nvidia/version");
+    for (const auto& f : fs::directory_iterator(roots.libdir, ec)) {
+        static const std::string pre = "libnvidia-glcore.so.";
+        const auto n = f.path().filename().string();
+        if (n.rfind(pre, 0) == 0) { c.userspace = n.substr(pre.size()); break; }
+    }
+    for (const char* n : {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DEVICE_SELECT",
+                          "MESA_VK_DEVICE_SELECT", "DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD", "__VK_LAYER_NV_optimus"})
+        if (get_env(n)) c.env_overrides.push_back(n);
+
+    if (!std::binary_search(c.module_kernels.begin(), c.module_kernels.end(), kernel_release)) c.state = "no-module";
+    else if (c.module.empty()) c.state = "not-loaded";
+    else if (!c.userspace.empty() && c.userspace != c.module) c.state = "mismatch";
+    else c.state = "ok";
+    return c;
+}
+
+std::vector<std::string> nvidia_doctor_lines(const NvidiaCheck& c) {
+    std::vector<std::string> out;
+    if (c.state == "none") return out;
+    const std::string head = "NVIDIA " + c.pci + ": ";
+    if (c.state == "no-module") {
+        std::string ks;
+        for (const auto& k : c.module_kernels) ks += (ks.empty() ? "" : ", ") + k;
+        out.push_back(head + "no nvidia module for kernel " + c.kernel + " (modules for: " + (ks.empty() ? "none" : ks) +
+                      "). Run: sudo apt install linux-generic-hwe-24.04 linux-modules-nvidia-580-generic-hwe-24.04 (kernel and module together), then reboot into the kernel that has one. VMs use the Intel GPU until then.");
+    } else if (c.state == "not-loaded") {
+        out.push_back(head + "the module for " + c.kernel + " is installed but not loaded. Reboot, or run: sudo modprobe nvidia_drm");
+    } else if (c.state == "mismatch") {
+        out.push_back(head + "kernel module " + c.module + ", userspace " + c.userspace + ". Reboot to load the matching module.");
+    } else {
+        out.push_back(head + "driver " + c.module + " on " + c.kernel + ", power " + c.power);
+    }
+    for (const auto& n : c.env_overrides)
+        out.push_back(n + " is set; it can hide or reorder Vulkan GPUs for reims. Unset it for quinced.");
+    return out;
+}
+
+}  // namespace wsm::core

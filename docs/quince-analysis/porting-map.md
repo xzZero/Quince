@@ -32,7 +32,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4; P2 done A1 |
 | `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc`; P1 done A4 |
 | `src/wsm-core/include/wsm/api_token.hpp` | port | P1 | token stored through `secret_file` (0600 file) instead of DPAPI; P1 done A3 |
-| `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name; P1 done K2 |
+| `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name; P1 done K2; P2 done F4 |
 | `src/wsm-core/include/wsm/ini.hpp` | builds | P0 | |
 | `src/wsm-core/include/wsm/paths.hpp` | port | P1 | `%LOCALAPPDATA%` → XDG dirs (`$XDG_DATA_HOME/quince` etc.); P1 done K1 |
 | `src/wsm-core/include/wsm/process_identity.hpp` | port | P1 | file identity via `/proc/<pid>/exe`; P1 done A2 |
@@ -42,7 +42,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-core/include/wsm/single_instance.hpp` | port | P1 | named mutex → lock file; stop signals, runtime_dir; P1 done C4 |
 | `src/wsm-core/include/wsm/tcp_owner.hpp` | port | P1 | connection table → `/proc/net/tcp`; P1 done A2 |
 | `src/wsm-core/include/wsm/vm_manager.hpp` | port | P1 | P1 done K3 |
-| `src/wsm-core/src/host_probe.cpp` | replace | P1 | see `host_probe.hpp`; P1 done K2 |
+| `src/wsm-core/src/host_probe.cpp` | replace | P1 | see `host_probe.hpp`; P1 done K2; P2 done F4 |
 | `src/wsm-core/src/qmp_unix.cpp` | port | P1 | Winsock AF_UNIX → POSIX sockets; P1 done K3 |
 | `src/wsm-core/src/vm_manager.cpp` | port | P1 | P1 done K3 |
 | `src/wsm-guest/agent/com.wsmac.boot.plist` | builds | P0 | guest file, shared with WSMac |
@@ -244,6 +244,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
+| `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
 | `tests/t2/installer-t2.ps1` | delete | P0 | PowerShell, Inno installer |

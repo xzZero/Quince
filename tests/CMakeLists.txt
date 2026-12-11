@@ -15,6 +15,10 @@ add_executable(quince_test_sandbox_check quince_test_sandbox_check.cpp)
 target_compile_definitions(quince_test_sandbox_check PRIVATE QUINCE_DEV_ROOT="${QUINCE_DEV_ROOT}")
 add_test(NAME quince_test_sandbox_check COMMAND quince_test_sandbox_check)
 
+add_executable(quince_nvidia_check_tests quince_nvidia_check_tests.cpp)
+target_link_libraries(quince_nvidia_check_tests PRIVATE quince-core)
+add_test(NAME quince_nvidia_check_tests COMMAND quince_nvidia_check_tests)
+
 foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_port_forward_tests wsmac_app_quit_tests wsmac_bench_tests wsmac_sleep_ledger_tests
         wsmac_stream_dirty_tests wsmac_window_pixels_tests

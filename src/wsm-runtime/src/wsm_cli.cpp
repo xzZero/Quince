@@ -4,6 +4,8 @@
 #include "wsm/vm_manager.hpp"
 #include "wsm/vm_paths.hpp"
 
+#include <sys/utsname.h>
+
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -41,6 +43,9 @@ static int doctor() {
     // shortcut: 20 GiB is a rough floor for a first import, not the installer's real need; upgrade when one is defined.
     const uint64_t gib = r.storage_free_bytes >> 30;
     line(gib >= 20, std::to_string(gib) + " GiB free under " + r.wsm_root + (gib >= 20 ? "" : " (need 20)"));
+    const auto nv = wsm::core::check_nvidia({}, [] { utsname u{}; ::uname(&u); return std::string(u.release); }(), ::getenv);
+    const auto nvl = wsm::core::nvidia_doctor_lines(nv);
+    for (size_t i = 0; i < nvl.size(); ++i) line(i > 0 || (nv.state != "no-module" && nv.state != "mismatch"), nvl[i]);
     return bad ? 1 : 0;
 }
 

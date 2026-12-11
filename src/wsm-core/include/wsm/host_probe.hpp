@@ -1,8 +1,10 @@
 #pragma once
 #include "wsm/paths.hpp"
 #include <cstdint>
+#include <functional>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace wsm::core {
 
@@ -44,6 +46,24 @@ uint64_t host_avail_ram_bytes();
 std::string host_cpu_name(const std::filesystem::path& cpuinfo = "/proc/cpuinfo");
 // The card with device/boot_vga == 1 (empty info if none).
 GpuAdapterInfo probe_primary_gpu(const std::filesystem::path& drm = "/sys/class/drm");
+struct NvidiaRoots {
+    std::filesystem::path sys = "/sys";
+    std::filesystem::path lib_modules = "/lib/modules";
+    std::filesystem::path libdir = "/usr/lib/x86_64-linux-gnu";
+};
+struct NvidiaCheck {
+    std::string state;        // "none" | "no-module" | "not-loaded" | "mismatch" | "ok"
+    std::string pci;          // "0000:01:00.0"
+    std::string kernel;       // the running release passed in
+    std::string module;       // <sys>/module/nvidia/version, "" if not loaded
+    std::string userspace;    // <v> of <libdir>/libnvidia-glcore.so.<v>, "" if none
+    std::vector<std::string> module_kernels;  // sorted releases with an nvidia.ko
+    std::string power;        // "<power/control>/<power/runtime_status>", e.g. "on/active"
+    std::vector<std::string> env_overrides;   // names of the Vulkan/PRIME override variables that are set
+};
+NvidiaCheck check_nvidia(const NvidiaRoots& roots, const std::string& kernel_release,
+                         const std::function<const char*(const char*)>& get_env);
+std::vector<std::string> nvidia_doctor_lines(const NvidiaCheck&);   // empty for "none"
 HostSystemReport probe_host_system(const std::string& wsm_root = wsm::core::resolve_wsm_root());
 std::string host_report_to_json(const HostSystemReport& r);
 
