@@ -572,6 +572,7 @@ static int run() {
         CHECK(has(help.out, verb));
     CHECK(has(help.out, "quince") && has(help.out, "'~/dir'") && !has(help.out, "wsmac.exe"));
     CHECK(has(help.out, "Quote guest paths: quince --cd '~/dir' ... (an unquoted ~ is your Linux home)\n"));
+    CHECK(has(help.out, "so never pass secrets that way (L-210)\n"));   // FW M-2
 
     // C1: -g host to guest (the default), -l guest to host; Linux paths only.
     auto pg = ctl({"--path", "/home/u/Quince-share/x"}, {}, port);

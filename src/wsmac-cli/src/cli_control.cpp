@@ -40,6 +40,8 @@ constexpr const char* kUsage =
     "  --                  Treat every following word as part of the command\n"
     "\n"
     "Quote guest paths: quince --cd '~/dir' ... (an unquoted ~ is your Linux home)\n"
+    "QUINCEENV passes the host variables it names to the guest command; other local users can read\n"
+    "their values (ps, /proc), so never pass secrets that way (L-210)\n"
     "\n"
     "Commands:\n"
     "  --status            Show the state of the macOS runtime\n"
