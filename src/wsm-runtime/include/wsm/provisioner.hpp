@@ -135,6 +135,9 @@ private:
     bool start_vm(std::string& out, std::string& gpu_err) const;   // start with the GPU fallback (TD-52)
     int wait_s(int base_s) const;           // a long wait scaled by drive kind and emulation (TD-15)
     bool wait_for_first_sign_in();
+    // L-114: the installer route recorded when the runtime was created (wsm-installer-online in the
+    // VM folder), never re-derived from the installers folder: Try again keeps the attached disk's route.
+    bool installer_online() const;
     bool click_blue_button(int* clicked_step = nullptr); // Apple's first-run "Get Started"/"Continue", if on screen
 
     // helpers
@@ -188,5 +191,14 @@ private:
 };
 
 const char* prov_state_name(ProvState s);
+
+// L-114: the copy step's guest call of the staging script ($V = the target volume). The online
+// installer passes WSM_INSTALL_ONLINE=1: nothing is staged, Recovery's own app downloads macOS.
+std::string stage_installer_command(bool online);
+// The install wait's percent (58..92) from the disk's growth since startosinstall began.
+double install_wait_percent(uint64_t grown_bytes);
+// The install wait's cap in seconds (before wait_s scaling): 4 h, plus for the online installer
+// its in-guest download at a slow 1 MB/s, since a slow link alone can pass 4 h.
+int install_wait_cap_s(bool online, uint64_t download_bytes);
 
 } // namespace wsm::runtime

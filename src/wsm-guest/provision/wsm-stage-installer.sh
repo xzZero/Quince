@@ -3,6 +3,22 @@
 set -eu
 target=${1:?target volume}
 package=${2:-/Volumes/Installer/InstallAssistant.pkg}
+# L-114 online installer (Apple's recovery image): stage nothing; Recovery's own Install app
+# downloads macOS from Apple in startosinstall. Only with the explicit flag: a vanished offline
+# package must still fail below, never start a 16-20 GB download.
+if [ "${WSM_INSTALL_ONLINE:-}" = 1 ]; then
+    [ -z "${WSM_STAGE_COPY:-}" ] || { echo 'The online installer has nothing to copy' >&2; exit 1; }
+    [ -d "$target" ] || { echo "Missing target volume: $target" >&2; exit 1; }
+    for a in "${WSM_RECOVERY_ROOT:-}"/Install\ macOS*.app; do
+        if [ -x "$a/Contents/Resources/startosinstall" ]; then
+            echo "$a" > "${WSM_INSTALLER_APP_FILE:-/tmp/wsm-installer-app}"
+            echo 'Online installer: Recovery downloads macOS from Apple'
+            exit 0
+        fi
+    done
+    echo "Missing Recovery installer app: ${WSM_RECOVERY_ROOT:-}/Install macOS*.app" >&2
+    exit 1
+fi
 # startosinstall that refused the no-copy app can leave the installer disk unmounted, so the
 # copy that follows found no package (issue #151, at 42 %): mount it again by its name.
 if [ ! -f "$package" ] && [ "$package" = /Volumes/Installer/InstallAssistant.pkg ]; then

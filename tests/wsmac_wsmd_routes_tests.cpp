@@ -817,6 +817,32 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.guest_command = nullptr;
         ctx.on_app_removed = nullptr;
     }
+    {   // P2-JOBS: a route's guest command holds ctx.guest_busy while it runs; a job holds jobs.any_running().
+        wsm::runtime::AppBundleInfo a;
+        a.id = "com.example.Busy";
+        a.name = "Busy";
+        a.bundle_path = "/Applications/Busy.app";
+        { std::lock_guard<std::mutex> l(apps_mu); apps.upsert(a); }
+        std::promise<void> release;
+        auto gate = release.get_future().share();
+        std::atomic<bool> entered{false};
+        ctx.guest_command = [&](const std::string&, std::string*) { entered = true; gate.wait(); return 0; };
+        CHECK(ctx.guest_busy == 0 && !jobs.any_running());
+        CHECK(router.dispatch(req("POST", "/api/apps/remove", with(H, json_ct), R"({"id":"com.example.Busy"})")).status == 200);
+        for (int i = 0; i < 200 && !entered; ++i) std::this_thread::sleep_for(10ms);
+        CHECK(entered && ctx.guest_busy == 1);
+        release.set_value();
+        for (int i = 0; i < 200 && ctx.guest_busy != 0; ++i) std::this_thread::sleep_for(10ms);
+        CHECK(ctx.guest_busy == 0);
+        ctx.guest_command = nullptr;
+        std::promise<void> job_release;
+        auto job_gate = job_release.get_future().share();
+        jobs.start("p2jobs-test", [job_gate] { job_gate.wait(); return nlohmann::json::object(); });
+        CHECK(jobs.any_running());
+        job_release.set_value();
+        for (int i = 0; i < 200 && jobs.any_running(); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(!jobs.any_running());
+    }
     {   // P5 Q1: the quit route takes the API token like every route, then quinced's own exit path.
         int quits = 0;
         ctx.request_quit = [&] { ++quits; };

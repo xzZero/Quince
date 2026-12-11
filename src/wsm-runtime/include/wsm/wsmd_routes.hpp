@@ -12,6 +12,7 @@
 #include "wsm/keyboard_map.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/runtime_idle.hpp"
 #include "wsm/webdav_server.hpp"
 
 #include <atomic>
@@ -57,6 +58,7 @@ struct WsmdContext {
         // default: launch_interop(plan, shares); "" when started, else the reply's error
     std::function<int(const std::string& stdin_text, uint32_t timeout_ms, const std::function<void(const std::string&)>& on_line)> guest_script;
         // beta.1 (devtools, keychain); default: run_guest_script when guest_link.connected(), else -1
+    std::atomic<int> guest_busy{0};  // route-driven guest commands running (P2-JOBS); read by quinced's idle supervisor
     std::function<int(const char* verb, const std::string& input, std::string& output)> git_credential;
         // beta.1; default: run_git_credential(host_git_exe(shares), ...), -2 when there is no trusted git
 };

@@ -63,7 +63,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/agent/wsmacpath.sh` | port | P2 | drive letters, backslashes → Linux paths (spec 9); P2 done C1 |
 | `src/wsm-guest/provision/wsm-offline-setup.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
-| `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script |
+| `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script; P2 done P2-L114 (online mode) |
 | `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6 |
 | `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks |
 | `src/wsm-manager/setup.html` | builds | P0 | |
@@ -171,7 +171,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/log_file.cpp` | builds | P2 | new in P2 sweep S2: `redact_log_line` out of `log_file.hpp` (keeps `<regex>` out of the header); P2 done S2 |
 | `src/wsm-runtime/src/macos_profile.cpp` | builds | P0 | K1: every table row sets every field (-Wmissing-field-initializers); K5: `reims_metal` (Tahoe only) |
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | P2 done E2 |
-| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a; P2 done P2-L120 |
+| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a; P2 done P2-L120; P2 done P2-L114 |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1; P1 done K5 |
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1; P2 done P2-L120 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
@@ -258,13 +258,14 @@ P7 iOS, P8 release and packaging.
 | `tests/support/fake_sink.hpp` | builds | P3 | new in P3 W1: `FakeSink` for the streamer tests (W2 to W7) |
 | `tests/reims_pins_check.ps1` | delete | P0 | PowerShell |
 | `tests/t2/fixtures/devserver/` | builds | P0 | dev server for the P2 port-forward conformance run |
+| `tests/t2/fixtures/HelloMac/` | builds | P2 | new in P2 G2: minimal macOS app project that case 14 builds with `xcodebuild` in the guest |
 | `tests/t2/installer-t2.ps1` | delete | P0 | PowerShell, Inno installer |
 | `tests/t2/quince-conformance.sh` | builds | P2 | new in P2 B4: manual T2 conformance run (M2.2 cases), not in CTest or CI; P2 done B4 |
 | `tests/t2/quince-t2-env.sh` | builds | P2 | new in P2 B4: T2 lane environment and transient quinced start; P2 done B4 |
 | `tests/t2/send-ctrl-c.ps1` | delete | P0 | PowerShell |
 | `tests/t2/storage_move_t2.cpp` | port | P4 | |
 | `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run (tests/t2/quince-conformance.sh); P2 done B4 |
-| `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test |
+| `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test; P2 done P2-L114 |
 | `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done E2 |
 | `tests/wsm_child_process_tests.cpp` | port | P1 | P1 done C0 |
 | `tests/wsm_core_tests.cpp` | port | P1 | drop its `compositor.hpp` and `shell_integration` parts; P1 done K2 |
@@ -331,7 +332,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets; P1 done A3 |
 | `tests/wsmac_session_tests.cpp` | port | P2 | forked-child signal tests (F-14); P2 done B2; P2 done P2SYNC (0.2.0 Windows probe dropped, n/a-Windows) |
-| `tests/wsmac_setup_payload_tests.cpp` | port | P1 | P1 done C2; P1 done K5; P2 done P2-L120 |
+| `tests/wsmac_setup_payload_tests.cpp` | port | P1 | P1 done C2; P1 done K5; P2 done P2-L120; P2 done P2-L114 |
 | `tests/wsmac_share_mount_tests.cpp` | port | P1 | needs `share_policy.cpp` (port) to link; also `window_streamer.hpp` includes `wsm/compositor.hpp` (delete); P1 done G1 |
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |

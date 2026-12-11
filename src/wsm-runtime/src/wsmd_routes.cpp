@@ -259,6 +259,7 @@ bool configure_startup(WsmdContext& ctx, bool on) {
 
 // ctx.guest_command, else guest_exec over the guest's ssh while the guest link is connected; -1 when not.
 int run_guest_command(WsmdContext& ctx, const std::string& command, std::string* out, uint32_t timeout_ms = 20000) {
+    BusyGuard busy(ctx.guest_busy);   // P2-JOBS: a long command keeps the VM awake
     if (ctx.guest_command) return ctx.guest_command(command, out);
     if (!ctx.guest_link.connected()) return -1;
     const int rc = guest_exec(guest_ssh_for_root(ctx.root), command, timeout_ms, out);

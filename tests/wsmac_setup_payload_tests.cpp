@@ -90,6 +90,7 @@ struct ProvisionerTestAccess {
             return "cancelled";
         }
     }
+    static bool installer_online(const Provisioner& p) { return p.installer_online(); }
     // WSMac L-120: the detail a cancel shows while reims-ctl's group ends (a cancel needs a running setup).
     static std::string cancel_detail(Provisioner& p) {
         p.running_ = true;
@@ -254,6 +255,71 @@ int main(int argc, char** argv) {
             std::ofstream(r / "runtime/config/installer-path.txt") << dmg.string() << "\n";
         });
         CHECK(c.ok && c.online && c.calls.find("--installer " + dmg.string() + " ") != std::string::npos);
+    }
+    {   // L-114 fix round 1: the route is the one recorded at create, whatever the folder holds on Try again
+        const auto fresh = [&](const char* name, const char* slug) {
+            const fs::path r = base / name;
+            fs::create_directories(r / "cache/cargo/bin");
+            fs::copy_file(fake, r / "cache/cargo/bin/reims-ctl");
+            { std::ofstream(r / "cache/cargo/bin/calls.log"); }
+            fs::create_directories(wsm::runtime::active_vm(r.string()).config_dir());
+            std::ofstream(wsm::runtime::active_vm(r.string()).config_dir() / "macos") << slug << "\n";
+            return r;
+        };
+        // the fake reims-ctl writes no vm.toml; a real create does
+        const auto created = [](const fs::path& r) {
+            const auto vm = wsm::runtime::active_vm(r.string());
+            fs::create_directories(vm.vm_dir());
+            std::ofstream(vm.vm_toml()) << "name = 'x'\n";
+        };
+        const auto offline_img = [&](const fs::path& r, const char* name) {
+            const fs::path img = installers(r) / name;
+            { std::ofstream(img, std::ios::binary); }
+            fs::resize_file(img, 11ull * 1000 * 1000 * 1000);   // sparse: no disk blocks
+        };
+        using wsm::runtime::ProvisionerTestAccess;
+        {   // created online; then the online image goes and an offline one arrives
+            const fs::path r = fresh("k5-route-online", "sonoma");
+            sonoma_dmg(r);
+            { wsm::runtime::Provisioner p(r.string()); CHECK(p.step_create_runtime()); CHECK(ProvisionerTestAccess::installer_online(p)); }
+            created(r);
+            fs::remove(installers(r) / "macOS-Sonoma-online-installer.dmg");
+            fs::remove(installers(r) / "macOS-Sonoma-online-installer.dmg.sha256");
+            offline_img(r, "macOS-Sonoma-14.8-23J0-offline-installer.img");
+            { std::ofstream(r / "cache/cargo/bin/calls.log", std::ios::trunc); }
+            wsm::runtime::Provisioner p(r.string());
+            CHECK(p.plan().reuse_installer && !p.plan().installer_online);   // the folder now says offline
+            CHECK(p.step_create_runtime());                                   // Try again: reuses the runtime
+            CHECK(slurp(r / "cache/cargo/bin/calls.log").find("create") == std::string::npos);   // no new create or download
+            CHECK(ProvisionerTestAccess::installer_online(p));                // still the attached recovery image
+        }
+        {   // created offline (Tahoe catalog); then an online image appears: never an inferred online install
+            const fs::path r = fresh("k5-route-offline", "tahoe");
+            { wsm::runtime::Provisioner p(r.string()); CHECK(p.step_create_runtime()); CHECK(!ProvisionerTestAccess::installer_online(p)); }
+            created(r);
+            make_dmg(installers(r) / "macOS-Tahoe-online-installer.dmg", 400ull << 20, true);
+            wsm::runtime::Provisioner p(r.string());
+            CHECK(p.plan().installer_online);
+            CHECK(p.step_create_runtime());
+            CHECK(!ProvisionerTestAccess::installer_online(p));
+        }
+    }
+    {   // L-114: only the online installer's staging call carries the flag
+        using wsm::runtime::stage_installer_command;
+        CHECK(stage_installer_command(true) == "WSM_INSTALL_ONLINE=1 sh /tmp/wsm-stage-installer.sh \"$V\"");
+        CHECK(stage_installer_command(false) == "sh /tmp/wsm-stage-installer.sh \"$V\"");
+        // online install wait: disk 0 -> 15 (download) -> 30 (prepared) -> 32.5 GB (first boot), rising, under 92 %
+        using wsm::runtime::install_wait_percent;
+        double last = 0;
+        for (const uint64_t gb10 : {0, 150, 300, 325}) {
+            const double pct = install_wait_percent(gb10 * 100000000ull);
+            CHECK(pct >= 58 && pct < 92 && (gb10 == 0 || pct > last));
+            last = pct;
+        }
+        CHECK(install_wait_percent(100ull << 30) == 92);
+        // cap: 4 h offline; online adds the download at 1 MB/s (Sequoia 17 GB: +17000 s)
+        CHECK(wsm::runtime::install_wait_cap_s(false, 17000000000ull) == 4 * 3600);
+        CHECK(wsm::runtime::install_wait_cap_s(true, 17000000000ull) == 4 * 3600 + 17000);
     }
     unsetenv("XDG_CONFIG_HOME");
     fs::remove_all(base);

@@ -161,6 +161,15 @@ int main() {
         // User activity (a command, a session's keep-alive, a forward) every 2 min keeps it awake.
         CHECK(first_pause([](int64_t t) { return t % 120000 != 0; }, never) == -1);
     }
+    {   // P2-JOBS: API jobs and route guest commands count as busy (api_work); app sync still does not.
+        CHECK(!runtime_busy(false, false, false, nullptr));
+        CHECK(runtime_busy(false, false, true, nullptr));
+        std::atomic<int> n{0};
+        {   BusyGuard a(n); BusyGuard b(n); CHECK(n == 2); }
+        CHECK(n == 0);
+        try { BusyGuard g(n); CHECK(n == 1); throw 1; } catch (int) {}
+        CHECK(n == 0);   // an exception still releases the guard
+    }
     CHECK(!compact_requested("after setup\n"));
     CHECK(compact_requested("asked\n"));
     CHECK(!maintenance_can_shutdown(3, 4, true, 0, false)); // A launch during maintenance cancels shutdown.
