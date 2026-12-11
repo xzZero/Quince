@@ -236,7 +236,8 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
 
 // ctx.gsettings, else /usr/bin/gsettings <args> (no shell, 3 s); its exit code, -1 when it did not run.
 // Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
-int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
+int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out,
+                 std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
     if (ctx.gsettings) return ctx.gsettings(args, out);
     std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
     argv.insert(argv.end(), args.begin(), args.end());
@@ -245,7 +246,7 @@ int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::s
     o.stdout_read = &fd;
     const pid_t pid = spawn_owned(argv, o);
     if (pid < 0) return -1;
-    const auto rc = wait_owned(pid, std::chrono::seconds(3));
+    const auto rc = wait_owned(pid, timeout);
     if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
     if (out) {
         out->clear();
@@ -278,6 +279,13 @@ std::string gnome_accent(WsmdContext& ctx) {
 }
 
 } // namespace
+
+HostProxy host_proxy_for(WsmdContext& ctx) {
+    return read_host_proxy([&ctx](const std::vector<std::string>& args) {
+        std::string out;
+        return run_gsettings(ctx, args, &out, std::chrono::seconds(2)) == 0 ? out : std::string();
+    });
+}
 
 bool auto_start_enabled(WsmdContext& ctx) {
     return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
@@ -843,8 +851,17 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"
                                                       : std::to_string(cfg.max_disk_bytes >> 30) + "G"}});
+        // N2: what the mode gives now (Automatic: the environment, then GNOME). Credentials never get here (host_proxy.cpp).
+        const auto eff = effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [&ctx] { return host_proxy_for(ctx); });
+        std::string proxy_effective;
+        if (!eff.http.empty()) proxy_effective += "http " + eff.http;
+        if (!eff.https.empty()) proxy_effective += (proxy_effective.empty() ? "" : ", ") + std::string("https ") + eff.https;
+        if (proxy_effective.empty()) proxy_effective = "No proxy";
+        else for (const auto& b : eff.bypass) proxy_effective += (&b == &eff.bypass.front() ? "; skipped for " : ", ") + b;
+        if (cfg.proxy_mode == "auto") for (const auto& w : eff.warnings) proxy_effective += ". " + w;   // a manual entry may hold credentials
         return wsm::http::json_response(200, json{
             {"path", path_utf8(path)},
+            {"proxy_effective", proxy_effective},
             {"values", values},
             {"keyboard_map", keyboard_map},
             {"interop_allow", cfg.interop_allow},

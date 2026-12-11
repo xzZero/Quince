@@ -73,8 +73,8 @@ int run_guest(const wsmac::Options& o, const std::string& root, const std::strin
     if (!o.user) for (const auto& w : cfg.warnings) std::cerr << "quince: config: " << w << "\n";
     spec.user = wsmac::effective_user(o, cfg);
     spec.exec = o.exec;
-    // The host proxy (L-101: env only) goes to the guest command; QUINCEENV may override it. Never logged: URLs can hold credentials.
-    spec.env = wsm::runtime::proxy_env(wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, wsm::runtime::read_host_proxy));
+    // The host proxy (env, then GNOME) goes to the guest command; QUINCEENV may override it. Never logged: URLs can hold credentials.
+    spec.env = wsm::runtime::proxy_env(wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [] { return wsm::runtime::read_host_proxy(); }));
     // Only what QUINCEENV names leaves the host; the host environment is never sent wholesale.
     const char* qenv = std::getenv("QUINCEENV");
     auto qvars = wsmac::quinceenv_vars(

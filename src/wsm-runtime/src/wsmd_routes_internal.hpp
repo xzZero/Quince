@@ -3,6 +3,7 @@
 // under include/. Moved from wsmd_routes.cpp's anonymous namespace by P2 D1 (R1), unchanged.
 #include "wsm/api_router.hpp"
 #include "wsm/wsmd_routes.hpp"
+#include "wsm/host_proxy.hpp"
 
 #include <chrono>
 #include <fstream>
@@ -11,6 +12,11 @@
 #include <optional>
 #include <sstream>
 #include <string>
+
+namespace wsm::runtime {
+// P3 N2: the host proxy as read through ctx's gsettings runner (defined in wsmd_routes.cpp); tests never reach the real dconf.
+HostProxy host_proxy_for(WsmdContext& ctx);
+}
 
 namespace wsm::runtime::routes_internal {
 
