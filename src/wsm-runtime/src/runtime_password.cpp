@@ -157,6 +157,8 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         error = "macOS accepted the new password, but WSMac could not save it. It will be saved the next time you open Settings.";
         return false;
     }
+    // Durable once the folder is synced: a crash must not bring back the old password.
+    wsm::core::secret_detail::fsync_dir(std::filesystem::path(path_for(root, "password")).parent_path());
     return true;
 }
 
