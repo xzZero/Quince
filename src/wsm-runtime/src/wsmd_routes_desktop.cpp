@@ -270,7 +270,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // made at request time: the offered devices (usb_refusal, then usb_device_kind: never a hub,
     // input device, Bluetooth adapter, disk or host network adapter), then every choice reims-ctl
     // saved that no offered row matches (unplugged, or refused now), which can only be disconnected.
-    struct UsbRow { json j; std::string arg; bool offered; };
+    struct UsbRow { json j; std::string arg; bool offered; UsbDevice d{}; };
     const auto usb_rows = [&ctx](std::vector<UsbRow>& rows) -> std::string {
         const std::filesystem::path sys(ctx.usb_sysfs);
         std::string listing;
@@ -280,12 +280,13 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::vector<UsbDeviceInfo> infos;
         std::set<std::string> inputs;
         std::set<uint32_t> net;
-        // Host adapters or input devices unknown: offer nothing (fail closed).
-        if (std::filesystem::is_directory(sys / "class" / "net") && std::filesystem::is_directory(sys / "class" / "input")) {
-            infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices");
-            inputs = input_usb_devices_sysfs(sys / "class" / "input");
-            net = host_network_usb_ids_sysfs(sys / "class" / "net");
-        }
+        // USB devices, host adapters or input devices not read whole: offer nothing (fail closed, review N2).
+        bool usb_ok = false, input_ok = false, net_ok = false;
+        infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices", &usb_ok);
+        inputs = input_usb_devices_sysfs(sys / "class" / "input", &input_ok);
+        net = host_network_usb_ids_sysfs(sys / "class" / "net", &net_ok);
+        const bool known = usb_ok && input_ok && net_ok;
+        if (!known) infos.clear();
         std::vector<UsbDevice> offered;
         for (const auto& i : infos)
             if (usb_refusal(i, inputs).empty())
@@ -294,7 +295,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                     offered.push_back(d);
                     rows.push_back({{{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
                                      {"attached", usb_chosen(chosen, d)}, {"offered", true}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}},
-                                    reims_usb_args("", true, d)[3], true});
+                                    reims_usb_args("", true, d)[3], true, d});
                 }
         for (const auto& c : chosen) {
             if (std::any_of(offered.begin(), offered.end(), [&](const UsbDevice& d) { return usb_chosen({c}, d); })) continue;
@@ -303,11 +304,12 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto plugged = std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& i) {
                 return usb_vid_pid(i.vendor, i.product) == c.ids && (c.port.empty() || c.port == i.name);
             });
-            std::string reason = plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
+            std::string reason = !known ? "Quince couldn't read all of this computer's USB and input devices, so it offers none"
+                               : plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
             if (reason.empty()) reason = "Quince doesn't offer this kind of device";
             rows.push_back({{{"id", "chosen-" + std::string(ids) + (c.port.empty() ? "" : "-" + c.port)}, {"kind", ""}, {"vendor", c.ids >> 16},
                              {"product", c.ids & 0xFFFFu}, {"attached", true}, {"offered", false}, {"reason", reason}},
-                            plugged != infos.end() && !c.port.empty() ? c.port : std::string(ids), false});   // reims-ctl finds an unplugged one by its ids
+                            std::to_string(c.row), false});   // reims-ctl's row number: its ids or port may name several rows
         }
         return {};
     };
@@ -348,7 +350,15 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             if (why.empty()) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
             why = why.substr(0, why.find('\n'));
             if (add) {
-                ctx.runtime.reims_command("usb " + vm + " --remove " + row->arg);   // roll back the saved choice
+                // Roll back the saved choice: by port, else by the row number in the list --add printed (a twin
+                // shares the ids), else by the ids.
+                std::string back = row->arg;
+                if (row->d.port.empty())
+                    for (const auto& c : reims_usb_chosen(out))
+                        if (usb_chosen({c}, row->d)) { back = std::to_string(c.row); break; }
+                if (ctx.runtime.reims_command("usb " + vm + " --remove " + back) != 0)
+                    return fail(409, "macOS can't use the device: " + why + ". Quince couldn't take the choice back: it is still saved; "
+                                     "disconnect it in the list.");
                 return fail(409, "macOS can't use the device: " + why);
             }
             return fail(409, "Quince couldn't disconnect the device: " + why);

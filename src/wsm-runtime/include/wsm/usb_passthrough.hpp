@@ -150,15 +150,18 @@ inline bool port_name(const std::string& n, unsigned& bus, std::string& ports) {
 // bDeviceClass/SubClass/Protocol, busnum, devnum, and each "<dev>:<cfg>.<if>/bInterface{Class,SubClass,Protocol}".
 // Port is the path after "<bus>-" with '.' kept ("4.2"), "" when longer than 15 characters.
 // Device ids are untrusted: an entry with a malformed name, attribute or interface is skipped whole.
-inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::path& sys_usb) {
+// complete (review N2): false when the folder could not be read to its end (an error, or kMaxEntries).
+inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::path& sys_usb, bool* complete = nullptr) {
     namespace fs = std::filesystem;
     using namespace usb_detail;
     std::vector<std::string> names;
     std::error_code ec;
+    bool whole = true;
     for (fs::directory_iterator it(sys_usb, ec), end; !ec && it != end; it.increment(ec)) {
-        if (names.size() == kMaxEntries) break;
+        if (names.size() == kMaxEntries) { whole = false; break; }
         names.push_back(it->path().filename().string());
     }
+    if (complete) *complete = whole && !ec;
     std::sort(names.begin(), names.end());
     std::vector<UsbDeviceInfo> out;
     for (const auto& name : names) {
@@ -188,12 +191,15 @@ inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::pat
 }
 
 // vid:pid of every USB device behind /sys/class/net/*/device (the interface's parent device).
-inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path& sys_class_net) {
+// complete: as enumerate_usb_sysfs (a missing device link is normal: lo).
+inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path& sys_class_net, bool* complete = nullptr) {
     namespace fs = std::filesystem;
     std::set<uint32_t> out;
     std::error_code ec;
     size_t seen = 0;
-    for (fs::directory_iterator it(sys_class_net, ec), end; !ec && it != end && seen++ < usb_detail::kMaxEntries; it.increment(ec)) {
+    bool whole = true;
+    for (fs::directory_iterator it(sys_class_net, ec), end; !ec && it != end; it.increment(ec)) {
+        if (seen++ == usb_detail::kMaxEntries) { whole = false; break; }
         std::error_code e;
         const fs::path dev = fs::canonical(it->path() / "device", e);
         if (e) continue;   // lo and other virtual devices
@@ -202,20 +208,25 @@ inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path
             if (vid && pid) { out.insert(usb_vid_pid(*vid, *pid)); break; }
         }
     }
+    if (complete) *complete = whole && !ec;
     return out;
 }
 
 // The sysfs names ("3-4") of the USB devices behind every /sys/class/input device: the keyboards,
 // mice and other input the host is using now, also through a Bluetooth adapter (its hci node is
 // below the adapter's USB device). Each input's real path is walked up to the first USB device.
-inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path& sys_class_input) {
+// complete: as enumerate_usb_sysfs, and false when an input's real path can't be resolved.
+inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path& sys_class_input, bool* complete = nullptr) {
     namespace fs = std::filesystem;
     std::set<std::string> out;
     std::error_code ec;
     size_t seen = 0;
-    for (fs::directory_iterator it(sys_class_input, ec), end; !ec && it != end && seen++ < usb_detail::kMaxEntries; it.increment(ec)) {
+    bool whole = true;
+    for (fs::directory_iterator it(sys_class_input, ec), end; !ec && it != end; it.increment(ec)) {
+        if (seen++ == usb_detail::kMaxEntries) { whole = false; break; }
         std::error_code e;
         fs::path p = fs::canonical(it->path(), e);
+        if (e) whole = false;
         for (int depth = 0; !e && depth < 32 && p.has_relative_path(); ++depth, p = p.parent_path()) {
             unsigned bus = 0;
             std::string ports;
@@ -225,6 +236,7 @@ inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path
             }
         }
     }
+    if (complete) *complete = whole && !ec;
     return out;
 }
 
@@ -255,7 +267,8 @@ inline std::vector<std::string> reims_usb_args(const std::string& vm, bool add, 
 // The VM's chosen devices from `reims-ctl usb <vm>`: rows " 1. [x] <name>  [vvvv:pppp]  <notes>".
 // The ids are the line's last bracket (a device names itself, so its name may hold brackets); the
 // port is the "port 3-2" note, printed only when another device has the same ids.
-struct UsbChoice { uint32_t ids = 0; std::string port; };
+// row: reims-ctl's own number for the row, which names it to --remove whatever else shares its ids (review N1).
+struct UsbChoice { uint32_t ids = 0; std::string port; unsigned row = 0; };
 inline std::vector<UsbChoice> reims_usb_chosen(const std::string& listing) {
     std::vector<UsbChoice> out;
     size_t pos = 0;
@@ -270,7 +283,9 @@ inline std::vector<UsbChoice> reims_usb_chosen(const std::string& listing) {
             continue;
         const auto vid = usb_detail::hex(line.substr(open + 1, 4), 4), pid = usb_detail::hex(line.substr(open + 6, 4), 4);
         if (!vid || !pid) continue;
-        UsbChoice c{usb_vid_pid(*vid, *pid), {}};
+        const auto row = usb_detail::dec(line.substr(line.find_first_not_of(' '), dot - line.find_first_not_of(' ')));
+        if (!row) continue;
+        UsbChoice c{usb_vid_pid(*vid, *pid), {}, *row};
         const std::string notes = line.substr(open + 11);
         for (const std::string key : {"port ", "not plugged in at "})
             if (const auto p = notes.find(key); p != std::string::npos && c.port.empty()) {

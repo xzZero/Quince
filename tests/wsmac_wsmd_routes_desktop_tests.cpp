@@ -316,8 +316,34 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         clear();
         CHECK(post("/api/usb/detach", R"({"id":"chosen-046d:c31c"})").status == 200);
         CHECK(post("/api/usb/detach", R"({"id":"chosen-1a86:7523-3-9"})").status == 200);
-        CHECK(log().find("usb " + vm + " --remove 046d:c31c\n") != std::string::npos);
-        CHECK(log().find("usb " + vm + " --remove 1a86:7523\n") != std::string::npos);   // reims-ctl finds an unplugged one by its ids
+        CHECK(log().find("usb " + vm + " --remove 2\n") != std::string::npos);      // reims-ctl's row number (review N1)
+        CHECK(log().find("usb " + vm + " --remove 3\n") != std::string::npos);
+        // N1: an unplugged choice is forgotten by reims-ctl's row number while its twin (same ids) is plugged in.
+        std::ofstream(listing, std::ios::trunc) << " 1. [ ] Apple iPhone  [05ac:12a8]\n 2. [x] Apple iPhone  [05ac:12a8]  not plugged in at 3-9\n"
+                                                   "Give it one with: reims-ctl usb NAME --add NUMBER\n";
+        rows = devices();
+        CHECK(rows.size() == 2 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == false);
+        CHECK(rows[1].at("id") == "chosen-05ac:12a8-3-9" && rows[1].at("reason") == "not plugged in");
+        clear();
+        CHECK(post("/api/usb/detach", R"({"id":"chosen-05ac:12a8-3-9"})").status == 200);
+        CHECK(log().find("usb " + vm + " --remove 2\n") != std::string::npos && log().find("--remove 05ac:12a8") == std::string::npos);
+        // N3: a rollback reims-ctl refused says the choice is still saved.
+        fs::remove(listing);
+        std::ofstream(fails) << "1";
+        std::ofstream(bin / "usb-remove-fails") << "1";
+        r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
+        CHECK(r.status == 409 && error_of(r).find("it is still saved; disconnect it in the list.") != std::string::npos);
+        fs::remove(fails);
+        fs::remove(bin / "usb-remove-fails");
+        // N2: an input device whose real path can't be resolved: the host's input is not fully known,
+        // so nothing is offered, and a saved choice says why.
+        fs::create_directory_symlink(sys / "missing-input", sys / "class" / "input" / "input3");
+        std::ofstream(listing, std::ios::trunc) << " 1. [x] Apple iPhone  [05ac:12a8]\n";
+        rows = devices();
+        CHECK(rows.size() == 1 && rows[0].at("offered") == false &&
+              rows[0].at("reason") == "Quince couldn't read all of this computer's USB and input devices, so it offers none");
+        CHECK(post("/api/usb/attach", R"({"id":"3-p2-4776"})").status == 404);
+        fs::remove(sys / "class" / "input" / "input3");
         // M2: a listing reims-ctl changed the format of is an error, not "nothing chosen".
         std::ofstream(listing, std::ios::trunc) << "{\"devices\": []}\n";
         CHECK(router.dispatch(req("GET", "/api/usb/devices", H)).status == 502);

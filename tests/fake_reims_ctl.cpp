@@ -13,7 +13,8 @@
 //   list --json, gpus   reims-ctl's output shapes
 //   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
 //                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
-//                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists
+//                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
+//                  --remove while usb-remove-fails does
 //   create, stop, set   stubs: print their arguments, exit 0; each also appends them as one line
 //                       to calls.log beside this exe when that file exists (K5's setup tests);
 //                       set exits 1 while set-fails exists beside this exe
@@ -155,6 +156,7 @@ int main(int argc, char** argv) {
                 std::fclose(f);
             }
         if (verb == "usb" && argc > 3 && std::strcmp(argv[3], "--add") == 0 && exists(self_dir() + "usb-fails")) return 1;
+        if (verb == "usb" && argc > 3 && std::strcmp(argv[3], "--remove") == 0 && exists(self_dir() + "usb-remove-fails")) return 1;
         return verb == "set" && exists(self_dir() + "set-fails") ? 1 : 0;
     }
     if (verb == "progress") {

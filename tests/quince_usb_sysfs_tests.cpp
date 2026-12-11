@@ -85,6 +85,24 @@ int run(const fs::path& sys) {
     const auto inputs = input_usb_devices_sysfs(sys / "class" / "input");
     CHECK((inputs == std::set<std::string>{"3-13", "3-14"}));
     CHECK(input_usb_devices_sysfs(sys / "missing").empty());
+    {   // N2: a read that fails or stops partway says so (the routes then offer nothing).
+        bool ok = false;
+        input_usb_devices_sysfs(sys / "class" / "input", &ok);
+        CHECK(ok);
+        fs::create_directory_symlink(sys / "nowhere", sys / "class" / "input" / "input8");   // canonical() fails
+        CHECK((input_usb_devices_sysfs(sys / "class" / "input", &ok) == std::set<std::string>{"3-13", "3-14"}) && !ok);
+        fs::remove(sys / "class" / "input" / "input8");
+        input_usb_devices_sysfs(sys / "missing", &ok);
+        CHECK(!ok);
+        enumerate_usb_sysfs(usb, &ok);
+        CHECK(ok);
+        enumerate_usb_sysfs(sys / "missing", &ok);
+        CHECK(!ok);
+        host_network_usb_ids_sysfs(net, &ok);
+        CHECK(ok);
+        host_network_usb_ids_sysfs(sys / "missing", &ok);
+        CHECK(!ok);
+    }
     const auto infos = enumerate_usb_sysfs(usb);
     CHECK(enumerate_usb_sysfs(sys / "missing").empty());
     const auto find = [&](unsigned vid, unsigned pid) {
@@ -139,7 +157,8 @@ int run(const fs::path& sys) {
         " 6. [x] Odd  [1a86:55d4]  port 3-9;rm\n"
         "Give quince-default one with: reims-ctl usb quince-default --add NUMBER\n";
     const auto chosen = reims_usb_chosen(listing);
-    CHECK(chosen.size() == 5 && chosen[3].port == "3-9" && chosen[4].port.empty());   // a port not in Linux's form is dropped
+    CHECK(chosen.size() == 5 && chosen[3].port == "3-9" && chosen[4].port.empty());
+    CHECK(chosen[0].row == 1 && chosen[1].row == 3 && chosen[4].row == 6);   // reims-ctl's own numbers (N1)   // a port not in Linux's form is dropped
     CHECK(reims_usb_listing_known(listing) && !reims_usb_listing_known("{}") && reims_usb_listing_known("No USB devices are plugged into this host, other than hubs.\n"));
     CHECK(usb_chosen(chosen, ip));
     CHECK(!usb_chosen(chosen, {3, 5, 0xEA60, 0x10C4, "serial", "1"}));                   // a name holding "[x]" is not chosen
