@@ -32,6 +32,7 @@ std::string create_args(const VmPaths& vm, std::string_view macos_slug, const st
                         std::string_view graphics, bool network);
 std::string set_extra_args(const VmPaths& vm, const ExtraArgs& e);
 std::string set_gpu_args(const VmPaths& vm, std::string_view gpu);   // "auto" or reims-ctl's 1-based number
+std::string set_ssh_port_args(const VmPaths& vm, int port);   // set <name> --ssh-port <n>; throws unless 1..65535
 // set <name> --graphics <value> for reims-ctl's two values (reims-vgpu, vmware-svga); "" for any other.
 std::string set_graphics_args(const VmPaths& vm, std::string_view graphics);
 std::string delete_args(const VmPaths& vm, bool keep_files);       // always --yes: without it reims-ctl asks and exits 0

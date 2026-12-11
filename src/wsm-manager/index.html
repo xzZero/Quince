@@ -16,6 +16,7 @@
     <symbol id="g-ports" viewBox="0 0 16 16"><path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/></symbol>
     <symbol id="g-storage" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></symbol>
     <symbol id="g-resources" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/></symbol>
+    <symbol id="g-ssh" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7l2 1.5L5 10M8.5 10H11"/></symbol>
     <symbol id="g-interop" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="7" height="7" rx="1.5"/><rect x="6.5" y="6.5" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="g-devices" viewBox="0 0 16 16"><path d="M6 2v3M10 2v3M4 5h8v3a4 4 0 0 1-8 0zM8 12v2.5"/></symbol>
     <symbol id="g-instances" viewBox="0 0 16 16"><path d="M8 2.5l5.5 2.75L8 8 2.5 5.25zM2.5 8.25L8 11l5.5-2.75M2.5 11L8 13.75 13.5 11"/></symbol>
@@ -104,6 +105,7 @@
           <li><a id="nav-ports" href="#settings/ports"><svg class="nav-ico" aria-hidden="true"><use href="#g-ports"/></svg>Ports</a></li>
           <li><a id="nav-storage" href="#settings/storage"><svg class="nav-ico" aria-hidden="true"><use href="#g-storage"/></svg>Storage</a></li>
           <li><a id="nav-resources" href="#settings/resources"><svg class="nav-ico" aria-hidden="true"><use href="#g-resources"/></svg>Resources</a></li>
+          <li><a id="nav-ssh" href="#settings/ssh"><svg class="nav-ico" aria-hidden="true"><use href="#g-ssh"/></svg>SSH</a></li>
           <li><a id="nav-interop" href="#settings/interop"><svg class="nav-ico" aria-hidden="true"><use href="#g-interop"/></svg>Interop</a></li>
           <li><a id="nav-devices" href="#settings/devices"><svg class="nav-ico" aria-hidden="true"><use href="#g-devices"/></svg>Devices</a></li>
           <li><a id="nav-instances" href="#settings/instances"><svg class="nav-ico" aria-hidden="true"><use href="#g-instances"/></svg>macOS instances</a></li>
@@ -446,6 +448,27 @@
             </div>
             <div class="row-control"><button class="btn" id="file-access-open" type="button">Open Mac settings</button><button class="btn" id="file-access-check" type="button">Check</button></div>
           </div>
+        </section>
+
+        <!-- SSH (P3 N3) -->
+        <section class="page" id="page-ssh" aria-labelledby="page-ssh-title" hidden>
+          <h2 id="page-ssh-title" tabindex="-1">SSH</h2>
+          <div class="row">
+            <div><div class="row-title" id="t-ssh">SSH from this computer</div><div class="row-sub" id="d-ssh">Adds a quince-guest entry to your SSH settings, so you can open a macOS shell from any terminal.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="ssh-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-ssh" aria-describedby="d-ssh">Off</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title">Command</div><code id="ssh-command">ssh quince-guest</code></div>
+            <div class="row-control"><button class="btn" id="ssh-copy" type="button">Copy</button></div>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="ssh-port">SSH port</label><div class="row-sub">The port macOS listens on at 127.0.0.1, from 1024 to 65535.</div><div class="field-error" id="ssh-port-error" role="status" aria-live="polite"></div><span class="badge" data-applies="next-start">Next start</span></div>
+            <input id="ssh-port" class="field" type="number" step="1" inputmode="numeric" aria-describedby="ssh-port-error" />
+          </div>
+          <div class="row"><div><div class="row-title">Key</div><div class="row-sub" id="ssh-key">—</div></div></div>
+          <div class="row"><div><div class="row-title">Key fingerprint</div><div class="row-sub" id="ssh-key-fp">—</div></div></div>
+          <div class="row"><div><div class="row-title">macOS host key fingerprint</div><div class="row-sub" id="ssh-host-fp">—</div></div></div>
+          <p class="row-sub" id="ssh-remote-login-note">The switch only controls access from this computer. Remote Login in macOS always stays on, because Quince itself runs over SSH.</p>
         </section>
 
         <!-- Resources -->

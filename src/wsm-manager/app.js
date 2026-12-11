@@ -472,6 +472,7 @@ const PAGES = [
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
+  { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
   { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
@@ -752,6 +753,34 @@ async function saveResources(restart) {
 }
 $("res-save").onclick = () => saveResources(false);
 $("res-restart").onclick = () => saveResources(true);
+
+// ---------- SSH (P3 N3) ----------
+let sshPort = null;
+async function refreshSsh() {
+  let r; try { r = await api("/api/settings/ssh"); } catch { r = null; }
+  if (!r) { toast("Couldn't read the SSH settings.", "bad"); return; }
+  setSwitch($("ssh-toggle"), r.enabled);
+  $("ssh-command").textContent = r.command;
+  sshPort = r.port; $("ssh-port").value = String(r.port); fieldError("ssh-port", "");
+  $("ssh-key").textContent = r.key || "Not created yet: finish setup first.";
+  $("ssh-key-fp").textContent = r.key_fingerprint || "—";
+  $("ssh-host-fp").textContent = r.host_key_fingerprint || "Not known until macOS has started once.";
+}
+bindSwitch("ssh-toggle", refreshSsh, (on) => api("/api/settings/ssh", { method: "POST", json: { enabled: on } }), "Couldn't change the SSH setting.");
+$("ssh-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("ssh-command").textContent); toast("Copied.", "ok"); }
+  catch { toast("Couldn't copy. Select the command and copy it.", "bad"); }
+};
+$("ssh-port").addEventListener("blur", async () => {
+  const text = $("ssh-port").value.trim(), n = Number(text);
+  if (text === String(sshPort)) { fieldError("ssh-port", ""); return; }
+  if (!/^\d+$/.test(text) || n < 1024 || n > 65535) { fieldError("ssh-port", "Choose a whole number from 1024 to 65535."); return; }
+  fieldError("ssh-port", "");
+  let r; try { r = await api("/api/settings/ssh", { method: "POST", json: { port: n } }); } catch { r = null; }
+  if (!r || !r.ok) { await refreshSsh(); fieldError("ssh-port", (r && r.error) || "Couldn't save the port."); return; }
+  noteRestart();
+  await refreshSsh();
+});
 
 // ---------- GPU (P3 R3) ----------
 let gpuListed = false;

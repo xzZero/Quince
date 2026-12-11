@@ -7,6 +7,7 @@ add_library(quince-core STATIC
     src/app_installer.cpp
     src/app_registry.cpp
     src/http_server.cpp
+    src/integrate.cpp
     src/git_credential.cpp
     src/gpu_choice.cpp
     src/guest_link.cpp
