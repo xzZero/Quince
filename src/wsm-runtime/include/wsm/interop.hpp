@@ -128,18 +128,23 @@ inline std::variant<InteropPlan, std::string> plan_interop(
     return plan;
 }
 
-// realpath(path) and every parent directory are owned by uid 0 and not group- or other-writable,
-// the file is a regular file, and none of them lies under a share root. Every parent being
-// root-owned, swapping the binary between this check and the launch needs root.
+// realpath(path) and every parent directory, and every parent of path as given (which holds a
+// link that names the file), are owned by uid 0 and not group- or other-writable; the file is a
+// regular file, and none of them lies under a share root. Every parent being root-owned,
+// swapping the binary or re-pointing the link between this check and the launch needs root.
+// path must be absolute.
 inline bool trusted_binary(const std::string& path, const std::vector<Share>& shares) {
     const auto real = interop_detail::realpath_of(path);
     if (!real) return false;
     struct stat st{};
     if (::stat(real->c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
-    for (std::filesystem::path p = *real;; p = p.parent_path()) {
-        if (::stat(p.c_str(), &st) != 0 || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))) return false;
-        if (p == p.parent_path()) break;
-    }
+    const auto root_owned_up = [&st](std::filesystem::path p) {
+        for (;; p = p.parent_path()) {
+            if (::stat(p.c_str(), &st) != 0 || st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH))) return false;
+            if (p == p.parent_path()) return true;
+        }
+    };
+    if (!root_owned_up(*real) || !root_owned_up(std::filesystem::path(path).lexically_normal().parent_path())) return false;
     for (const auto& s : shares) {
         const auto root = interop_detail::realpath_of(s.root.string());
         if (interop_detail::inside(*real, root ? std::filesystem::path(*root) : s.root.lexically_normal())) return false;
@@ -203,6 +208,12 @@ inline int run_owned_wait(const std::vector<std::string>& argv) {
     return *rc;
 }
 
+// run_owned_wait, but -1 without starting anything unless trusted_binary(argv[0]): gdbus and
+// systemd-run get the same check as the rule's program.
+inline int run_trusted_wait(const std::vector<std::string>& argv, const std::vector<Share>& shares) {
+    return !argv.empty() && trusted_binary(argv[0], shares) ? run_owned_wait(argv) : -1;
+}
+
 // run_wait(systemd_run_argv(cmd)) == 0, else detached(cmd) != -1 (no user bus).
 inline bool launch_app(const std::vector<std::string>& cmd,
                        const std::function<int(const std::vector<std::string>&)>& run_wait = run_owned_wait,
@@ -214,14 +225,17 @@ inline bool launch_app(const std::vector<std::string>& cmd,
 // The route's launch: "" when started, else the error for the reply. A folder is shown over D-Bus;
 // without FileManager1 it falls back to xdg-open <dir> (L-202: the guest can swap the folder for a
 // file before that). Only the spawn_detached fallback inherits quinced's own environment, so only
-// it needs WAYLAND_DISPLAY or DISPLAY.
+// it needs WAYLAND_DISPLAY or DISPLAY. A path's check-to-launch window (L-203 for code): the guest
+// can swap a checked file for another one in the share, but never for a symlink out of it, since
+// WebDAV cannot make a symlink and refuses to follow one (P1 E1, symlink_escape_refused_all_methods).
 inline std::string launch_interop(const InteropPlan& p, const std::vector<Share>& shares) {
+    const auto run_wait = [&shares](const std::vector<std::string>& a) { return run_trusted_wait(a, shares); };
     std::vector<std::string> cmd = {p.rule->exe};
-    if (p.rule->show_folder && run_owned_wait(show_folder_argv(p.args.at(0))) == 0) return {};
+    if (p.rule->show_folder && run_wait(show_folder_argv(p.args.at(0))) == 0) return {};
     cmd.insert(cmd.end(), p.args.begin(), p.args.end());
     if (!trusted_binary(p.rule->exe, shares)) return p.rule->name + ": " + p.rule->exe + " is not a trusted program";
     bool no_display = false;
-    const bool started = launch_app(cmd, run_owned_wait, [&no_display](const std::vector<std::string>& a) -> pid_t {
+    const bool started = launch_app(cmd, run_wait, [&no_display](const std::vector<std::string>& a) -> pid_t {
         if (!std::getenv("WAYLAND_DISPLAY") && !std::getenv("DISPLAY")) {
             no_display = true;
             return -1;

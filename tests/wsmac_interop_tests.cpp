@@ -80,6 +80,9 @@ static int run(const fs::path& base) {
     CHECK(!ok(plan({"sh", "-c", "x"})));
     CHECK(!ok(plan({"CODE", "."})));
     CHECK(!ok(plan({})));
+    CHECK(!ok(plan({""})));                                                 // upstream vector: an empty name
+    CHECK(!ok(plan({"code", "-oProxyCommand=calc"})));                      // upstream vector: a joined option
+    CHECK(!ok(plan({"code", ""})));
     CHECK(!ok(plan({"code", "/Volumes/Quince-share/missing"})));          // must exist
     CHECK(!ok(plan({"code", "."}, "/etc")));                               // cwd must map for relative paths
     CHECK(ok(plan({"code", "/Volumes/Quince-share/x"}, "/etc")));          // absolute paths need no cwd
@@ -103,6 +106,17 @@ static int run(const fs::path& base) {
     CHECK(wsm::runtime::trusted_binary("/usr/bin/env", shares));
     CHECK(!wsm::runtime::trusted_binary("/usr/bin/env", {{"usr", "/usr", wsm::runtime::DriveAccess::ReadOnly}}));
     CHECK(!wsm::runtime::trusted_binary((base / "missing").string(), shares));
+    // S1 (D1 minor): a link to a trusted file, in a folder the user can write, can be re-pointed
+    // between the check and the launch: the unresolved path's parents count too.
+    fs::create_symlink("/usr/bin/env", base / "env-link");
+    CHECK(!wsm::runtime::trusted_binary((base / "env-link").string(), shares));
+    // gdbus and systemd-run are checked like the rule's program (run_trusted_wait).
+    CHECK(wsm::runtime::run_trusted_wait({"/bin/true"}, shares) == 0);
+    std::ofstream(base / "ok.sh") << "#!/bin/sh\nexit 0\n";
+    fs::permissions(base / "ok.sh", fs::perms::owner_all);
+    CHECK(wsm::runtime::run_owned_wait({(base / "ok.sh").string()}) == 0);
+    CHECK(wsm::runtime::run_trusted_wait({(base / "ok.sh").string()}, shares) == -1);
+    CHECK(wsm::runtime::run_trusted_wait({"/bin/true"}, {{"usr", "/usr", wsm::runtime::DriveAccess::ReadOnly}}) == -1);
 
     // Review Focus 1, PATH: a code planted first on PATH is never named.
     fs::create_directories(base / "bin");
@@ -160,6 +174,14 @@ static int run(const fs::path& base) {
     CHECK(!wsm::runtime::decode_interop_base64("YQ"));     // not a multiple of 4
     CHECK(!wsm::runtime::decode_interop_base64("Y=Q="));   // padding inside
     CHECK(!wsm::runtime::decode_interop_base64("AA=="));   // a NUL byte
+    // S1 (D1 minor): every padding, bad lengths, '=' in the middle, too much padding, bad bytes.
+    CHECK(wsm::runtime::decode_interop_base64("YWJj") == std::optional<std::string>("abc"));
+    CHECK(wsm::runtime::decode_interop_base64("YWJjZA==") == std::optional<std::string>("abcd"));
+    CHECK(wsm::runtime::decode_interop_base64("YWJjZGU=") == std::optional<std::string>("abcde"));
+    for (const char* bad : {"Y", "YW", "YWJ", "YWJjZ", "YQ=", "YQ===", "Y===", "A===", "====", "=YQ=", "YQ==YQ==", "Y=JjZGU=",
+                            "YW=j", "YWJ-", "YWJ\n", "YW J"})
+        CHECK(!wsm::runtime::decode_interop_base64(bad));
+    CHECK(!wsm::runtime::decode_interop_base64(nlohmann::json(7)) && !wsm::runtime::decode_interop_base64(nlohmann::json()));
     return 0;
 }
 
