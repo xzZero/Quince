@@ -7,6 +7,7 @@
 //   WSMAC_FAKE_SSH_RC         exit code (default 0)
 //   WSMAC_FAKE_SSH_PROBE_RC   exit code with -n (stop and probe calls) instead of WSMAC_FAKE_SSH_RC
 //   WSMAC_FAKE_SSH_PROBE_FD   an fd number of the parent's; logs "probe:open" if it was inherited, else "probe:closed"
+//   WSMAC_FAKE_SSH_SKIP_STDIN set: never read stdin (a guest that exits before reading its input)
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -23,7 +24,7 @@ int main(int argc, char** argv) {
         if (std::string(argv[i]) == "-n") no_stdin = true;
         log += "arg:" + std::string(argv[i]) + "\n";
     }
-    if (!no_stdin) {
+    if (!no_stdin && !std::getenv("WSMAC_FAKE_SSH_SKIP_STDIN")) {
         log += "--stdin--\n";
         char buf[4096];
         size_t n;

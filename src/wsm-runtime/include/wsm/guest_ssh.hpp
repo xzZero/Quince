@@ -178,15 +178,18 @@ inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t time
     const auto rc = timed_out ? std::nullopt : wait_owned(pid, left_ms());
     // A short grace keeps the overrun past timeout_ms to about 200 ms (ssh exits promptly on SIGTERM).
     if (!rc) { kill_owned(pid, std::chrono::milliseconds(200)); return -1; }
+    // A guest that stopped reading early may have run a truncated script: never report its exit code.
+    if (stdin_text && written != stdin_text->size()) return -1;
     return *rc;
 }
 } // namespace detail
 
 // ssh -T [-n] <guest_ssh_options(g)> -- wsm@127.0.0.1 <remote>. stdin_text == nullptr: -n (stdin
 // /dev/null); otherwise the text is written to ssh's stdin. *out gets stdout (stderr is dropped).
-// Returns the exit code, or -1 on timeout (the ssh is killed), spawn failure, or a refused first
-// connection: before the host key is pinned, the port must be served by Quince's QEMU, so
-// accept-new never pins a key offered by another program squatting on the port (Important 10).
+// Returns the exit code, or -1 on timeout (the ssh is killed), stdin not fully written, spawn
+// failure, or a refused first connection: before the host key is pinned, the port must be served
+// by Quince's QEMU, so accept-new never pins a key offered by another program squatting on the
+// port (Important 10).
 inline int guest_exec(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
                       std::string* out = nullptr, const std::string* stdin_text = nullptr) {
     if (out) out->clear();
