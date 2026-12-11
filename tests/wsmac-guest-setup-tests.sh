@@ -4,13 +4,14 @@
 set -u
 first=$1
 second=$2
-base=$(mktemp -d /tmp/wsmac-guest-setup-tests.XXXXXXXX)
+tmp=${TMPDIR:-/tmp}
+base=$(mktemp -d "$tmp/wsmac-guest-setup-tests.XXXXXXXX") || exit 1
 cleanup() {
-    case "$base" in /tmp/wsmac-guest-setup-tests.*) rm -rf -- "$base" ;; *) exit 1 ;; esac
+    case "$base" in "$tmp"/wsmac-guest-setup-tests.*) rm -rf -- "$base" ;; *) exit 1 ;; esac
 }
 trap cleanup EXIT
 # WSMAC_SUDO: a two-word prefix like the real "sudo -n" (alpha T2: IFS=, once split it wrongly).
-export WSMAC_TEST_ROOT=$base WSMAC_SUDO="env --" HOME=/home MSYS=winsymlinks:native   # Git Bash: real symlinks
+export WSMAC_TEST_ROOT=$base WSMAC_SUDO="env --" HOME=/home
 mkdir -p "$base/Volumes/Installer" "$base/home"
 ln -s /elsewhere "$base/Volumes/X"
 ln -s /Users/wsm/Windows/Q "$base/Volumes/Macintosh HD"   # not a letter link: kept
@@ -48,7 +49,7 @@ check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
 check test "$(readlink "$base/Volumes/D")" = /Users/wsm/Windows/D
 check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
 check test "$(readlink "$base/Volumes/.dot")" = /Users/wsm/Windows/.dot
-check grep -qxF "proj b	H:\\Code\\proj b" "$base/usr/local/wsmac/shares"
+check grep -qxF "proj b	/home/u/Code/proj b" "$base/usr/local/wsmac/shares"
 check test -x "$base/usr/local/wsmac/bin/wsmacpath"
 check test -x "$base/usr/local/wsmac/interop/wsmac-interop"
 check grep -qx 'port=17521' "$base/usr/local/wsmac/interop/wsmac-interop"
@@ -100,7 +101,7 @@ check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
 check test ! -e "$base/Volumes/D" -a ! -L "$base/Volumes/D"
 check test ! -e "$base/Volumes/proj b" -a ! -L "$base/Volumes/proj b"
 check test ! -e "$base/Volumes/.dot" -a ! -L "$base/Volumes/.dot"                  # L3: dot names too
-check test "$(cat "$base/usr/local/wsmac/shares")" = "$(printf 'C\tC:\\')"
+check test "$(cat "$base/usr/local/wsmac/shares")" = "$(printf 'C\t/srv/c')"
 check test -d "$base/Volumes/Installer"
 check test "$(readlink "$base/Volumes/X")" = /elsewhere
 check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Windows/Q

@@ -1,9 +1,15 @@
 #include "wsm/http_server.hpp"
 
-#include <ws2tcpip.h>
-#include <windows.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <cctype>
 #include <charconv>
 #include <condition_variable>
@@ -23,38 +29,58 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-void send_all(SOCKET s, const std::string& data) {
+// A client that never reads holds its connection slot at most this long for the whole reply.
+// (SO_SNDTIMEO is per send() call and restarts after each partial send, so it is not a bound.)
+constexpr std::chrono::seconds kSendDeadline{5};
+
+// One stderr line per second at most: a failing accept() must not flood the log.
+void log_accept_error(const char* what, int err) {
+    static std::atomic<int64_t> last{0};
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+    int64_t prev = last.load();
+    if (now != prev && last.compare_exchange_strong(prev, now))
+        std::cerr << "[api] " << what << " failed: " << std::strerror(err) << "\n";
+}
+
+void send_all(int s, const std::string& data) {
+    const auto deadline = Clock::now() + kSendDeadline;
     size_t sent = 0;
     while (sent < data.size()) {
-        const int n = send(s, data.data() + sent, static_cast<int>(std::min<size_t>(data.size() - sent, 65536)), 0);
-        if (n <= 0) return;
-        sent += static_cast<size_t>(n);
+        const ssize_t n = send(s, data.data() + sent, data.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) { sent += static_cast<size_t>(n); continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0) return;
+        pollfd p{s, POLLOUT, 0};
+        if (poll(&p, 1, static_cast<int>(left)) < 0 && errno != EINTR) return;
     }
 }
 
-void send_error(SOCKET s, int status, const char* text) {
+void send_error(int s, int status, const char* text) {
     send_all(s, serialize_response(json_response(status, {{"ok", false}, {"error", text}})));
 }
 
 // Waits until s is readable or the deadline passes.
-bool wait_readable(SOCKET s, Clock::time_point deadline) {
-    const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
-    if (left <= 0) return false;
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(s, &fds);
-    timeval tv{static_cast<long>(left / 1000000), static_cast<long>(left % 1000000)};
-    return select(0, &fds, nullptr, nullptr, &tv) > 0;
+bool wait_readable(int s, Clock::time_point deadline) {
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0) return false;
+        pollfd p{s, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(std::max<long long>(left, 1)));
+        if (r < 0 && errno == EINTR) continue;
+        return r > 0;
+    }
 }
 
-// After an early reply (413/400), drain what the client still sends so closesocket does not
+// After an early reply (413/400), drain what the client still sends so close() does not
 // reset the connection before the client has read the reply.
-void close_after_reply(SOCKET s, Clock::time_point deadline) {
-    shutdown(s, SD_SEND);
+void close_after_reply(int s, Clock::time_point deadline) {
+    shutdown(s, SHUT_WR);
     deadline = std::min(deadline, Clock::now() + std::chrono::seconds(1));
     char buf[4096];
     while (wait_readable(s, deadline) && recv(s, buf, sizeof(buf), 0) > 0) {}
-    closesocket(s);
+    close(s);
 }
 
 // Content-Length announced in the head, 0 when absent, nullopt when unreadable.
@@ -70,15 +96,16 @@ std::optional<size_t> announced_length(std::string head) {
     return value;
 }
 
-void serve_connection(SOCKET s, const ApiRouter& router, const HttpServerLimits& limits) {
+void serve_connection(int s, const ApiRouter& router, const HttpServerLimits& limits) {
     const auto deadline = Clock::now() + limits.read_deadline;
     std::string raw;
     std::optional<size_t> expected;  // total request size, once the head is complete
     char buf[4096];
     for (;;) {
-        if (!wait_readable(s, deadline)) { closesocket(s); return; }  // deadline: no response
-        const int n = recv(s, buf, sizeof(buf), 0);
-        if (n <= 0) { closesocket(s); return; }
+        if (!wait_readable(s, deadline)) { close(s); return; }  // deadline: no response
+        const ssize_t n = recv(s, buf, sizeof(buf), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close(s); return; }
         raw.append(buf, static_cast<size_t>(n));
         if (!expected) {
             const size_t head_end = raw.find("\r\n\r\n");
@@ -104,7 +131,7 @@ void serve_connection(SOCKET s, const ApiRouter& router, const HttpServerLimits&
     }
     // The router finds the client's process from these (H5: is it QEMU, i.e. the guest?).
     sockaddr_in peer{}, local{};
-    int peer_len = sizeof(peer), local_len = sizeof(local);
+    socklen_t peer_len = sizeof(peer), local_len = sizeof(local);
     if (getpeername(s, reinterpret_cast<sockaddr*>(&peer), &peer_len) == 0 &&
         getsockname(s, reinterpret_cast<sockaddr*>(&local), &local_len) == 0) {
         req->peer_port = ntohs(peer.sin_port);
@@ -120,69 +147,78 @@ void serve_connection(SOCKET s, const ApiRouter& router, const HttpServerLimits&
         response = serialize_response(json_response(500, {{"ok", false}, {"error", "Internal error."}}));
     }
     send_all(s, response);
-    shutdown(s, SD_SEND);
-    closesocket(s);
+    shutdown(s, SHUT_WR);
+    close(s);
 }
 
 } // namespace
 
 HttpServer::HttpServer(const ApiRouter& router, HttpServerLimits limits)
-    : router_(router), limits_(limits), shared_(std::make_shared<Shared>()) {
-    WSADATA wsa;
-    wsa_ok_ = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-}
+    : router_(router), limits_(limits), shared_(std::make_shared<Shared>()) {}
 
-HttpServer::~HttpServer() {
-    stop();
-    if (wsa_ok_) WSACleanup();
-}
+HttpServer::~HttpServer() { stop(); }
 
 bool HttpServer::listen(uint16_t port, std::string& err) {
-    if (!wsa_ok_) { err = "Winsock is unavailable."; return false; }
-    if (listen_sock_ != INVALID_SOCKET) { err = "Already listening."; return false; }
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { err = "Cannot create the listen socket (" + std::to_string(WSAGetLastError()) + ")."; return false; }
-    // Child processes (QEMU, reims-ctl, 7z) must not inherit the listen socket.
-    SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
-    int excl = 1;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
+    if (listen_fd_ >= 0) { err = "Already listening."; return false; }
+    const std::string where = "127.0.0.1:" + std::to_string(port);
+    // Child processes (QEMU, reims-ctl) must not inherit the listen socket: SOCK_CLOEXEC.
+    const int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { err = std::string("Cannot create the listen socket (") + std::strerror(errno) + ")."; return false; }
+    const int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    int len = sizeof(addr);
-    if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(s, SOMAXCONN) != 0 ||
+    socklen_t len = sizeof(addr);
+    const int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (wake < 0 || bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(s, SOMAXCONN) != 0 ||
         getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
-        err = "Cannot listen on 127.0.0.1:" + std::to_string(port) + " (" + std::to_string(WSAGetLastError()) + ").";
-        closesocket(s);
+        err = "Cannot listen on " + where + " (" + std::strerror(errno) + ").";
+        close(s);
+        if (wake >= 0) close(wake);
         return false;
     }
-    listen_sock_ = s;
+    listen_fd_ = s;
+    wake_fd_ = wake;
     port_ = ntohs(addr.sin_port);
     return true;
 }
 
 void HttpServer::start() {
-    if (listen_sock_ == INVALID_SOCKET || running_.exchange(true)) return;
+    if (listen_fd_ < 0 || running_.exchange(true)) return;
     accept_thread_ = std::thread([this] { accept_loop(); });
 }
 
 void HttpServer::accept_loop() {
     while (running_.load()) {
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(listen_sock_, &fds);
-        timeval tv{0, 100000};
-        if (select(0, &fds, nullptr, nullptr, &tv) <= 0) continue;
-        SOCKET client = accept(listen_sock_, nullptr, nullptr);
-        if (client == INVALID_SOCKET) continue;
-        SetHandleInformation(reinterpret_cast<HANDLE>(client), HANDLE_FLAG_INHERIT, 0);
+        pollfd fds[2] = {{listen_fd_, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
+        const int r = poll(fds, 2, -1);
+        if (r < 0) {
+            if (errno != EINTR) {   // keep serving: back off instead of spinning or giving up
+                log_accept_error("poll", errno);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            continue;
+        }
+        if (fds[1].revents) break;   // stop()
+        if (!(fds[0].revents & POLLIN)) continue;
+        const int client = accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
+        if (client < 0) {
+            const int e = errno;
+            if (e == EINTR || e == EAGAIN || e == ECONNABORTED) continue;
+            log_accept_error("accept", e);
+            // Out of fds: the connection stays queued and poll() stays readable, so wait.
+            if (e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
         {
             std::lock_guard<std::mutex> lock(shared_->m);
             if (shared_->active >= limits_.max_connections) {
                 send_error(client, 503, "Too many connections.");
-                shutdown(client, SD_SEND);
-                closesocket(client);
+                shutdown(client, SHUT_WR);
+                close(client);
                 continue;
             }
             ++shared_->active;
@@ -196,7 +232,7 @@ void HttpServer::accept_loop() {
             }).detach();
         } catch (const std::system_error& e) {
             std::cerr << "[api] cannot start connection thread: " << e.what() << "\n";
-            closesocket(client);
+            close(client);
             std::lock_guard<std::mutex> lock(shared_->m);
             --shared_->active;
         }
@@ -205,8 +241,14 @@ void HttpServer::accept_loop() {
 
 void HttpServer::stop() {
     const bool was_running = running_.exchange(false);
+    if (wake_fd_ >= 0) {
+        const uint64_t one = 1;
+        if (write(wake_fd_, &one, sizeof one) < 0) {}   // EAGAIN: already signalled
+    }
+    // Joined before the fds close, so the accept thread never polls a number reused elsewhere.
     if (accept_thread_.joinable()) accept_thread_.join();
-    if (listen_sock_ != INVALID_SOCKET) { closesocket(listen_sock_); listen_sock_ = INVALID_SOCKET; }
+    if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+    if (wake_fd_ >= 0) { close(wake_fd_); wake_fd_ = -1; }
     if (!was_running) return;
     std::unique_lock<std::mutex> lock(shared_->m);
     if (!shared_->cv.wait_for(lock, std::chrono::seconds(10), [&] { return shared_->active == 0; }))

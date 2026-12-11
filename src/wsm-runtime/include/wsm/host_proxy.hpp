@@ -164,9 +164,8 @@ inline HostProxy choose_host_proxy(const HostProxySettings& s, const std::functi
     return wpad.empty() ? hp : parse_host_proxy("", s.bypass, wpad);
 }
 
-// The current user's proxy: WinINet's settings through WinHttpGetIEProxyConfigForCurrentUser
-// (WPAD through choose_host_proxy), else WinHTTP's machine proxy (netsh winhttp). Never throws;
-// no proxy gives an empty HostProxy.
+// The host's proxy: quinced's *_proxy / *_PROXY and no_proxy environment (host_proxy.cpp; GNOME's
+// settings are not read, L-101). Never throws; no proxy gives an empty HostProxy.
 HostProxy read_host_proxy();
 
 } // namespace wsm::runtime

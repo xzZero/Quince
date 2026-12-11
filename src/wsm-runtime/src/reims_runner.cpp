@@ -2,10 +2,16 @@
 
 #include "wsm/child_processes.hpp"
 
-#include <future>
-#include <mutex>
-#include <thread>
-#include <vector>
+#include <poll.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <filesystem>
+#include <optional>
 
 namespace wsm::runtime {
 
@@ -18,88 +24,94 @@ std::chrono::milliseconds reims_timeout(std::string_view args) {
     return 2min;
 }
 
+std::vector<std::string> split_reims_args(std::string_view args) {
+    std::vector<std::string> out;
+    std::string word;
+    bool in_word = false, quoted = false;
+    for (const char c : args) {
+        if (c == '"') { quoted = !quoted; in_word = true; continue; }
+        if (!quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
+            if (in_word) out.push_back(std::move(word));
+            word.clear();
+            in_word = false;
+            continue;
+        }
+        word += c;
+        in_word = true;
+    }
+    if (in_word) out.push_back(std::move(word));
+    return out;
+}
+
 ReimsRun run_reims(const std::string& exe, const std::string& root, const std::string& args,
                    std::chrono::milliseconds timeout, const CancelToken* cancel,
                    const std::function<void(const std::string&)>& on_output) {
+    using namespace std::chrono;
     ReimsRun run;
-    // reims-ctl keeps its VMs and downloads under XDG_DATA_HOME; QEMU must never open a visible window.
-    SetEnvironmentVariableA("XDG_DATA_HOME", (root + "\\runtime").c_str());
-    SetEnvironmentVariableA("XDG_CACHE_HOME", (root + "\\cache").c_str());
-
-    // Not inheritable: only this child gets them, through its handle list.
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, nullptr, 0)) return run;
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    // An empty input: with wsmd's own (a background service has none worth reading) the macOS
-    // download in `reims-ctl create` waited on it forever and setup stuck at 2 %.
-    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    si.hStdOutput = wr;
-    si.hStdError = wr;
-    si.hStdInput = nul;
-    std::vector<HANDLE> inherited{wr};
-    if (nul != INVALID_HANDLE_VALUE) inherited.push_back(nul);
-    PROCESS_INFORMATION pi{};
-    const std::string cmd = "\"" + exe + "\" " + args;
-    std::vector<char> line(cmd.begin(), cmd.end());
-    line.push_back(0);
-    // Its own job (nested in wsmacd's), so a timeout or cancel ends every process it started.
-    // Not for `start`: the QEMU it launches must outlive it.
-    const bool own_tree = args.substr(0, args.find(' ')) != "start";
-    HANDLE tree = own_tree ? CreateJobObjectW(nullptr, nullptr) : nullptr;
-    const BOOL started = create_owned_process_inheriting_a(line.data(), CREATE_NO_WINDOW | CREATE_SUSPENDED, root.c_str(),
-                                                           si, inherited, &pi);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    CloseHandle(wr);
-    if (!started) {
-        CloseHandle(rd);
-        if (tree) CloseHandle(tree);
-        return run;
-    }
-    if (tree && !AssignProcessToJobObject(tree, pi.hProcess)) { CloseHandle(tree); tree = nullptr; }   // falls back to the process only
-    ResumeThread(pi.hThread);
+    std::vector<std::string> argv{exe};
+    for (auto& a : split_reims_args(args)) argv.push_back(std::move(a));
+    // reims-ctl keeps its VMs and downloads under XDG_DATA_HOME; quinced's own environment is never changed.
+    int out = -1;
+    SpawnOptions o;
+    o.stdout_read = &out;
+    o.env = {{"XDG_DATA_HOME", (std::filesystem::path(root) / "runtime").string()},
+             {"XDG_CACHE_HOME", (std::filesystem::path(root) / "cache").string()}};
+    o.cwd = root;
+    o.unset_env = kHeadlessUnsetEnv;   // QEMU must never open a window on the user's display
+    const pid_t pid = spawn_owned(argv, o);
+    if (pid < 0) return run;
     run.started = true;
-
-    std::mutex out_mu;
+    // A pidfd tells reims-ctl's exit apart from the pipe's EOF: a QEMU it started may hold the pipe.
+    const int pidfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));   // -1: checked in 100 ms steps
+    const auto deadline = steady_clock::now() + std::clamp(timeout, milliseconds(0), duration_cast<milliseconds>(hours(24 * 365)));
     std::string acc;
-    std::promise<void> reader_done;
-    auto reader_finished = reader_done.get_future();
-    std::thread reader([&] {
+    bool eof = false;
+    const auto read_some = [&] {
         char chunk[4096];
-        DWORD n = 0;
-        while (ReadFile(rd, chunk, sizeof(chunk), &n, nullptr) && n) {
+        const ssize_t n = read(out, chunk, sizeof chunk);
+        if (n > 0) {
             // No copy: `create` prints progress for hours, and the caller only scans the end.
-            std::lock_guard<std::mutex> lock(out_mu);
-            acc.append(chunk, n);
+            acc.append(chunk, static_cast<size_t>(n));
             if (on_output) on_output(acc);
+        } else if (n == 0 || errno != EINTR) {
+            eof = true;
         }
-        reader_done.set_value();
-    });
-
-    HANDLE waits[2] = {pi.hProcess, cancel ? cancel->handle() : nullptr};
-    const auto ms = timeout.count() <= 0 ? 0 : (timeout.count() >= INFINITE ? INFINITE - 1 : static_cast<DWORD>(timeout.count()));
-    const DWORD wait = WaitForMultipleObjects(cancel ? 2 : 1, waits, FALSE, ms);
-    if (wait == WAIT_OBJECT_0) {
-        DWORD code = 1;
-        GetExitCodeProcess(pi.hProcess, &code);
-        run.exit_code = static_cast<int>(code);
-    } else {
-        run.cancelled = wait == WAIT_OBJECT_0 + 1;
-        run.timed_out = !run.cancelled;
-        if (!tree || !TerminateJobObject(tree, 1)) TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
+    };
+    std::optional<int> code;
+    bool exited = false;
+    for (;;) {
+        const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        if (left <= 0) { run.timed_out = true; break; }
+        pollfd fds[3] = {{eof ? -1 : out, POLLIN, 0}, {cancel ? cancel->fd() : -1, POLLIN, 0}, {pidfd, POLLIN, 0}};
+        const int r = poll(fds, 3, static_cast<int>(std::min<long long>(left, pidfd < 0 ? 100 : INT_MAX)));
+        if (r < 0 && errno != EINTR) { run.timed_out = true; break; }   // not expected; ends the run as a failure
+        if (fds[0].revents) read_some();
+        if (fds[1].revents & POLLIN) { run.cancelled = true; break; }
+        if (pidfd >= 0 ? fds[2].revents != 0 : (code = wait_owned(pid, milliseconds(0))).has_value()) { exited = true; break; }
     }
-    if (tree) CloseHandle(tree);   // no kill-on-close: a normal exit leaves its children alone
-    // A grandchild (QEMU) may still hold the pipe's write end: stop the read after 5 s.
-    if (reader_finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
-        while (reader_finished.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
-            CancelSynchronousIo(reader.native_handle());
-    reader.join();
-    CloseHandle(rd);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
+    if (exited) {
+        if (!code) code = wait_owned(pid, milliseconds::max());
+        run.exit_code = code.value_or(-1);
+    } else if (args.substr(0, args.find(' ')) == "start") {
+        // Not the group for `start`: the QEMU it launched must outlive it. The pid is unreaped, so not recycled.
+        kill(pid, SIGTERM);
+        if (!wait_owned(pid, seconds(5))) { kill(pid, SIGKILL); wait_owned(pid, milliseconds::max()); }
+    } else {
+        kill_owned(pid);   // reims-ctl's whole group: a download or qemu-img it started ends too
+    }
+    if (pidfd >= 0) close(pidfd);
+    // The rest of the output; a grandchild (QEMU) may still hold the pipe's write end: stop after 5 s.
+    const auto drain_end = steady_clock::now() + seconds(5);
+    while (!eof) {
+        const auto left = duration_cast<milliseconds>(drain_end - steady_clock::now()).count();
+        if (left <= 0) break;
+        pollfd p{out, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(left));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        read_some();
+    }
+    close(out);
     run.output = std::move(acc);
     return run;
 }

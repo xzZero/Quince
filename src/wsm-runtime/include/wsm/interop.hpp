@@ -2,6 +2,7 @@
 // Guest-to-Windows interop (P2 D1): the guest asks wsmacd to start an allowlisted Windows app
 // with plain arguments. plan_interop is pure; it is the whole security boundary for what runs.
 #include "wsm/guest_paths.hpp"
+#include "wsm/interop_token.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/ssh_private_key.hpp"
 
@@ -272,94 +273,6 @@ inline std::vector<InteropRule> default_interop_rules() {
     const UINT n = GetSystemWindowsDirectoryW(windir, MAX_PATH);
     if (n && n < MAX_PATH) rules.push_back({"explorer", (std::filesystem::path(windir) / L"explorer.exe").wstring(), {}, true});
     return rules;
-}
-
-// The guest's own token for /api/interop/exec: 32 lowercase hex in <root>\runtime\config\interop-token,
-// readable by the current account only. Separate from the API token, which never reaches the guest.
-// Returns "" when it cannot be read or created. A file that exists but cannot be read is never
-// deleted (L6); a new file is created with CREATE_NEW, and if another process wins that race its
-// token is read instead.
-inline std::string create_interop_token_file(const std::filesystem::path& path);
-inline std::string load_or_create_interop_token(const std::string& root) {
-    namespace fs = std::filesystem;
-    const fs::path path = fs::path(root) / "runtime" / "config" / "interop-token";
-    enum class State { Absent, Valid, Invalid, Unreadable };
-    const auto read = [&](std::string& t) {
-        std::error_code ec;
-        const bool exists = fs::exists(path, ec);
-        if (ec) return State::Unreadable;
-        if (!exists) return State::Absent;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return State::Unreadable;
-        std::string all(std::istreambuf_iterator<char>(in), {});
-        if (in.bad()) return State::Unreadable;
-        while (!all.empty() && (all.back() == '\n' || all.back() == '\r')) all.pop_back();
-        if (all.size() != 32 || all.find_first_not_of("0123456789abcdef") != std::string::npos) return State::Invalid;
-        t = all;
-        return State::Valid;
-    };
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        std::string t;
-        switch (read(t)) {
-        case State::Valid: return restrict_to_current_account(path) ? t : std::string();   // M4: re-applied on every reuse
-        case State::Unreadable: return {};
-        case State::Invalid:
-            // Maybe another process is still writing it: look again before replacing it.
-            if (attempt < 2) { Sleep(50); continue; }
-            fs::remove(path, ec);
-            break;
-        case State::Absent: break;
-        }
-        std::string created = create_interop_token_file(path);
-        if (!created.empty()) return created;
-        if (GetLastError() != ERROR_FILE_EXISTS) return {};
-        Sleep(50);   // another process created it first: read its token
-    }
-    return {};
-}
-
-// Creates path with CREATE_NEW and an owner-only DACL, and writes a new token. "" on failure, with
-// GetLastError() == ERROR_FILE_EXISTS when the file was already there.
-inline std::string create_interop_token_file(const std::filesystem::path& path) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    unsigned char bytes[16];
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) return {};
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string t;
-    for (unsigned char b : bytes) { t += kHex[b >> 4]; t += kHex[b & 15]; }
-    // M4: owner-only from the moment the file exists ("FA" for the current user, protected DACL).
-    HANDLE token = nullptr;
-    std::wstring sddl;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        unsigned char user[256];
-        DWORD size = 0;
-        wchar_t* sid = nullptr;
-        if (GetTokenInformation(token, TokenUser, user, sizeof(user), &size) &&
-            ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user)->User.Sid, &sid)) {
-            sddl = L"D:P(A;;FA;;;" + std::wstring(sid) + L")";
-            LocalFree(sid);
-        }
-        CloseHandle(token);
-    }
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (sddl.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) return {};
-    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    const DWORD create_error = GetLastError();
-    LocalFree(sd);
-    if (file == INVALID_HANDLE_VALUE) { SetLastError(create_error); return {}; }
-    DWORD written = 0;
-    const bool ok = WriteFile(file, t.data(), static_cast<DWORD>(t.size()), &written, nullptr) && written == t.size();
-    CloseHandle(file);
-    if (!ok || !restrict_to_current_account(path)) {   // the check confirms the DACL
-        fs::remove(path, ec);
-        SetLastError(ERROR_WRITE_FAULT);
-        return {};
-    }
-    return t;
 }
 
 } // namespace wsm::runtime

@@ -1,31 +1,42 @@
 #pragma once
-#include "wsm/api_listener.hpp"
+// Which processes run a given executable file, by file identity (dev and inode of
+// <proc>/<pid>/exe), never by name: Quince's QEMU and a system qemu-system-x86_64 share a name.
+#include <sys/stat.h>
+#include <sys/types.h>
 
-#include <windows.h>
-#include <tlhelp32.h>
 #include <filesystem>
 #include <string>
 #include <vector>
+
 namespace wsm::runtime {
-using wsm::core::same_executable_file;      // moved to wsm-core for verify_api_listener
-using wsm::core::process_runs_executable;
-// The QEMU this install runs. WSM runs its own qemu-system-x86_64.exe beside WSMac, so the runtime
-// must be found by file identity, never by image name alone.
+
+// The QEMU this install runs.
 inline std::filesystem::path runtime_qemu_executable(const std::filesystem::path& root) {
-    return root / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64.exe";
+    return root / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64";
 }
-// Pids of the running processes whose image is the file `executable`.
-inline std::vector<DWORD> processes_running_executable(const std::filesystem::path& executable) {
-    std::vector<DWORD> pids;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return pids;
-    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-    const std::wstring name = executable.filename().wstring();
-    if (Process32FirstW(snap, &pe)) do {
-        if (_wcsicmp(pe.szExeFile, name.c_str()) == 0 && process_runs_executable(pe.th32ProcessID, executable))
-            pids.push_back(pe.th32ProcessID);
-    } while (Process32NextW(snap, &pe));
-    CloseHandle(snap);
+
+// True when <proc>/<pid>/exe is the file `executable`. False when either cannot be read.
+inline bool process_runs_executable(pid_t pid, const std::filesystem::path& executable,
+                                    const std::filesystem::path& proc = "/proc") {
+    struct stat want{}, got{};
+    if (pid <= 0 || ::stat(executable.c_str(), &want) != 0) return false;
+    const auto exe = proc / std::to_string(pid) / "exe";
+    return ::stat(exe.c_str(), &got) == 0 && got.st_dev == want.st_dev && got.st_ino == want.st_ino;
+}
+
+// Pids of the running processes whose image is the file `executable` (this user's only).
+inline std::vector<pid_t> processes_running_executable(const std::filesystem::path& executable,
+                                                       const std::filesystem::path& proc = "/proc") {
+    namespace fs = std::filesystem;
+    std::vector<pid_t> pids;
+    std::error_code ec;
+    for (fs::directory_iterator it(proc, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.empty() || name.size() > 9 || name.find_first_not_of("0123456789") != std::string::npos) continue;
+        const pid_t pid = static_cast<pid_t>(std::stol(name));
+        if (process_runs_executable(pid, executable, proc)) pids.push_back(pid);
+    }
     return pids;
 }
-}
+
+} // namespace wsm::runtime

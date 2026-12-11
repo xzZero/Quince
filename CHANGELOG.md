@@ -3,6 +3,18 @@
 ## Unreleased
 
 - Fork of WSM 0.2.6 as WSMac. Roadmap, analysis and agent instructions added.
+- Quince P1 (headless core on Linux), breaking against the WSMac beta.1 import:
+  - The daemon is `quinced` (systemd user unit, one instance per root), Linux only. Data lives under the
+    XDG data root (`$XDG_DATA_HOME/quince`, override `QUINCE_ROOT`), not a per-user Windows folder.
+  - Secrets (API token, share token, guest key and password) are plain files with mode `0600` in `0700`
+    folders, replacing DPAPI; loose files are tightened or regenerated.
+  - macOS runs in QEMU/KVM through `reims-ctl`; with no usable GPU path the daemon falls back to CLI-only
+    (`vmware-svga`).
+  - Hardened system `ssh` with a pinned guest host key; WebDAV share `~/Quince-share` with `openat2`
+    containment; sockets under `$XDG_RUNTIME_DIR/quince`; headless app library and install
+    (`.dmg`, `.pkg`, `.app`); no system proxy (L-101).
+  - Open limits: L-101 to L-113 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
+    [docs/roadmap/reports/P1.md](docs/roadmap/reports/P1.md).
 
 Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
 [docs/release/alpha-notes.md](docs/release/alpha-notes.md). Limitation numbers (L-...) refer to

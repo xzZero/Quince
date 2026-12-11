@@ -1,0 +1,10 @@
+guest/agent/wsmac-boot.sh
+guest/agent/wsm-install.sh
+guest/agent/wsmac-guest-setup.sh
+guest/provision/wsm-offline-setup.sh
+manager/index.html
+manager/setup.html
+guest/agent/wsmacpath.sh
+guest/agent/wsmac-interop.sh
+guest/agent/com.wsmac.boot.plist
+guest/agent/git-credential-wsmac.sh

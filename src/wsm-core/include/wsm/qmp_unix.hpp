@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -17,7 +18,7 @@ bool ascii_to_qmp_key(char c, QmpKeySpec& out);
 // Builds an input-send-event QMP command from (qcode, down) pairs.
 std::string build_input_key_event_cmd(const std::vector<std::pair<std::string, bool>>& events);
 
-// Native Windows Winsock AF_UNIX QMP client for reims-ctl / QEMU unix: sockets.
+// POSIX AF_UNIX QMP client for reims-ctl / QEMU unix: sockets.
 // Enables headless screendump capture, input-send-event injection, and VM control
 // directly inside WSM Manager without opening a separate Reims or QEMU window.
 class QmpUnixClient {
@@ -54,9 +55,9 @@ public:
 
 private:
     bool connect_locked(uint32_t timeout_ms);
-    bool read_line_locked(std::string& line);
+    bool read_line_locked(std::string& line, std::chrono::steady_clock::time_point deadline);
     std::string own_, fallback_;
-    uintptr_t sock_ = ~static_cast<uintptr_t>(0);
+    int sock_ = -1;
     std::string buf_;
     int64_t retry_after_ms_ = 0;
     void* mu_ = nullptr;   // std::mutex, kept out of this header

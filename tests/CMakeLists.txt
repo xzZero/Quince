@@ -2,8 +2,14 @@ set(QUINCE_DEV_ROOT "$ENV{HOME}/Working_2/.quince-dev" CACHE PATH "Root for test
 foreach(_d tmp data config cache)
     file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/${_d}")
 endforeach()
-file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/run")
-file(CHMOD "${QUINCE_DEV_ROOT}/run" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+file(MAKE_DIRECTORY "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home")
+file(CHMOD "${QUINCE_DEV_ROOT}/run" "${QUINCE_DEV_ROOT}/home" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+
+foreach(_t wsm_core_tests wsm_runtime_storage_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE quince-core)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
 
 add_executable(quince_test_sandbox_check quince_test_sandbox_check.cpp)
 target_compile_definitions(quince_test_sandbox_check PRIVATE QUINCE_DEV_ROOT="${QUINCE_DEV_ROOT}")
@@ -11,15 +17,81 @@ add_test(NAME quince_test_sandbox_check COMMAND quince_test_sandbox_check)
 
 foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_port_forward_tests wsmac_app_quit_tests wsmac_bench_tests wsmac_sleep_ledger_tests
-        wsmac_stream_dirty_tests wsmac_window_pixels_tests)
+        wsmac_stream_dirty_tests wsmac_window_pixels_tests
+        wsmac_keyboard_map_tests wsmac_product_tests wsmac_config_tests wsmac_gpu_choice_tests wsmac_macos_profile_tests
+        wsmac_reims_args_tests wsmac_vm_paths_tests wsmac_vm_toml_tests
+        wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
+        wsmac_http_server_tests wsmac_api_client_tests
+        wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
+        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
 target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsmac-bench/include")
 target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
+target_compile_definitions(wsm_app_sync_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
+target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")
+
+add_executable(fake_reims_ctl fake_reims_ctl.cpp)
+add_executable(wsmac_reims_runner_tests wsmac_reims_runner_tests.cpp)
+target_link_libraries(wsmac_reims_runner_tests PRIVATE quince-core)
+add_dependencies(wsmac_reims_runner_tests fake_reims_ctl)
+add_test(NAME wsmac_reims_runner_tests COMMAND wsmac_reims_runner_tests $<TARGET_FILE:fake_reims_ctl>)
+
+add_executable(wsmac_fake_ssh fake_ssh.cpp)
+add_executable(wsm_child_process_tests wsm_child_process_tests.cpp)
+target_link_libraries(wsm_child_process_tests PRIVATE quince-core)
+target_compile_definitions(wsm_child_process_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(wsm_child_process_tests wsmac_fake_ssh)
+add_test(NAME wsm_child_process_tests COMMAND wsm_child_process_tests)
+add_executable(wsmac_ssh_tests wsmac_ssh_tests.cpp)
+target_link_libraries(wsmac_ssh_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_ssh_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(wsmac_ssh_tests wsmac_fake_ssh)
+add_test(NAME wsmac_ssh_tests COMMAND wsmac_ssh_tests)
+# G1: the guest link, the share mount and the guest setup through the fake ssh.
+# A6: the app library and installer (the installer through the fake ssh).
+foreach(_t wsmac_guest_link_tests wsmac_guest_setup_tests wsmac_app_installer_tests)
+    add_executable(${_t} ${_t}.cpp)
+    target_link_libraries(${_t} PRIVATE quince-core)
+    target_compile_definitions(${_t} PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+    add_dependencies(${_t} wsmac_fake_ssh)
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+add_executable(wsmac_share_mount_tests wsmac_share_mount_tests.cpp)
+target_link_libraries(wsmac_share_mount_tests PRIVATE quince-core)
+add_test(NAME wsmac_share_mount_tests COMMAND wsmac_share_mount_tests)
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
+# C2: setup. fake_qemu_img stands in for qemu-img (info, convert, create, resize, check).
+add_executable(fake_qemu_img fake_qemu_img.cpp)
+add_executable(wsmac_recovery_robust_tests wsmac_recovery_robust_tests.cpp)
+target_link_libraries(wsmac_recovery_robust_tests PRIVATE quince-core)
+add_test(NAME wsmac_recovery_robust_tests COMMAND wsmac_recovery_robust_tests)
+# K5: the create step runs the fake reims-ctl, which records its argv.
+add_executable(wsmac_setup_payload_tests wsmac_setup_payload_tests.cpp)
+target_link_libraries(wsmac_setup_payload_tests PRIVATE quince-core)
+add_dependencies(wsmac_setup_payload_tests fake_reims_ctl)
+add_test(NAME wsmac_setup_payload_tests COMMAND wsmac_setup_payload_tests $<TARGET_FILE:fake_reims_ctl>)
+# A5a: the core route table on a temp root, with the fake reims-ctl.
+add_executable(wsmac_wsmd_routes_tests wsmac_wsmd_routes_tests.cpp)
+target_link_libraries(wsmac_wsmd_routes_tests PRIVATE quince-core)
+add_dependencies(wsmac_wsmd_routes_tests fake_reims_ctl)
+add_test(NAME wsmac_wsmd_routes_tests COMMAND wsmac_wsmd_routes_tests $<TARGET_FILE:fake_reims_ctl>)
+target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
+add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
+target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
+add_test(NAME wsm_recovery_script_tests COMMAND wsm_recovery_script_tests "${QUINCE_TEST_BASH}")
+target_compile_definitions(wsmac_guest_setup_tests PRIVATE WSMAC_AGENT_DIR="${PROJECT_SOURCE_DIR}/src/wsm-guest/agent"
+    WSMAC_TEST_BASH="${QUINCE_TEST_BASH}" WSMAC_SETUP_TESTS="${CMAKE_CURRENT_SOURCE_DIR}/wsmac-guest-setup-tests.sh")
+add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
+target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
+add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
+
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
+    wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-no-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -32,6 +104,7 @@ foreach(_s IN ITEMS
         "wsmac-sim-tests.sh|src/wsm-guest/agent/wsmac-sim.sh")
     string(REPLACE "|" ";" _p "${_s}")
     list(GET _p 0 _test)
+    list(APPEND _sh_registered ${_test})
     list(GET _p 1 _script)
     string(REGEX REPLACE "\\.sh$" "" _name "${_test}")
     string(REPLACE "-" "_" _name "${_name}")
@@ -39,6 +112,16 @@ foreach(_s IN ITEMS
 endforeach()
 add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/porting-map-check-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/porting-map-check.sh")
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
+add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
+    "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
+
+# C4: the unit files; the dev unit's ExecStart must be the built quinced (A5b).
+add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-unit-check.sh"
+    "${CMAKE_BINARY_DIR}/quinced.service" "${CMAKE_BINARY_DIR}/quinced-dev.service" $<TARGET_FILE:quinced>)
+# A5b: the daemon itself, sandboxed (own root, runtime dir and dev port).
+add_test(NAME quinced_smoke_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-smoke-tests.sh" $<TARGET_FILE:quinced>)
+add_test(NAME qemu_scripts_syntax COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-scripts-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
 
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
@@ -54,7 +137,63 @@ else()
     message(WARNING "node not found: the Manager JS tests are not registered")
 endif()
 
-# One call: every test above gets the sandbox env.
+# Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
+set(QUINCE_TESTS_NOT_PORTED
+    wsmac-interop-shim-tests.sh
+    wsmac-keychain-tests.sh
+    wsmac_bundle_id_tests.cpp
+    wsmac_cli_args_tests.cpp
+    wsmac_cli_control_tests.cpp
+    wsmac_devtools_tests.cpp
+    wsmac_env_tests.cpp
+    wsmac_git_credential_tests.cpp
+    wsmac_input_map_tests.cpp
+    wsmac_instance_archive_tests.cpp
+    wsmac_instance_snapshot_tests.cpp
+    wsmac_integrate_tests.cpp
+    wsmac_interop_tests.cpp
+    wsmac_keychain_tests.cpp
+    wsmac_paths_tests.cpp
+    wsmac_port_forwarder_tests.cpp
+    wsmac_port_rules_tests.cpp
+    wsmac_remote_command_tests.cpp
+    wsmac_resource_change_tests.cpp
+    wsmac_session_tests.cpp
+    wsmac_storage_move_tests.cpp
+    wsmac_usb_filter_tests.cpp
+    wsmac_wsmd_routes_desktop_tests.cpp
+    wsmac_wsmd_routes_instances_tests.cpp
+    wsmac_wsmd_routes_interop_tests.cpp
+    wsmacpath-tests.sh
+)
+
+# Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.
 get_directory_property(_all_tests TESTS)
+file(GLOB _sources RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/wsm_*_tests.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/wsmac_*_tests.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/*-tests.sh")
+foreach(_f IN LISTS _sources)
+    set(_registered FALSE)
+    if(_f MATCHES "\\.cpp$")
+        string(REGEX REPLACE "\\.cpp$" "" _n "${_f}")
+        if(TARGET ${_n})   # not the test name: wsmac-git-credential-tests.sh registers wsmac_git_credential_tests
+            set(_registered TRUE)
+        endif()
+    else()
+        if(_f IN_LIST _sh_registered)   # a test's COMMAND is not readable, so the .sh registrations are recorded
+            set(_registered TRUE)
+        endif()
+    endif()
+    if(_f IN_LIST QUINCE_TESTS_NOT_PORTED)
+        if(_registered)
+            message(FATAL_ERROR "tests/${_f} is registered: remove it from QUINCE_TESTS_NOT_PORTED")
+        endif()
+    elseif(NOT _registered)
+        message(FATAL_ERROR "tests/${_f} is neither a registered test nor in QUINCE_TESTS_NOT_PORTED")
+    endif()
+endforeach()
+
+# One call: every test above gets the sandbox env.
 set_tests_properties(${_all_tests} PROPERTIES ENVIRONMENT
-    "TMPDIR=${QUINCE_DEV_ROOT}/tmp;XDG_DATA_HOME=${QUINCE_DEV_ROOT}/data;XDG_CONFIG_HOME=${QUINCE_DEV_ROOT}/config;XDG_CACHE_HOME=${QUINCE_DEV_ROOT}/cache;XDG_RUNTIME_DIR=${QUINCE_DEV_ROOT}/run")
+    "TMPDIR=${QUINCE_DEV_ROOT}/tmp;XDG_DATA_HOME=${QUINCE_DEV_ROOT}/data;XDG_CONFIG_HOME=${QUINCE_DEV_ROOT}/config;XDG_CACHE_HOME=${QUINCE_DEV_ROOT}/cache;XDG_RUNTIME_DIR=${QUINCE_DEV_ROOT}/run;HOME=${QUINCE_DEV_ROOT}/home"
+    ENVIRONMENT_MODIFICATION "QUINCE_ROOT=unset:;WAYLAND_DISPLAY=unset:;DISPLAY=unset:")

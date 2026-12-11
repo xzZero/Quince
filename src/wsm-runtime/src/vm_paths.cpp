@@ -1,9 +1,12 @@
 #include "wsm/vm_paths.hpp"
 
+#include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 
-#include <windows.h>
+#include <signal.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <fstream>
 #include <mutex>
 
@@ -23,7 +26,7 @@ bool valid_instance_name(std::string_view name) {
 
 fs::path VmPaths::vm_dir() const { return root / "runtime" / "reims-ctl" / "vms" / name; }
 fs::path VmPaths::vm_toml() const { return vm_dir() / "vm.toml"; }
-fs::path VmPaths::qmp_sock() const { return vm_dir() / "qmp.sock"; }
+fs::path VmPaths::qmp_sock() const { return wsm::core::qmp_socket_path(vm_dir(), name); }
 fs::path VmPaths::config_dir() const {
     return is_default() ? root / "runtime" / "config" : root / "runtime" / "config" / "instances" / name;
 }
@@ -53,7 +56,7 @@ std::string default_instance(const fs::path& root) {
 bool set_default_instance(const fs::path& root, std::string_view name, std::string& err) {
     if (!valid_instance_name(name)) { err = "Invalid instance name: " + std::string(name) + "."; return false; }
     const fs::path target = default_instance_file(root);
-    const fs::path tmp = target.wstring() + L".tmp-" + std::to_wstring(GetCurrentProcessId());
+    const fs::path tmp = target.string() + ".tmp-" + std::to_string(getpid());
     std::error_code ec;
     fs::create_directories(target.parent_path(), ec);
     {
@@ -61,8 +64,9 @@ bool set_default_instance(const fs::path& root, std::string_view name, std::stri
         f << name << "\n";
         if (!f.flush()) { err = "Couldn't write " + tmp.string() + "."; fs::remove(tmp, ec); return false; }
     }
-    if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        err = "Couldn't replace " + target.string() + " (error " + std::to_string(GetLastError()) + ").";
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        err = "Couldn't replace " + target.string() + " (" + ec.message() + ").";
         fs::remove(tmp, ec);
         return false;
     }
@@ -73,13 +77,10 @@ std::optional<std::string> running_instance(const fs::path& root) {
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(root / "runtime" / "reims-ctl" / "vms", ec)) {
         std::ifstream f(e.path() / "qemu.pid");
-        DWORD pid = 0;
-        if (!(f >> pid) || !pid) continue;
-        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
-        if (!h) continue;
-        const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
-        CloseHandle(h);
-        if (alive) return e.path().filename().string();
+        pid_t pid = 0;
+        if (!(f >> pid) || pid <= 0) continue;
+        // EPERM: the process exists but is another user's.
+        if (kill(pid, 0) == 0 || errno == EPERM) return e.path().filename().string();
     }
     return std::nullopt;
 }

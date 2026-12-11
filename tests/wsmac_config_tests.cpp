@@ -2,9 +2,10 @@
 #include "wsm/ini.hpp"
 #include "wsm/wsmac_config.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -200,7 +201,7 @@ int main() {
         CHECK(parse_wsmac_config("").port_rules.empty());
         // Bad rules are dropped with a warning each; the good ones stay.
         for (const char* bad : {"tcp:0:22", "tcp:65536:22", "tcp:22", "sctp:1:1", "TCP:1:1", "tcp:1:1:wan", "tcp:1:1:lan:x",
-                                "tcp:+1:1", "tcp:1:", "tcp:17521:1", "udp:17522:1"}) {
+                                "tcp:+1:1", "tcp:1:", "tcp:17621:1", "udp:17622:1"}) {
             const auto one_bad = parse_wsmac_config(std::string("[ports]\nrules = tcp:9000:90, ") + bad + "\n");
             CHECK(one_bad.port_rules.size() == 1 && one_bad.warnings.size() == 1);
             CHECK(has_warning(one_bad.warnings, std::string("'") + bad + "'"));
@@ -218,7 +219,7 @@ int main() {
 
     // A missing file gives the defaults without warnings; an existing one is read.
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-config-test-" + std::to_string(GetCurrentProcessId()));
+    const fs::path dir = fs::temp_directory_path() / ("wsmac-config-test-" + std::to_string(getpid()));
     std::error_code ec;
     fs::create_directories(dir, ec);
     const auto missing = wsm::runtime::load_wsmac_config(dir / "none");
@@ -228,9 +229,9 @@ int main() {
     fs::remove_all(dir, ec);
     CHECK(loaded.user_default == "root");
 
-    // The path comes from %USERPROFILE%.
-    SetEnvironmentVariableW(L"USERPROFILE", L"X:\\Users\\t");
-    CHECK(wsm::runtime::wsmac_config_path() == fs::path(L"X:\\Users\\t\\.wsmacconfig"));
+    // The path comes from $XDG_CONFIG_HOME.
+    setenv("XDG_CONFIG_HOME", "/x/config", 1);
+    CHECK(wsm::runtime::wsmac_config_path() == fs::path("/x/config/quince/quince.conf"));
 
     std::cout << "wsmac_config_tests: ok\n";
     return 0;

@@ -1,29 +1,64 @@
-// Stand-in for qemu-img.exe in wsmac_resource_change_tests. Appends each command line to
-// qemu-img.log beside itself.
-//   check -q <file>          exits 1 when the file fail-check exists beside the exe, else 0
-//   resize -q <file> <bytes> writes <bytes> as the qcow2 header's size (big-endian, offset 24)
+// Stand-in for qemu-img (wsmac_resource_change_tests and later setup/archive tests). Appends each
+// command line to qemu-img.log beside itself. The "virtual size" is the qcow2 header's size field
+// (big-endian, offset 24).
+//   check -q <file>                     exits 1 when the file fail-check exists beside it, else 0
+//   resize -q <file> <bytes>            writes <bytes> as the header's size
+//   create -f qcow2 <file> <bytes>      writes a 512-byte qcow2 header ("QFI\xfb") with that size
+//   convert [options] <src> <dst>       copies src to dst
+//   info --output=json <file>           prints {"virtual-size","actual-size","format","filename"}
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+
+namespace fs = std::filesystem;
+
+static bool write_size(std::fstream& f, uint64_t size) {
+    f.seekp(24);
+    for (int i = 7; i >= 0; --i) f.put(static_cast<char>((size >> (8 * i)) & 0xff));
+    return static_cast<bool>(f);
+}
 
 int main(int argc, char** argv) {
-    const auto dir = std::filesystem::absolute(argv[0]).parent_path();
+    const auto dir = fs::absolute(argv[0]).parent_path();
     {
         std::ofstream log(dir / "qemu-img.log", std::ios::app);
         for (int i = 1; i < argc; ++i) log << (i > 1 ? " " : "") << argv[i];
         log << "\n";
     }
-    if (argc >= 4 && std::strcmp(argv[1], "check") == 0) return std::filesystem::exists(dir / "fail-check") ? 1 : 0;
-    if (argc >= 5 && std::strcmp(argv[1], "resize") == 0) {
-        const uint64_t size = std::strtoull(argv[4], nullptr, 10);
+    if (argc < 2) return 2;
+    const std::string cmd = argv[1];
+    if (cmd == "check" && argc >= 4) return fs::exists(dir / "fail-check") ? 1 : 0;
+    if (cmd == "resize" && argc >= 5) {
         std::fstream f(argv[3], std::ios::in | std::ios::out | std::ios::binary);
-        if (!f) return 1;
-        f.seekp(24);
-        for (int i = 7; i >= 0; --i) f.put(static_cast<char>((size >> (8 * i)) & 0xff));
-        return f ? 0 : 1;
+        return f && write_size(f, std::strtoull(argv[4], nullptr, 10)) ? 0 : 1;
+    }
+    if (cmd == "create" && argc >= 6 && std::strcmp(argv[2], "-f") == 0) {
+        {
+            std::ofstream(argv[4], std::ios::binary) << std::string("QFI\xfb", 4) << std::string(508, '\0');
+        }
+        std::fstream f(argv[4], std::ios::in | std::ios::out | std::ios::binary);
+        return f && write_size(f, std::strtoull(argv[5], nullptr, 10)) ? 0 : 1;
+    }
+    if (cmd == "convert" && argc >= 4) {
+        std::error_code ec;
+        fs::copy_file(argv[argc - 2], argv[argc - 1], fs::copy_options::overwrite_existing, ec);
+        return ec ? 1 : 0;
+    }
+    if (cmd == "info" && argc >= 4 && std::strcmp(argv[2], "--output=json") == 0) {
+        std::ifstream f(argv[3], std::ios::binary);
+        char h[32] = {};
+        if (!f.read(h, sizeof h)) { std::cerr << "qemu-img: Could not open '" << argv[3] << "'\n"; return 1; }
+        uint64_t size = 0;
+        for (int i = 24; i < 32; ++i) size = (size << 8) | static_cast<unsigned char>(h[i]);
+        std::error_code ec;
+        std::cout << "{\"virtual-size\": " << size << ", \"filename\": \"" << argv[3] << "\", \"format\": \""
+                  << (std::memcmp(h, "QFI\xfb", 4) == 0 ? "qcow2" : "raw") << "\", \"actual-size\": "
+                  << fs::file_size(argv[3], ec) << "}\n";
+        return 0;
     }
     return 2;
 }

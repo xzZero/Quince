@@ -7,6 +7,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wsm::runtime {
 
@@ -18,9 +19,11 @@ struct ReimsRun {
     std::string output;  // stdout and stderr together
 };
 
-// Spawns "<exe> <args>" in root with stdin NUL, as a child owned by wsmacd's job, and with
-// XDG_DATA_HOME/XDG_CACHE_HOME under root. On timeout or cancel the process is terminated.
-// on_output, if set, gets the output so far after each chunk (from a reader thread).
+// Spawns exe with split_reims_args(args) in root, stdin /dev/null, as a child owned by quinced
+// (spawn_owned, its own process group), with XDG_DATA_HOME=<root>/runtime and XDG_CACHE_HOME=<root>/cache
+// in its environment only, and without WAYLAND_DISPLAY or DISPLAY. On timeout or cancel its group
+// is killed (only reims-ctl itself for `start`: the QEMU it launched stays). on_output, if set, gets
+// the output so far after each chunk (on the calling thread).
 ReimsRun run_reims(const std::string& exe, const std::string& root, const std::string& args,
                    std::chrono::milliseconds timeout, const CancelToken* cancel = nullptr,
                    const std::function<void(const std::string& output_so_far)>& on_output = {});
@@ -28,5 +31,9 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
 // By the command's first word: create 6 h (includes the macOS download), start 10 min,
 // stop 3 min, anything else 2 min.
 std::chrono::milliseconds reims_timeout(std::string_view args);
+
+// reims-ctl's argv from a command line: whitespace separates words, `"` toggles quoting, and
+// everything inside quotes is literal (' included). reims_args.cpp never puts a `"` in a path.
+std::vector<std::string> split_reims_args(std::string_view args);
 
 } // namespace wsm::runtime

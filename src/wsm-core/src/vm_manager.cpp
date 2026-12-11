@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "wsm/vm_manager.hpp"
 
 #include <sstream>
@@ -11,11 +12,11 @@ std::string VmManager::build_qemu_command(const VmConfig& cfg) const {
         << "-machine q35,memory-backend=ram,max-ram-below-4g=1G "
         << "-object memory-backend-ram,id=ram,size=" << cfg.ram_mb << "M,share=on ";
 
-    if (cfg.enable_whpx) {
-        cmd << "-accel whpx ";
+    if (cfg.enable_kvm) {
+        cmd << "-accel kvm ";
     }
 
-    // Verified macOS Tahoe 26 WHPX CPU + PCI topology (matches reims-ctl slot assignments)
+    // Verified macOS Tahoe 26 CPU + PCI topology (matches reims-ctl slot assignments)
     cmd << "-m " << cfg.ram_mb << "M "
         << "-cpu Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,"
            "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check "

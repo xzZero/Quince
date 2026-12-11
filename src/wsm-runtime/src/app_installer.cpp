@@ -1,15 +1,25 @@
 #include "wsm/app_installer.hpp"
+#include "wsm/child_processes.hpp"
 #include "wsm/guest_app_path.hpp"
-#include "wsm/shell_integration.hpp"
-#include "wsm/ssh_tools.hpp"
+#include "wsm/guest_ssh.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/secret_file.hpp"
 
-#include <windows.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
+#include <thread>
 
 namespace wsm::runtime {
 
@@ -17,32 +27,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::string jesc(const std::string& s) {
-    std::string o;
-    for (char c : s) {
-        switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': break;
-            case '\t': o += "\\t"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) break;
-                o += c;
-        }
-    }
-    return o;
-}
+constexpr const char* kInbox = "Library/Caches/WSM/inbox";
+constexpr uint32_t kCopyTimeoutMs = 2 * 60 * 60 * 1000;   // an Xcode .xip is over 10 GB
 
 std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
 }
 
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() > suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 // A file name that's safe on the remote command line; keeps compound extensions (.tar.gz).
 std::string safe_remote_name(const std::string& name) {
     std::string o;
     for (char c : name) o += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
+    // The end (with the extension) fits guest_copy_to's 200-byte path next to the inbox prefix.
+    if (o.size() > 150) o.erase(0, o.size() - 150);
     return o.empty() ? std::string("package") : o;
 }
 
@@ -57,134 +59,111 @@ std::vector<std::string> split(const std::string& s, char d) {
     return out;
 }
 
-// Paths arrive as UTF-8 (HTTP body from the manager, Explorer handler, file picker). The narrow
-// std::filesystem / CreateProcessA APIs read them in the ANSI code page instead, so any non-ASCII
-// character (a Chinese, Cyrillic or accented folder name) made a present file "not found" (#123).
-std::wstring widen(const std::string& s, UINT cp) {
-    if (s.empty()) return {};
-    const DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-    int n = MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(cp, flags, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
+std::string stem_of(const std::string& name) {
+    const auto dot = name.find_last_of('.');
+    return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 }
 
-std::string narrow_utf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
+// Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino).
+// O_NONBLOCK: a FIFO swapped in after the check must not hang the worker (it is then refused).
+int open_checked(const fs::path& p, uint64_t dev, uint64_t ino) {
+    const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st{};
+    if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_dev) == dev &&
+        static_cast<uint64_t>(st.st_ino) == ino)
+        return fd;
+    if (fd >= 0) ::close(fd);
+    return -1;
 }
 
-// The file as Windows knows it: UTF-8 first, then the ANSI code page (older callers).
-fs::path resolve_local(const std::string& utf8) {
-    std::error_code ec;
-    fs::path p(widen(utf8, CP_UTF8));
-    if (!p.empty() && fs::exists(p, ec)) return p;
-    fs::path a(widen(utf8, CP_ACP));
-    if (!a.empty() && fs::exists(a, ec)) return a;
-    return p.empty() ? a : p;
-}
-
-// Last path component of a UTF-8 path, without converting through the ANSI code page.
-std::string utf8_filename(const std::string& path) {
-    std::string p = path;
-    while (!p.empty() && (p.back() == '\\' || p.back() == '/')) p.pop_back();
-    const auto cut = p.find_last_of("\\/");
-    return cut == std::string::npos ? p : p.substr(cut + 1);
-}
-
-std::string utf8_stem(const std::string& path) {
-    std::string n = utf8_filename(path);
-    const auto dot = n.find_last_of('.');
-    return dot == std::string::npos || dot == 0 ? n : n.substr(0, dot);
-}
-
-bool ascii_only(const std::wstring& w) {
-    for (wchar_t c : w) if (c > 126 || c < 32) return false;
-    return true;
-}
-
-int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
-    STARTUPINFOW si{}; si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return -1;
-    if (WaitForSingleObject(pi.hProcess, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 255);
-    DWORD code = 255;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return static_cast<int>(code);
+bool is_png(const fs::path& p) {
+    static const char sig[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1a', '\n'};
+    char head[8] = {};
+    std::ifstream in(p, std::ios::binary);
+    return in.read(head, 8) && std::memcmp(head, sig, 8) == 0;
 }
 
 } // namespace
 
-bool png_to_ico(const std::string& png_path, const std::string& ico_path) {
-    std::ifstream in(png_path, std::ios::binary);
-    if (!in) return false;
-    std::string png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (png.size() < 24 || png.compare(1, 3, "PNG") != 0) return false;
-    auto u32 = [](uint32_t v, std::string& o) { for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF); };
-    auto u16 = [](uint16_t v, std::string& o) { o += static_cast<char>(v & 0xFF); o += static_cast<char>(v >> 8); };
-    std::string ico;
-    u16(0, ico); u16(1, ico); u16(1, ico);               // ICONDIR: reserved, type=icon, count
-    ico += '\0'; ico += '\0'; ico += '\0'; ico += '\0';  // 256x256 (0 = 256), no palette, reserved
-    u16(1, ico); u16(32, ico);                           // planes, bpp
-    u32(static_cast<uint32_t>(png.size()), ico);
-    u32(22, ico);                                        // data offset
-    ico += png;
-    fs::create_directories(fs::path(ico_path).parent_path());
-    std::ofstream out(ico_path, std::ios::binary | std::ios::trunc);
-    out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
-    return static_cast<bool>(out);
+std::optional<InstallKind> install_kind_of(const fs::path& p) {
+    const std::string n = lower(p.filename().string());
+    for (const char* e : {".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".xip"})
+        if (ends_with(n, e)) return InstallKind::Archive;
+    if (ends_with(n, ".dmg")) return InstallKind::Dmg;
+    if (ends_with(n, ".pkg") || ends_with(n, ".mpkg")) return InstallKind::Pkg;
+    if (ends_with(n, ".app")) return InstallKind::App;
+    return std::nullopt;
 }
 
-AppInstaller::AppInstaller(std::string wsm_root, RuntimeHost& runtime, WindowStreamer& streamer,
+std::variant<InstallSource, std::string> check_install_source(const std::string& path, bool chosen_by_user,
+                                                              const std::vector<Share>& shares,
+                                                              const std::vector<fs::path>& protected_paths) {
+    // 1. Absolute, no NUL, resolvable. Every later check runs on the canonical path, so a symlink
+    //    is judged by its target.
+    if (path.empty() || path[0] != '/' || path.find('\0') != std::string::npos) return std::string("Give the full path of the file to install.");
+    std::error_code ec;
+    const fs::path canonical = fs::canonical(path, ec);
+    if (ec) return std::string("That file couldn't be found. It may have been moved.");
+    // 2. A known kind: a regular file, or a folder for .app.
+    const auto kind = install_kind_of(canonical);
+    struct stat st{};
+    if (!kind || ::stat(canonical.c_str(), &st) != 0 || (*kind == InstallKind::App ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)))
+        return std::string("Quince installs .dmg, .pkg, .mpkg, .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz and .xip files and .app folders.");
+    // 3. Never a protected path (keys, secrets, the data root...), nor a .app folder holding one
+    //    (tar would pack it).
+    const auto holds = [&](const fs::path& p) { return *kind == InstallKind::App && path_is_protected(p, {canonical}); };
+    if (path_is_protected(canonical, protected_paths) || std::any_of(protected_paths.begin(), protected_paths.end(), holds))
+        return std::string("Quince doesn't read files from that folder.");
+    // 4. Without the user's own pick, only a file in a shared folder.
+    if (!chosen_by_user && share_guest_path(shares, canonical).empty())
+        return std::string("That file isn't in a shared folder. Choose it in Quince to install it.");
+    InstallSource src;
+    src.canonical = canonical;
+    src.kind = *kind;
+    src.display_name = canonical.filename().string();
+    src.remote_name = safe_remote_name(src.display_name) + (*kind == InstallKind::App ? ".tar" : "");
+    src.dev = static_cast<uint64_t>(st.st_dev);
+    src.ino = static_cast<uint64_t>(st.st_ino);
+    return src;
+}
+
+AppInstaller::AppInstaller(std::string root, RuntimeHost& runtime, GuestLink& link, std::function<std::optional<GuestSsh>()> ssh,
                            AppRegistry& registry, std::mutex& registry_mu)
-    : root_(std::move(wsm_root)), runtime_(runtime), streamer_(streamer), registry_(registry), registry_mu_(registry_mu) {}
+    : root_(std::move(root)), runtime_(runtime), link_(link), ssh_(std::move(ssh)), registry_(registry), registry_mu_(registry_mu) {}
 
 AppInstaller::~AppInstaller() {
     if (worker_.joinable()) worker_.join();
 }
 
-uint64_t AppInstaller::start(const std::string& raw, bool open_after, bool accept_xcode_license, bool ios_platform) {
+uint64_t AppInstaller::begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform) {
     if (busy_.exchange(true)) return 0;
-    std::string path = raw;
-    while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '"')) path.pop_back();
-    while (!path.empty() && (path.front() == '"' || path.front() == ' ')) path.erase(0, 1);
-    uint64_t job = next_job_.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        st_ = InstallStatus{};
-        st_.job = job;
-        st_.running = true;
-        st_.file = utf8_filename(path);
-        st_.stage = "Getting ready";
-        st_.opens = open_after;
-        st_.accept_xcode_license = accept_xcode_license;
-        st_.ios_platform = ios_platform;
-    }
+    const uint64_t job = next_job_.fetch_add(1);
+    std::lock_guard<std::mutex> lk(mu_);
+    st_ = InstallStatus{};
+    st_.job = job;
+    st_.running = true;
+    st_.file = file;
+    st_.stage = "Getting ready";
+    st_.opens = open_after;
+    st_.accept_xcode_license = xcode_license;
+    st_.ios_platform = ios_platform;
+    return job;
+}
+
+uint64_t AppInstaller::start(const InstallSource& src, bool open_after, bool accept_xcode_license, bool ios_platform) {
+    const uint64_t job = begin(src.display_name, open_after, accept_xcode_license, ios_platform);
+    if (!job) return 0;
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, path, open_after, false, accept_xcode_license, ios_platform);
+    worker_ = std::thread(&AppInstaller::run, this, src, std::string(), open_after, accept_xcode_license, ios_platform);
     return job;
 }
 
 uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
-    if (!is_guest_app_path(a) || busy_.exchange(true)) return 0;
-    uint64_t job = next_job_.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        st_ = InstallStatus{};
-        st_.job = job;
-        st_.running = true;
-        st_.file = guest_app_name(a);
-        st_.stage = "Getting ready";
-        st_.opens = open_after;
-    }
+    if (!is_guest_app_path(a)) return 0;
+    const uint64_t job = begin(guest_app_name(a), open_after, true, false);
+    if (!job) return 0;
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true, true, false);
+    worker_ = std::thread(&AppInstaller::run, this, InstallSource{}, a, open_after, true, false);
     return job;
 }
 
@@ -194,18 +173,14 @@ InstallStatus AppInstaller::status() const {
 }
 
 std::string AppInstaller::status_json() const {
-    InstallStatus s = status();
-    std::ostringstream o;
-    o << "{\"job\":" << s.job << ",\"running\":" << (s.running ? "true" : "false")
-      << ",\"done\":" << (s.done ? "true" : "false") << ",\"ok\":" << (s.ok ? "true" : "false")
-      << ",\"percent\":" << s.percent << ",\"stage\":\"" << jesc(s.stage) << "\",\"error\":\"" << jesc(s.error)
-      << "\",\"file\":\"" << jesc(s.file) << "\",\"opens\":" << (s.opens ? "true" : "false")
-      << ",\"accept_xcode_license\":" << (s.accept_xcode_license ? "true" : "false")
-      << ",\"ios_platform\":" << (s.ios_platform ? "true" : "false") << ",\"apps\":[";
-    for (size_t i = 0; i < s.app_ids.size(); ++i)
-        o << (i ? "," : "") << "{\"id\":\"" << jesc(s.app_ids[i]) << "\",\"name\":\"" << jesc(s.app_names[i]) << "\"}";
-    o << "]}";
-    return o.str();
+    const InstallStatus s = status();
+    nlohmann::json apps = nlohmann::json::array();
+    for (size_t i = 0; i < s.app_ids.size(); ++i) apps.push_back({{"id", s.app_ids[i]}, {"name", s.app_names[i]}});
+    const nlohmann::json j = {{"job", s.job}, {"running", s.running}, {"done", s.done}, {"ok", s.ok}, {"percent", s.percent},
+                              {"stage", s.stage}, {"error", s.error}, {"file", s.file}, {"opens", s.opens},
+                              {"accept_xcode_license", s.accept_xcode_license}, {"ios_platform", s.ios_platform}, {"apps", apps}};
+    // Names come from the guest or a file name: invalid UTF-8 is replaced, never thrown.
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 void AppInstaller::set(int percent, const std::string& stage) {
@@ -222,118 +197,103 @@ void AppInstaller::fail(const std::string& error) {
     st_.error = error;
 }
 
-void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin, bool xcode_license, bool ios_platform) {
+void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform) {
     struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
     std::error_code ec;
-    fs::path source;
-    if (!builtin) {
-        source = path.empty() ? fs::path() : resolve_local(path);
-        if (source.empty() || !fs::exists(source, ec)) { fail("That file couldn't be found. It may have been moved."); return; }
-    }
 
-    // 1. Runtime awake and reachable.
+    // 1. Runtime awake and the guest reachable.
     set(5, "Starting the macOS runtime");
     std::string err;
-    const bool was_running = runtime_.status().state == RtState::Running;
     if (!runtime_.ensure_running(err)) { fail("The macOS runtime couldn't start: " + err); return; }
-    if (!was_running || !streamer_.watching()) streamer_.kick();
-    bool up = false;
-    for (int i = 0; i < 120 && !up; ++i) {
-        up = streamer_.guest_exec("true", nullptr, 15000) == 0;
-        if (!up) Sleep(2000);
-    }
-    if (!up) { fail("The macOS runtime didn't respond. Try again in a minute."); return; }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(240);
+    while (!link_.connected() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const auto g = link_.connected() ? ssh_() : std::nullopt;
+    if (!g) { fail("The macOS runtime didn't respond. Try again in a minute."); return; }
 
-    const std::string inbox = "Library/Caches/WSM/inbox";
-    streamer_.guest_exec("mkdir -p ~/" + inbox + " ~/Library/Caches/WSM/icons", nullptr, 20000);
-    if (!streamer_.copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-install.sh", "Library/Caches/WSM/wsm-install.sh")) {
-        fail("The installer couldn't be copied into the macOS runtime."); return;
+    {
+        const int fd = ::open((wsm::core::asset_dir() / "guest" / "agent" / "wsm-install.sh").c_str(), O_RDONLY | O_CLOEXEC);
+        const bool copied = fd >= 0 && guest_copy_to(*g, fd, "Library/Caches/WSM/wsm-install.sh", 60000);
+        if (fd >= 0) ::close(fd);
+        if (!copied) { fail("The installer couldn't be copied into the macOS runtime."); return; }
     }
     std::string install_cmd;
-    if (builtin) {
+    if (!builtin.empty()) {
         // Ships with macOS: nothing to copy, the script only reports it (path vetted in start_builtin).
-        set(45, "Adding " + guest_app_name(path));
+        set(45, "Adding " + guest_app_name(builtin));
         const std::string command = "zsh ~/Library/Caches/WSM/wsm-install.sh --builtin " +
-                                    guest_shell_quote(path) + " ~/Library/Caches/WSM/icons";
-        // SSH is launched through the Windows ANSI API; encode UTF-8 commands so Unicode app
-        // names arrive unchanged and shell metacharacters remain inside the quoted argument.
+                                    guest_shell_quote(builtin) + " ~/Library/Caches/WSM/icons";
+        // Encoded, so Unicode app names arrive unchanged and shell metacharacters stay inside the quoted argument.
         install_cmd = "printf %s " + guest_command_base64(command) + " | base64 -D | zsh";
     } else {
-    // 2. Copy in. A folder (.app on Windows) is packed first; it can't be copied as one file.
-    const std::string display_name = utf8_filename(path);
-    set(20, "Copying " + display_name);
-    std::string local, remote_name;
-    std::string tmp_pack;     // removed after the copy
-    const std::wstring staging_dir = widen(root_, CP_ACP) + L"\\cache\\tmp\\wsm-import";
-    fs::create_directories(staging_dir, ec);
-    if (fs::is_directory(source, ec)) {
-        // tar runs with the wide command line, so the source folder may have any name.
-        const std::wstring pack = staging_dir + L"\\wsm-pack-" + std::to_wstring(GetTickCount64()) + L".tar";
-        std::wstring cmd = L"\"" + system_tool(L"tar.exe") + L"\" -cf \"" + pack + L"\" -C \"" +
-                           source.parent_path().wstring() + L"\" \"" + source.filename().wstring() + L"\"";
-        if (run_hidden_w(cmd, 10 * 60 * 1000) != 0) { fail("The app folder couldn't be packed for copying."); return; }
-        tmp_pack = narrow_utf8(pack);
-        local = fs::path(pack).string();
-        remote_name = safe_remote_name(display_name) + ".tar";
-    } else if (ascii_only(source.wstring())) {
-        local = source.string();
-        remote_name = safe_remote_name(display_name);
-    } else {
-        // scp gets an ANSI command line: hand it an ASCII name for the same file. A hard link
-        // costs nothing on the same volume; elsewhere the file is copied once.
-        const std::wstring ext = source.extension().wstring();
-        const std::wstring staged = staging_dir + L"\\import-" + std::to_wstring(GetTickCount64()) +
-                                    (ascii_only(ext) ? ext : std::wstring());
-        if (!CreateHardLinkW(staged.c_str(), source.c_str(), nullptr) &&
-            !CopyFileExW(source.c_str(), staged.c_str(), nullptr, nullptr, nullptr, 0)) {
-            fail("The file couldn't be prepared for copying. Check that there is free space on the WSMac drive."); return;
+        // 2. Copy in, from the checked file's fd. A .app folder is packed with tar first (L-104).
+        set(20, "Copying " + src.display_name);
+        fs::path pack;
+        int fd = -1;
+        if (src.kind == InstallKind::App) {
+            const fs::path dir = fs::path(root_) / "cache" / "tmp" / "wsm-import";
+            std::string hex;
+            if (!wsm::core::ensure_private_dir(dir) || !wsm::core::random_hex(8, hex)) { fail("The app folder couldn't be packed for copying."); return; }
+            pack = dir / ("wsm-pack-" + hex + ".tar");
+            const int made = ::open(pack.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (made >= 0) ::close(made);
+            // "./<name>": a folder named "-x.app" is never read as an option. tar keeps symlinks as links.
+            const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", src.canonical.parent_path().string(),
+                                                           "./" + src.canonical.filename().string()});
+            const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(10));
+            if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
+            struct stat st{};
+            if (rc == 0 && ::stat(pack.c_str(), &st) == 0) fd = open_checked(pack, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
+            if (fd < 0) { fs::remove(pack, ec); fail("The app folder couldn't be packed for copying."); return; }
+        } else {
+            fd = open_checked(src.canonical, src.dev, src.ino);
+            if (fd < 0) { fail("That file changed after it was checked. Try again."); return; }
         }
-        tmp_pack = narrow_utf8(staged);
-        local = fs::path(staged).string();
-        remote_name = safe_remote_name(display_name);
-    }
-    bool copied = streamer_.copy_to_guest(local, inbox + "/" + remote_name);
-    if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
-    if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
+        const bool copied = guest_copy_to(*g, fd, std::string(kInbox) + "/" + src.remote_name, kCopyTimeoutMs);
+        ::close(fd);
+        if (!pack.empty()) fs::remove(pack, ec);
+        if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
 
-    // 3. Install inside macOS.
-    set(45, "Installing");
-    // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
-    const std::string consent = std::string(xcode_license ? "WSM_XCODE_LICENSE=accept " : "") +
-                                (xcode_license && ios_platform ? "WSM_XCODE_IOS=1 " : "");
-    install_cmd = consent + "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
-                  "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
+        // 3. Install inside macOS.
+        set(45, "Installing");
+        // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
+        const std::string consent = std::string(xcode_license ? "WSM_XCODE_LICENSE=accept " : "") +
+                                    (xcode_license && ios_platform ? "WSM_XCODE_IOS=1 " : "");
+        const std::string inbox = std::string("~/") + kInbox + "/" + src.remote_name;
+        install_cmd = consent + "zsh ~/Library/Caches/WSM/wsm-install.sh " + inbox + " ~/Library/Caches/WSM/icons; "
+                      "rc=$?; rm -f " + inbox + "; exit $rc";
     }
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
     std::string last_error;
-    int rc = streamer_.guest_exec(
-        install_cmd,
-        nullptr, 120 * 60 * 1000,   // Xcode: unpacking a .xip and its first-launch setup
+    const int rc = guest_exec_lines(*g, install_cmd, 120 * 60 * 1000,   // Xcode: unpacking a .xip and its first-launch setup
         [&](const std::string& line) {
             if (line.rfind("STAGE ", 0) == 0) set(60, line.substr(6));
             else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
             else if (line.rfind("APP ", 0) == 0) {
                 auto f = split(line.substr(4), '\t');
-                if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
+                if (f.size() < 5) return;
+                // The id becomes a file name: anything but a valid bundle id is dropped here.
+                if (!valid_bundle_id(f[0])) { std::cerr << "[apps] skipped an APP line with an invalid bundle id\n"; return; }
+                found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
+    const std::string what = builtin.empty() ? stem_of(src.display_name) : guest_app_name(builtin);
     if (rc != 0 || found.empty()) {
-        std::string why = last_error.empty() ? "the installer stopped unexpectedly" : last_error;
-        fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +
-             (builtin ? guest_app_name(path) : utf8_stem(path)) + ": " + why + ".");
+        const std::string why = last_error.empty() ? "the installer stopped unexpectedly" : last_error;
+        fail(std::string(builtin.empty() ? "Couldn't install " : "Couldn't add ") + what + ": " + why + ".");
         return;
     }
 
-    // 4. Icons, registry, shortcuts.
-    set(85, "Adding to Start menu and Desktop");
+    // 4. Icons and the library. Name, version and path are the guest's text, stored as given.
+    set(85, "Adding to the library");
+    fs::create_directories(fs::path(root_) / "runtime" / "apps" / "icons", ec);
     std::vector<std::string> ids, names;
-    for (auto& a : found) {
-        const std::string png = app_icon_file(root_, a.id, ".png"), ico = app_icon_file(root_, a.id, ".ico");
-        fs::create_directories(root_ + "\\runtime\\apps\\icons", ec);
-        // No icon for a bundle id that is not safe as a file name (empty paths).
-        if (!png.empty() && streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
-
+    for (const auto& a : found) {
+        const std::string png = app_icon_file(root_, a.id, ".png");
+        // Checked before it replaces the icon, so a non-PNG never sits at the served path.
+        const std::string fresh = png + ".new";
+        if (guest_copy_from(*g, a.png, fresh, 8ull << 20, 60000) && is_png(fresh)) fs::rename(fresh, png, ec);
+        fs::remove(fresh, ec);
         AppBundleInfo info;
         info.id = a.id;
         info.name = a.name;
@@ -347,8 +307,6 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
             registry_.upsert(info);
             registry_.save();
         }
-        std::string lnk;
-        create_app_start_menu_shortcut(a.name, a.id, fs::exists(ico, ec) ? ico : std::string(), lnk);
         ids.push_back(a.id);
         names.push_back(a.name);
     }
@@ -358,18 +316,48 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         st_.app_names = names;
     }
 
-    // 5. Open it.
-    if (open_after) {
-        set(95, "Opening " + names.front());
-        std::string lerr;
-        streamer_.launch_app(ids.front(), lerr);
-    }
+    // 5. Launchers and opening are P3's (on_installed).
+    if (on_installed) on_installed(ids, open_after);
     std::lock_guard<std::mutex> lk(mu_);
     st_.percent = 100;
-    st_.stage = names.size() == 1 ? (names.front() + (builtin ? " is ready" : " is installed")) : (std::to_string(names.size()) + " apps installed");
+    st_.stage = names.size() == 1 ? (names.front() + (builtin.empty() ? " is installed" : " is ready")) : (std::to_string(names.size()) + " apps installed");
     st_.running = false;
     st_.done = true;
     st_.ok = true;
+}
+
+const char* const kAppScanCommand =
+    "(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app; do [ -L \"$a\" ] && continue; "
+    "i=$(defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && echo \"APP|$i|$a\"; "
+    "done) 2>/dev/null; true";
+
+AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden) {
+    AppSyncPlan p;
+    std::vector<std::pair<std::string, std::string>> scanned;
+    std::set<std::string> present;
+    std::istringstream lines(scan_out);
+    for (std::string l; std::getline(lines, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (l.rfind("APP|", 0) != 0) continue;
+        const size_t bar = l.find('|', 4);
+        if (bar == std::string::npos) continue;
+        std::string id = l.substr(4, bar - 4);
+        present.insert(id);
+        scanned.emplace_back(std::move(id), l.substr(bar + 1));
+    }
+    for (const auto& h : hidden)
+        if (h.rfind("com.apple.", 0) == 0 || present.count(h)) p.hidden.insert(h);
+    p.hidden_changed = p.hidden.size() != hidden.size();
+    std::vector<std::pair<std::string, std::string>> all = {{"com.apple.Safari", "/Applications/Safari.app"},
+                                                            {"com.apple.AppStore", "/System/Applications/App Store.app"}};
+    all.insert(all.end(), scanned.begin(), scanned.end());
+    all.insert(all.end(), {{"com.apple.finder", "/System/Library/CoreServices/Finder.app"},
+                           {"com.apple.systempreferences", "/System/Applications/System Settings.app"},
+                           {"com.apple.Console", "/System/Applications/Utilities/Console.app"},
+                           {"com.apple.DiskUtility", "/System/Applications/Utilities/Disk Utility.app"}});
+    for (auto& a : all)
+        if (valid_bundle_id(a.first) && is_guest_app_path(a.second) && !p.hidden.count(a.first)) p.add.push_back(std::move(a));
+    return p;
 }
 
 } // namespace wsm::runtime

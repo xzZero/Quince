@@ -1,16 +1,13 @@
 #include "wsm/vm_paths.hpp"
-#include "wsm/child_processes.hpp"
 #include "wsm/runtime_password.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/guest_app_path.hpp"
-#include "wsm/ssh_private_key.hpp"
-#include "wsm/ssh_tools.hpp"
-#include "wsm/ssh_port.hpp"
-#include <windows.h>
+#include "wsm/guest_ssh.hpp"
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <vector>
+#include <thread>
 
 namespace wsm::runtime {
 namespace {
@@ -27,56 +24,27 @@ std::string kc_password(const std::string& password) {
     return bytes;
 }
 
-// The script and secret are delivered on stdin, not in a command line or the local HTTP API.
+// The script and secret are delivered on stdin, never in argv (visible in /proc).
 int run_guest_script(const std::string& root, const std::string& script) {
-    // Not inheritable: ssh gets only these, through its handle list (review item 9).
-    HANDLE read_pipe = nullptr, write_pipe = nullptr;
-    if (!CreatePipe(&read_pipe, &write_pipe, nullptr, 0)) return -1;
-    HANDLE nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                             OPEN_EXISTING, 0, nullptr);
-    if (nul == INVALID_HANDLE_VALUE) { CloseHandle(read_pipe); CloseHandle(write_pipe); return -1; }
-    std::string key = ssh_private_key_path(root);
-    if (key.empty()) { CloseHandle(read_pipe); CloseHandle(write_pipe); CloseHandle(nul); return -1; }
-    std::string cmd = ssh_tool_command("ssh") + " -T -i \"" + key +
-        "\" -p " + std::to_string(runtime_ssh_port(root)) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root) + ""
-        " -o LogLevel=ERROR -o ConnectTimeout=8 wsm@127.0.0.1 /bin/sh -s";
-    STARTUPINFOA si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE; si.hStdInput = read_pipe; si.hStdOutput = nul; si.hStdError = nul;
-    PROCESS_INFORMATION pi{};
-    std::vector<char> line(cmd.begin(), cmd.end()); line.push_back(0);
-    BOOL started = wsm::runtime::create_owned_process_inheriting_a(line.data(), CREATE_NO_WINDOW, nullptr, si,
-                                                                   {read_pipe, nul}, &pi);
-    CloseHandle(read_pipe); CloseHandle(nul);
-    if (!started) { CloseHandle(write_pipe); return -1; }
-    DWORD written = 0;
-    const bool sent = WriteFile(write_pipe, script.data(), static_cast<DWORD>(script.size()), &written, nullptr)
-                      && written == script.size();
-    CloseHandle(write_pipe);
-    DWORD wait = WaitForSingleObject(pi.hProcess, 60000), code = 255;
-    if (wait == WAIT_TIMEOUT) { TerminateProcess(pi.hProcess, 255); WaitForSingleObject(pi.hProcess, 2000); }
-    else GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return sent ? static_cast<int>(code) : -1;
+    const GuestSsh g = guest_ssh_for_root(root);
+    if (g.ssh_exe.empty() || g.key.empty()) return -1;
+    return guest_exec(g, "/bin/sh -s", 60000, nullptr, &script);
 }
 } // namespace
 
 bool read_runtime_password(const std::string& root, std::string& password, std::string& error) {
     // An unfinished change leaves password.pending; the saved password stays readable meanwhile
-    // (reconcile_runtime_password decides which of the two macOS accepts). The file is DPAPI-
-    // protected for this Windows user (TD-10); a P0-era plaintext file is protected on first read.
+    // (reconcile_runtime_password decides which of the two macOS accepts).
     const std::string file = path_for(root, "password");
-    bool legacy = false;
-    const auto stored = wsm::core::read_secret_file(file, &legacy);
+    const auto stored = wsm::core::read_secret_file(file, wsm::core::SecretPolicy::Tighten);
     if (!stored) {
         std::error_code ec;
-        error = std::filesystem::exists(file, ec) ? "The saved runtime password can't be read on this Windows account."
+        error = std::filesystem::exists(file, ec) ? "The saved runtime password can't be read by this account."
                                                   : "The runtime password is not available on this PC.";
         return false;
     }
     password = *stored;
-    while (!password.empty() && (password.back() == '\r' || password.back() == '\n')) password.pop_back();
     if (password.empty() || password.size() > 128) { error = "The saved runtime password is invalid."; return false; }
-    if (legacy) wsm::core::write_secret_file(file, password);   // best effort; read again next time
     return true;
 }
 
@@ -86,12 +54,10 @@ bool runtime_password_pending(const std::string& root) {
 }
 
 namespace {
-// Protected or legacy plaintext (a pending file written before TD-10).
 bool read_file_trimmed(const std::string& path, std::string& value) {
-    const auto stored = wsm::core::read_secret_file(path);
+    const auto stored = wsm::core::read_secret_file(path, wsm::core::SecretPolicy::Tighten);
     if (!stored) return false;
     value = *stored;
-    while (!value.empty() && (value.back() == '\r' || value.back() == '\n')) value.pop_back();
     return !value.empty() && value.size() <= 128;
 }
 
@@ -101,7 +67,7 @@ bool read_file_trimmed(const std::string& path, std::string& value) {
 bool runtime_reachable(const std::string& root, int (*runner)(const std::string&, const std::string&)) {
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (runner(root, "exit 0\n") == 0) return true;
-        if (attempt < 2) Sleep(2000);
+        if (attempt < 2) std::this_thread::sleep_for(std::chrono::seconds(2));
     }
     return false;
 }
@@ -123,7 +89,6 @@ bool reconcile_runtime_password_with_runner(const std::string& root, std::string
     const int rc = runner(root, script);
     std::error_code ec;
     if (rc == 0) {
-        // Saved protected, also when the pending file was legacy plaintext.
         if (!wsm::core::write_secret_file(path_for(root, "password"), proposed)) {
             error = "WSMac couldn't save the runtime password. Check that the WSMac folder is writable."; return false;
         }
@@ -152,16 +117,12 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
     if (!read_runtime_password(root, old, ignored)) old.clear();
     const std::string pending = path_for(root, "password.pending");
     // Exclusive creation prevents two manager windows from changing the account concurrently.
-    HANDLE file = CreateFileA(pending.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) { error = "Another password change is in progress. Try again in a moment."; return false; }
-    // The pending file holds the DPAPI-protected password (TD-10); CREATE_NEW above is the lock.
-    const auto protected_pw = wsm::core::protect_secret(password);
-    DWORD written = 0;
-    const bool saved = protected_pw &&
-                       WriteFile(file, protected_pw->data(), static_cast<DWORD>(protected_pw->size()), &written, nullptr) &&
-                       written == protected_pw->size() && FlushFileBuffers(file);
-    CloseHandle(file);
-    if (!saved) { DeleteFileA(pending.c_str()); error = "Could not save the pending password."; return false; }
+    // The 0600 pending file holds the password (TD-10); EEXIST (a stale file too, as in WSMac) is the lock.
+    if (!wsm::core::create_secret_file_exclusive(pending, password)) {
+        error = errno == EEXIST ? "Another password change is in progress. Try again in a moment."
+                                : "Could not save the pending password.";
+        return false;
+    }
     const std::string script =
         "set -u\nold=$(printf %s '" + guest_command_base64(old) + "' | /usr/bin/base64 -D)\n"
         "new=$(printf %s '" + guest_command_base64(password) + "' | /usr/bin/base64 -D)\n"
@@ -192,10 +153,12 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         }
         return false;
     }
-    if (!MoveFileExA(pending.c_str(), path_for(root, "password").c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (std::rename(pending.c_str(), path_for(root, "password").c_str()) != 0) {
         error = "macOS accepted the new password, but WSMac could not save it. It will be saved the next time you open Settings.";
         return false;
     }
+    // Durable once the folder is synced: a crash must not bring back the old password.
+    wsm::core::secret_detail::fsync_dir(std::filesystem::path(path_for(root, "password")).parent_path());
     return true;
 }
 

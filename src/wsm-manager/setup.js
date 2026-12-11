@@ -129,7 +129,7 @@ const VIEWS = {
     const e = S.env || {};
     const reuse = e.reuse_installer;
     const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < (e.disk_needed_bytes || 40e9);
-    const whpxUnavailable = e.whpx_ready === false;
+    const kvmUnavailable = e.kvm_ready === false;
     const pathTooLong = e.socket_path_ok === false;
     const DRIVE_KIND = { nvme: "NVMe SSD (fast)", ssd: "SSD (fast)", hdd: "Hard disk (slow)", usb: "USB drive (slow)" };
     pane.innerHTML = `
@@ -182,9 +182,9 @@ const VIEWS = {
       note.textContent = "This PC has an ARM processor. Windows can't run Intel macOS directly on it, so WSMac emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD PC.";
       pane.appendChild(note);
     }
-    if (whpxUnavailable) {
+    if (kvmUnavailable) {
       const warning = document.createElement("div"); warning.className = "err";
-      warning.textContent = e.whpx_problem || "Windows Hypervisor Platform is not available. Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and ensure the Windows hypervisor can start.";
+      warning.textContent = e.kvm_problem || "Windows Hypervisor Platform is not available. Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and ensure the Windows hypervisor can start.";
       pane.appendChild(warning);
     }
     if (lowSpace) {
@@ -197,8 +197,8 @@ const VIEWS = {
       warning.textContent = e.socket_problem || "The WSMac data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
       pane.appendChild(warning);
     }
-    foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true, lowSpace || whpxUnavailable || pathTooLong],
-         ...(whpxUnavailable ? [["Check again", async () => { S.env = null; await go("review"); }]] : []),
+    foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true, lowSpace || kvmUnavailable || pathTooLong],
+         ...(kvmUnavailable ? [["Check again", async () => { S.env = null; await go("review"); }]] : []),
          ["Back", () => go("runtime")]);
   },
 

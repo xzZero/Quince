@@ -67,7 +67,6 @@ static std::string events(const std::vector<QKey>& ev) {
 static int presets() {
     // windows-style (the default) is the mapping before KB: every key as vk_to_qcode has it.
     const KeyboardMap win;
-    CHECK(!win.mac_style && !win.translate_shortcuts && !win.capture_system_keys);
     for (uint32_t vk = 0; vk < 256; ++vk) CHECK(map_vk_to_qcode(win, vk) == vk_to_qcode(vk));
     CHECK(map_vk_to_qcode(win, VK_LCONTROL) == "meta_l" && map_vk_to_qcode(win, VK_RCONTROL) == "meta_r");
     CHECK(map_vk_to_qcode(win, VK_LWIN) == "ctrl" && map_vk_to_qcode(win, VK_RWIN) == "ctrl_r");
@@ -98,18 +97,7 @@ static int presets() {
 }
 
 static int overrides() {
-    // Names in .wsmacconfig: the keys and what they send.
-    CHECK(keyboard_key_index("leftCtrl") == 0 && keyboard_key_index("rightCtrl") == 1);
-    CHECK(keyboard_key_index("leftWin") == 2 && keyboard_key_index("rightWin") == 3);
-    CHECK(keyboard_key_index("leftAlt") == 4 && keyboard_key_index("rightAlt") == 5 && keyboard_key_index("capsLock") == 6);
-    CHECK(keyboard_key_index("LeftCtrl") == -1 && keyboard_key_index("shift") == -1 && keyboard_key_index("") == -1);
-    CHECK(mac_key_from_name("command") == MacKey::Command && mac_key_from_name("control") == MacKey::Control);
-    CHECK(mac_key_from_name("option") == MacKey::Option && mac_key_from_name("capsLock") == MacKey::CapsLock);
-    CHECK(mac_key_from_name("escape") == MacKey::Escape && mac_key_from_name("none") == MacKey::None);
-    CHECK(mac_key_from_name("default") == MacKey::Preset && mac_key_from_name("") == MacKey::Preset);
-    CHECK(!mac_key_from_name("cmd") && !mac_key_from_name("Command") && !mac_key_from_name("shift"));
-    for (const char* n : {"command", "control", "option", "capsLock", "escape", "none", "default"})
-        CHECK(mac_key_name(*mac_key_from_name(n)) == std::string(n));
+    // The key-name, keyboard_target and keyboard_has_command checks moved to wsmac_keyboard_map_tests (K1).
 
     // Each key's override wins over the preset, on its own side.
     KeyboardMap m;
@@ -122,7 +110,6 @@ static int overrides() {
     CHECK(map_vk_to_qcode(m, VK_LWIN) == "ctrl" && map_vk_to_qcode(m, VK_RWIN) == "meta_r");
     CHECK(map_vk_to_qcode(m, VK_LMENU) == "alt" && map_vk_to_qcode(m, VK_RMENU).empty());
     CHECK(map_vk_to_qcode(m, VK_CAPITAL) == "esc");
-    CHECK(keyboard_target(m, 0) == MacKey::Control && keyboard_target(m, 1) == MacKey::Command);
     m.keys[6] = MacKey::Option;
     CHECK(map_vk_to_qcode(m, VK_CAPITAL) == "alt");       // the left-hand key of the target
     m.keys[1] = MacKey::CapsLock;
@@ -132,20 +119,6 @@ static int overrides() {
     mac.keys[4] = MacKey::Command;  // Alt as Command, Windows key as Option: the Mac key order
     mac.keys[2] = MacKey::Option;
     CHECK(map_vk_to_qcode(mac, VK_LMENU) == "meta_l" && map_vk_to_qcode(mac, VK_LWIN) == "alt");
-
-    // The mapping must leave a Command key.
-    CHECK(keyboard_has_command(KeyboardMap{}));
-    KeyboardMap no_cmd;
-    no_cmd.keys[0] = no_cmd.keys[1] = MacKey::Control;
-    CHECK(!keyboard_has_command(no_cmd));
-    no_cmd.keys[6] = MacKey::Command;   // Caps Lock as Command is enough
-    CHECK(keyboard_has_command(no_cmd));
-    KeyboardMap mac_no_cmd;
-    mac_no_cmd.mac_style = true;
-    mac_no_cmd.keys[2] = MacKey::None;
-    CHECK(keyboard_has_command(mac_no_cmd));   // right Win is still Command
-    mac_no_cmd.keys[3] = MacKey::Option;
-    CHECK(!keyboard_has_command(mac_no_cmd));
     return 0;
 }
 

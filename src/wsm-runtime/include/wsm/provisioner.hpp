@@ -36,8 +36,8 @@ struct ProvSnapshot {
     std::string title, detail, error;
 };
 
-// What /api/setup/begin asks for (P3 H1). accepted_via: "setup wizard" or
-// "wsmac --install --accept-license".
+// What /api/setup/begin asks for (P3 H1). accepted_via: "setup wizard",
+// "quince --install --accept-license" or "quinced API"; license-acceptance.json records it.
 struct SetupRequest {
     std::string instance;
     std::string macos = "tahoe";
@@ -48,21 +48,27 @@ struct SetupRequest {
 
 struct ProvPlan {
     bool reuse_installer = false;
-    bool whpx_ready = false;
-    std::string whpx_problem;                // what to tell the user when !whpx_ready
-    bool emulated = false;                   // arm64 PC (or REIMS_ACCEL=tcg): macOS runs emulated, slower
+    bool installer_online = false;           // the installer is reims-util's online one (a DMG): macOS downloads during the install
+    bool kvm_ready = false;                  // probe_kvm: /dev/kvm usable (or emulated)
+    std::string kvm_problem;                 // what to tell the user when !kvm_ready
+    bool emulated = false;                   // arm64 host (or REIMS_ACCEL=tcg): macOS runs emulated, slower
     std::string installer_path, macos_name = "macOS Tahoe";
     uint64_t download_bytes = 0, disk_needed_bytes = 0, free_bytes = 0;
-    std::string drive;
+    std::string drive;                       // mount point of the storage's filesystem
     std::string drive_kind;                  // "nvme", "ssd", "hdd", "usb" or "" (unknown)
-    std::string fast_drive, fast_drive_kind;  // a faster drive with room for setup, if the chosen one is slow
+    std::string fast_drive, fast_drive_kind;  // mount point of a faster drive with room for setup, if the chosen one is slow
     uint64_t fast_drive_free = 0;
     int minutes = 45;
     bool socket_path_ok = true;              // reims-ctl's qmp.sock and WSMac's own sockets fit AF_UNIX
     std::string socket_problem;              // what to tell the user when !socket_path_ok
+    std::string graphics;                    // K5: graphics_for(the chosen macOS, [runtime] graphics)
 };
 
+// Test-only access to the cancel token and SetupCancelled (wsmac_setup_payload_tests).
+struct ProvisionerTestAccess;
+
 class Provisioner {
+    friend struct ProvisionerTestAccess;
 public:
     explicit Provisioner(std::string wsm_root);
     ~Provisioner();
@@ -85,6 +91,10 @@ public:
     // runs or any instance runs.
     bool select(const VmPaths& vm, std::string& err);
     VmPaths current() const;
+    // Setup's first step: reims-ctl create for the instance's macOS, from a found installer, else
+    // reims-ctl's catalog (Tahoe only), else a failure that names the installer to add (K5).
+    // Public for wsmac_setup_payload_tests; setup runs it from begin().
+    bool step_create_runtime();
 
 private:
     struct SetupCancelled {};
@@ -96,7 +106,6 @@ private:
     void run();
     void set(ProvState s, double pct, const std::string& title, const std::string& detail = {});
     void fail(const std::string& why);
-    bool step_create_runtime();
     bool step_boot_recovery(bool* setup_detected = nullptr);
     bool step_install();
     bool step_wait_first_boot();
@@ -104,21 +113,22 @@ private:
     bool step_finish();
 
     // first-boot setup helpers
-    bool make_payload(const std::string& dir, std::string& err);
     bool boot_into_recovery();      // OpenCore Cmd+R hotkey, then Terminal (Shift+Cmd+T)
     bool restart_vm();              // power off, wait for QEMU to be gone, start (retried)
-    struct SetupLock {              // runtime\config\setup-running while setup drives the VM
+    struct SetupLock {              // <instance config>/setup-running while setup drives the VM
         explicit SetupLock(const std::filesystem::path& path);
         ~SetupLock();
         std::string path_;
     };
+    // The one guest SSH helper: guest_exec with the hardened options, on the setup VM's port.
+    int guest_run(const std::string& remote, uint32_t timeout_ms, std::string* out = nullptr) const;
     bool ssh_ok(uint32_t timeout_ms, bool require_desktop = true) const;
     bool ssh_signin_status(uint32_t timeout_ms, std::string& summary) const;
     void adopt_account_password();   // L-320: keep the password a repaired import signs in with
     bool request_guest_restart() const;
     bool skip_setup_assistant_via_ssh() const;
     void apply_install_io_profile();
-    std::string stage_stick_dir() const;   // cache\tmp folder behind the setup stick (P3 R1)
+    std::string stage_stick_dir() const;   // cache/tmp folder behind the setup stick (P3 R1)
     bool make_stage_stick() const;          // copies the staging and disk-pick scripts into it
     bool stage_stick_attached() const;      // the VM starts with the stick and it has the scripts
     std::string script_to_tmp(const std::string& name, bool stick) const;
@@ -145,9 +155,13 @@ private:
     uint64_t disk_bytes() const;
 public:
     const std::string& vm_dir() const { return vm_dir_; }
+    std::string qmp_sock() const;   // reims-ctl's QMP socket for that VM (qmp_socket_path)
+    // The first-boot payload in dir (0700): authorized_keys, password, kcpassword, the offline
+    // setup script, all 0600. Makes the guest key and the saved password when missing.
+    bool make_payload(const std::string& dir, std::string& err);
     // Worker-thread wait that ends early, with SetupCancelled, when setup is cancelled. The time
     // slept goes to the sleep ledger under the caller's line (P5 W1).
-    void pause_ms(DWORD ms, std::source_location at = std::source_location::current()) const;
+    void pause_ms(uint32_t ms, std::source_location at = std::source_location::current()) const;
     void log(const std::string& line) const;
 private:
 
@@ -163,7 +177,7 @@ private:
     int setup_crash_restarts_ = 0;
     bool payload_new_password_ = false;   // make_payload made the runtime password (L-320)
     // How many times longer setup's waits are: 4 where the runtime is emulated (arm64 PCs, TCG),
-    // which boots and installs macOS several times slower than WHPX; 1 otherwise.
+    // which boots and installs macOS several times slower than KVM; 1 otherwise.
     int slow_ = 1;
     std::string drive_kind_;   // drive_kind() of the macOS disk's drive; "" = unknown (1x)
     bool shell_refused_ = false;   // guest_shell's command was never acknowledged (worker thread only)

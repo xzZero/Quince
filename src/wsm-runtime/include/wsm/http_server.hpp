@@ -3,8 +3,6 @@
 // connections, one total read deadline per request and a request size cap.
 #include "wsm/api_router.hpp"
 
-#include <winsock2.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -29,11 +27,12 @@ public:
     HttpServer(const HttpServer&) = delete;
     HttpServer& operator=(const HttpServer&) = delete;
 
-    // Binds 127.0.0.1:port only (0 = ephemeral), exclusive and not inheritable by children.
+    // Binds 127.0.0.1:port only (0 = ephemeral), close-on-exec. SO_REUSEADDR lets a restart bind
+    // over TIME_WAIT; a second live listener on the port still fails.
     bool listen(uint16_t port, std::string& err);
     uint16_t port() const { return port_; }
     void start();
-    // Closes the listener, joins the accept thread, waits at most 10 s for open connections.
+    // Wakes and joins the accept thread, closes the listener, waits at most 10 s for open connections.
     void stop();
 
 private:
@@ -42,9 +41,9 @@ private:
 
     const ApiRouter& router_;
     HttpServerLimits limits_;
-    SOCKET listen_sock_ = INVALID_SOCKET;
+    int listen_fd_ = -1;
+    int wake_fd_ = -1;  // eventfd: closing a listening fd does not wake poll/accept on Linux
     uint16_t port_ = 0;
-    bool wsa_ok_ = false;
     std::atomic<bool> running_{false};
     std::thread accept_thread_;
     std::shared_ptr<Shared> shared_;

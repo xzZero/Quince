@@ -84,6 +84,7 @@ std::optional<VmToml> read_vm_toml(const fs::path& file) {
             if (key == "cpus") { const long v = std::atol(val.c_str()); if (v > 0 && v <= 64) t.cpus = static_cast<int>(v); }
             else if (key == "memory_mib" || key == "memory") { const uint64_t m = parse_mib(val); if (m >= 1024) t.memory_mib = m; }
             else if (key == "macos") t.macos = val;
+            else if (key == "graphics") t.graphics = val;
             else if (key == "extra_args" && !raw.empty() && raw[0] == '[') t.extra_args = string_array(raw, in);
         } else if (section == "[network]" && key == "ssh_port") {
             const long v = std::atol(val.c_str());

@@ -1,7 +1,7 @@
 // P3 I2: one vm.toml reader with one set of defaults; the installer is chosen by macOS name (TD-39).
 #include "wsm/vm_toml.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -20,7 +20,7 @@
 int main() {
     namespace fs = std::filesystem;
     using namespace wsm::runtime;
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-vm-toml-test-" + std::to_string(GetCurrentProcessId()));
+    const fs::path dir = fs::temp_directory_path() / ("wsmac-vm-toml-test-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -29,6 +29,9 @@ int main() {
     auto owner = read_vm_toml(WSMAC_VM_TOML_FIXTURE);
     CHECK(owner && owner->cpus == 4 && owner->memory_mib == 5120 && owner->ssh_port == 2322);
     CHECK(owner->gpu == "8086:3e92");
+    CHECK(owner->graphics == "reims-vgpu");
+    std::ofstream(dir / "svga.toml") << "name = \"x\"\ngraphics = \"vmware-svga\"\n";
+    CHECK(read_vm_toml(dir / "svga.toml")->graphics == "vmware-svga");
 
     std::ofstream(dir / "g.toml") << "name = \"x\"\ncpus = 6\nmemory = \"8G\"\nmacos = \"sonoma\"\n";
     auto g = read_vm_toml(dir / "g.toml");
@@ -37,7 +40,7 @@ int main() {
     CHECK(read_vm_toml(dir / "m.toml")->memory_mib == 6144);
     std::ofstream(dir / "d.toml") << "name = \"x\"\n";
     auto d = read_vm_toml(dir / "d.toml");
-    CHECK(d && d->cpus == 4 && d->memory_mib == 5120);
+    CHECK(d && d->cpus == 4 && d->memory_mib == 5120 && d->graphics == "reims-vgpu");   // reims-ctl: none named = reims-vgpu
     // ssh_port only counts in [network]; a same-named key elsewhere is ignored.
     std::ofstream(dir / "s.toml") << "[other]\nssh_port = 1\n[network]\nssh_port = 53222\n";
     CHECK(read_vm_toml(dir / "s.toml")->ssh_port == 53222);

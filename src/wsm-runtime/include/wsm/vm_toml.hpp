@@ -16,6 +16,7 @@ struct VmToml {
     int ssh_port = 0;        // [network] ssh_port; 0 when absent
     std::string gpu;         // [gpu] select (e.g. "8086:3e92"); empty when absent
     std::string macos;       // top-level macos slug, when reims-ctl wrote one
+    std::string graphics = "reims-vgpu";   // top-level graphics; reims-ctl runs reims-vgpu when none is named
     std::string mac;         // [network] mac; empty when absent
     std::vector<std::string> extra_args;   // the top-level extra_args list, parsed (not text found elsewhere)
 };

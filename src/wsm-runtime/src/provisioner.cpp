@@ -27,10 +27,17 @@
 #include "wsm/vm_toml.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/macos_profile.hpp"
+#include "wsm/reims_contract.hpp"
+#include "wsm/wsmac_config.hpp"
 #include "wsm/progress_watch.hpp"
 #include "wsm/gpu_choice.hpp"
+#include "wsm/guest_ssh.hpp"
+#include "wsm/paths.hpp"
 
-#include <windows.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +48,7 @@
 #include <iterator>
 #include <random>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -50,10 +58,22 @@ namespace {
 // The colour-coded result channel (kRecoveryColourFns, read_verdict) is in recovery_script.hpp.
 std::string read_all(const std::string& path);
 
-constexpr const char* kStageStickName = "wsm-setup-stick";   // folder under cache\tmp
+constexpr const char* kStageStickName = "wsm-setup-stick";   // folder under cache/tmp
 
 constexpr const char* kRecoveryRefused =
     "The macOS Recovery terminal didn't accept setup's commands. Close other heavy programs and press Try again.";
+
+// Bytes this user may still write on the filesystem holding path.
+std::optional<uint64_t> free_bytes(const fs::path& path) {
+    struct statvfs v{};
+    if (statvfs(path.c_str(), &v) != 0) return std::nullopt;
+    return static_cast<uint64_t>(v.f_bavail) * v.f_frsize;
+}
+
+// A guest provision script from the staged asset tree (K1).
+fs::path provision_script(const std::string& name) { return wsm::core::asset_dir() / "guest" / "provision" / name; }
+
+uint64_t host_mib() { return wsm::core::host_total_ram_bytes() / (1024 * 1024); }
 
 } // namespace
 
@@ -80,9 +100,9 @@ Provisioner::Provisioner(std::string root) : root_(std::move(root)) {
     macos_ = recorded_macos(selected_).value_or("tahoe");
     vm_ = selected_.name;
     vm_dir_ = selected_.vm_dir().string();
-    reims_ctl_ = root_ + "\\cache\\cargo\\bin\\reims-ctl.exe";
-    qemu_img_ = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
-    share_dir_ = root_ + "\\fs";
+    reims_ctl_ = wsm::core::tool_path("reims-ctl", root_).string();   // the AppImage's bundled copy first
+    qemu_img_ = wsm::core::tool_path("qemu-img", root_).string();
+    share_dir_ = (fs::path(root_) / "fs").string();
     if (fs::exists(current().ready_marker())) {
         snap_.state = ProvState::Ready; snap_.percent = 100; snap_.title = "macOS is ready";
     }
@@ -126,10 +146,13 @@ bool Provisioner::cancel(std::string& err) {
     return true;
 }
 
-// Every unix socket the runtime uses must fit AF_UNIX's 108 bytes: reims-ctl's qmp.sock in the
-// data folder, and WSMac's own in the per-user socket folder.
+// reims-ctl's QMP socket for the VM setup drives (K1 qmp_socket_path).
+std::string Provisioner::qmp_sock() const { return wsm::core::qmp_socket_path(vm_dir_, vm_).string(); }
+
+// Every unix socket the runtime uses must fit AF_UNIX's 108 bytes: reims-ctl's qmp.sock (the data
+// folder's, else the runtime dir's), and WSMac's own in the per-user socket folder.
 std::string Provisioner::socket_problem() const {
-    if (!unix_socket_path_fits(vm_dir_ + "\\qmp.sock"))
+    if (const std::string q = qmp_sock(); q.empty() || !unix_socket_path_fits(q))
         return "The WSMac data folder path is too long for the runtime's control socket. Choose a shorter folder.";
     return runtime_socket_problem(runtime_socket_dir(root_));
 }
@@ -141,7 +164,7 @@ bool Provisioner::claim_run() {
     return true;
 }
 
-void Provisioner::pause_ms(DWORD ms, std::source_location at) const {
+void Provisioner::pause_ms(uint32_t ms, std::source_location at) const {
     const auto t0 = std::chrono::steady_clock::now();
     const bool cancelled = cancel_.wait_for(std::chrono::milliseconds(ms));
     sleeps_.add(at.line(), static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
@@ -170,9 +193,11 @@ void Provisioner::run_cancellable(const std::function<void()>& body) {
 }
 
 void Provisioner::log(const std::string& line) const {
-    SYSTEMTIME st; GetLocalTime(&st);
-    char ts[32]; snprintf(ts, sizeof(ts), "%02d:%02d:%02d ", st.wHour, st.wMinute, st.wSecond);
-    append_log(root_ + "\\logs\\provision.log", ts + line + "\n");   // rotated at 5 MiB (TD-42)
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&now, &tm);
+    char ts[32]; std::strftime(ts, sizeof(ts), "%H:%M:%S ", &tm);
+    append_log((fs::path(root_) / "logs/provision.log").string(), ts + line + "\n");   // rotated at 5 MiB (TD-42)
 }
 
 void Provisioner::set(ProvState s, double pct, const std::string& title, const std::string& detail) {
@@ -204,55 +229,128 @@ std::string Provisioner::to_json() const {
 
 // ---------------------------------------------------------------- discovery
 
+namespace {
+
+enum class InstallerKind { Offline, Online };
+
+// The SHA-256 an online installer's sidecar <file>.sha256 records: one sha256sum line, 64
+// lower-case hex, two spaces, the file's name. "" when the sidecar is missing or malformed.
+std::string recorded_sha256(const fs::path& f) {
+    std::ifstream in(f.string() + ".sha256", std::ios::binary);
+    std::string text(std::istreambuf_iterator<char>(in), {});
+    if (!text.empty() && text.back() == '\n') text.pop_back();
+    const std::string name = f.filename().string();
+    if (text.size() != 66 + name.size() || text.compare(64, 2, "  ") != 0 || text.compare(66, std::string::npos, name) != 0) return {};
+    for (size_t i = 0; i < 64; ++i)
+        if (!std::isdigit(static_cast<unsigned char>(text[i])) && (text[i] < 'a' || text[i] > 'f')) return {};
+    return text.substr(0, 64);
+}
+
+// An installer setup can use, by type (K5, round 6 C2), else nullopt:
+//  - offline macOS-<Name>-...-offline-installer.img: complete (no .part), a regular file over 10 GB;
+//  - online macOS-<Name>-online-installer.dmg (Apple's recovery image): no .part, a regular file
+//    (a symlink is followed) of 300 MB to 3 GB whose last 512 bytes start "koly" (a UDIF trailer,
+//    reims-ctl's is_dmg), with its .sha256 sidecar. The hash itself is checked before create.
+std::optional<InstallerKind> usable_installer(const fs::path& f) {
+    std::error_code ec;
+    const auto n = f.filename().string();
+    if (n.find(".part") != std::string::npos || !fs::is_regular_file(f, ec)) return std::nullopt;
+    const uint64_t size = fs::file_size(f, ec);
+    if (ec) return std::nullopt;
+    if (n.find("-offline-installer.img") != std::string::npos)
+        return size > 10ull * 1000 * 1000 * 1000 ? std::optional(InstallerKind::Offline) : std::nullopt;
+    if (n.rfind("macOS-", 0) != 0 || !n.ends_with("-online-installer.dmg") || size < 300000000ull || size > 3000000000ull)
+        return std::nullopt;
+    std::ifstream in(f, std::ios::binary);
+    char koly[4] = {};
+    in.seekg(static_cast<std::streamoff>(size - 512));
+    if (!in.read(koly, 4) || std::string_view(koly, 4) != "koly" || recorded_sha256(f).empty()) return std::nullopt;
+    return InstallerKind::Online;
+}
+
+// sha256sum's hash of f (lower-case hex), "" when it can't run, takes over 10 minutes or setup is
+// cancelled. About 10 s for 1 GB on a hard disk.
+std::string file_sha256(const fs::path& f, const CancelToken& cancel) {
+    int out_fd = -1;
+    SpawnOptions o;
+    o.stdout_read = &out_fd;
+    const pid_t pid = spawn_owned({"/usr/bin/sha256sum", "--", f.string()}, o);
+    if (pid < 0) return {};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+    std::string out;
+    char buf[256];
+    bool eof = false;
+    while (!eof && !cancel.cancelled()) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) break;
+        pollfd p[2] = {{out_fd, POLLIN, 0}, {cancel.fd(), POLLIN, 0}};
+        const int r = poll(p, 2, static_cast<int>(left));
+        if (r < 0 && errno != EINTR) break;
+        if (r <= 0 || !p[0].revents) continue;   // EINTR, timeout or cancel: rechecked by the loop
+        const ssize_t n = read(out_fd, buf, sizeof(buf));
+        if (n > 0) out.append(buf, static_cast<size_t>(n));
+        else if (n == 0 || errno != EINTR) eof = true;
+    }
+    close(out_fd);
+    const auto rc = eof ? wait_owned(pid, std::chrono::seconds(10)) : std::nullopt;
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(500)); return {}; }
+    // A name with "\" or a newline makes sha256sum escape it and start the line with "\".
+    if (!out.empty() && out[0] == '\\') out.erase(0, 1);
+    return *rc == 0 && out.size() >= 64 ? out.substr(0, 64) : std::string();
+}
+
+} // namespace
+
 ProvPlan Provisioner::plan() const {
     ProvPlan p;
     p.socket_problem = socket_problem();
     p.socket_path_ok = p.socket_problem.empty();
-    const auto whpx = wsm::core::probe_whpx(true);
-    // An arm64 PC's hypervisor runs no x86-64 guest: macOS runs emulated there, without WHPX.
+    const auto kvm = wsm::core::probe_kvm();
+    // An arm64 host's KVM runs no x86-64 guest: macOS runs emulated there, without KVM.
     p.emulated = wsm::core::runtime_emulated();
-    p.whpx_ready = p.emulated || (whpx.hypervisor_present && whpx.partition_create_verified);
-    p.whpx_problem = p.whpx_ready ? "" : wsm::core::whpx_unavailable_message(whpx);
+    p.kvm_ready = p.emulated || kvm.device_usable;
+    p.kvm_problem = p.kvm_ready ? "" : wsm::core::kvm_unavailable_message(kvm);
     std::error_code ec;
-    // A complete offline installer image is 13-20 GB; a partial download ends in .part.
-    auto complete_image = [&ec](const fs::path& f) {
-        const auto n = f.filename().string();
-        return n.find("-offline-installer.img") != std::string::npos && n.find(".part") == std::string::npos &&
-               fs::is_regular_file(f, ec) && fs::file_size(f, ec) > 10ull * 1000 * 1000 * 1000;
+    std::vector<fs::path> offline, online;
+    const auto add = [&](const fs::path& f) {
+        if (const auto kind = usable_installer(f)) (*kind == InstallerKind::Offline ? offline : online).push_back(f);
     };
-    std::vector<fs::path> images;
-    for (auto& e : fs::directory_iterator(fs::path(root_) / "runtime" / "reims-ctl" / "installers", ec))
-        if (complete_image(e.path())) images.push_back(e.path());
+    for (auto& e : fs::directory_iterator(fs::path(root_) / "runtime" / "reims-ctl" / "installers", ec)) add(e.path());
     {
-        std::ifstream cfg(root_ + "\\runtime\\config\\installer-path.txt", std::ios::binary);
+        std::ifstream cfg((fs::path(root_) / "runtime/config/installer-path.txt").string(), std::ios::binary);
         std::string line;
         std::getline(cfg, line);
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         // The user's own image is a fallback: one in the downloads folder comes first.
-        if (!line.empty() && !pick_installer(images, setup_macos()) && complete_image(fs::u8path(line))) images.push_back(fs::u8path(line));
+        if (!line.empty() && !pick_installer(offline, setup_macos()) && !pick_installer(online, setup_macos())) add(fs::path(line));
     }
-    // Chosen by macOS name, newest first (TD-39); never "whichever the folder listed last".
-    if (const auto chosen = pick_installer(images, setup_macos())) {
+    // Chosen by macOS name, newest first (TD-39); never "whichever the folder listed last". For one
+    // version an offline image wins: nothing more to download.
+    auto chosen = pick_installer(offline, setup_macos());
+    if (!chosen) { chosen = pick_installer(online, setup_macos()); p.installer_online = chosen.has_value(); }
+    if (chosen) {
         p.reuse_installer = true;
         p.installer_path = chosen->string();
         const auto name = chosen->filename().string();
-        if (name.rfind("macOS-", 0) == 0) {
+        if (!p.installer_online && name.rfind("macOS-", 0) == 0) {
             auto rest = name.substr(6);
             auto dash = rest.find('-');
             p.macos_name = "macOS " + rest.substr(0, dash) + " " + rest.substr(dash + 1, rest.find('-', dash + 1) - dash - 1);
         }
     }
     const MacosProfile& profile = *macos_profile(setup_macos());   // sizes per macOS version (TD-29)
-    if (!p.reuse_installer) p.macos_name = profile.name;
-    p.download_bytes = p.reuse_installer ? 0 : profile.download_bytes;
-    p.disk_needed_bytes = (p.reuse_installer ? 0 : profile.download_bytes) + profile.disk_needed_bytes;
+    p.graphics = graphics_for(&profile, load_wsmac_config(wsmac_config_path()).runtime_graphics);
+    if (!p.reuse_installer || p.installer_online) p.macos_name = profile.name;
+    // An online installer is Apple's recovery image: macOS itself still downloads during the install.
+    p.download_bytes = p.reuse_installer && !p.installer_online ? 0 : profile.download_bytes;
+    p.disk_needed_bytes = p.download_bytes + profile.disk_needed_bytes;
     const auto storage = runtime_storage_path(root_);
-    p.drive = storage.root_name().string();
-    ULARGE_INTEGER freeb{};
     // L-118: a new data root has no storage folder yet; ask its nearest existing parent.
-    if (GetDiskFreeSpaceExW(existing_ancestor(storage).c_str(), &freeb, nullptr, nullptr)) p.free_bytes = freeb.QuadPart;
+    const auto existing = existing_ancestor(storage);
+    p.drive = mount_point_of(fs::weakly_canonical(existing, ec), read_mounts());
+    if (const auto f = free_bytes(existing)) p.free_bytes = *f;
     p.minutes = p.reuse_installer ? 45 : 75;
-    p.drive_kind = drive_kind(p.drive);
+    p.drive_kind = drive_kind(existing.string());
     if (p.drive_kind == "hdd" || p.drive_kind == "usb") {
         p.minutes = p.reuse_installer ? 100 : 130;   // measured: 80 min for the 92 % step alone on USB
         p.fast_drive = faster_drive_with_space(p.drive, p.disk_needed_bytes + 5000000000ull, &p.fast_drive_kind, &p.fast_drive_free);
@@ -265,31 +363,24 @@ ProvPlan Provisioner::plan() const {
 
 // What QEMU said when it exited at start, as something the user can act on. Without this every
 // start failure read "didn't start" and people waited or retried forever (no Vulkan driver:
-// the 42 % report; WHPX refusing the virtual CPU: issue #138).
+// the 42 % report; the hypervisor refusing the virtual CPU: issue #138).
 static std::string start_failure_text(const std::string& out, const std::string& fallback);
 static std::string start_failure(const std::string& out, const std::string& fallback) {
     return start_failure_text(out, fallback) + wsm::runtime::nested_vm_note();
 }
 static std::string start_failure_text(const std::string& out, const std::string& fallback) {
     if (out.find("Unable to find a Vulkan driver") != std::string::npos || out.find("rt-refused-vulkan") != std::string::npos ||
-        out.find("vkCreateInstance failed") != std::string::npos) {
-        // WSM's runtime is an x64 program there, which loads x64 Vulkan drivers only: Microsoft's
-        // compatibility pack brings one over Direct3D 12.
-        if (wsm::core::host_is_arm64())
-            return "WSMac's macOS graphics need Vulkan, which this ARM PC doesn't offer to x64 programs yet. Install "
-                   "\"OpenCL, OpenGL, and Vulkan Compatibility Pack\" from the Microsoft Store and the latest graphics "
-                   "driver for this PC, restart Windows and try again.";
-        return "This PC's graphics driver has no Vulkan support, which WSMac's macOS graphics need. Install the latest "
-               "driver for your graphics card from Intel, AMD or NVIDIA (not \"Microsoft Basic Display Adapter\"), "
-               "restart Windows and try again.";
-    }
-    if (out.find("Failed to create a virtual processor") != std::string::npos ||
-        out.find("Failed to enable nested virtualization") != std::string::npos)
-        return "Windows refused to create the virtual CPU. Turn on virtualization (Intel VT-x / AMD SVM) in the BIOS, "
-               "make sure Windows Hypervisor Platform is on and Windows is up to date, then restart and try again.";
+        out.find("vkCreateInstance failed") != std::string::npos)
+        return "This PC's graphics driver has no Vulkan support, which Quince's macOS graphics need. Install your "
+               "distribution's Vulkan driver for your graphics card (Mesa for Intel and AMD, or NVIDIA's driver), "
+               "then try again.";
+    if (out.find("failed to initialize kvm") != std::string::npos || out.find("Could not access KVM kernel module") != std::string::npos ||
+        out.find("kvm_init_vcpu") != std::string::npos)
+        return "KVM refused to create the virtual CPU. Turn on virtualization (Intel VT-x / AMD SVM) in the BIOS, make "
+               "sure your account can use /dev/kvm (the kvm group), then try again.";
     if (out.find("not enough memory") != std::string::npos || out.find("Cannot allocate memory") != std::string::npos ||
         out.find("failed to allocate") != std::string::npos)
-        return "Windows didn't have enough free memory to start macOS. Close other programs or lower the memory in "
+        return "This PC didn't have enough free memory to start macOS. Close other programs or lower the memory in "
                "Settings > Resources, then try again.";
     return fallback;
 }
@@ -337,16 +428,16 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
 
 bool Provisioner::vm_running() const {
     std::string resp;
-    return wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").execute("{\"execute\":\"query-status\"}", resp, 1500);
+    return wsm::core::QmpUnixClient(qmp_sock()).execute("{\"execute\":\"query-status\"}", resp, 1500);
 }
 
 bool Provisioner::recover_paused_setup_vm() {
     std::string response;
-    if (!wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").execute("{\"execute\":\"query-status\"}", response, 1500)) return false;
+    if (!wsm::core::QmpUnixClient(qmp_sock()).execute("{\"execute\":\"query-status\"}", response, 1500)) return false;
     const auto state = qmp_status_name(response);
     if (!unexpected_setup_stop(state)) return false;
     if (state == "io-error") {
-        // Nearly always a full drive on Windows: say so, with numbers.
+        // Nearly always a full drive: say so, with numbers.
         if (out_of_space(4ull * 1000 * 1000 * 1000)) return true;
         fail("The macOS disk reported an I/O error. Check free space and save a diagnostic report before retrying.");
         return true;
@@ -361,14 +452,11 @@ bool Provisioner::recover_paused_setup_vm() {
     return true;
 }
 
-// Free bytes where the runtime's disk lives (a junction may point at another drive).
+// Free bytes where the runtime's disk lives (a symlink may point at another drive).
 uint64_t Provisioner::runtime_free_bytes() const {
-    ULARGE_INTEGER freeb{};
-    std::wstring dir = fs::path(vm_dir_).wstring();
     std::error_code ec;
-    if (!fs::exists(vm_dir_, ec)) dir = existing_ancestor(runtime_storage_path(root_)).wstring();
-    if (GetDiskFreeSpaceExW(dir.c_str(), &freeb, nullptr, nullptr)) return freeb.QuadPart;
-    return UINT64_MAX;
+    const fs::path dir = fs::exists(vm_dir_, ec) ? fs::path(vm_dir_) : existing_ancestor(runtime_storage_path(root_));
+    return free_bytes(dir).value_or(UINT64_MAX);
 }
 
 // Issue #117: setup carried on with a nearly full drive; QEMU then paused the disk (ENOSPC) and
@@ -376,7 +464,7 @@ uint64_t Provisioner::runtime_free_bytes() const {
 bool Provisioner::out_of_space(uint64_t reserve_bytes) {
     const uint64_t free_now = runtime_free_bytes();
     if (free_now == UINT64_MAX || free_now >= reserve_bytes) return false;
-    const auto drive = runtime_storage_path(root_).root_name().string();
+    const auto drive = mount_point_of(fs::absolute(existing_ancestor(runtime_storage_path(root_))), read_mounts());
     char gb[32]; snprintf(gb, sizeof(gb), "%.1f", static_cast<double>(free_now) / 1e9);
     char need[32]; snprintf(need, sizeof(need), "%.0f", static_cast<double>(reserve_bytes) / 1e9);
     fail("The drive " + drive + " is almost full (" + gb + " GB free). Free at least " + need +
@@ -385,13 +473,19 @@ bool Provisioner::out_of_space(uint64_t reserve_bytes) {
 }
 
 uint64_t Provisioner::disk_bytes() const {
-    std::error_code ec; auto s = fs::file_size(vm_dir_ + "\\disk.qcow2", ec); return ec ? 0 : s;
+    std::error_code ec; auto s = fs::file_size((fs::path(vm_dir_) / "disk.qcow2").string(), ec); return ec ? 0 : s;
 }
 
 bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
-    std::string ppm = root_ + "\\cache\\tmp\\prov_screen.ppm", err;
-    fs::create_directories(root_ + "\\cache\\tmp");
-    if (!wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").capture_screendump_ppm(ppm, err)) return false;
+    std::string ppm = (fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), err;
+    wsm::core::ensure_private_dir(fs::path(root_) / "cache/tmp");
+    // QEMU writes into an existing file and keeps its mode: the guest's screen stays 0600 (and so
+    // do the logs/*.ppm copies, which copy_file makes with the same mode).
+    if (const int fd = wsm::core::secret_detail::open_retry(ppm.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
+        if (fchmod(fd, 0600) != 0) log("screen dump: couldn't restrict " + ppm);
+        close(fd);
+    }
+    if (!wsm::core::QmpUnixClient(qmp_sock()).capture_screendump_ppm(ppm, err)) return false;
     std::ifstream f(ppm, std::ios::binary);
     std::string magic; int maxv = 0;
     f >> magic >> w >> h >> maxv; f.get();
@@ -411,7 +505,7 @@ double Provisioner::screen_fraction_nonblack() const {
 
 bool Provisioner::guest_shell(const std::string& cmd, const std::string& failure_log) {
     shell_refused_ = false;
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(qmp_sock());
     const std::string line = ack_wrapped(cmd, failure_log);
     log("guest$ " + cmd);
     RecoveryTyping io;
@@ -481,7 +575,7 @@ static Verdict wait_verdict(Provisioner* self, const std::function<bool(std::vec
                 }
             if (n && lit * 20 <= n && t - last_wake >= 30) {
                 last_wake = t;
-                wsm::core::QmpUnixClient q(self->vm_dir() + "\\qmp.sock");
+                wsm::core::QmpUnixClient q(self->qmp_sock());
                 std::string response;
                 q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                           "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"
@@ -536,10 +630,10 @@ void Provisioner::save_recovery_evidence(const std::string& why, const std::stri
                ", menu titles at x " + (titles.empty() ? "none" : titles);
     }
     log("Recovery control evidence (" + why + "): macOS profile " + profile.slug + ", Terminal colours " + expected + ", " + seen +
-        "; screen saved as logs\\" + screen_name + ".ppm");
+        "; screen saved as logs/" + screen_name + ".ppm");
     std::error_code ec;
-    fs::create_directories(root_ + "\\logs", ec);
-    fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\" + screen_name + ".ppm",
+    fs::create_directories((fs::path(root_) / "logs").string(), ec);
+    fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs" / (screen_name + ".ppm")).string(),
                   fs::copy_options::overwrite_existing, ec);
 }
 
@@ -547,7 +641,7 @@ void Provisioner::save_recovery_evidence(const std::string& why, const std::stri
 // (Shift+Cmd+T, any resolution), else through the menu. Verified twice: Terminal's window on
 // screen before anything is typed, then a command's green verdict.
 bool Provisioner::open_recovery_terminal() {
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(qmp_sock());
     auto dump = [this](std::vector<uint8_t>& p, int& w, int& h) { return screen_dump(p, w, h); };
     const RecoveryMenu& menu = macos_profile(setup_macos())->menu;
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -591,8 +685,28 @@ bool Provisioner::open_recovery_terminal() {
 // ---------------------------------------------------------------- steps
 
 bool Provisioner::step_create_runtime() {
-    if (fs::exists(vm_dir_ + "\\vm.toml")) { log("reusing existing runtime definition"); return true; }
+    if (fs::exists((fs::path(vm_dir_) / "vm.toml").string())) { log("reusing existing runtime definition"); return true; }
     auto p = plan();
+    const MacosProfile& profile = *macos_profile(setup_macos());
+    // K5: both checks come before any download or create.
+    if (p.reuse_installer && p.installer_online) {
+        set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
+        const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path, cancel_);
+        if (got.empty()) {
+            if (cancel_.cancelled()) throw SetupCancelled{};   // the user's cancel, not a failed check
+            fail("Quince couldn't check the macOS installer " + p.installer_path + ".");
+            return false;
+        }
+        if (got != want) { fail("The macOS installer " + p.installer_path + " does not match its recorded SHA-256."); return false; }
+    }
+    if (!p.reuse_installer && !reims_catalog_has(setup_macos())) {
+        // shortcut: no reims-util call yet; P4's installer spike may make the image here.
+        const std::string name = profile.name.substr(profile.name.rfind(' ') + 1);
+        fail(profile.name + " needs an installer image: put macOS-" + name + "-online-installer.dmg (from reims-util) with its "
+             ".sha256 file in " + (fs::path(root_) / "runtime/reims-ctl/installers").string() +
+             ", or name one in runtime/config/installer-path.txt.");
+        return false;
+    }
     char about[32];
     snprintf(about, sizeof(about), "About %.1f GB", static_cast<double>(p.download_bytes) / 1e9);
     log("macOS: " + setup_macos() + " (" + p.macos_name + ")");
@@ -603,19 +717,19 @@ bool Provisioner::step_create_runtime() {
     std::string create_output;
     // The first macOS boot can speak Setup Assistant prompts before the account exists.
     // Keep only this VM silent during installation; enable its audio after offline setup.
-    MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
-    const uint64_t host_mib = GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys / (1024 * 1024) : 16384;
-    const uint64_t install_mib = host_mib >= 24 * 1024 ? 8192 : setup_memory_mib(host_mib);
+    const uint64_t mib = host_mib() ? host_mib() : 16384;
+    const uint64_t install_mib = mib >= 24 * 1024 ? 8192 : setup_memory_mib(mib);
     // Use the discovered image explicitly: a newer Apple catalog must not turn a
     // reusable local installer into another full macOS download.
-    SYSTEM_INFO si{}; GetSystemInfo(&si);
-    const int setup_cpus = si.dwNumberOfProcessors >= 16 ? 8 : si.dwNumberOfProcessors >= 12 ? 6 : 4;
+    const unsigned cpus = std::thread::hardware_concurrency();
+    const int setup_cpus = cpus >= 16 ? 8 : cpus >= 12 ? 6 : 4;
     const int ssh_port = instance_ssh_port(root_, current());
     forget_guest_host_key(root_);   // the new disk gets a new host key (TD-12)
     std::string create_cmd;
     try {
         create_cmd = create_args(current(), setup_macos(), p.reuse_installer ? std::optional<fs::path>(p.installer_path) : std::nullopt,
-                                 install_mib, setup_cpus, ssh_port > 0 ? ssh_port : kDefaultSshPort);
+                                 install_mib, setup_cpus, ssh_port > 0 ? ssh_port : kDefaultSshPort,
+                                 graphics_for(&profile, load_wsmac_config(wsmac_config_path()).runtime_graphics), p.installer_online);
     } catch (const std::invalid_argument&) {
         fail("The macOS installer's path can't be used. Move it to a folder without quotes in its name."); return false;
     }
@@ -629,14 +743,14 @@ bool Provisioner::step_create_runtime() {
     }
     reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=1");
     // Keep the entire 128 GiB qcow2 L2 metadata table (16 MiB) in RAM during installation so
-    // macOS's ~200 GB of install I/O never thrashes NTFS with metadata seeks.
+    // macOS's ~200 GB of install I/O never thrashes the host filesystem with metadata seeks.
     apply_install_io_profile();
     return true;
 }
 
-// While macOS installs: keep the qcow2 L2 table in memory and let Windows cache the writes
-// without a flush for every fsync of the installer (each flush is a full disk cache flush on
-// Windows: minutes of the 92 % step on SSDs, far more on hard disks). Install data is
+// While macOS installs: keep the qcow2 L2 table in memory and let the host cache the writes
+// without a flush for every fsync of the installer (each flush is a full disk cache flush:
+// minutes of the 92 % step on SSDs, far more on hard disks). Install data is
 // disposable: a host crash meanwhile means setup runs again, exactly as before. First boot
 // (96 %) replaces these options with the runtime's own, which flush normally.
 // The same start also attaches the setup stick (P3 R1): the installer-staging and disk-pick
@@ -644,22 +758,22 @@ bool Provisioner::step_create_runtime() {
 // The stick holds only WSMac's own scripts, no secrets.
 void Provisioner::apply_install_io_profile() {
     if (fs::exists(current().ready_marker()) || vm_running()) return;
-    const std::string toml = read_all(vm_dir_ + "\\vm.toml");
+    const std::string toml = read_all((fs::path(vm_dir_) / "vm.toml").string());
     if (toml.find("cap.sock") != std::string::npos) return;   // the runtime's own options
     const bool stage_stick = toml.find(kStageStickName) != std::string::npos;
     if (toml.find("wsmpayload") != std::string::npos && !stage_stick) return;   // first-boot setup's stick
     const bool stick_ok = make_stage_stick();
     if (toml.find("cache.no-flush=on") != std::string::npos && (stage_stick || !stick_ok)) return;
-    reims(set_extra_args(VmPaths{root_, vm_}, ExtraArgs{true, stick_ok ? fs::u8path(stage_stick_dir()) : fs::path{}, {}}));
+    reims(set_extra_args(VmPaths{root_, vm_}, ExtraArgs{true, stick_ok ? fs::path(stage_stick_dir()) : fs::path{}, {}}));
 }
 
-std::string Provisioner::stage_stick_dir() const { return root_ + "\\cache\\tmp\\" + kStageStickName; }
+std::string Provisioner::stage_stick_dir() const { return (fs::path(root_) / "cache/tmp" / kStageStickName).string(); }
 
 bool Provisioner::make_stage_stick() const {
     std::error_code ec;
     fs::create_directories(stage_stick_dir(), ec);
     for (const char* name : {"wsm-stage-installer.sh", "wsm-pick-disk.sh"}) {
-        fs::copy_file(root_ + "\\src\\wsm-guest\\provision\\" + name, stage_stick_dir() + "\\" + name,
+        fs::copy_file(provision_script(name), fs::path(stage_stick_dir()) / name,
                       fs::copy_options::overwrite_existing, ec);
         if (ec) { log(std::string("setup stick: ") + name + " missing (" + ec.message() + ")"); return false; }
     }
@@ -669,8 +783,8 @@ bool Provisioner::make_stage_stick() const {
 // The running VM was started with the stick (its vm.toml names it) and the stick has its files.
 bool Provisioner::stage_stick_attached() const {
     std::error_code ec;
-    return read_all(vm_dir_ + "\\vm.toml").find(kStageStickName) != std::string::npos &&
-           fs::exists(stage_stick_dir() + "\\wsm-stage-installer.sh", ec) && fs::exists(stage_stick_dir() + "\\wsm-pick-disk.sh", ec);
+    return read_all((fs::path(vm_dir_) / "vm.toml").string()).find(kStageStickName) != std::string::npos &&
+           fs::exists((fs::path(stage_stick_dir()) / "wsm-stage-installer.sh").string(), ec) && fs::exists((fs::path(stage_stick_dir()) / "wsm-pick-disk.sh").string(), ec);
 }
 
 // A command that leaves guest script <name> at /tmp/<name>: copied from the stick, or typed
@@ -679,10 +793,10 @@ bool Provisioner::stage_stick_attached() const {
 // copy against the exact bytes put on the stick.
 std::string Provisioner::script_to_tmp(const std::string& name, bool stick) const {
     if (stick) {
-        const std::string on_stick = read_all(stage_stick_dir() + "\\" + name);
+        const std::string on_stick = read_all((fs::path(stage_stick_dir()) / name).string());
         return on_stick.empty() ? std::string() : stick_copy_command(name, "/Volumes", "/tmp/" + name, on_stick);
     }
-    auto text = read_all(root_ + "\\src\\wsm-guest\\provision\\" + name);
+    auto text = read_all(provision_script(name).string());
     text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
     return text.empty() ? std::string() : recovery_script_transfer(text, "/tmp/" + name);
 }
@@ -728,7 +842,7 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
         if (ssh_ok(8000, false)) {
             log(std::string("booting recovery (") + phase + "): installed macOS account is already reachable; preserving disk and continuing sign-in");
             std::error_code ec;
-            fs::remove(vm_dir_ + "\\wsm-installing", ec);
+            fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
             if (setup_detected) *setup_detected = true;
             return true;
         }
@@ -742,7 +856,7 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
                     recognize_setup_assistant(confirm.data(), cw, ch).step == first.step) {
                     log(std::string("booting recovery (") + phase + "): installed macOS Setup Assistant detected; preserving disk and continuing account setup");
                     std::error_code ec;
-                    fs::remove(vm_dir_ + "\\wsm-installing", ec);
+                    fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
                     if (setup_detected) *setup_detected = true;
                     return true;
                 }
@@ -761,7 +875,7 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
 }
 
 bool Provisioner::step_install() {
-    if (fs::exists(vm_dir_ + "\\wsm-installed")) {   // never erase an installed macOS
+    if (fs::exists((fs::path(vm_dir_) / "wsm-installed").string())) {   // never erase an installed macOS
         fail("macOS is already installed on this disk, and WSMac won't erase it. Save a diagnostic report.");
         return false;
     }
@@ -771,7 +885,7 @@ bool Provisioner::step_install() {
         log(std::string(step) + " verdict: " + (result == Verdict::Green ? "success" : result == Verdict::Red ? "command failed" : "no verdict before timeout"));
         if (result != Verdict::Green) {
             std::error_code ec;
-            fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\installer-error-screen.ppm",
+            fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/installer-error-screen.ppm").string(),
                           fs::copy_options::overwrite_existing, ec);
         }
         return result;
@@ -792,7 +906,7 @@ bool Provisioner::step_install() {
     // The system disk is the one internal physical disk of exactly the VM disk's size that holds
     // neither OpenCore, the installer nor the stick (wsm-pick-disk.sh, TD-18); only its output is
     // erased. If "Macintosh HD" already has the Install app (an interrupted earlier run), keep it.
-    const auto disk_size = qcow2_virtual_size(vm_dir_ + "\\disk.qcow2");
+    const auto disk_size = qcow2_virtual_size((fs::path(vm_dir_) / "disk.qcow2").string());
     if (!disk_size) { fail("WSMac couldn't read the size of the macOS disk. Save a diagnostic report."); return false; }
     const std::string pick_disk = script_to_tmp("wsm-pick-disk.sh", stick);
     if (pick_disk.empty()) { fail("The disk selection script is missing. Repair the WSMac installation."); return false; }
@@ -829,15 +943,15 @@ bool Provisioner::step_install() {
             snap_.detail = "Preparing the local installer; " + std::to_string(t / 60) + " min elapsed. Your downloaded installer is kept.";
         }
         std::string reply;
-        if (wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").execute("{\"execute\":\"query-blockstats\"}", reply, 3000))
+        if (wsm::core::QmpUnixClient(qmp_sock()).execute("{\"execute\":\"query-blockstats\"}", reply, 3000))
             if (const auto io = blockstats_io_bytes(reply)) watch.update(*io, std::chrono::steady_clock::now());
         stalled = watch.stalled(std::chrono::steady_clock::now());
         return !stalled;
     });
     if (stalled) {
         std::error_code ec;
-        fs::create_directories(root_ + "\\logs", ec);
-        fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\last-recovery-screen.ppm",
+        fs::create_directories((fs::path(root_) / "logs").string(), ec);
+        fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/last-recovery-screen.ppm").string(),
                       fs::copy_options::overwrite_existing, ec);
         fail("Copying the macOS installer made no progress for " + std::to_string(stall_after.count() / 60) +
              " minutes. Close other heavy programs and press Try again. Your downloaded installer is kept.");
@@ -846,7 +960,7 @@ bool Provisioner::step_install() {
     if (copy != Verdict::Green) { fail("The macOS installer couldn't be copied to the disk."); return false; }
 
     // License acceptance was given explicitly by the user in the setup wizard (recorded in
-    // runtime\config\license-acceptance.json) before begin() could be called.
+    // runtime/config/license-acceptance.json) before begin() could be called.
     set(ProvState::Installing, 58, "Installing macOS", "Your PC can be used normally meanwhile");
     // The stage script names the app it verified (on the target, or on the installer disk
     // when nothing had to be copied); an older script leaves only the target's app.
@@ -861,7 +975,7 @@ bool Provisioner::step_install() {
                 "/tmp/wsm-install.log")) {
         fail("WSMac couldn't start the macOS installation command. Save a diagnostic report."); return false;
     }
-    std::ofstream(vm_dir_ + "\\wsm-installing", std::ios::binary) << "startosinstall launched\n";
+    std::ofstream((fs::path(vm_dir_) / "wsm-installing").string(), std::ios::binary) << "startosinstall launched\n";
     return true;
 }
 
@@ -937,7 +1051,7 @@ bool Provisioner::step_wait_first_boot() {
                 log("first boot shows no picture for " + std::to_string(dark_limit / 60) + " min with macOS written (" + std::to_string(size_now / 1000000000ull) +
                     " GB); continuing with account setup from Recovery");
                 std::error_code ec;
-                fs::remove(vm_dir_ + "\\wsm-installing", ec);
+                fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
                 return true;
             }
             // Every 5 minutes, what the install is doing: the 92 % reports only ever had "took
@@ -958,7 +1072,7 @@ bool Provisioner::step_wait_first_boot() {
             if (card && saw_dark && t >= 8 * 60 * slow_ && t - card_since >= 90 * slow_ && quiet_since >= 0 && t - quiet_since >= 120 * slow_) {
                 log("macOS initial setup detected (unrecognised Setup Assistant screen, disk quiet); starting WSMac account setup");
                 std::error_code ec;
-                fs::remove(vm_dir_ + "\\wsm-installing", ec);
+                fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
                 return true;
             }
         }
@@ -969,7 +1083,7 @@ bool Provisioner::step_wait_first_boot() {
                 recognize_setup_assistant(confirmation.data(), cw, ch).step == setup_screen.step) {
                 log("macOS initial setup detected; starting WSMac account setup");
                 std::error_code ec;
-                fs::remove(vm_dir_ + "\\wsm-installing", ec);
+                fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
                 return true;
             }
         }
@@ -978,15 +1092,15 @@ bool Provisioner::step_wait_first_boot() {
         const auto screen_verdict = captured ? read_verdict(frame, frame_w, frame_h) : Verdict::None;
         if (captured && screen_verdict == Verdict::None) {
             std::error_code ec;
-            fs::create_directories(root_ + "\\logs", ec);
-            fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\last-installer-screen.ppm",
+            fs::create_directories((fs::path(root_) / "logs").string(), ec);
+            fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/last-installer-screen.ppm").string(),
                           fs::copy_options::overwrite_existing, ec);
         }
         if (captured && screen_verdict == Verdict::Red) {
             std::error_code ec;
-            fs::remove(vm_dir_ + "\\wsm-installing", ec);
-            fs::create_directories(root_ + "\\logs", ec);
-            fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\installer-error-screen.ppm",
+            fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
+            fs::create_directories((fs::path(root_) / "logs").string(), ec);
+            fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/installer-error-screen.ppm").string(),
                           fs::copy_options::overwrite_existing, ec);
             fail("The macOS installer reported an error before first boot. Save a diagnostic report.");
             return false;
@@ -1009,7 +1123,7 @@ bool Provisioner::step_wait_first_boot() {
             last_wake = t;
             // Some Tahoe screens ignore Shift alone while asleep. Move the pointer without
             // clicking anything, then wake the keyboard, as confirmed in issue #42.
-            wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+            wsm::core::QmpUnixClient q(qmp_sock());
             std::string response;
             q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                       "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"
@@ -1026,59 +1140,40 @@ bool Provisioner::step_wait_first_boot() {
 // After the install, macOS would stop at Setup Assistant with no account WSM can use. The
 // fix runs offline, from the installed disk's own Recovery (no installer image needed, so it
 // also works after the installer was cleaned up):
-//   payload folder on Windows -> QEMU virtual FAT USB stick "WSMPAYLOAD"
+//   payload folder on the host -> QEMU virtual FAT USB stick "WSMPAYLOAD"
 //   reboot holding Cmd+R (tapped: OpenCore's KeySupport forgets keys that don't repeat)
 //   Terminal via Shift+Cmd+T -> sh wsm-offline-setup.sh -> green/red verdict
 //   normal boot -> auto-login -> SSH with the new key proves it.
 
 namespace {
 
-int run_quiet(const std::string& cmdline, DWORD timeout_ms) {
-    STARTUPINFOA si{}; si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION pi{};
-    std::string cl = cmdline;
-    if (!wsm::runtime::create_owned_process_a(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return -1;
-    if (WaitForSingleObject(pi.hProcess, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 255);
-    DWORD code = 255;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    return static_cast<int>(code);
+// Runs argv[0] (an absolute path) with stdio on /dev/null; its exit code, or -1 when it can't start
+// or runs past timeout_ms (it is killed then).
+int run_quiet(const std::vector<std::string>& argv, uint32_t timeout_ms) {
+    SpawnOptions o;
+    o.unset_env = kHeadlessUnsetEnv;
+    const int null_fd = wsm::core::secret_detail::open_retry("/dev/null", O_RDWR | O_CLOEXEC);
+    if (null_fd < 0) return -1;
+    o.stdio = {-1, null_fd, null_fd};
+    const pid_t pid = spawn_owned(argv, o);
+    close(null_fd);
+    if (pid < 0) return -1;
+    const auto rc = wait_owned(pid, std::chrono::milliseconds(timeout_ms));
+    if (!rc) { kill_owned(pid, std::chrono::milliseconds(500)); return -1; }
+    return *rc;
 }
 
-int run_quiet_capture(const std::string& cmdline, DWORD timeout_ms, std::string& out) {
-    out.clear();
-    // Not inheritable: the child gets only these, through its handle list (review item 9).
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, nullptr, 0)) return -1;
-    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    STARTUPINFOA si{}; si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
-    si.wShowWindow = SW_HIDE;
-    si.hStdInput = nul; si.hStdOutput = wr; si.hStdError = wr;
-    PROCESS_INFORMATION pi{};
-    std::string cl = cmdline;
-    std::vector<HANDLE> inherited{wr};
-    if (nul != INVALID_HANDLE_VALUE) inherited.push_back(nul);
-    BOOL started = wsm::runtime::create_owned_process_inheriting_a(cl.data(), CREATE_NO_WINDOW, nullptr, si, inherited, &pi);
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    CloseHandle(wr);
-    if (!started) { CloseHandle(rd); return -1; }
-    if (WaitForSingleObject(pi.hProcess, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 255);
-    DWORD avail = 0;
-    while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail > 0 && out.size() < 512) {
-        char buf[256];
-        DWORD got = 0;
-        const DWORD want = std::min<DWORD>(avail, sizeof(buf));
-        if (!ReadFile(rd, buf, want, &got, nullptr) || got == 0) break;
-        out.append(buf, got);
+// Writes a payload file 0600 (never through a symlink), whatever the umask.
+bool write_private_file(const fs::path& file, const std::string& data) {
+    const int fd = wsm::core::secret_detail::open_retry(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = fchmod(fd, 0600) == 0;
+    for (size_t done = 0; ok && done < data.size();) {
+        const ssize_t n = write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) ok = false; else done += static_cast<size_t>(n);
     }
-    DWORD code = 255;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(rd);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    while (!out.empty() && (out.back() == '\r' || out.back() == '\n' || out.back() == ' ')) out.pop_back();
-    return static_cast<int>(code);
+    return close(fd) == 0 && ok;
 }
 
 std::string read_all(const std::string& path) {
@@ -1100,46 +1195,45 @@ std::string kcpassword(const std::string& pw) {
 
 bool Provisioner::make_payload(const std::string& dir, std::string& err) {
     if (!ssh_tools_available()) { err = ssh_tools_missing_message(); return false; }
-    const std::string guest = current().guest_dir().string();
-    const std::string key = guest + "\\id_ed25519", pwfile = guest + "\\password";
+    const fs::path guest = current().guest_dir();
+    const fs::path key = guest / "id_ed25519", pwfile = guest / "password";
     std::error_code ec;
-    fs::create_directories(guest, ec);
-    // The runtime's SSH key: made once, on this PC, never shipped.
+    if (!wsm::core::ensure_private_dir(guest)) { err = "Quince couldn't create its private runtime folder."; return false; }
+    // The runtime's SSH key: made once, on this PC, never shipped. (No E3 ssh options apply to key generation.)
     if (!fs::exists(key, ec)) {
-        int rc = run_quiet(ssh_tool_command("ssh-keygen") + " -q -t ed25519 -N \"\" -C wsm-runtime -f \"" + key + "\"", 60000);
-        if (rc != 0 || !fs::exists(key + ".pub", ec)) { err = "Windows' OpenSSH client (ssh-keygen) isn't available."; return false; }
+        const int rc = run_quiet({system_tool("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "wsm-runtime", "-f", key.string()}, 60000);
+        if (rc != 0 || !fs::exists(key.string() + ".pub", ec)) { err = "OpenSSH's ssh-keygen (/usr/bin/ssh-keygen) isn't available."; return false; }
     }
     // OpenSSH refuses a private key other accounts can read.
-    if (ssh_private_key_path(root_).empty()) { err = "WSMac couldn't protect its private SSH key."; return false; }
+    if (ssh_private_key_path(current()).empty()) { err = "WSMac couldn't protect its private SSH key."; return false; }
     // The runtime account's password (only for auto-login; WSM itself logs in with the key).
-    // Kept DPAPI-protected (TD-10); the payload below must hold it in plain text for Recovery.
-    bool legacy_pw = false;
-    const auto stored_pw = wsm::core::read_secret_file(pwfile, &legacy_pw);
-    if (!stored_pw && fs::exists(pwfile, ec)) { err = "WSMac can't read the saved runtime password on this Windows account."; return false; }
+    // Kept in a 0600 file (TD-10, E2); the payload below must hold it in plain text for Recovery.
+    const auto stored_pw = wsm::core::read_secret_file(pwfile, wsm::core::SecretPolicy::Tighten);
+    if (!stored_pw && fs::exists(fs::symlink_status(pwfile, ec))) { err = "Quince can't read the saved runtime password on this account."; return false; }
     std::string pw = stored_pw.value_or("");
     while (!pw.empty() && (pw.back() == '\n' || pw.back() == '\r' || pw.back() == ' ')) pw.pop_back();
     const bool new_pw = pw.empty();
     if (new_pw) {
         static const char cs[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-        std::random_device rd;   // MSVC: rand_s, a CSPRNG
+        std::random_device rd;   // libstdc++: getrandom/rdrand, a CSPRNG
         for (int i = 0; i < 20; ++i) pw.push_back(cs[rd() % (sizeof(cs) - 1)]);
-        legacy_pw = true;
+        if (!wsm::core::write_secret_file(pwfile, pw)) { err = "WSMac couldn't save the runtime password."; return false; }
     }
-    if (legacy_pw && !wsm::core::write_secret_file(pwfile, pw)) { err = "WSMac couldn't save the runtime password."; return false; }
+    // Plain text for Recovery, so private: a 0700 folder of 0600 files, removed after first boot.
     fs::remove_all(dir, ec);
-    fs::create_directories(dir, ec);
-    std::ofstream(dir + "\\authorized_keys", std::ios::binary) << read_all(key + ".pub");
-    std::ofstream(dir + "\\password", std::ios::binary) << pw;
-    std::string kc = kcpassword(pw);
-    std::ofstream(dir + "\\kcpassword", std::ios::binary).write(kc.data(), static_cast<std::streamsize>(kc.size()));
+    const fs::path d = dir;
+    const std::string script = read_all(provision_script("wsm-offline-setup.sh").string());
+    if (script.empty()) { err = "WSMac's setup files are missing. Reinstall WSMac."; return false; }
     // L-320: made now for an account that may already exist (an import's repair): the Recovery
     // script then keeps that account's password and kcpassword, and adopt_account_password()
     // reads it back after sign-in.
     payload_new_password_ = new_pw;
-    if (new_pw) std::ofstream(dir + "\\password-new", std::ios::binary) << "1";
-    fs::copy_file(root_ + "\\src\\wsm-guest\\provision\\wsm-offline-setup.sh", dir + "\\wsm-offline-setup.sh",
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) { err = "WSMac's setup files are missing. Reinstall WSMac."; return false; }
+    if (!wsm::core::ensure_private_dir(d) || !write_private_file(d / "authorized_keys", read_all(key.string() + ".pub")) ||
+        !wsm::core::write_secret_file(d / "password", pw) || !write_private_file(d / "kcpassword", kcpassword(pw)) ||
+        (new_pw && !write_private_file(d / "password-new", "1")) || !write_private_file(d / "wsm-offline-setup.sh", script)) {
+        err = "Quince couldn't write its setup files. Check that the Quince data folder is writable.";
+        return false;
+    }
     return true;
 }
 
@@ -1167,7 +1261,7 @@ bool Provisioner::restart_vm() {
 }
 
 bool Provisioner::boot_into_recovery() {
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(qmp_sock());
     auto key_events = [&](bool down, std::initializer_list<const char*> keys) {
         std::string ev;
         for (const char* k : keys)
@@ -1276,8 +1370,6 @@ bool Provisioner::boot_into_recovery() {
 // already work at that point, so finish it from inside: the setup markers and MDM-style skip
 // keys again, then end Setup Assistant and restart loginwindow, which auto-logs in.
 bool Provisioner::skip_setup_assistant_via_ssh() const {
-    const std::string key = ssh_private_key_path(root_);
-    if (key.empty()) return false;
     const std::string script =
         "D=/private/var/db; S=$D/ConfigurationProfiles/Settings\n"
         "touch $D/.AppleSetupDone $D/.AppleDiagnosticsSetupDone; chown root:wheel $D/.AppleSetupDone; chmod 644 $D/.AppleSetupDone\n"
@@ -1290,65 +1382,51 @@ bool Provisioner::skip_setup_assistant_via_ssh() const {
         "pkill -x 'Setup Assistant'; pkill -x SetupAssistantSpringboard; sleep 2\n"
         "launchctl kickstart -k system/com.apple.loginwindow 2>/dev/null || pkill -x loginwindow\n"
         "exit 0\n";
-    const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-        " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"printf %s " + guest_command_base64(script) + " | base64 -D | sudo -n /bin/sh\"";
-    return run_quiet(cmd, 30000) == 0;
+    return guest_run("printf %s " + guest_command_base64(script) + " | base64 -D | sudo -n /bin/sh", 30000) == 0;
+}
+
+// guest_exec (E3: hardened options, pinned host key) on the port of the VM setup drives, which a
+// repair's test copy has its own of.
+int Provisioner::guest_run(const std::string& remote, uint32_t timeout_ms, std::string* out) const {
+    GuestSsh g = guest_ssh_for_root(root_);
+    if (g.ssh_exe.empty() || g.key.empty()) return -1;
+    g.port = runtime_ssh_port(root_, vm_);
+    return guest_exec(g, remote, timeout_ms, out);
 }
 
 bool Provisioner::request_guest_restart() const {
-    const std::string key = ssh_private_key_path(root_);
-    if (key.empty()) return false;
-    const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-        " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n /sbin/shutdown -r now\"";
-    return run_quiet(cmd, 15000) == 0;
+    return guest_run("sudo -n /sbin/shutdown -r now", 15000) == 0;
 }
 
 bool Provisioner::ssh_ok(uint32_t timeout_ms, bool require_desktop) const {
-    const std::string key = ssh_private_key_path(root_);
-    if (key.empty()) return false;
-    std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-                      " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-                      " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-                      // sshd answers before anyone is signed in: ready means WSM's account owns the
-                      // desktop (auto-login got past any first-run screen) and sudo needs no password.
-                      " wsm@127.0.0.1 \"sudo -n true";
-    if (require_desktop) cmd += " && [ \\\"$(stat -f %Su /dev/console)\\\" = wsm ] && "
-                               "pgrep -x Finder >/dev/null && ! pgrep -x 'Setup Assistant' >/dev/null && "
-                               "! pgrep -x SetupAssistantSpringboard >/dev/null";
-    cmd += "\"";
-    return run_quiet(cmd, timeout_ms) == 0;
+    // sshd answers before anyone is signed in: ready means WSM's account owns the desktop
+    // (auto-login got past any first-run screen) and sudo needs no password.
+    std::string remote = "sudo -n true";
+    if (require_desktop) remote += " && [ \"$(stat -f %Su /dev/console)\" = wsm ] && "
+                                   "pgrep -x Finder >/dev/null && ! pgrep -x 'Setup Assistant' >/dev/null && "
+                                   "! pgrep -x SetupAssistantSpringboard >/dev/null";
+    return guest_run(remote, timeout_ms) == 0;
 }
 
 bool Provisioner::ssh_signin_status(uint32_t timeout_ms, std::string& summary) const {
-    const std::string key = ssh_private_key_path(root_);
-    if (key.empty()) return false;
-    const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-        " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n true && echo console=$(stat -f %Su /dev/console) "
-        "finder=$(pgrep -x Finder | wc -l | tr -d ' ') "
-        "sa=$(pgrep -x 'Setup Assistant' | wc -l | tr -d ' ') "
-        "sb=$(pgrep -x SetupAssistantSpringboard | wc -l | tr -d ' ') "
-        "uau=$(pgrep -x UserAccountUpdater | wc -l | tr -d ' ')\"";
-    return run_quiet_capture(cmd, timeout_ms, summary) == 0;
+    const int rc = guest_run("sudo -n true && echo console=$(stat -f %Su /dev/console) "
+                             "finder=$(pgrep -x Finder | wc -l | tr -d ' ') "
+                             "sa=$(pgrep -x 'Setup Assistant' | wc -l | tr -d ' ') "
+                             "sb=$(pgrep -x SetupAssistantSpringboard | wc -l | tr -d ' ') "
+                             "uau=$(pgrep -x UserAccountUpdater | wc -l | tr -d ' ')", timeout_ms, &summary);
+    if (summary.size() > 512) summary.resize(512);   // as before: a short status line
+    while (!summary.empty() && (summary.back() == '\r' || summary.back() == '\n' || summary.back() == ' ')) summary.pop_back();
+    return rc == 0;
 }
 
 // L-320: a repaired import keeps its account's password (Recovery cannot change it without the
 // old one); the password WSMac made is replaced by the one macOS signs in with automatically.
 void Provisioner::adopt_account_password() {
-    const std::string key = ssh_private_key_path(root_);
     std::string od;
-    const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-        " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-        " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n /usr/bin/od -An -v -tx1 /private/etc/kcpassword\"";
-    const std::string pw = key.empty() || run_quiet_capture(cmd, 30000, od) != 0 ? std::string() : kc_password_from_od(od);
+    const std::string pw = guest_run("sudo -n /usr/bin/od -An -v -tx1 /private/etc/kcpassword", 30000, &od) != 0
+        ? std::string() : kc_password_from_od(od);
     if (pw.empty()) { log("runtime password: the account's automatic-login password could not be read; WSMac's stays saved"); return; }
-    if (!wsm::core::write_secret_file(current().guest_dir().string() + "\\password", pw))
+    if (!wsm::core::write_secret_file(current().guest_dir() / "password", pw))
         log("runtime password: the account's password could not be saved");
     else
         log("runtime password: saved the account's own password (it signs in automatically with it)");
@@ -1368,20 +1446,20 @@ bool Provisioner::click_blue_button(int* clicked_step) {
     if (second.step != first.step || std::abs(second.x - first.x) > 128 || std::abs(second.y - first.y) > 128) return false;
     log("handling a recognised first-sign-in setup screen (step " + std::to_string(static_cast<int>(first.step)) + ")");
     if (clicked_step) *clicked_step = static_cast<int>(first.step);
-    return wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").send_mouse_click(first.x, first.y);
+    return wsm::core::QmpUnixClient(qmp_sock()).send_mouse_click(first.x, first.y);
 }
 
 bool Provisioner::step_first_boot_setup() {
     set(ProvState::FirstBoot, 93, "Setting up macOS for WSMac", "Creating the runtime's account");
     // macOS is on the disk from here on: a retry must never prepare or install the disk again,
     // whatever screen the runtime shows (L-19).
-    std::ofstream(vm_dir_ + "\\wsm-installed", std::ios::binary) << "macOS installed\n";
+    std::ofstream((fs::path(vm_dir_) / "wsm-installed").string(), std::ios::binary) << "macOS installed\n";
     if (ssh_ok(30000)) { log("first-boot setup: already reachable"); return true; }
     if (ssh_ok(10000, false)) {
         log("first-boot setup: account and key already work; resuming desktop setup without Recovery");
         return wait_for_first_sign_in();
     }
-    const std::string dir = root_ + "\\cache\\tmp\\wsm-payload";
+    const std::string dir = (fs::path(root_) / "cache/tmp/wsm-payload").string();
     const SetupPayloadGuard payload_guard(dir);   // removed on every exit, cancel included
     std::string err;
     if (!make_payload(dir, err)) { fail(err); return false; }
@@ -1390,7 +1468,7 @@ bool Provisioner::step_first_boot_setup() {
     // macOS is at the read-only Setup Assistant Country screen, which ignores ACPI shutdown;
     // force-stopping here avoids a 90 s ACPI timeout before Recovery starts.
     reims("stop " + vm_ + " --force");
-    if (reims(set_extra_args(VmPaths{root_, vm_}, ExtraArgs{false, fs::u8path(dir), {}})) != 0) {
+    if (reims(set_extra_args(VmPaths{root_, vm_}, ExtraArgs{false, fs::path(dir), {}})) != 0) {
         fail("WSMac couldn't attach its setup files to Recovery. Save a diagnostic report.");
         return false;
     }
@@ -1401,8 +1479,8 @@ bool Provisioner::step_first_boot_setup() {
             if (!screen_dump(p, w, h)) return false;
             if (read_verdict(p, w, h) == Verdict::None) {
                 std::error_code ec;
-                fs::create_directories(root_ + "\\logs", ec);
-                fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\last-account-screen.ppm",
+                fs::create_directories((fs::path(root_) / "logs").string(), ec);
+                fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/last-account-screen.ppm").string(),
                               fs::copy_options::overwrite_existing, ec);
             }
             return true;
@@ -1424,7 +1502,7 @@ bool Provisioner::step_first_boot_setup() {
         // holds in memory, and with them everything the script wrote.
         guest_shell("sync; sync");
         pause_ms(10000);
-        wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+        wsm::core::QmpUnixClient q(qmp_sock());
         std::string r;
         q.execute("{\"execute\":\"stop\"}", r, 30000);
         q.execute("{\"execute\":\"quit\"}", r, 30000);
@@ -1472,7 +1550,7 @@ bool Provisioner::wait_for_first_sign_in() {
     int same_step_clicks = 0;
     int stopped_restarts = 0;
     const bool new_install = !fs::exists(current().ready_marker());
-    const auto restart_marker = vm_dir_ + "\\wsm-welcome-restart";
+    const auto restart_marker = (fs::path(vm_dir_) / "wsm-welcome-restart").string();
     bool restart_attempted = fs::exists(restart_marker);
     int uau_since = -1;
     bool uau_unstuck = false;
@@ -1482,31 +1560,25 @@ bool Provisioner::wait_for_first_sign_in() {
     int blocked_since = -1;         // no SSH and the same setup screen for this long
     SetupAssistantStep blocked_step = SetupAssistantStep::Unknown;
     auto unstick_account_updater = [&]() {
-        const std::string key = ssh_private_key_path(root_);
-        if (key.empty()) return false;
-        const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
-            " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-            " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-            " wsm@127.0.0.1 \"V=$(defaults read /System/Library/CoreServices/SystemVersion ProductVersion 2>/dev/null); "
+        return guest_run("V=$(defaults read /System/Library/CoreServices/SystemVersion ProductVersion 2>/dev/null); "
             "B=$(defaults read /System/Library/CoreServices/SystemVersion ProductBuildVersion 2>/dev/null); "
-            "if [ -n \\\"$V\\\" ] && [ -n \\\"$B\\\" ]; then "
-            "defaults write com.apple.loginwindow BuildVersionStampAsString -string \\\"$B\\\"; "
-            "defaults write com.apple.loginwindow SystemVersionStampAsString -string \\\"$V\\\"; "
-            "defaults write com.apple.loginwindow lastUpdatedBuildVersion -string \\\"$B\\\"; "
-            "defaults write com.apple.loginwindow lastUpdatedSystemVersion -string \\\"$V\\\"; "
-            "defaults write com.apple.UserAccountUpdater lastUpdatedBuildVersion -string \\\"$B\\\"; "
-            "defaults write com.apple.UserAccountUpdater lastUpdatedSystemVersion -string \\\"$V\\\"; fi; "
+            "if [ -n \"$V\" ] && [ -n \"$B\" ]; then "
+            "defaults write com.apple.loginwindow BuildVersionStampAsString -string \"$B\"; "
+            "defaults write com.apple.loginwindow SystemVersionStampAsString -string \"$V\"; "
+            "defaults write com.apple.loginwindow lastUpdatedBuildVersion -string \"$B\"; "
+            "defaults write com.apple.loginwindow lastUpdatedSystemVersion -string \"$V\"; "
+            "defaults write com.apple.UserAccountUpdater lastUpdatedBuildVersion -string \"$B\"; "
+            "defaults write com.apple.UserAccountUpdater lastUpdatedSystemVersion -string \"$V\"; fi; "
             "sudo -n pkill -TERM -x IndexSettings 2>/dev/null; "
             "sudo -n pkill -TERM -x languageassetd 2>/dev/null; sleep 2; "
-            "sudo -n pkill -9 -x UserAccountUpdater 2>/dev/null; true\"";
-        return run_quiet(cmd, 15000) == 0;
+            "sudo -n pkill -9 -x UserAccountUpdater 2>/dev/null; true", 15000) == 0;
     };
     auto save_signin_screen = [&]() {
         std::vector<uint8_t> snap; int sw = 0, sh = 0;
         if (!screen_dump(snap, sw, sh)) return;
         std::error_code ec;
-        fs::create_directories(root_ + "\\logs", ec);
-        fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\last-signin-screen.ppm",
+        fs::create_directories((fs::path(root_) / "logs").string(), ec);
+        fs::copy_file((fs::path(root_) / "cache/tmp/prov_screen.ppm").string(), (fs::path(root_) / "logs/last-signin-screen.ppm").string(),
                       fs::copy_options::overwrite_existing, ec);
     };
     for (;;) {
@@ -1550,7 +1622,7 @@ bool Provisioner::wait_for_first_sign_in() {
                 current_step = recognize_setup_assistant(pixels.data(), w, h).step;
                 if (now_s - last_wake >= 60 && screen_fraction_nonblack() <= 0.05) {
                     last_wake = now_s;
-                    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+                    wsm::core::QmpUnixClient q(qmp_sock());
                     std::string response;
                     q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                               "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"
@@ -1682,11 +1754,11 @@ bool Provisioner::repair_first_boot(const std::string& vm, int ssh_port, std::st
     if (!claim_run()) { err = "Setup is already running."; return false; }
     vm_ = vm;
     ssh_port_ = ssh_port;
-    vm_dir_ = root_ + "\\runtime\\reims-ctl\\vms\\" + vm;
+    vm_dir_ = VmPaths{root_, vm}.vm_dir().string();
     { std::lock_guard<std::mutex> l(mu_); snap_ = {}; }
     if (worker_.joinable()) worker_.join();
     setup_crash_restarts_ = 0;
-    drive_kind_ = drive_kind(runtime_storage_path(root_).root_name().string());
+    drive_kind_ = drive_kind(existing_ancestor(runtime_storage_path(root_)).string());
     worker_ = std::thread([this] {
         SetupLock lock(current().setup_running());
         payload_new_password_ = false;
@@ -1717,15 +1789,14 @@ bool Provisioner::step_finish() {
     {
         // Install-time memory boost (see step_create_runtime) back to the everyday size; a size
         // the user chose in Settings is never below 4 GB and is kept only if they set it later.
-        MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
-        const uint64_t host_mib = GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys / (1024 * 1024) : 16384;
-        if (host_mib >= 24 * 1024 && read_vm_toml(vm_dir_ + "\\vm.toml").value_or(VmToml{}).memory_mib == 8192)
-            reims("set " + vm_ + " --memory " + std::to_string(setup_memory_mib(host_mib)) + "M");
+        const uint64_t mib = host_mib() ? host_mib() : 16384;
+        if (mib >= 24 * 1024 && read_vm_toml((fs::path(vm_dir_) / "vm.toml").string()).value_or(VmToml{}).memory_mib == 8192)
+            reims("set " + vm_ + " --memory " + std::to_string(setup_memory_mib(mib)) + "M");
     }
     fs::create_directories(current().config_dir());
     std::ofstream(current().ready_marker()) << nlohmann::json{{"runtime", "full"}, {"vm", vm_}}.dump() << "\n";
     std::error_code ec;
-    fs::remove(vm_dir_ + "\\wsm-installing", ec);
+    fs::remove((fs::path(vm_dir_) / "wsm-installing").string(), ec);
     set(ProvState::Ready, 100, "macOS is ready");
     return true;
 }
@@ -1749,13 +1820,16 @@ bool Provisioner::begin(const SetupRequest& r, std::string& err) {
     std::error_code ec;
     fs::create_directories(vm.config_dir(), ec);
     std::ofstream(vm.config_dir() / "macos") << r.macos << "\n";   // vm.toml has no macOS key (reims-ctl contract)
-    SYSTEMTIME st; GetLocalTime(&st);
-    char ts[40]; snprintf(ts, sizeof(ts), "%04d-%02d-%02dT%02d:%02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    // Who accepted Apple's licence, and how (architecture 11.3): the wizard's notice or the CLI flag.
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&now, &tm);
+    char ts[40]; std::strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", &tm);
+    // Who accepted Apple's licence, and how (architecture 11.3): the wizard's notice, the CLI flag
+    // or the quinced API (A5a checks the value; this only records it).
     const std::string via = r.accepted_via == "setup wizard"
         ? "Install in WSMac setup, with the license notice and link shown above it" : r.accepted_via;
-    fs::create_directories(root_ + "\\runtime\\config", ec);
-    std::ofstream(root_ + "\\runtime\\config\\license-acceptance.json")
+    fs::create_directories((fs::path(root_) / "runtime/config").string(), ec);
+    std::ofstream((fs::path(root_) / "runtime/config/license-acceptance.json").string())
         << nlohmann::json{{"license", "Apple macOS Software License Agreement"}, {"accepted", true}, {"accepted_at", ts},
                           {"accepted_via", via}, {"instance", vm.name}, {"macos", r.macos}}.dump() << "\n";
     { std::lock_guard<std::mutex> l(mu_); snap_ = {}; }
@@ -1774,36 +1848,29 @@ void Provisioner::run() {
         return;
     }
     slow_ = wsm::core::runtime_emulated() ? 4 : 1;
-    drive_kind_ = drive_kind(runtime_storage_path(root_).root_name().string());
+    drive_kind_ = drive_kind(existing_ancestor(runtime_storage_path(root_)).string());
     log("macOS disk drive kind: " + (drive_kind_.empty() ? std::string("unknown") : drive_kind_) + " (long waits scale with it)");
     if (slow_ > 1)
-        log(std::string("runtime emulated by QEMU's TCG (") + (wsm::core::host_is_arm64() ? "arm64 PC" : "REIMS_ACCEL=tcg") +
+        log(std::string("runtime emulated by QEMU's TCG (") + (wsm::core::host_is_arm64() ? "arm64 host" : "REIMS_ACCEL=tcg") +
             "): setup waits " + std::to_string(slow_) + "x longer");
-    const auto whpx = wsm::core::probe_whpx(true);
-    if (slow_ == 1 && (!whpx.hypervisor_present || !whpx.partition_create_verified)) {
-        log("WHPX preflight failed: " + whpx.error_detail);
-        fail(wsm::core::whpx_unavailable_message(whpx));
+    const auto kvm = wsm::core::probe_kvm();
+    if (slow_ == 1 && !kvm.device_usable) {
+        log("KVM preflight failed: " + kvm.failed_step + " " + kvm.error_detail);
+        fail(wsm::core::kvm_unavailable_message(kvm));
         return;
     }
-    // reims-vgpu draws macOS through Vulkan: without a Vulkan driver QEMU exits at once and setup
-    // could never get past 42 %. Say so before a 20 GB download.
     if (!vm_running()) {
-        const std::string outer_vm = wsm::runtime::windows_vm_product();
-        if (!outer_vm.empty()) log("Windows runs in a virtual machine: " + outer_vm);
+        const std::string outer_vm = host_vm_product();
+        if (!outer_vm.empty()) log("this PC runs in a virtual machine: " + outer_vm);
+        // shortcut: no Vulkan probe on Linux yet, so a missing driver shows at the first start (start_failure_text), not before the download; add one with the Vulkan loader check.
         const auto gpu = wsm::core::probe_primary_gpu();
-        log("GPU: " + gpu.name + (gpu.vulkan_supported ? ", Vulkan " + std::to_string(gpu.vulkan_api_major) + "." +
-            std::to_string(gpu.vulkan_api_minor) : ", no Vulkan driver"));
-        if (!gpu.vulkan_supported) {
-            fail(start_failure("Unable to find a Vulkan driver", ""));
-            return;
-        }
+        log("GPU: " + (gpu.name.empty() ? std::string("unknown") : gpu.name));
     }
-    MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
-    if (!vm_running() && GlobalMemoryStatusEx(&memory)) {
-        const auto required = setup_memory_mib(memory.ullTotalPhys / (1024 * 1024), read_all(vm_dir_ + "\\vm.toml"));
-        if (!setup_commit_available(memory.ullAvailPageFile, required)) {
-            fail("Windows does not have enough available committed memory to start macOS (" +
-                 std::to_string(required) + " MiB needed, plus overhead). Close other apps or enable a system-managed Windows paging file, then try again. Downloaded installer files are kept.");
+    if (!vm_running() && host_mib()) {
+        const auto required = setup_memory_mib(host_mib(), read_all((fs::path(vm_dir_) / "vm.toml").string()));
+        if (!setup_commit_available(wsm::core::host_avail_ram_bytes(), required)) {
+            fail("This PC does not have enough available memory to start macOS (" + std::to_string(required) +
+                 " MiB needed, plus overhead). Close other apps, then try again. Downloaded installer files are kept.");
             return;
         }
     }
@@ -1813,7 +1880,7 @@ void Provisioner::run() {
         const auto storage = plan();
         const uint64_t have = disk_bytes();
         const uint64_t disk_peak = macos_profile(setup_macos())->disk_needed_bytes;
-        const uint64_t still = (storage.reuse_installer ? 0 : storage.download_bytes) + (have < disk_peak ? disk_peak - have : 0);
+        const uint64_t still = storage.download_bytes + (have < disk_peak ? disk_peak - have : 0);
         if (storage.free_bytes != 0 && storage.free_bytes < still) {
             char need[32], got[32];
             snprintf(need, sizeof(need), "%.1f", static_cast<double>(still) / 1e9);
@@ -1824,16 +1891,16 @@ void Provisioner::run() {
         }
     }
     if (!step_create_runtime()) return;
-    if (!fs::exists(vm_dir_ + "\\wsm-installing") &&
+    if (!fs::exists((fs::path(vm_dir_) / "wsm-installing").string()) &&
         !fs::exists(current().ready_marker()) &&
         // The log may have rotated (TD-42): read the older part first, in order.
-        legacy_install_needs_resume(read_all(root_ + "\\logs\\provision.log.1") + read_all(root_ + "\\logs\\provision.log"))) {
-        std::ofstream marker(vm_dir_ + "\\wsm-installing", std::ios::binary);
+        legacy_install_needs_resume(read_all((fs::path(root_) / "logs/provision.log.1").string()) + read_all((fs::path(root_) / "logs/provision.log").string()))) {
+        std::ofstream marker((fs::path(vm_dir_) / "wsm-installing").string(), std::ios::binary);
         marker << "resuming installer launched by an older WSMac build\n"; marker.close();
         if (!marker) { fail("WSMac couldn't save the existing installation's recovery state."); return; }
         log("retry: recovered an older installation checkpoint; preserving the existing disk instead of opening Recovery again");
     }
-    if (fs::exists(vm_dir_ + "\\wsm-installing") && !vm_running()) {
+    if (fs::exists((fs::path(vm_dir_) / "wsm-installing").string()) && !vm_running()) {
         log("retry: continuing the installation already launched on the existing disk");
         apply_install_io_profile();
         std::string out, gpu_err;
@@ -1847,9 +1914,9 @@ void Provisioner::run() {
         if (wait_for_first_sign_in()) step_finish();
         return;
     }
-    if (!fs::exists(vm_dir_ + "\\wsm-installing") &&
-        (fs::exists(vm_dir_ + "\\wsm-installed") ||
-         (disk_bytes() >= 36000000000ull && legacy_install_complete(read_all(root_ + "\\logs\\provision.log"))))) {
+    if (!fs::exists((fs::path(vm_dir_) / "wsm-installing").string()) &&
+        (fs::exists((fs::path(vm_dir_) / "wsm-installed").string()) ||
+         (disk_bytes() >= 36000000000ull && legacy_install_complete(read_all((fs::path(root_) / "logs/provision.log").string()))))) {
         log("retry: macOS is already installed on this disk; preserving it and continuing account setup");
         if (step_first_boot_setup()) step_finish();
         return;
@@ -1865,7 +1932,7 @@ void Provisioner::run() {
             return;
         }
     }
-    if (fs::exists(vm_dir_ + "\\wsm-installing")) {
+    if (fs::exists((fs::path(vm_dir_) / "wsm-installing").string())) {
         set(ProvState::Installing, 58, "Continuing macOS installation", "Using the installation already on this disk");
     } else {
         bool already_at_setup = false;

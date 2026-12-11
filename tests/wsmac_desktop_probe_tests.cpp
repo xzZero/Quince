@@ -4,7 +4,7 @@
 // 2026-12-09 on sonoma-t).
 #include "wsm/runtime_desktop.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -21,12 +21,12 @@
 
 namespace {
 
-std::wstring g_bash;
+std::string g_bash;
 
 // Runs the probe with `console` as the /dev/console owner and `last` as last(1)'s output.
 std::string probe(const std::string& console, const std::string& last) {
     namespace fs = std::filesystem;
-    const fs::path file = fs::temp_directory_path() / ("wsmac-probe-" + std::to_string(GetCurrentProcessId()) + ".sh");
+    const fs::path file = fs::temp_directory_path() / ("wsmac-probe-" + std::to_string(::getpid()) + ".sh");
     std::ofstream(file, std::ios::binary)
         << "stat() { echo '" << console << "'; }\n"
         << "pgrep() { case \"$*\" in *loginwindow*) echo 99 ;; *) return 1 ;; esac; }\n"
@@ -34,12 +34,13 @@ std::string probe(const std::string& console, const std::string& last) {
         << "launchctl() { :; }\n"
         << "last() { printf '%s\\n' '" << last << "'; }\n"
         << wsm::runtime::desktop_probe_command() << "\n";
-    const std::wstring cmd = L"\"\"" + g_bash + L"\" \"" + file.wstring() + L"\"\"";
+    // Both paths come from the test itself (no quote in them); popen runs /bin/sh -c.
+    const std::string cmd = "'" + g_bash + "' '" + file.string() + "'";
     std::string out;
-    if (FILE* p = _wpopen(cmd.c_str(), L"rb")) {
+    if (FILE* p = ::popen(cmd.c_str(), "r")) {
         char buf[256];
         for (size_t n; (n = std::fread(buf, 1, sizeof buf, p)) > 0;) out.append(buf, n);
-        _pclose(p);
+        ::pclose(p);
     }
     std::error_code ec;
     fs::remove(file, ec);
@@ -48,7 +49,7 @@ std::string probe(const std::string& console, const std::string& last) {
 
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
+int main(int argc, char** argv) {
     if (argc < 2) { std::cerr << "usage: wsmac_desktop_probe_tests <bash>\n"; return 2; }
     g_bash = argv[1];
     const std::string boot = "reboot time                                Wed Dec  9 09:57";

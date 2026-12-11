@@ -1,0 +1,252 @@
+#include "wsm/guest_link.hpp"
+
+#include "wsm/guest_setup.hpp"
+#include "wsm/interop_token.hpp"
+#include "wsm/log_file.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/product.hpp"
+#include "wsm/share_policy.hpp"
+#include "wsm/version.hpp"
+#include "wsm/wsmac_config.hpp"
+
+#include <filesystem>
+#include <stdexcept>
+
+namespace wsm::runtime {
+namespace {
+
+namespace fs = std::filesystem;
+
+int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void runtime_log_line(const std::string& root, const std::string& line) {
+    if (!root.empty()) append_log(fs::path(root) / "logs" / "runtime.log", line + "\n");
+}
+
+// P2 C2: WSMac's guest helpers, the /Volumes/<share> links and the interop token, sent on stdin to
+// "sh -s" after each share change. Sharing off (or automount off) removes the share links.
+// shortcut: runs on every mount, one ssh call; add a version check if reconnects get slow.
+void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacConfig& cfg, bool share_on) {
+    const fs::path assets = wsm::core::asset_dir();
+    const auto files = load_guest_setup_files(assets.empty() ? fs::path() : assets / "guest" / "agent");
+    const std::string token = load_or_create_interop_token(root);
+    if (!files || token.empty() || g.ssh_exe.empty() || g.key.empty()) {
+        runtime_log_line(root, "Guest setup skipped: helpers, interop token or ssh missing");
+        return;
+    }
+    std::vector<Share> shares;
+    if (share_on) shares = effective_shares(load_shares(root));
+    try {
+        const int rc = run_guest_setup(g, guest_setup_stdin(
+            *files, shares, cfg.interop_append_windows_path, token, wsm::core::api_port(), wsm::kWsmVersion,
+            effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy),
+            cfg.interop_enabled && cfg.interop_git_credentials));
+        runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
+    } catch (const std::invalid_argument& e) {
+        runtime_log_line(root, std::string("Guest setup not sent: ") + e.what());
+    }
+}
+
+} // namespace
+
+GuestLink::GuestLink(std::function<std::optional<GuestSsh>()> ssh, std::function<int(const GuestSsh&)> probe,
+                     std::chrono::milliseconds period)
+    : ssh_(std::move(ssh)), probe_(std::move(probe)), period_(period), last_activity_ms_(now_ms()) {}
+
+GuestLink::~GuestLink() { stop(); }
+
+uint64_t GuestLink::subscribe(std::function<void(bool connected)> cb) {
+    std::lock_guard<std::mutex> lk(subs_mu_);
+    const uint64_t token = next_token_++;
+    subs_.emplace(token, std::move(cb));
+    return token;
+}
+
+void GuestLink::unsubscribe(uint64_t token) {
+    { std::lock_guard<std::mutex> lk(subs_mu_); subs_.erase(token); }
+    // Wait out a callback that is running now (it may be this one); from the link thread itself
+    // that callback is the caller, so there is nothing to wait for.
+    if (std::this_thread::get_id() != link_id_.load()) {
+        std::lock_guard<std::mutex> wait(running_mu_);
+    }
+}
+
+void GuestLink::start() {
+    std::lock_guard<std::mutex> lk(thread_mu_);
+    if (thread_.joinable()) return;
+    { std::lock_guard<std::mutex> w(wake_->mu); wake_->stopping = false; }
+    thread_ = std::thread([this] { run(); });
+}
+
+void GuestLink::stop() {
+    std::lock_guard<std::mutex> lk(thread_mu_);
+    { std::lock_guard<std::mutex> w(wake_->mu); wake_->stopping = true; }
+    wake_->cv.notify_all();
+    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) {
+        thread_.join();
+        link_id_ = std::thread::id();
+    }
+}
+
+int64_t GuestLink::quiet_ms() const { return now_ms() - last_activity_ms_.load(); }
+
+void GuestLink::note_activity() { last_activity_ms_ = now_ms(); }
+
+void GuestLink::run() {
+    link_id_ = std::this_thread::get_id();
+    const auto wake = wake_;
+    for (;;) {
+        if (const auto g = ssh_()) {
+            // The probe runs on its own thread so stop() never waits for a hung one.
+            auto rc = std::make_shared<std::optional<int>>();
+            std::thread([wake, rc, probe = probe_, g = *g] {
+                const int r = probe(g);
+                std::lock_guard<std::mutex> lk(wake->mu);
+                *rc = r;
+                wake->cv.notify_all();
+            }).detach();
+            int result;
+            {
+                std::unique_lock<std::mutex> lk(wake->mu);
+                wake->cv.wait(lk, [&] { return wake->stopping || rc->has_value(); });
+                if (wake->stopping) return;
+                result = **rc;
+            }
+            if ((result == 0) != connected_.load()) edge(result == 0, result);
+        }
+        std::unique_lock<std::mutex> lk(wake->mu);
+        if (wake->cv.wait_for(lk, period_, [&] { return wake->stopping; })) return;
+    }
+}
+
+void GuestLink::edge(bool up, int rc) {
+    connected_ = up;
+    note_activity();
+    runtime_log_line(wsm::core::resolve_wsm_root(),
+                     std::string(up ? "guest up" : "guest down") + " (probe exit " + std::to_string(rc) + ")");
+    std::vector<uint64_t> tokens;
+    {
+        std::lock_guard<std::mutex> lk(subs_mu_);
+        for (const auto& [token, cb] : subs_) tokens.push_back(token);
+    }
+    for (const uint64_t token : tokens) {
+        std::lock_guard<std::mutex> running(running_mu_);
+        std::function<void(bool)> cb;
+        {
+            std::lock_guard<std::mutex> lk(subs_mu_);
+            const auto it = subs_.find(token);
+            if (it == subs_.end()) continue;   // unsubscribed meanwhile
+            cb = it->second;
+        }
+        cb(up);
+    }
+}
+
+int guest_probe(const GuestSsh& g) { return guest_exec(g, "true", 10000); }
+
+std::string home_links_script(const std::vector<std::pair<std::string, std::string>>& links) {
+    std::string s;
+    for (const auto& [name, target] : links) {
+        const std::string link = dq_home("$HOME/" + name);
+        if (target.empty())
+            s += "[ -L " + link + " ] && case \"$(readlink " + link + ")\" in \"$HOME/Windows/\"*) rm -f " + link + ";; esac; ";
+        else   // a real folder of that name stays
+            s += "[ -e " + link + " ] && [ ! -L " + link + " ] || ln -sfn " + dq_home(target) + " " + link + "; ";
+    }
+    return s + "true";
+}
+
+std::vector<std::string> share_mount_commands(bool on, const std::string& url, const std::string& desk,
+                                              const std::string& docs, const std::string& down) {
+    std::vector<std::string> out;
+    // macOS's own WebDAV client; -S: never show a dialog. Read-write because the server speaks
+    // WebDAV class 2 (locks).
+    if (on) {
+        out.push_back("mkdir -p ~/Windows; mount | grep -q \" on $HOME/Windows \" || /sbin/mount_webdav -S -v Quince '" + url +
+                      "' ~/Windows");
+        // Your Linux Desktop, Documents and Downloads next to the Mac ones: links in the home
+        // folder and in Finder's sidebar, and Save dialogs start in Linux Documents once, so
+        // a document saved from a Mac app is simply in Documents on Linux.
+        // The /Volumes/<share> links belong to wsmac-guest-setup.sh (deploy_guest_setup, after
+        // these). Home links come from the host's paths; the volume is never listed (L-116).
+        out.push_back("if mount | grep -q \" on $HOME/Windows \"; then " +
+                      home_links_script({{"Linux Desktop", desk}, {"Linux Documents", docs}, {"Linux Downloads", down}}) +
+                      "; fi; true");
+        out.push_back("if [ ! -e ~/Library/Caches/WSM/.finder-sidebar ]; then "
+                      "for f in \"$HOME/Windows\" \"$HOME/Linux Desktop\" \"$HOME/Linux Documents\" \"$HOME/Linux Downloads\"; do "
+                      "{ [ -L \"$f\" ] || [ -e \"$f\" ]; } && /usr/bin/sfltool add-item com.apple.LSSharedFileList.FavoriteItems \"file://$f/\" >/dev/null 2>&1; done; "
+                      "[ -L \"$HOME/Linux Documents\" ] && defaults write -g NSNavLastRootDirectory -string \"$HOME/Linux Documents\"; "
+                      "mkdir -p ~/Library/Caches/WSM && touch ~/Library/Caches/WSM/.finder-sidebar; fi; true");
+    } else {
+        out.push_back("mount | grep -q \" on $HOME/Windows \" && umount ~/Windows; true");
+    }
+    return out;
+}
+
+void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on) {
+    if (url.empty() || url.find_first_of("'\"\\") != std::string::npos) return;
+    const auto cfg = load_wsmac_config(wsmac_config_path());
+    // Alpha T2: [automount] enabled = false must keep ~/Windows unmounted too, not only the links.
+    on = on && cfg.automount_enabled;
+    std::vector<std::string> commands;
+    if (on) {
+        const auto shares = effective_shares(load_shares(root));
+        const fs::path home = wsm::core::home_dir();
+        const auto guest = [&](const char* folder) { return home.empty() ? std::string() : share_guest_path(shares, home / folder); };
+        commands = share_mount_commands(true, url, guest("Desktop"), guest("Documents"), guest("Downloads"));
+    } else {
+        commands = share_mount_commands(false, url, {}, {}, {});
+    }
+    std::string script;
+    for (const auto& c : commands) script += c + "\n";
+    // The URL carries the share token: stdin only, never argv (ps shows argv to every user).
+    const int rc = guest_exec(g, "/bin/sh -s", 90000, nullptr, &script);
+    runtime_log_line(root, std::string("Share ") + (on ? "mount" : "unmount") + " exited with " + std::to_string(rc));
+    deploy_guest_setup(root, g, cfg, on);
+}
+
+ShareMounter::ShareMounter(std::function<void(bool on)> mount, std::function<bool()> skip)
+    : mount_(std::move(mount)), skip_(std::move(skip)), thread_([this] { run(); }) {}
+
+ShareMounter::~ShareMounter() { stop(); }
+
+void ShareMounter::request(bool connected) {
+    { std::lock_guard<std::mutex> lk(mu_); pending_ = connected; }
+    cv_.notify_all();
+}
+
+void ShareMounter::stop() {
+    { std::lock_guard<std::mutex> lk(mu_); stopping_ = true; }
+    cv_.notify_all();
+    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+}
+
+void ShareMounter::abandon() {
+    { std::lock_guard<std::mutex> lk(mu_); stopping_ = true; }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.detach();
+}
+
+void ShareMounter::run() {
+    std::unique_lock<std::mutex> lk(mu_);
+    for (;;) {
+        cv_.wait(lk, [&] { return stopping_ || pending_.has_value(); });
+        if (stopping_) return;
+        lk.unlock();
+        const bool busy = skip_ && skip_();
+        lk.lock();
+        if (busy) {   // skip() has no signal of its own: look again shortly
+            cv_.wait_for(lk, std::chrono::milliseconds(50), [&] { return stopping_; });
+            continue;
+        }
+        const bool on = *pending_;
+        pending_.reset();
+        lk.unlock();
+        mount_(on);
+        lk.lock();
+    }
+}
+
+} // namespace wsm::runtime

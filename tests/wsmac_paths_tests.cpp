@@ -55,6 +55,11 @@ int main() {
     // Invalid UTF-16 (lone surrogate) and invalid UTF-8 are rejected, not mangled.
     if (windows_to_guest(shares, std::wstring(L"C:\\a") + wchar_t(0xD800))) { ++failures; std::cerr << "FAIL lone surrogate\n"; }
     if (guest_to_windows(shares, "/Volumes/C/\xff")) { ++failures; std::cerr << "FAIL invalid UTF-8\n"; }
+    // Moved from wsmac_guest_setup_tests by P1 G1: the share table guest_setup_stdin sends as WSMAC_SHARES.
+    {
+        const std::vector<Share> t = {{"C", L"C:\\", DriveAccess::ReadWrite}, {"proj b", L"H:\\Code\\proj b", DriveAccess::ReadWrite}};
+        if (share_table(t) != "C\tC:\\\nproj b\tH:\\Code\\proj b\n") { ++failures; std::cerr << "FAIL share_table\n"; }
+    }
     if (count < 30) { std::cerr << "only " << count << " vectors read\n"; return 1; }
     if (failures) return 1;
     std::cout << "wsmac_paths_tests: " << count << " vectors ok\n";

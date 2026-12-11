@@ -1,18 +1,21 @@
 #pragma once
-// Minimal client for the wsmacd loopback API (header-only, Winsock).
+// Minimal client for the quinced loopback API (header-only, POSIX sockets).
 #include "wsm/api_listener.hpp"
+#include "wsm/child_processes.hpp"
 #include "wsm/product.hpp"
 #include "wsm/tcp_owner.hpp"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-
-#include "wsm/api_listener.hpp"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -20,9 +23,8 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
-
-#pragma comment(lib, "ws2_32.lib")
 
 namespace wsm::api {
 
@@ -32,126 +34,125 @@ inline constexpr size_t kMaxReplyBytes = 16u << 20;
 struct Reply {
     int status = 0;  // 0: no connection or no reply
     std::string body;
+    std::string content_type;  // the Content-Type header value, empty when absent
 };
 
 // One request to http://127.0.0.1:<port><path> with Connection: close. timeout_ms bounds the
 // whole exchange. POST sends Content-Type: application/json and "{}" when json_body is empty.
-// With a token, the request is sent only when the server end of this connection belongs to
-// trusted_api_server() run by this user; otherwise the reply has status 0.
+// With a token, the request is sent only when every owner of the server end of this connection
+// is trusted_api_server() run by this user; otherwise the reply has status 0.
 inline Reply request(const std::string& method, const std::string& path, const std::string& token,
-                     const std::string& json_body = {}, DWORD timeout_ms = 10000,
+                     const std::string& json_body = {}, uint32_t timeout_ms = 10000,
                      uint16_t port = wsm::product::kApiPort) {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    auto wait = [&](SOCKET s, bool for_write) {
-        const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
-        if (left <= 0) return false;
-        fd_set fds, err_fds;
-        FD_ZERO(&fds);
-        FD_SET(s, &fds);
-        FD_ZERO(&err_fds);
-        FD_SET(s, &err_fds);
-        timeval tv{static_cast<long>(left / 1000000), static_cast<long>(left % 1000000)};
-        return select(0, for_write ? nullptr : &fds, for_write ? &fds : nullptr, &err_fds, &tv) > 0 &&
-               FD_ISSET(s, &fds);
+    auto wait = [&](int s, short events) {
+        for (;;) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            if (left <= 0) return false;
+            pollfd p{s, events, 0};
+            const int r = poll(&p, 1, static_cast<int>(std::max<long long>(left, 1)));
+            if (r < 0 && errno == EINTR) continue;
+            return r > 0 && (p.revents & (events | POLLHUP | POLLERR));
+        }
     };
 
     Reply reply;
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return reply;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s != INVALID_SOCKET) {
-        SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        u_long nonblocking = 1;
-        ioctlsocket(s, FIONBIO, &nonblocking);
-        bool ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 ||
-                  (WSAGetLastError() == WSAEWOULDBLOCK && wait(s, true));
-        int so_error = 0, len = sizeof(so_error);
-        ok = ok && getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_error), &len) == 0 && so_error == 0;
-        // The token goes only to this install's wsmacd run by this user, checked on this very
-        // connection: after wsmacd exits, another program may hold the port (P2 review M4).
-        if (ok && !token.empty()) {
-            sockaddr_in me{};
-            int me_len = sizeof(me);
-            const auto server = getsockname(s, reinterpret_cast<sockaddr*>(&me), &me_len) == 0
-                                    ? wsm::core::loopback_tcp_owner(port, ntohs(me.sin_port))
-                                    : std::nullopt;
-            ok = server && wsm::core::process_is_api_server(*server, wsm::core::trusted_api_server());
+    const int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0) return reply;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    bool ok = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 ||
+              (errno == EINPROGRESS && wait(s, POLLOUT));
+    int so_error = 0;
+    socklen_t len = sizeof(so_error);
+    ok = ok && getsockopt(s, SOL_SOCKET, SO_ERROR, &so_error, &len) == 0 && so_error == 0;
+    // The token goes only to this install's quinced run by this user, checked on this very
+    // connection: after quinced exits, another program may hold the port (P2 review M4). The
+    // server end has no owner until the server accept()s it, and none again once it has closed
+    // the connection (a 503 at the cap): wait for one, but not for the whole timeout.
+    // shortcut: fixed 1 s owner wait; read the row's TCP state if a loaded quinced accepts slower.
+    if (ok && !token.empty()) {
+        sockaddr_in me{};
+        socklen_t me_len = sizeof(me);
+        ok = getsockname(s, reinterpret_cast<sockaddr*>(&me), &me_len) == 0;
+        const auto owner_deadline = std::min(deadline, Clock::now() + std::chrono::seconds(1));
+        std::vector<pid_t> server;
+        while (ok && (server = wsm::core::loopback_tcp_owners(port, ntohs(me.sin_port))).empty()) {
+            ok = Clock::now() < owner_deadline;
+            if (ok) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-
-        const bool post = method == "POST";
-        const std::string body = post && json_body.empty() ? std::string("{}") : json_body;
-        std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n";
-        if (!token.empty()) req += "Authorization: Bearer " + token + "\r\n";
-        if (post) req += "Content-Type: application/json\r\n";
-        if (post || !body.empty()) req += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-        req += "Connection: close\r\n\r\n" + body;
-
-        for (size_t sent = 0; ok && sent < req.size();) {
-            const int n = send(s, req.data() + sent, static_cast<int>(std::min<size_t>(req.size() - sent, 65536)), 0);
-            if (n > 0) sent += static_cast<size_t>(n);
-            else ok = WSAGetLastError() == WSAEWOULDBLOCK && wait(s, true);
-        }
-        std::string raw;
-        char buf[4096];
-        while (ok) {
-            const int n = recv(s, buf, sizeof(buf), 0);
-            if (n > 0) {
-                raw.append(buf, static_cast<size_t>(n));
-                if (raw.size() > kMaxReplyBytes) { ok = false; raw.clear(); }
-            }
-            else if (n == 0) break;  // server closed: the reply is complete
-            else if (WSAGetLastError() != WSAEWOULDBLOCK || !wait(s, false)) { ok = false; raw.clear(); }
-        }
-        const size_t head_end = raw.find("\r\n\r\n");
-        if (ok && raw.rfind("HTTP/1.", 0) == 0 && raw.size() > 12 && head_end != std::string::npos) {
-            reply.status = std::atoi(raw.substr(9, 3).c_str());
-            reply.body = raw.substr(head_end + 4);
-        }
-        closesocket(s);
+        ok = ok && wsm::core::all_api_servers(server, wsm::core::trusted_api_server());
     }
-    WSACleanup();
+
+    const bool post = method == "POST";
+    const std::string body = post && json_body.empty() ? std::string("{}") : json_body;
+    std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n";
+    if (!token.empty()) req += "Authorization: Bearer " + token + "\r\n";
+    if (post) req += "Content-Type: application/json\r\n";
+    if (post || !body.empty()) req += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    req += "Connection: close\r\n\r\n" + body;
+
+    for (size_t sent = 0; ok && sent < req.size();) {
+        const ssize_t n = send(s, req.data() + sent, req.size() - sent, MSG_NOSIGNAL);
+        if (n > 0) sent += static_cast<size_t>(n);
+        else ok = n < 0 && (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && wait(s, POLLOUT)));
+    }
+    std::string raw;
+    char buf[4096];
+    while (ok) {
+        const ssize_t n = recv(s, buf, sizeof(buf), 0);
+        if (n > 0) {
+            raw.append(buf, static_cast<size_t>(n));
+            if (raw.size() > kMaxReplyBytes) { ok = false; raw.clear(); }
+        }
+        else if (n == 0) break;  // server closed: the reply is complete
+        else if (errno != EINTR && ((errno != EAGAIN && errno != EWOULDBLOCK) || !wait(s, POLLIN))) { ok = false; raw.clear(); }
+    }
+    close(s);
+    const size_t head_end = raw.find("\r\n\r\n");
+    if (ok && raw.rfind("HTTP/1.", 0) == 0 && raw.size() > 12 && head_end != std::string::npos) {
+        reply.status = std::atoi(raw.substr(9, 3).c_str());
+        reply.body = raw.substr(head_end + 4);
+        std::string head = raw.substr(0, head_end + 2);
+        std::transform(head.begin(), head.end(), head.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const size_t at = head.find("\r\ncontent-type:");
+        if (at != std::string::npos) {
+            const size_t from = head.find_first_not_of(" \t", at + 15);
+            const size_t to = head.find("\r\n", at + 15);
+            if (from < to) reply.content_type = raw.substr(from, raw.find_last_not_of(" \t", to - 1) + 1 - from);
+        }
+    }
     return reply;
 }
 
-// Makes sure this install's wsmacd serves port, so the API token may be sent there (M3). When
-// nothing answers, starts <exe_dir>\wsmacd.exe detached and waits for it, at most about
-// 100 x (100 ms + a 300 ms probe). Returns "" when wsmacd serves port, else the reason.
-inline std::string ensure_service(const std::wstring& exe_dir, uint16_t port = wsm::product::kApiPort) {
-    const std::wstring path = exe_dir + L"\\" + wsm::product::kDaemonExe;
+// Makes sure this install's quinced serves port, so the API token may be sent there (M3). When
+// nothing answers, starts <exe_dir>/quinced detached and waits for it, at most about
+// 100 x (100 ms + a 300 ms probe). Returns "" when quinced serves port, else the reason.
+inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t port = wsm::product::kApiPort) {
+    const auto daemon = exe_dir / wsm::product::kDaemonExe;
+    const std::string where = "127.0.0.1:" + std::to_string(port);
     auto up = [port] { return request("GET", "/api/health", {}, {}, 300, port).status != 0; };
     auto verified = [&]() -> std::string {
-        if (wsm::core::verify_api_listener(path, port)) return {};   // P1: same file, same user
-        return "Another program, not this WSMac's wsmacd.exe, is listening on 127.0.0.1:" + std::to_string(port) +
+        if (wsm::core::verify_api_listener(daemon, port)) return {};   // same file, same user
+        return "Another program, not this Quince install's quinced, is listening on " + where +
                ". The API token is not sent to it.";
     };
+    const std::string failed = "Quince's service (quinced) didn't start on " + where + ".";
     if (up()) return verified();
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    // Out of the caller's job when allowed (L4): a terminal or IDE that kills its job on exit must
-    // not take wsmacd and the VM with it. A job without breakaway refuses that flag: start inside it.
-    const DWORD flags = CREATE_NO_WINDOW | DETACHED_PROCESS;
-    if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr,
-                        exe_dir.c_str(), &si, &pi) &&
-        !CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, flags, nullptr, exe_dir.c_str(), &si, &pi))
-        return "WSMac's service didn't start.";
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    if (wsm::runtime::spawn_detached({daemon.string()}, "/") < 0) return failed;   // keeps no directory busy
     for (int i = 0; i < 100; ++i) {
-        Sleep(100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (up()) return verified();
     }
-    return "WSMac's service didn't start.";
+    return failed;
 }
 
-// The instance wsmacd works on ("instance" of GET /api/vm/status; L-302): the Manager and wsmac
+// The instance quinced works on ("instance" of GET /api/vm/status; L-302): the Manager and wsmac
 // are separate processes and follow it instead of the default-instance file. nullopt when
-// wsmacd does not answer or sends no instance.
+// quinced does not answer or sends no instance.
 inline std::optional<std::string> service_instance(const std::string& token, uint16_t port = wsm::product::kApiPort) {
     const Reply r = request("GET", "/api/vm/status", token, {}, 5000, port);
     const auto j = nlohmann::json::parse(r.body, nullptr, false);
@@ -164,13 +165,13 @@ inline std::optional<std::string> service_instance(const std::string& token, uin
 // immediate error such as 404) is returned as is; no reply or no end within timeout_ms: nullopt.
 // on_status, when set, sees each job status polled while the job runs ("stage", "percent").
 inline std::optional<nlohmann::json> run_job(const std::string& path, const nlohmann::json& body, const std::string& token,
-                                             DWORD timeout_ms, uint16_t port = wsm::product::kApiPort,
+                                             uint32_t timeout_ms, uint16_t port = wsm::product::kApiPort,
                                              const std::function<void(const nlohmann::json&)>& on_status = {}) {
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     auto left_ms = [&] {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        return static_cast<DWORD>(std::clamp<long long>(left, 0, 10000));
+        return static_cast<uint32_t>(std::clamp<long long>(left, 0, 10000));
     };
     const Reply started = request("POST", path, token, body.dump(), left_ms(), port);
     const auto reply = nlohmann::json::parse(started.body, nullptr, false);
@@ -178,7 +179,7 @@ inline std::optional<nlohmann::json> run_job(const std::string& path, const nloh
     if (started.status != 202 || !reply.contains("job")) return reply;
     const std::string status_path = "/api/jobs?id=" + std::to_string(reply["job"].get<uint64_t>());
     while (left_ms() > 0) {
-        Sleep(std::min<DWORD>(300, left_ms()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<uint32_t>(300, left_ms())));
         const Reply polled = request("GET", status_path, token, {}, left_ms(), port);
         const auto st = nlohmann::json::parse(polled.body, nullptr, false);
         if (polled.status == 404) return nlohmann::json{{"ok", false}, {"error", "The operation's result was lost."}};

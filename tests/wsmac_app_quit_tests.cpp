@@ -1,4 +1,5 @@
 // Graceful app quit (TD-25, L-117): AppleScript quit only; SIGTERM only on the user's force quit.
+#include "wsm/guest_link.hpp"
 #include "wsm/window_streamer.hpp"
 
 #include <iostream>

@@ -1,7 +1,7 @@
 // P3 R3 (TD-52): a GPU that QEMU refuses falls back to the next one reims-ctl lists.
 #include "wsm/gpu_choice.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -45,7 +45,7 @@ int main() {
     CHECK(!gpu_refused("the rt platform's device: NVIDIA GeForce GTX 1050 Ti (10de:1c82), driver NVIDIA 560.94\n"));
     CHECK(!gpu_refused("Unable to find a Vulkan driver"));
 
-    const auto root = fs::temp_directory_path() / ("wsmac-gpu-" + std::to_string(GetCurrentProcessId()));
+    const auto root = fs::temp_directory_path() / ("wsmac-gpu-" + std::to_string(getpid()));
     fs::create_directories(root);
     const VmPaths vm = *vm_paths(root, "sonoma");
     std::vector<std::string> calls, logs;
@@ -85,7 +85,7 @@ int main() {
         CHECK(!start_with_gpu_fallback(vm, reims, log, out, err));
         CHECK(err == "No GPU on this PC worked for macOS graphics: NVIDIA GeForce GTX 1050 Ti, Intel(R) UHD Graphics 630. Save a diagnostic report.");
     }
-    {   // the refusal only in the QEMU log reims-ctl writes, <vm>\logs\qemu.log (L-220)
+    {   // the refusal only in the QEMU log reims-ctl writes, <vm>/logs/qemu.log (L-220)
         calls.clear(); pinned.clear(); works = "1";
         fs::create_directories(vm.vm_dir() / "logs");
         std::ofstream(vm.vm_dir() / "logs" / "qemu.log") << "an earlier start\n";
@@ -101,6 +101,55 @@ int main() {
         std::string out, err;
         CHECK(start_with_gpu_fallback(vm, log_only, log, out, err) && pinned == "1");
     }
+    {   // Linux PRIME laptop (fixture synthesized until NVIDIA N1 captures the real one): discrete NVIDIA
+        // first, Intel second, llvmpipe never a candidate.
+        const std::string lin = read_file(fs::path(WSM_TEST_FIXTURE_DIR) / "reims-gpus-linux.txt");
+        const auto lg = parse_reims_gpus(lin);
+        CHECK(lg.size() == 2);
+        CHECK(lg[0].index == 1 && lg[0].ids == "10de:1436" && lg[0].name.find("M2200") != std::string::npos);
+        CHECK(lg[1].index == 2 && lg[1].ids == "8086:591b");
+        CHECK(next_gpu(lg, std::nullopt) == 1);
+        CHECK(next_gpu(lg, 1) == 2);
+        CHECK(!next_gpu(lg, 2));
+        CHECK(selected_gpu(lg, "10de:1436") == 1);
+        // NVIDIA module missing (kernel drift, L-003): reims-ctl lists only the HD 630.
+        const auto intel_only = parse_reims_gpus(
+            " 1. Intel(R) HD Graphics 630 (KBL GT2)  [8086:591b]  /usr/share/vulkan/icd.d/intel_icd.json\n");
+        CHECK(next_gpu(intel_only, std::nullopt) == 1);
+        CHECK(!selected_gpu(intel_only, "10de:1436"));
+        std::vector<std::string> lcalls, llogs;
+        std::string lpin;
+        auto lreims = [&](const std::string& args, std::string* out) {
+            lcalls.push_back(args);
+            if (args == "gpus") { if (out) *out = lin; return 0; }
+            if (args.rfind("set sonoma --gpu ", 0) == 0) { lpin = args.substr(17); return 0; }
+            if (args == "start sonoma") {
+                if (lpin == "2") return 0;
+                if (out) *out = "qemu-system-x86_64: -device reims-graphics-pci: rvg_graphics_device_create: the host refused ...\n";
+                return 1;
+            }
+            return 2;
+        };
+        auto llog = [&](const std::string& l) { llogs.push_back(l); };
+        std::string out, err;
+        CHECK(start_with_gpu_fallback(vm, lreims, llog, out, err) && err.empty());
+        bool saw2 = false, saw3 = false;
+        for (const auto& c : lcalls) { saw2 |= c.find("--gpu 2") != std::string::npos; saw3 |= c.find("--gpu 3") != std::string::npos; }
+        CHECK(saw2 && !saw3);
+        bool refused_line = false;
+        for (const auto& l : llogs) refused_line |= l.find("refused; using Intel(R) HD Graphics 630") != std::string::npos;
+        CHECK(refused_line);
+        auto never = [&](const std::string& args, std::string* o) {
+            if (args == "gpus") { if (o) *o = lin; return 0; }
+            if (args.rfind("set ", 0) == 0) return 0;
+            if (o) *o = "rvg_graphics_device_create: the host refused ...\n";
+            return 1;
+        };
+        out.clear(); err.clear();
+        CHECK(!start_with_gpu_fallback(vm, never, llog, out, err));
+        CHECK(err.rfind("No GPU on this PC worked for macOS graphics: ", 0) == 0);
+        CHECK(err.find("M2200") != std::string::npos && err.find("HD Graphics 630") != std::string::npos);
+    }
     {   // another failure: no GPU change, the caller's own message (err stays empty)
         calls.clear();
         auto other = [&](const std::string& args, std::string* out) {
@@ -113,8 +162,8 @@ int main() {
         CHECK(calls == std::vector<std::string>{"start sonoma"} && out.find("virtual processor") != std::string::npos);
     }
     // L-320: reims-ctl's own reason (its last "reims-ctl: " line) for the start job's message.
-    CHECK(reims_failure_reason("note\r\nreims-ctl: old\nreims-ctl: the firmware X:\\vm\\OVMF_CODE.fd is missing\r\n\nqemu log") ==
-          "the firmware X:\\vm\\OVMF_CODE.fd is missing");
+    CHECK(reims_failure_reason("note\r\nreims-ctl: old\nreims-ctl: the firmware /vm/OVMF_CODE.fd is missing\r\n\nqemu log") ==
+          "the firmware /vm/OVMF_CODE.fd is missing");
     CHECK(reims_failure_reason("QEMU exited:\nFailed to create a virtual processor\n").empty() && reims_failure_reason("reims-ctl: ").empty());
     CHECK(reims_failure_reason("reims-ctl: " + std::string(600, 'x')).size() == 300);   // bounded
     fs::remove_all(root);

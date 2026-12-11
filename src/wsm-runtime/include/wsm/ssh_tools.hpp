@@ -1,8 +1,8 @@
 #pragma once
+// The system OpenSSH client (TD-33) and the options every guest ssh, scp and ssh-keygen call uses.
 #include "wsm/vm_paths.hpp"
 #include "wsm/product.hpp"
 
-#include <windows.h>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -12,43 +12,26 @@ inline std::filesystem::path find_ssh_tool(const std::string& name, const std::v
     if (name != "ssh" && name != "scp" && name != "ssh-keygen") return {};
     for (const auto& directory : directories) {
         std::error_code ec;
-        const auto file = directory / (name + ".exe");
+        const auto file = directory / name;
         if (!directory.empty() && std::filesystem::is_regular_file(file, ec)) return std::filesystem::absolute(file);
     }
     return {};
 }
 // Only fixed locations (TD-33): PATH is never searched, so a folder early in PATH cannot put
-// its own ssh.exe between WSMac and the guest.
-inline std::vector<std::filesystem::path> ssh_tool_directories() {
-    std::vector<std::filesystem::path> directories;
-    wchar_t system[32768]{};
-    if (GetSystemDirectoryW(system, 32768)) directories.emplace_back(std::filesystem::path(system) / "OpenSSH");
-    for (auto variable : {L"ProgramW6432", L"ProgramFiles"}) {
-        if (const auto value = _wgetenv(variable); value && *value) directories.emplace_back(std::filesystem::path(value) / "OpenSSH");
-    }
-    return directories;
-}
-// <system32>\<exe>, for Windows' own tools (tar.exe).
-inline std::wstring system_tool(const wchar_t* exe) {
-    wchar_t system[32768]{};
-    const UINT n = GetSystemDirectoryW(system, 32768);
-    return (std::filesystem::path(std::wstring(system, n)) / exe).wstring();
-}
-// 7-Zip's 7z.exe from its install folder (64-bit Program Files first); empty when absent.
+// its own ssh between Quince and the guest.
+inline std::vector<std::filesystem::path> ssh_tool_directories() { return {"/usr/bin"}; }
+// /usr/bin/<name>, for the system's own tools (tar).
+inline std::string system_tool(const char* name) { return std::string("/usr/bin/") + name; }
+// 7-Zip from the distribution (p7zip's 7z, or 7zip's 7zz); empty when absent.
 inline std::filesystem::path seven_zip_exe() {
-    for (auto variable : {L"ProgramW6432", L"ProgramFiles"}) {
-        const auto value = _wgetenv(variable);
-        if (!value || !*value) continue;
-        const auto exe = std::filesystem::path(value) / "7-Zip" / "7z.exe";
+    for (const char* exe : {"/usr/bin/7z", "/usr/bin/7zz"}) {
         std::error_code ec;
         if (std::filesystem::is_regular_file(exe, ec)) return exe;
     }
     return {};
 }
 inline std::string ssh_tool_command(const std::string& name) {
-    const auto file = find_ssh_tool(name, ssh_tool_directories());
-    const auto utf8 = file.u8string();
-    return "\"" + std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size()) + "\"";
+    return "\"" + find_ssh_tool(name, ssh_tool_directories()).string() + "\"";
 }
 inline bool ssh_tools_available() {
     const auto directories = ssh_tool_directories();
@@ -60,12 +43,34 @@ inline bool ssh_tools_available() {
 inline std::filesystem::path guest_known_hosts(const std::string& root) {
     return active_vm(root).guest_dir() / "known_hosts";
 }
-// OpenSSH reads an -o value like a config line and splits it at spaces, so the quotes must be
-// inside the argument: argv gets UserKnownHostsFile="<path>" (the \" survive CreateProcess's
-// argument parsing as literal quotes; a Windows path never ends in a backslash here).
-inline std::string ssh_trust_options(const std::string& root) {
-    return std::string(" -o StrictHostKeyChecking=accept-new -o \"UserKnownHostsFile=\\\"") + guest_known_hosts(root).string() +
-           "\\\"\" -o HostKeyAlias=" + wsm::product::kGuestHostKeyAlias;
+// ssh expands %-tokens in -i and UserKnownHostsFile paths, so a literal % is written as %%.
+inline std::string ssh_percent_escape(const std::string& s) {
+    std::string out;
+    for (char c : s) out += c == '%' ? std::string("%%") : std::string(1, c);
+    return out;
+}
+// Each element is its own argv entry. OpenSSH still splits an -o value at spaces like a config
+// line, so the quotes are inside the value: UserKnownHostsFile="<path>" survives a path with spaces.
+// strict: the key must already be pinned (no accept-new).
+inline std::vector<std::string> ssh_trust_args(const std::filesystem::path& known_hosts, bool strict) {
+    return {"-o", std::string("StrictHostKeyChecking=") + (strict ? "yes" : "accept-new"),
+            "-o", "UserKnownHostsFile=\"" + ssh_percent_escape(known_hosts.string()) + "\"",
+            "-o", std::string("HostKeyAlias=") + wsm::product::kGuestHostKeyAlias,
+            "-o", "HashKnownHosts=no", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "CheckHostIP=no", "-o", "VerifyHostKeyDNS=no"};
+}
+// No user or system ssh_config (-F /dev/null), no agent, no forwarding, no multiplexing, no local
+// commands: a poisoned ~/.ssh/config or an agent socket never reaches the guest connection.
+inline std::vector<std::string> ssh_hardening_args() {
+    std::vector<std::string> a = {"-F", "/dev/null"};
+    for (const char* o : {"IdentitiesOnly=yes", "BatchMode=yes", "ForwardAgent=no", "ForwardX11=no",
+                          "IdentityAgent=none", "ControlPath=none", "PermitLocalCommand=no",
+                          "GSSAPIAuthentication=no", "ServerAliveInterval=10", "ServerAliveCountMax=3",
+                          "ConnectTimeout=10", "LogLevel=ERROR"}) {
+        a.push_back("-o");
+        a.push_back(o);
+    }
+    return a;
 }
 // A new disk has a new host key: called only before setup creates the runtime.
 inline void forget_guest_host_key(const std::string& root) {
@@ -73,6 +78,6 @@ inline void forget_guest_host_key(const std::string& root) {
     std::filesystem::remove(guest_known_hosts(root), ec);
 }
 inline const char* ssh_tools_missing_message() {
-    return "OpenSSH tools (ssh, scp and ssh-keygen) were not found. WSMac looks in Windows System32\\OpenSSH and Program Files\\OpenSSH. Install Windows' OpenSSH Client (Settings > System > Optional features), then try again. Your macOS disk is kept.";
+    return "OpenSSH client tools (ssh, scp, ssh-keygen) were not found in /usr/bin. Install them with: sudo apt install openssh-client. Your macOS disk is kept.";
 }
 }

@@ -1,106 +1,204 @@
 #pragma once
-#include <windows.h>
-#include <shlobj.h>
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <charconv>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "wsm/product.hpp"
 
 namespace wsm::core {
 
 // Stable FNV-1a 64 identity of a data root, so per-install files outside the root (the SSH key
-// copy, the socket directory) never collide between installs.
+// copy, the socket directory, the dev lock name) never collide between installs.
 inline uint64_t root_id(const std::string& root) {
     std::filesystem::path p = std::filesystem::path(root).lexically_normal();
-    // "X\." normalises to "X\": drop the trailing separator so both name one root (not "H:\").
+    // "X/." normalises to "X/": drop the trailing separator so both name one root (not "/").
     if (!p.has_filename() && p.has_relative_path()) p = p.parent_path();
     uint64_t h = 14695981039346656037ull;
     for (unsigned char c : p.string()) { h ^= c; h *= 1099511628211ull; }
     return h;
 }
 
-// %LOCALAPPDATA% (the environment wins over the shell folder so tests can redirect it).
-inline bool local_app_data(char (&out)[MAX_PATH]) {
-    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", out, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) return true;
-    return SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, out));
+// $HOME when absolute, else the passwd entry's home, else empty.
+inline std::filesystem::path home_dir() {
+    if (const char* h = std::getenv("HOME"); h && std::filesystem::path(h).is_absolute()) return h;
+    long size = sysconf(_SC_GETPW_R_SIZE_MAX);
+    std::vector<char> buf(size > 0 ? static_cast<size_t>(size) : 16384);
+    passwd pw{};
+    passwd* found = nullptr;
+    if (getpwuid_r(getuid(), &pw, buf.data(), buf.size(), &found) == 0 && found && found->pw_dir &&
+        std::filesystem::path(found->pw_dir).is_absolute())
+        return found->pw_dir;
+    return {};
 }
 
-// Portable, machine-agnostic WSM path resolver.
-// Priority:
-//   1. %WSMAC_ROOT% environment variable (if set)
-//   2. %LOCALAPPDATA%\WSMac\root.txt (user-selected storage folder in WSMac Manager)
-//   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
-//   4. %LOCALAPPDATA%\WSMac (universal default on any Windows 10/11 PC)
+// $var when absolute (the XDG spec ignores relative values), else home_dir()/home_fallback;
+// empty when both are unusable.
+inline std::filesystem::path xdg_dir(const char* var, const char* home_fallback) {
+    if (const char* v = std::getenv(var); v && std::filesystem::path(v).is_absolute()) return v;
+    const auto home = home_dir();
+    return home.empty() ? std::filesystem::path() : home / home_fallback;
+}
+
+inline std::filesystem::path root_txt_path() {
+    const auto cfg = xdg_dir("XDG_CONFIG_HOME", ".config");
+    return cfg.empty() ? cfg : cfg / wsm::product::kDataDirName / "root.txt";
+}
+
+// The data root, absolute paths only (a relative candidate is skipped with one stderr line):
+//   1. $QUINCE_ROOT when non-empty
+//   2. the first line of $XDG_CONFIG_HOME/quince/root.txt (the user-chosen storage folder)
+//   3. $XDG_DATA_HOME/quince (default ~/.local/share/quince)
+// "" when none gives one. WSMac's exe-relative step is dropped: a dev build would make the repo
+// the data root.
 inline std::string resolve_wsm_root() {
     namespace fs = std::filesystem;
-
-    // Narrow strings use the process code page: UTF-8 in every WSMac program (wsmac.manifest,
-    // TD-28), so any path converts. Buffers are sized by the API, never cut at MAX_PATH.
-    // 1. Environment variable override
-    if (const DWORD need = GetEnvironmentVariableW(wsm::product::kRootEnvVar, nullptr, 0); need > 1) {
-        std::wstring env(need, L'\0');
-        const DWORD n = GetEnvironmentVariableW(wsm::product::kRootEnvVar, env.data(), need);
-        // string() throws when the path has characters outside a non-UTF-8 code page; fall through.
-        if (n > 0 && n < need) try { return fs::path(env.substr(0, n)).string(); } catch (const std::system_error&) {}
-    }
-
-    // 2. Persistent user-chosen storage path (%LOCALAPPDATA%\WSMac\root.txt)
-    char local_app[MAX_PATH] = {};
-    if (local_app_data(local_app)) {
-        fs::path cfg = fs::path(local_app) / wsm::product::kDataDirName / "root.txt";
-        std::error_code ec;
-        if (fs::exists(cfg, ec)) {
-            std::ifstream f(cfg);
-            std::string line;
-            if (std::getline(f, line) && !line.empty()) {
-                while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) line.pop_back();
-                if (!line.empty()) return line;
-            }
+    auto usable = [](const std::string& v, const char* from) {
+        if (fs::path(v).is_absolute()) return true;
+        std::cerr << "quince: ignoring relative data root '" << v << "' from " << from << "\n";
+        return false;
+    };
+    if (const char* env = std::getenv(wsm::product::kRootEnvVar); env && *env && usable(env, wsm::product::kRootEnvVar))
+        return env;
+    if (const fs::path cfg = root_txt_path(); !cfg.empty()) {
+        std::ifstream f(cfg);
+        std::string line;
+        if (f && std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty() && usable(line, cfg.c_str())) return line;
         }
     }
-
-    // 3. Portable layout relative to exe (e.g. <root>\bin\wsmacd.exe or <root>\build\native\bin\wsmacd.exe)
-    std::wstring exe(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
-        if (n < exe.size()) { exe.resize(n); break; }
-        if (exe.size() >= 32768) { exe.clear(); break; }
-        exe.resize(exe.size() * 2);
-    }
-    if (!exe.empty()) {
-        fs::path p = fs::path(exe).parent_path();
-        for (int up = 0; up < 4; ++up) {
-            std::error_code ec;
-            if (fs::exists(p / "src" / "wsm-manager", ec) || fs::exists(p / "ui", ec)) {
-                try { return p.string(); } catch (const std::system_error&) { break; }
-            }
-            if (!p.has_parent_path() || p == p.parent_path()) break;
-            p = p.parent_path();
-        }
-    }
-
-    // 4. Universal fallback: %LOCALAPPDATA%\WSMac
-    if (local_app[0] != '\0') {
-        return (fs::path(local_app) / wsm::product::kDataDirName).string();
-    }
-    return fs::path(wsm::product::kFallbackRoot).string();
+    const fs::path data = xdg_dir("XDG_DATA_HOME", ".local/share");
+    return data.empty() ? std::string() : (data / wsm::product::kDataDirName).string();
 }
 
+// Writes root.txt (temp file, fsync, rename); refuses a relative path or one with a line break
+// (root.txt holds one line).
 inline bool save_wsm_root(const std::string& new_root) {
     namespace fs = std::filesystem;
-    char local_app[MAX_PATH] = {};
-    if (!local_app_data(local_app)) return false;
-    fs::path dir = fs::path(local_app) / wsm::product::kDataDirName;
+    if (!fs::path(new_root).is_absolute() || new_root.find_first_of("\r\n") != std::string::npos) return false;
+    const fs::path cfg = root_txt_path();
+    if (cfg.empty()) return false;
     std::error_code ec;
-    fs::create_directories(dir, ec);
-    std::ofstream f(dir / "root.txt", std::ios::trunc);
-    if (!f) return false;
-    f << new_root << "\n";
+    fs::create_directories(cfg.parent_path(), ec);
+    const fs::path tmp = cfg.string() + ".tmp-" + std::to_string(getpid());
+    const std::string text = new_root + "\n";
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) return false;
+    bool ok = true;
+    for (size_t off = 0; ok && off < text.size();) {
+        const ssize_t n = write(fd, text.data() + off, text.size() - off);
+        if (n > 0) off += static_cast<size_t>(n);
+        else if (n < 0 && errno == EINTR) continue;
+        else ok = false;
+    }
+    ok = ok && fsync(fd) == 0;
+    ok = close(fd) == 0 && ok;
+    if (ok) fs::rename(tmp, cfg, ec);
+    if (!ok || ec) { fs::remove(tmp, ec); return false; }
     return true;
+}
+
+inline std::filesystem::path exe_dir() {
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
+}
+
+// <exe_dir>/../share/quince (guest/, manager/, icons/) when it holds guest/agent, else empty.
+// Never searches parents or the working directory: dev builds stage it at <build>/share/quince.
+inline std::filesystem::path asset_dir() {
+    const auto dir = exe_dir();
+    if (dir.empty()) return {};
+    const auto assets = dir.parent_path() / "share" / wsm::product::kDataDirName;
+    std::error_code ec;
+    return std::filesystem::is_directory(assets / "guest" / "agent", ec) ? assets : std::filesystem::path();
+}
+
+// reims-ctl, reims-util or qemu-img: the AppImage's bundled copy (<exe_dir>/../lib/quince/runtime/bin)
+// when it is an executable file, else the root's dev path. Empty for any other name.
+inline std::filesystem::path tool_path(std::string_view name, const std::filesystem::path& root) {
+    std::filesystem::path dev;
+    if (name == "reims-ctl" || name == "reims-util") dev = root / "cache/cargo/bin" / name;
+    else if (name == "qemu-img") dev = root / "runtime/reims-ctl/qemu/current/bin/qemu-img";
+    else return {};
+    const auto dir = exe_dir();
+    if (!dir.empty()) {
+        const auto bundled = dir.parent_path() / "lib" / wsm::product::kDataDirName / "runtime/bin" / name;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(bundled, ec) && access(bundled.c_str(), X_OK) == 0) return bundled;
+    }
+    return dev;
+}
+
+// reims-ctl's qmp_socket_in (3731afd, crates/reims-ctl/src/vm.rs:1021-1043) with its runtime dirs
+// (paths.rs:106-121). Quince only computes the path; reims-ctl makes the socket.
+inline std::filesystem::path qmp_socket_path(const std::filesystem::path& vm_dir, std::string_view vm_name) {
+    // Only an instance-like name ([a-z0-9-], 1-63): it becomes a file name under the runtime dir.
+    if (vm_name.empty() || vm_name.size() > 63) return {};
+    for (char c : vm_name)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return {};
+    namespace fs = std::filesystem;
+    constexpr size_t kSocketPathMax = 103;
+    const fs::path own = vm_dir / "qmp.sock";
+    if (own.native().size() < 100) return own;
+    const std::string uid = std::to_string(getuid());
+    fs::path runtime;
+    if (const char* x = std::getenv("XDG_RUNTIME_DIR"); x && fs::path(x).is_absolute()) runtime = fs::path(x) / "reims-ctl";
+    else if (const char* t = std::getenv("TMPDIR")) runtime = fs::path(t) / ("reims-ctl-" + uid);
+    else runtime = fs::path("/tmp") / ("reims-ctl-" + uid);
+    const fs::path named = runtime / (std::string(vm_name) + ".qmp");
+    if (named.native().size() <= kSocketPathMax) return named;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (unsigned char c : vm_name) { h ^= c; h *= 0x100000001b3ull; }
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+    const fs::path hashed = runtime / (std::string(hex) + ".qmp");
+    if (hashed.native().size() <= kSocketPathMax) return hashed;
+    return fs::path("/tmp") / ("reims-ctl-" + uid) / (std::string(hex) + ".qmp");
+}
+
+// Dev/test overrides (ruling 17): only with an absolute QUINCE_ROOT, which the installed unit
+// never sets, so parallel T2 lanes get their own ports and lock.
+inline bool dev_root_set() {
+    const char* r = std::getenv(wsm::product::kRootEnvVar);
+    return r && std::filesystem::path(r).is_absolute();
+}
+
+// kApiPort, or QUINCE_DEV_API_PORT (1024..65534, so webdav_port() fits) under dev_root_set().
+inline uint16_t api_port() {
+    const char* v = std::getenv("QUINCE_DEV_API_PORT");
+    if (!dev_root_set() || !v) return wsm::product::kApiPort;
+    unsigned port = 0;
+    const char* end = v + std::char_traits<char>::length(v);
+    const auto [p, ec] = std::from_chars(v, end, port);
+    if (ec != std::errc() || p != end || port < 1024 || port > 65534) return wsm::product::kApiPort;
+    return static_cast<uint16_t>(port);
+}
+
+inline uint16_t webdav_port() {
+    const uint16_t api = api_port();
+    return api == wsm::product::kApiPort ? wsm::product::kWebDavPort : static_cast<uint16_t>(api + 1);
+}
+
+// kDaemonLock, or quinced-<first 8 hex of root_id(QUINCE_ROOT)>.lock under dev_root_set().
+inline std::string daemon_lock_name() {
+    if (!dev_root_set()) return wsm::product::kDaemonLock;
+    char id[17];
+    std::snprintf(id, sizeof id, "%016llx", static_cast<unsigned long long>(root_id(std::getenv(wsm::product::kRootEnvVar))));
+    return "quinced-" + std::string(id, 8) + ".lock";
 }
 
 } // namespace wsm::core

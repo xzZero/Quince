@@ -1,0 +1,19 @@
+# Quince's daemon. It serves the default data root ($XDG_DATA_HOME/quince). For another root,
+# add a drop-in with Environment=QUINCE_ROOT=... (see P2 S0). systemd gives the daemon the user
+# manager's environment, not the caller's. A user unit stops with the last login session unless
+# `loginctl enable-linger` is on (L-102).
+[Unit]
+Description=Quince macOS virtual machine service
+
+[Service]
+Type=exec
+ExecStart=@QUINCED_PATH@
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=240
+Restart=no
+NoNewPrivileges=yes
+UnsetEnvironment=WAYLAND_DISPLAY DISPLAY
+
+[Install]
+WantedBy=default.target

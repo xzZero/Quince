@@ -1,26 +1,52 @@
 #pragma once
-// AppInstaller — "drop a Mac app on WSM and it's installed".
+// AppInstaller — "drop a Mac app on Quince and it's installed" (headless half; P1 A6).
 //
-// Takes any .dmg, .pkg/.mpkg, .zip, .tar(.gz) or .app on Windows and:
-//   1. wakes the macOS runtime (boot, or resume when paused),
-//   2. copies the file into it over SSH,
-//   3. installs it *inside* macOS (wsm-install.sh: hdiutil/ditto/installer), which keeps code
-//      signatures, symlinks and extended attributes intact,
-//   4. fetches each installed app's icon as Finder renders it and converts it to .ico,
-//   5. records the app, puts it on the Start menu and Desktop, and opens it.
-// One job runs at a time; status() reports its stage for the UI and the Explorer handler.
+// Takes a .dmg, .pkg/.mpkg, .zip, .tar(.gz/.bz2/.xz)/.tgz, .xip or .app on Linux and:
+//   1. wakes the macOS runtime (boot, or resume when paused) and waits for the guest link,
+//   2. copies the checked file into it over the hardened ssh (stdin from the checked fd),
+//   3. installs it *inside* macOS (wsm-install.sh: hdiutil/ditto/tar/xip/installer), which keeps
+//      code signatures, symlinks and extended attributes intact,
+//   4. fetches each installed app's icon as a PNG and records the app in the library,
+//   5. calls on_installed (P3 makes the launchers and opens the app; P1 never launches).
+// One job runs at a time; status() reports its stage for the UI.
+// The install source is untrusted input: check_install_source vets it first.
 #include "wsm/app_registry.hpp"
+#include "wsm/guest_link.hpp"
 #include "wsm/runtime_host.hpp"
-#include "wsm/window_streamer.hpp"
+#include "wsm/share_policy.hpp"
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 namespace wsm::runtime {
+
+enum class InstallKind { Dmg, Pkg, Archive, App };   // Archive: .zip .tar .tar.gz .tgz .tar.bz2 .tar.xz .xip
+// The one extension list (round 6, I6): lower-cased match on the name only, no file check.
+// check_install_source uses it; P3's quince-launch --install and the Open With handler call it too.
+std::optional<InstallKind> install_kind_of(const std::filesystem::path& p);
+
+struct InstallSource {
+    std::filesystem::path canonical;   // realpath of the request path
+    InstallKind kind;
+    std::string display_name;          // last component, UTF-8, for status text only
+    std::string remote_name;           // [A-Za-z0-9._-]+ (WSMac safe_remote_name; compound extensions such as .tar.gz kept), ".tar" added for App
+    uint64_t dev = 0, ino = 0;         // the file the checks saw; the copy refuses any other
+};
+
+// Absolute, no NUL, canonical; a known kind (a regular file, or a directory for .app); not
+// protected; inside an effective share unless chosen_by_user. Else a user-facing error.
+std::variant<InstallSource, std::string> check_install_source(
+    const std::string& path, bool chosen_by_user, const std::vector<Share>& shares,
+    const std::vector<std::filesystem::path>& protected_paths);
 
 struct InstallStatus {
     uint64_t job = 0;
@@ -37,31 +63,52 @@ struct InstallStatus {
     std::vector<std::string> app_ids, app_names;
 };
 
+// The guest app sync (beta.1's app-scan thread, headless): apps that appear in macOS without
+// Quince installing them (App Store downloads, an installer run inside macOS) join the library.
+// A fixed guest command: lists "APP|<bundle id>|<path>" for /Applications/*.app and /Applications/*/*.app.
+extern const char* const kAppScanCommand;
+struct AppSyncPlan {
+    std::vector<std::pair<std::string, std::string>> add;   // {id, guest path}, in order: start_builtin each until one starts
+    std::set<std::string> hidden;                            // hidden-apps.txt to keep
+    bool hidden_changed = false;                             // rewrite hidden-apps.txt
+};
+// From the scan output and hidden-apps.txt: the built-in apps (Safari, App Store first; Finder,
+// System Settings, Console, Disk Utility last) around the scanned ones, without hidden ids, ids
+// that are not valid_bundle_id and paths that are not is_guest_app_path. Hidden ids of apps no
+// longer in macOS are dropped (a later download shows up again); Apple's stay hidden.
+AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden);
+
 class AppInstaller {
 public:
-    AppInstaller(std::string wsm_root, RuntimeHost& runtime, WindowStreamer& streamer,
+    AppInstaller(std::string root, RuntimeHost& runtime, GuestLink& link, std::function<std::optional<GuestSsh>()> ssh,
                  AppRegistry& registry, std::mutex& registry_mu);
     ~AppInstaller();
 
-    // Starts installing `path`. Returns the job id, or 0 when another install is running.
+    // Starts installing a checked source. Returns the job id, or 0 when another install is running.
     // accept_xcode_license: an Xcode in it gets its licence accepted and first-launch components
     // (WSM's drop-in behaviour, kept by the owner, Q-P4-2); ios_platform: also the iOS platform.
-    uint64_t start(const std::string& path, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
+    uint64_t start(const InstallSource& src, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
     // Adds an app that ships with macOS (e.g. "/Applications/Safari.app") to the library:
-    // nothing is copied, only its icon, Start menu entry and Desktop shortcut are made.
+    // nothing is copied, only its icon and library entry are made.
     uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
     InstallStatus status() const;
     bool busy() const { return busy_.load(); }
     std::string status_json() const;
 
+    // Set before start(); runs on the install thread after a successful install. P3 makes the
+    // launchers and, when open_after, opens the first app.
+    std::function<void(const std::vector<std::string>& ids, bool open_after)> on_installed;
+
 private:
-    void run(uint64_t job, std::string path, bool open_after, bool builtin, bool xcode_license = true, bool ios_platform = false);
+    uint64_t begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform);
+    void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform);
     void set(int percent, const std::string& stage);
     void fail(const std::string& error);
 
     std::string root_;
     RuntimeHost& runtime_;
-    WindowStreamer& streamer_;
+    GuestLink& link_;
+    std::function<std::optional<GuestSsh>()> ssh_;
     AppRegistry& registry_;
     std::mutex& registry_mu_;
 
@@ -71,8 +118,5 @@ private:
     std::atomic<uint64_t> next_job_{1};
     std::thread worker_;
 };
-
-// Writes a Windows .ico holding one 256x256 PNG (the format Explorer uses for large icons).
-bool png_to_ico(const std::string& png_path, const std::string& ico_path);
 
 } // namespace wsm::runtime

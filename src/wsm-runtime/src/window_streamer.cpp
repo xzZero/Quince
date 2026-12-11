@@ -518,35 +518,6 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     }).detach();
 }
 
-namespace {
-// P2 C2: WSMac's guest helpers, the /Volumes/<share> links and the interop token, sent on stdin to
-// "sh -s" after each share change. Sharing off (or automount off) removes the share links.
-// shortcut: runs on every mount, one ssh call; add a version check if reconnects get slow.
-void deploy_guest_setup(const std::string& root, bool share_on) {
-    namespace fs = std::filesystem;
-    const auto files = wsm::runtime::load_guest_setup_files(fs::path(root) / "src" / "wsm-guest" / "agent");
-    const std::string token = wsm::runtime::load_or_create_interop_token(root);
-    const auto g = wsm::runtime::guest_ssh_for_root(root);
-    if (!files || token.empty() || g.ssh_exe.empty() || g.key.empty()) {
-        stream_log(root) << "Guest setup skipped: helpers, interop token or ssh missing\n";
-        return;
-    }
-    const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
-    std::vector<wsm::runtime::Share> shares;
-    if (share_on && cfg.automount_enabled) shares = wsm::runtime::effective_shares(wsm::runtime::load_shares(root));
-    try {
-        const int rc = wsm::runtime::run_guest_setup(g, wsm::runtime::guest_setup_stdin(
-            *files, shares, cfg.interop_append_windows_path, token, wsm::product::kApiPort, wsm::kWsmVersion,
-            wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, wsm::runtime::read_host_proxy),
-            cfg.interop_enabled && cfg.interop_git_credentials));
-        // wsmacd's stderr reaches no one: the result goes to the log.
-        stream_log(root) << "Guest setup (helpers, share links, interop token) exited with " << rc << "\n";
-    } catch (const std::invalid_argument& e) {
-        stream_log(root) << "Guest setup not sent: " << e.what() << "\n";
-    }
-}
-} // namespace
-
 void WindowStreamer::request_quit(uint32_t pid, const std::string& bundle) {
     const std::string script = graceful_quit_script(bundle);
     const int rc = script.empty() ? -1 : guest_exec(script, nullptr, 30000);
@@ -580,43 +551,8 @@ void WindowStreamer::mount_share() {
         url = share_url_;
         on = share_on_;
     }
-    if (url.empty()) return;
-    for (char c : url) if (c == '\'' || c == '"' || c == '\\') return;
-    // Alpha T2: [automount] enabled = false must keep ~/Windows unmounted too, not only the links.
-    on = on && wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).automount_enabled;
-    const auto commands = on ? share_mount_commands(true, url, guest_path_of_windows(known_folder(FOLDERID_Desktop)),
-                                                    guest_path_of_windows(known_folder(FOLDERID_Documents)),
-                                                    guest_path_of_windows(known_folder(FOLDERID_Downloads)))
-                             : share_mount_commands(false, url, {}, {}, {});
-    for (const auto& c : commands) quick(c, nullptr, 30000);
-    deploy_guest_setup(root_, on);
-}
-
-std::vector<std::string> share_mount_commands(bool on, const std::string& url, const std::string& desk,
-                                              const std::string& docs, const std::string& down) {
-    std::vector<std::string> out;
-    // macOS's own WebDAV client; -S: never show a dialog. Read-write because the server speaks
-    // WebDAV class 2 (locks).
-    if (on) {
-        out.push_back("mkdir -p ~/Windows; mount | grep -q \" on $HOME/Windows \" || /sbin/mount_webdav -S -v Windows '" + url +
-                      "' ~/Windows");
-        // Your Windows Desktop, Documents and Downloads next to the Mac ones: links in the home
-        // folder and in Finder's sidebar, and Save dialogs start in Windows Documents once, so
-        // a document saved from a Mac app is simply in Documents on Windows.
-        // The /Volumes/<share> links belong to wsmac-guest-setup.sh (deploy_guest_setup, after
-        // these). Home links come from the host's paths; the volume is never listed (L-116).
-        out.push_back("if mount | grep -q \" on $HOME/Windows \"; then " +
-                      home_links_script({{"Windows Desktop", desk}, {"Windows Documents", docs}, {"Windows Downloads", down}}) +
-                      "; fi; true");
-        out.push_back("if [ ! -e ~/Library/Caches/WSM/.finder-sidebar ]; then "
-                      "for f in \"$HOME/Windows\" \"$HOME/Windows Desktop\" \"$HOME/Windows Documents\" \"$HOME/Windows Downloads\"; do "
-                      "{ [ -L \"$f\" ] || [ -e \"$f\" ]; } && /usr/bin/sfltool add-item com.apple.LSSharedFileList.FavoriteItems \"file://$f/\" >/dev/null 2>&1; done; "
-                      "[ -L \"$HOME/Windows Documents\" ] && defaults write -g NSNavLastRootDirectory -string \"$HOME/Windows Documents\"; "
-                      "mkdir -p ~/Library/Caches/WSM && touch ~/Library/Caches/WSM/.finder-sidebar; fi; true");
-    } else {
-        out.push_back("mount | grep -q \" on $HOME/Windows \" && umount ~/Windows; true");
-    }
-    return out;
+    // G1: the mount, the home links and the guest setup are guest_link's (quinced runs them headless).
+    mount_guest_share(root_, guest_ssh_for_root(root_), url, on);
 }
 
 // Icons for the "System Apps" folder (Finder, Calculator, ...), rendered inside macOS once and

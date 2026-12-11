@@ -14,6 +14,32 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P0 | B5 | CI on GitHub Actions | done | ef3eb10 | 2026-12-10 |
 | P0 | B6 | Graphify, phase review and PR | done | 184b71a | 2026-12-10 |
 | P0 | beta.1 | Import WSMac 0.1.0-beta.1 tree (PR #3) | in_progress | 145a69f | 2026-12-11 |
+| P1 | S0 | Phase start, sandbox and the test-registration guard | done | 0d686d9 | 2026-12-11 |
+| P1 | K1 | Names, XDG paths and the `wsm-core` build | done | 52e2deb..a800e28 | 2026-12-11 |
+| P1 | K4 | Linux GPU list and fallback on a hybrid laptop (NVIDIA plan insert) | done | cfbe005 | 2026-12-11 |
+| P1 | K2 | KVM host probe, storage and VM detection | done | e411566 | 2026-12-11 |
+| P1 | C0 | Owned child processes (job objects → process groups) | done | 2449e20..95551c5 | 2026-12-11 |
+| P1 | K3 | QMP over POSIX AF_UNIX | done | 6725126..989a74c | 2026-12-11 |
+| P1 | A2 | `ApiRouter`, guest-peer check and `/proc` ownership (TD-01, TD-40) | done | fd19c64..97234cf | 2026-12-11 |
+| P1 | A3 | The shared `0600` secret writer and the API token (TD-01, replaces DPAPI) | done | 7e2292f | 2026-12-11 |
+| P1 | A4 | `HttpServer`, `api_client` and the server-identity check over POSIX (TD-04) | done | bcc34f5..5ea2e95 | 2026-12-11 |
+| P1 | C1 | reims-ctl runner, runtime host and the CLI-only mode (TD-04) | done | 835839d..7accde8 | 2026-12-11 |
+| P1 | C3 | Job runner, log rotation and guest clock on Linux (TD-04, TD-42, WSMac P4 E1) | done | 97614da | 2026-12-11 |
+| P1 | E3 | Hardened system `ssh`, pinned host key, `0600` key, SSH ports (TD-12, TD-33) | done | 2017562..1b2c286 | 2026-12-11 |
+| P1 | E4 | Socket dir in `$XDG_RUNTIME_DIR` (TD-13, TD-20) | done | 61952f2..0e8f6af | 2026-12-11 |
+| P1 | E2 | Runtime password in a `0600` file (TD-10) | done | a163419 | 2026-12-11 |
+| P1 | C2 | Provisioner and setup on Linux (TD-17, setup end to end) | done | 3a91986 | 2026-12-11 |
+| P1 | K5 | macOS version profiles and version-aware create (ruling 16) | done | c87516e | 2026-12-11 |
+| P1 | E1 | Share policy and WebDAV for `~/Quince-share` (TD-06, TD-22) | done | da04076..b9d9f2d | 2026-12-11 |
+| P1 | G1 | Headless guest link (I8) | done | 738e198 | 2026-12-11 |
+| P1 | A6 | Headless app pipeline: library and install (owner ruling, 2026-12-10) | done | f7f6c6f | 2026-12-11 |
+| P1 | A5a | Route table on Linux, route groups by phase (TD-01, TD-40, TD-47) | done | d1c0096 | 2026-12-11 |
+| P1 | C4 | Single instance, stop signals and the systemd user unit (TD-11, TD-14, TD-45) | done | de8db40 | 2026-12-11 |
+| P1 | A5b | `quinced` main and lifecycle | done | 760bdce..e004a7b | 2026-12-11 |
+| P1 | V1 | Phase verification, I21 evidence, report, PR | done (T2: online-installer route fails, L-114; offline route and all Step 5 checks pass) | part A: docs: P1 report; part B: docs: P1 T2 results | 2026-12-11 |
+| P1 | Q1 | reims QEMU build scripts for Linux | done | ae64876..553d4dc | 2026-12-11 |
+
+P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 
 ## Phase assignments from the beta.1 import
 

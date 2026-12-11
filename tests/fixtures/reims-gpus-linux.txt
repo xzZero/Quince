@@ -1,0 +1,6 @@
+By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated one.
+ 1. Quadro M2200  [10de:1436]  /usr/share/vulkan/icd.d/nvidia_icd.json
+ 2. Intel(R) HD Graphics 630 (KBL GT2)  [8086:591b]  /usr/share/vulkan/icd.d/intel_icd.json
+ 3. llvmpipe (LLVM 20.1.2, 256 bits)  [10005:0000]  /usr/share/vulkan/icd.d/lvp_icd.json
+Give a VM one with: reims-ctl set NAME --gpu NUMBER
+If your screen is plugged into a different GPU than the VM's, the window system copies every frame across to it over the VM's GPU's link: an RTX 3090 in a PCIe 3.0 x4 slot spends about 16 ms a frame
