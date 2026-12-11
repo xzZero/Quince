@@ -73,7 +73,9 @@ inline std::vector<Share> parse_share_table(const std::string& text) {
 
 // An absolute host path inside a share -> /Volumes/<share name>/<rest>. nullopt: relative, ".",
 // "..", control characters, or outside every share. The share match is P1's share_guest_path:
-// by component, byte-exact, the deepest share root wins.
+// by component, byte-exact, the deepest share root wins. Always the /Volumes form: quincepath -g
+// gives /Users/wsm/Windows/<share>/<rest> instead when /Volumes/<share> is not C2's link (a real
+// macOS volume of that name, L-215), which only the guest can see.
 inline std::optional<std::string> host_to_guest(const std::vector<Share>& shares, const std::string& host_path) {
     if (host_path.empty() || host_path[0] != '/') return std::nullopt;
     const auto parts = guest_paths_detail::segments(host_path);
@@ -87,7 +89,8 @@ inline std::optional<std::string> host_to_guest(const std::vector<Share>& shares
 }
 
 // /Volumes/<name>/a, ~/Windows/<name>/a, /Users/wsm/Windows/<name>/a -> <share root>/a. The name
-// must be a share's exact name. Anything else -> nullopt.
+// must be a share's exact name (case too). Anything else -> nullopt. Share roots are used as given
+// (trailing '/' trimmed): they are normal absolute paths (share_policy canonicalises them).
 inline std::optional<std::string> guest_to_host(const std::vector<Share>& shares, const std::string& guest_path) {
     std::string rest;
     bool matched = false;

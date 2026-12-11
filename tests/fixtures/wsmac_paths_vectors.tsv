@@ -15,3 +15,8 @@ l	~/Windows/data/x	/mnt/data/x
 l	/Volumes/Other/x	!
 l	/etc	!
 l	/Volumes/Quince-share/a/../../b	!
+l	/Volumes/quince-share/x	!
+l	/Volumes/Quince-share/./x	!
+l	/Volumes/Quince-share//a//b	/home/u/Quince-share/a/b
+l	Volumes/Quince-share/x	!
+l	/Volumes/Quince-sharex/y	!
