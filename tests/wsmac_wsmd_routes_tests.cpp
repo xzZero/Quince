@@ -301,11 +301,39 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ssh.push_back({{"path", (home / ".ssh" / "keys").string()}, {"mode", "ro"}});
         auto refused = with_list(ssh, true);
         CHECK(refused.status == 400 && nlohmann::json::parse(refused.body).at("error").get<std::string>().find("keys or settings") != std::string::npos);
-        CHECK(with_list(opt_in.at("shares"), false).status == 200);   // back to the list above
+        CHECK(with_list(opt_in.at("shares"), false).status == 200);   // home not shared again
+        {   // Review I1: "Add folder…" goes through the same gate. The route is a job, so the 409 is its result.
+            std::string picked = home.string();
+            ctx.pick_folder = [&picked] { return picked; };
+            const auto add = [&](const std::string& body) {
+                auto started = router.dispatch(req("POST", "/api/shares/add-folder", with(H, json_ct), body));
+                if (started.status != 202) return nlohmann::json{{"ok", "not a job"}};
+                const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+                nlohmann::json t;
+                for (int i = 0; i < 100; ++i) {
+                    t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                    if (t.at("state") != "running") break;
+                    std::this_thread::sleep_for(20ms);
+                }
+                return t.at("result");
+            };
+            const int before = remounts;
+            auto asked = add("{}");
+            CHECK(asked.at("ok") == false && asked.at("needs_confirm") == true && asked.at("path") == home.string());
+            CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body && remounts == before);   // nothing saved
+            auto confirmed = add(R"({"confirm_home":true})");
+            CHECK(confirmed.at("ok") == true && confirmed.at("warning").get<std::string>().find("home folder") != std::string::npos);
+            CHECK(confirmed.at("shares").back().at("path") == home.string() && confirmed.at("shares").back().at("mode") == "ro");
+            picked = (home / ".ssh" / "keys").string();   // M7: the policy's reason, as POST /api/shares gives it
+            auto refused_pick = add("{}");
+            CHECK(refused_pick.at("ok") == false && refused_pick.at("error").get<std::string>().find("keys or settings") != std::string::npos);
+            ctx.pick_folder = nullptr;
+            CHECK(with_list(opt_in.at("shares"), false).status == 200);   // back to the list above
+        }
         CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);
         remounts = 1;
     }
-    auto share_off =router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":false})"));
+    auto share_off = router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":false})"));
     CHECK(share_off.status == 200 && remounts == 2 && fs::exists(share_off_file) && !share.enabled());
     CHECK(router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":true})")).status == 200 && !fs::exists(share_off_file));
     ctx.remount_share = nullptr;
@@ -533,7 +561,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         const auto res = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/resources", H)).body);
         const auto host_mib = res.at("host_mib").get<long long>();
         const int cpus_ok = std::min(2, res.at("max_cpus").get<int>());
-        CHECK(res.at("max_mib").get<long long>() <= host_mib - 4096);
+        CHECK(res.at("max_mib").get<long long>() == std::max(0LL, host_mib - 4096) / 1024 * 1024);   // review M2: the same cap as POST
         auto low = post({{"memory_mib", 2048}, {"cpus", 2}});
         CHECK(low.status == 400 && error_of(low).find("at least 4 GB") != std::string::npos);
         CHECK(post({{"memory_mib", host_mib - 4096 + 256}, {"cpus", 2}}).status == 400);

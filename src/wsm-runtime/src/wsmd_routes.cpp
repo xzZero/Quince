@@ -614,22 +614,42 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     // Shared folders (TD-06, owner's policy of 2026-12-07, spec 9). POST replaces the list:
     // {"shares":[{"path":"/home/u/Quince-share","mode":"rw"},{"path":"/mnt/data","mode":"ro"}],
-    // "confirm_home":bool}. Each path is an existing folder that P1's share policy allows; adding
-    // $HOME itself needs "confirm_home": true (409 needs_confirm without it), and the reply then
-    // carries the write warning.
+    // "confirm_home":bool}. Each path is an existing folder that P1's share policy allows.
     r.add({"GET", "/api/shares", [&ctx](const HttpRequest& req, const json& j) { return shares_reply(ctx); }, kDefault, false, false});
 
-    r.add({"POST", "/api/shares", [&ctx](const HttpRequest& req, const json& j) {
+    // Both ways to add a share (this list and "Add folder…") save through here: a list that newly
+    // adds $HOME needs confirmed (409 needs_confirm, with the folder's "path" so the Manager can
+    // send it again with confirm_home), and the reply then carries the write warning (spec 9).
+    const auto save_share_list = [&ctx](const std::vector<ShareEntry>& entries, bool confirmed) {
+        const std::filesystem::path root(ctx.root);
+        const auto home = canonical_share_root(wsm::core::home_dir());
+        const auto is_home = [&home](const ShareEntry& e) { return home && canonical_share_root(e.path) == home; };
+        const auto before = load_shares(root);
+        const auto added = std::find_if(entries.begin(), entries.end(), is_home);
+        const bool adds_home = added != entries.end() && std::none_of(before.begin(), before.end(), is_home);
+        if (adds_home && !confirmed) {
+            const auto s = added->path.u8string();
+            return wsm::http::json_response(409, {{"ok", false}, {"needs_confirm", true},
+                                                  {"path", std::string(reinterpret_cast<const char*>(s.data()), s.size())},
+                                                  {"error", "Share your whole home folder with macOS? Mac apps can then read every file in it."}});
+        }
+        std::string err;
+        if (!save_shares(root, entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
+        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
+        if (!adds_home) return shares_reply(ctx);
+        json body = json::parse(shares_reply(ctx).body);
+        body["warning"] = "Your whole home folder is shared. With read and write, macOS can change any file in your home folder, "
+                          "including programs and settings.";
+        return wsm::http::json_response(200, body);
+    };
+    static constexpr const char* kShareRefused = "This folder can't be shared: it is the whole file system, a system folder, or it "
+                                                 "holds keys or settings (such as ~/.ssh or Quince's own data).";
+
+    r.add({"POST", "/api/shares", [save_share_list](const HttpRequest& req, const json& j) {
         const auto bad = [](const char* why) { return wsm::http::json_response(400, {{"ok", false}, {"error", why}}); };
         const auto list = j.find("shares");
         if (list == j.end() || !list->is_array() || list->size() > 32) return bad("Expected a list of shares.");
         if (j.contains("confirm_home") && !j["confirm_home"].is_boolean()) return bad("confirm_home must be true or false.");
-        const bool confirmed = j.value("confirm_home", false);
-        const std::filesystem::path root(ctx.root);
-        const auto home = canonical_share_root(wsm::core::home_dir());
-        const auto is_home = [&home](const std::filesystem::path& p) { return home && canonical_share_root(p) == home; };
-        const auto before = load_shares(root);
-        bool adds_home = false;
         std::vector<ShareEntry> entries;
         for (const auto& s : *list) {
             DriveAccess a = DriveAccess::Off;
@@ -640,40 +660,26 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
             std::error_code ec;
             if (!p.is_absolute() || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder on this computer.");
-            if (!valid_share_path(p))   // P1 policy, surfaced
-                return bad("This folder can't be shared: it is the whole file system, a system folder, or it holds keys or settings "
-                           "(such as ~/.ssh or Quince's own data).");
-            adds_home |= is_home(p) && std::none_of(before.begin(), before.end(), [&](const ShareEntry& e) { return is_home(e.path); });
+            if (!valid_share_path(p)) return bad(kShareRefused);   // P1 policy, surfaced
             entries.push_back({p, a});
         }
-        if (adds_home && !confirmed)
-            return wsm::http::json_response(409, {{"ok", false}, {"needs_confirm", true},
-                                                  {"error", "Share your whole home folder with macOS? Mac apps can then read every file in it."}});
-        std::string err;
-        if (!save_shares(root, entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
-        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
-        if (!adds_home) return shares_reply(ctx);
-        json body = json::parse(shares_reply(ctx).body);
-        body["warning"] = "Your whole home folder is shared. With read and write, macOS can change any file in your home folder, "
-                          "including programs and settings.";
-        return wsm::http::json_response(200, body);
+        return save_share_list(entries, j.value("confirm_home", false));
     }, kDefault, true, false});
 
-    // Adds a folder the user picks: read-write, but read-only on the Windows drive, in the user
-    // folder or as a whole drive until they change it (default_share_access).
-    r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx](const HttpRequest& req, const json& j) {
+    // Adds a folder the user picks in the portal: read-only until they change it, except the
+    // default folder (default_share_access). A job: its result is what POST /api/shares answers,
+    // including needs_confirm for $HOME (then the Manager sends the list with confirm_home).
+    r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx, save_share_list](const HttpRequest& req, const json& j) {
+        if (j.is_object() && j.contains("confirm_home") && !j["confirm_home"].is_boolean())
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "confirm_home must be true or false."}});
         const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
         const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
-        const std::filesystem::path root(ctx.root);
-        auto entries = load_shares(root);
+        if (!valid_share_path(p)) return wsm::http::json_response(400, {{"ok", false}, {"error", kShareRefused}});
+        auto entries = load_shares(std::filesystem::path(ctx.root));
         if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
             entries.push_back({p, default_share_access(p)});
-        std::string err;
-        if (!valid_share_path(p) || !save_shares(root, entries, err))
-            return wsm::http::json_response(200, {{"ok", false}, {"error", err.empty() ? "Choose a folder on this PC." : err}});
-        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
-        return shares_reply(ctx);
+        return save_share_list(entries, j.is_object() && j.value("confirm_home", false));
     }), kDefault, true, false});
 
     r.add({"POST", "/api/share", [&ctx](const HttpRequest& req, const json& j) {
@@ -998,7 +1004,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const long long host_mib = host_mib_now();
         return wsm::http::json_response(200, json{{"cpus", cpus}, {"memory_mib", mib}, {"host_cpus", sysconf(_SC_NPROCESSORS_ONLN)},
                                                   {"host_mib", host_mib}, {"max_cpus", max_cpus_now()},
-                                                  {"max_mib", std::max(4096LL, host_mib - 4096) / 1024 * 1024},
+                                                  // Same cap as POST: below 8 GB of host memory it is under 4096, so no size is offered.
+                                                  {"max_mib", std::max(0LL, host_mib - 4096) / 1024 * 1024},
                                                   {"host_commit_free_mib", wsm::core::host_avail_ram_bytes() >> 20},
                                                   {"running", ctx.runtime.status().pid != 0}});
     }, kDefault, true, false});

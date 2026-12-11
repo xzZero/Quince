@@ -33,7 +33,7 @@ badge next to a setting comes from that answer.
 | Start Quince at login | Settings > General | Off | Turns the systemd user unit on or off (`systemctl --user enable` or `disable quinced.service`). The unit's enabled state is the setting; there is no other file. Now. |
 | Share the clipboard with Mac apps | Settings > General | On | Copy in Linux, paste in Mac apps, and back. Stored as the state file `clipboard-off`. Now. |
 | Free memory when idle | Settings > General | Off | Shuts macOS down 10 minutes after the last Mac app closes, instead of pausing it. This gives its memory back to Linux; the next app takes longer to open. Settings recommends it on a computer with 8 GB or less. Stored as the state file `idle-shutdown`. Now. |
-| Open .dmg and .pkg files with Quince | Settings > General | Off | The `xdg-mime default` lines that Quince owns. Now. |
+| Open .dmg and .pkg files with Quince | Coming with L1/L4: the switch is not in Settings yet | Off | The `xdg-mime default` lines that Quince owns. Now. |
 
 Quince keeps running in the background while Mac apps are open. Use Quit Quince in the library
 header (or `quince --quit`) to shut macOS down and stop `quinced`.
@@ -80,6 +80,13 @@ reach the box.
 Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a port off adds it to
 `excludePorts`, so it stops at the next start.
 
+### Port forwarding rules
+
+Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
+- at most 64 rules, and one rule per host port and protocol;
+- Quince's own ports and the instance's SSH port are refused;
+- a rule that can't be applied at start is skipped and logged, and the other rules still apply.
+
 ## SSH
 
 | Setting | Where | Default | Effect |
@@ -96,7 +103,7 @@ Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a 
 | Disk size | Settings > Storage; `quince --resize-disk <size>` | Chosen at setup | Grows the selected instance's disk, never shrinks it. Needs macOS stopped, or a restart. Next start, or a restart. |
 | `[resources] maxDiskSize` | Settings > Storage ("Largest disk size"), `quince.conf` | `2T` | The largest disk size allowed, from `64G` to `64T`. Now. |
 | Free up space | Settings > Storage | | Gives unused space inside macOS back to Linux. Job, when no Mac app is open. |
-| Shared folders | Settings > Storage ("Add folder…" opens the desktop's folder picker) | `~/Quince-share`, read and write | The Linux folders that macOS sees, under `~/Windows/<name>` and `/Volumes/<name>`. A folder you add is read only until you change it. Quince refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and any folder inside a protected path, such as `~/.ssh`, `~/.gnupg`, Quince's own data and config, and the autostart folders (400, with the reason). Your whole home folder is shared only after you confirm it (the route answers 409 `needs_confirm` first), and read and write there shows a warning: macOS could change programs and settings. Next start. |
+| Shared folders | Settings > Storage ("Add folder…" opens the desktop's folder picker) | `~/Quince-share`, read and write | The Linux folders that macOS sees, under `~/Windows/<name>` and `/Volumes/<name>`. A folder you add is read only until you change it. Quince refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and any folder inside a protected path, such as `~/.ssh`, `~/.gnupg`, Quince's own data and config, and the autostart folders (400, with the reason). Your whole home folder is shared only after you confirm it, whether you add it with "Add folder…" or in the list (the routes answer `needs_confirm` first: 409 from `POST /api/shares`, a job result from `add-folder`), and read and write there shows a warning: macOS could change programs and settings. Next start. |
 | `[automount] enabled` | Settings > Storage ("Shared folders in macOS"), `quince.conf` | `true` | `false`: the shares are not mounted in macOS, and `quince` does not map Linux paths. Next start. |
 | File access for the command line | Settings > Storage; `quince --enable-file-access` / `--disable-file-access` | Asked after setup | Lets `quince` sessions read the shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings > Privacy & Security > Full Disk Access, select +, press Cmd+Shift+G, enter `/usr/libexec/sshd-keygen-wrapper`, select Open, and turn its switch on. Quince opens the pane; it never changes macOS privacy settings itself (L-314). **Risk:** any SSH login to the Mac can then read all of its files. Only this computer can log in, with Quince's key. Now, in macOS. |
 
@@ -104,7 +111,7 @@ Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a 
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Memory, CPU cores | Settings > Resources (Save for next start, or Save and restart macOS); `quince --set-resources [--memory <size>] [--cpus <n>] [--restart]` | Chosen by setup for this computer | The selected instance's memory and cores (reims-ctl `--memory`, `--cpus`). Memory: at least 4 GB (4096 MiB), and Linux keeps 4 GB, so at most the computer's memory minus 4096 MiB. Cores: 2 to 16, and no more than the computer has. Next start; "Save and restart macOS" (`restart: true`) applies it now: Quince shuts macOS down gracefully, applies the change and starts it again, and goes back to the old values if macOS does not start. |
+| Memory, CPU cores | Settings > Resources (Save for next start, or Save and restart macOS); `quince --set-resources [--memory <size>] [--cpus <n>] [--restart]` | Chosen by setup for this computer | The selected instance's memory and cores (reims-ctl `--memory`, `--cpus`). Memory: at least 4 GB (4096 MiB), and Linux keeps 4 GB, so at most the computer's memory minus 4096 MiB. Cores: 2 to 16, and no more than the computer has. Next start; "Save and restart macOS" (`restart: true`) applies it now: Quince shuts macOS down gracefully, applies the change and starts it again, and goes back to the old values if macOS does not start. Before every start with changed memory, Quince checks that Linux has the memory plus 1 GB free (L-05). On a computer with less than 8 GB, no memory size is allowed. |
 | Graphics (GPU) | Settings > Resources ("Graphics", shown with two or more GPUs) | Automatic | The GPU that draws macOS (reims-ctl `--gpu`): Automatic, or one from reims-ctl's list, in its order (NVIDIA first on a hybrid laptop). If the GPU is refused at start, Quince falls back to the next one by itself. Needs that instance stopped (409 otherwise). Next start. |
 | `[runtime] graphics` | Settings > Resources ("Graphics mode"), `quince.conf` | `reims-vgpu` | `reims-vgpu`: accelerated, with Metal. `vmware-svga`: a basic display for the command line and for a GPU that reims can't use; Mac apps open but draw slowly, and apps that need Metal may not start. reims-ctl's own values. Next start. |
 
@@ -113,10 +120,13 @@ Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
 | `[interop] enabled` | Settings > Interop, `quince.conf` | `true` | `false`: macOS commands such as `code .` cannot start Linux apps. Now. |
-| `[interop] allow` | `quince.conf` only. Settings shows it but cannot change it. | `xdg-open, code` | The Linux apps that macOS may start. Each name must have a built-in rule. It is a security boundary, so only the file changes it: Settings and `quince --config set` get "file only". |
-| `[interop] appendHostPath` | Settings > Interop, `quince.conf` | `true` | Puts the interop commands (`code`, `xdg-open`) on the macOS `PATH`. Next start. |
-| `[interop] gitCredentials`, `[interop] gitCredentialHosts` | `quince.conf` only (security boundaries, like `allow`) | `false`, empty | `git` in macOS may ask Linux's Git credential helper for `https` credentials, for the listed hosts only. |
+| `[interop] allow` | `quince.conf` only. Settings shows it but cannot change it. | `xdg-open, code` | The Linux apps that macOS may start. `explorer` has no rule on Linux and is ignored with a warning. Each name must have a built-in rule. It is a security boundary, so only the file changes it: Settings and `quince --config set` get "file only". |
+| `[interop] appendHostPath` | Settings > Interop, `quince.conf` | `true` | Puts the interop commands (`code`, `xdg-open`) on the macOS `PATH`. Renamed from `appendWindowsPath`, which is now an unknown key. Next start. |
+| `[interop] gitCredentials` | `quince.conf` only. A security boundary, like `allow`. | `false` | `true`: `git` in macOS asks your Linux Git (`git credential fill`, with the credential helper you configured) for `https` credentials, so you sign in once on Linux. Needs `[interop] enabled`. macOS gets the helper and a marked block in `~/.gitconfig` at the next start; the host refuses at once when it is `false`. The credential is never in a command line, a log or a file. |
+| `[interop] gitCredentialHosts` | `quince.conf` only. A security boundary, like `allow`. | empty | The only hosts `gitCredentials` answers for: a comma list of exact host names, each with an optional `:port` (`github.com, gitlab.example.com:8443`). No wildcards; case does not matter. Empty means no host, so nothing is shared even with `gitCredentials = true`. For a listed host, macOS may also store (`approve`) and erase (`reject`) the Linux credential, so a renewed or revoked token reaches Linux. Only `username`, `password` and `password_expiry_utc` go back to macOS. A refused host is logged by name. Now. |
 | `[user] default` | Settings > Interop, `quince.conf` | `wsm` | The macOS user that `quince` runs as when `-u` is not given. Now. |
+| Guest `/etc/wsmac.conf` `boot.command` | In the macOS guest only | empty | A command macOS runs at boot (`com.wsmac.boot`). |
+| Guest `/etc/wsmac.conf` `interop.enabled` | In the macOS guest only | `true` | `false`: the guest shims refuse to call the host. |
 
 ## Devices
 
@@ -193,7 +203,7 @@ translateShortcuts = true
 
 | Route | Body | Checks |
 | --- | --- | --- |
-| `GET`/`POST /api/settings/wsmacconfig` | `{"key", "value"}` | Only the settable keys; the value goes through the same parser as the file (`wsmac_config_value_error`), no control characters, at most 1024 bytes; a `keyboard.*` change must leave a Command key. The file is rewritten through a temporary file and one rename, so a crash never leaves half a file. `GET` adds `path`, `warnings`, `interop_allow`, `keyboard_map` and `applies` per key. |
+| `GET`/`POST /api/settings/wsmacconfig` | `{"key", "value"}` | Only the settable keys; the value goes through the same parser as the file (`wsmac_config_value_error`), no control characters, at most 1024 bytes; a `keyboard.*` change must leave a Command key. A switch of `keyboard.preset` to `mac-style` also writes `keyboard.captureSystemKeys = true` when it was off, and the answer then has `"capture_turned_on": true`. The file is rewritten through a temporary file and one rename, so a crash never leaves half a file. `GET` adds `path`, `warnings`, `interop_allow`, `keyboard_map` and `applies` per key. |
 | `POST /api/settings/wsmacconfig/open` | none | Opens only your own `quince.conf`. |
 | `GET`/`POST /api/settings/auto-start` | `{"enabled": bool}` | A JSON bool only. Now. |
 | `GET`/`POST /api/settings/idle-shutdown` | `{"enabled": bool}` | A JSON bool only. Now. |
@@ -203,9 +213,9 @@ translateShortcuts = true
 | `GET`/`POST /api/settings/ui-scale` | `{"scale": 0 \| 1.0..2.5}` | Now. |
 | `GET`/`POST /api/settings/resources` | `{"memory_mib", "cpus", "restart"}` | Whole numbers; 4096 ≤ memory ≤ host − 4096 MiB; 2 ≤ cores ≤ min(16, host); `restart` a bool. Checked before the job starts (400 at once); then a job whose result has `applies`. |
 | `GET`/`POST /api/settings/gpu` | `{"gpu": "auto" \| index}` | An index from reims-ctl's list (from 1); 409 while that instance runs or is set up. Next start. |
-| `GET`/`POST /api/shares`, `POST /api/shares/add-folder` | `{"shares": [{"path", "mode": "off"\|"ro"\|"rw"}], "confirm_home": bool}` | At most 32 existing absolute folders, each allowed by the share policy (400 with the reason); a newly added home folder needs `confirm_home` (409 `needs_confirm`), and the reply then has `warning`. Next start. |
+| `GET`/`POST /api/shares`, `POST /api/shares/add-folder` | `{"shares": [{"path", "mode": "off"\|"ro"\|"rw"}], "confirm_home": bool}` | At most 32 existing absolute folders, each allowed by the share policy (400 with the reason); a newly added home folder needs `confirm_home` (409 `needs_confirm` with its `path`; add-folder's job result says the same and takes `confirm_home` too), and the reply then has `warning`. Next start. |
 | `GET /api/settings/file-access`, `POST .../open` | `{"enable": bool}` | Opens the macOS pane; never changes it. |
-| `GET /api/settings/ports`, `POST .../add`, `POST .../remove` | `{"protocol", "host_port", "guest_port", "lan", "confirm"}`, `{"protocol", "host_port"}` | `port_rule_error`; 409 `needs_confirm` for macOS port 22 or `lan`. |
+| `GET /api/settings/ports`, `POST .../add`, `POST .../remove` | `{"protocol", "host_port", "guest_port", "lan", "confirm"}`, `{"protocol", "host_port"}` | `port_rule_error` (400 with the reason); 409 `needs_confirm` for macOS port 22 or `lan`; 500 with QEMU's message when QEMU refuses (nothing is saved). |
 | `GET /api/settings/storage`, `POST .../move`, `/move/resume`, `/move/rollback`, `/cleanup`; `GET`/`POST /api/settings/disk` | `{"path"}`, `{"size_gib", "restart"}` | `check_move_destination`, `disk_grow_error`. |
 | `GET`/`POST /api/settings/ssh` | `{"enabled": bool}`, `{"port"}` | See SSH above. |
 | `GET /api/usb/devices`, `POST /api/usb/attach`, `/detach` | `{"id"}` | The id must be in the current filtered list. |

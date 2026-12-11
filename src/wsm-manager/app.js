@@ -718,7 +718,8 @@ function resourcesUi() {
   if (!r) return;
   const gb = Number($("res-memory").value), cores = Number($("res-cpus").value);
   const maxGb = Math.floor(r.max_mib / 1024);
-  const memErr = gb >= 4 && gb <= maxGb ? "" : `Choose between 4 and ${maxGb} GB.`;
+  const memErr = maxGb < 4 ? "This computer has too little memory for macOS: it needs 8 GB or more."   // the routes' own cap
+    : gb >= 4 && gb <= maxGb ? "" : `Choose between 4 and ${maxGb} GB.`;
   const cpuErr = Number.isInteger(cores) && cores >= 2 && cores <= r.max_cpus ? "" : `Choose between 2 and ${r.max_cpus} cores.`;
   fieldError("res-memory", memErr); fieldError("res-cpus", cpuErr);
   const memChanged = Math.round(gb * 1024) !== r.memory_mib, cpuChanged = cores !== r.cpus;
@@ -968,10 +969,10 @@ bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settin
 const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
 const SENSITIVE_FOLDER_RW = "This folder is your home folder, a hidden folder in it, or outside it. macOS will be able to change any file in it, including programs and settings.";
 let shareList = [];
-async function saveShares(list) {
+async function saveShares(list, confirmHome = false) {
   const shares = list.map(({ path, mode }) => ({ path, mode }));
   try {
-    let s = await api("/api/shares", { method: "POST", json: { shares } });
+    let s = await api("/api/shares", { method: "POST", json: confirmHome ? { shares, confirm_home: true } : { shares } });
     if (s.needs_confirm && confirm(s.error)) s = await api("/api/shares", { method: "POST", json: { shares, confirm_home: true } });
     if (!s.ok) { if (!s.needs_confirm) toast(s.error || "Couldn't change the shared folders.", "bad"); }
     else if (s.warning) toast(s.warning);
@@ -1010,7 +1011,9 @@ async function refreshShareDrives() {
   addFolder.onclick = async () => {
     addFolder.disabled = true;
     const res = await apiJob("/api/shares/add-folder");
-    if (res && res.error) toast(res.error, "bad");
+    // $HOME: quinced asks first (needs_confirm with the picked path); yes sends the list with confirm_home, no picker again.
+    if (res && res.needs_confirm) { if (confirm(res.error)) return saveShares([...shareList, { path: res.path, mode: "ro" }], true); }
+    else if (res && res.error) toast(res.error, "bad");
     refreshShareDrives();
   };
   add.append(addFolder);

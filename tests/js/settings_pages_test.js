@@ -354,8 +354,15 @@ function world(over = {}) {
     check(!/drive letter|Share a whole drive/.test(html + fsx.readFileSync(file, "utf8")), "no whole-drive share offer on Linux");
 
     const g = world();
-    const st = { autoStart: true, idle: false, graphics: "reims-vgpu", shares: [{ path: "/home/u/Quince-share", mode: "rw", name: "Quince-share", drive: false, warn_write: false },
-      { path: "/home/u", mode: "ro", name: "u", drive: false, warn_write: true }], shareAsked: 0 };
+    const st = { autoStart: true, idle: false, graphics: "reims-vgpu", shares: [{ path: "/home/u/Quince-share", mode: "rw", name: "Quince-share", drive: false, warn_write: false }],
+      homeAsked: 0, picks: 0 };
+    // As quinced answers (spec 9): a list that newly adds $HOME (/home/u) needs confirm_home, from either route.
+    const sharesReply = (list, confirmed) => {
+      const adds = list.some((x) => x.path === "/home/u") && !st.shares.some((x) => x.path === "/home/u");
+      if (adds && !confirmed) { st.homeAsked++; return { status: 409, body: { ok: false, needs_confirm: true, path: "/home/u", error: "Share your whole home folder with macOS?" } }; }
+      st.shares = list.map((x) => ({ ...x, name: x.path.split("/").pop(), drive: false, warn_write: x.path === "/home/u" }));
+      return { status: 200, body: { ok: true, shares: st.shares, default: "/home/u/Quince-share", ...(adds ? { warning: "Your whole home folder is shared." } : {}) } };
+    };
     const base = g.fetch;
     g.fetch = async (url, init = {}) => {
       const path = url.replace(/^https?:\/\/[^/]+/, "");
@@ -366,11 +373,12 @@ function world(over = {}) {
       if (path === "/api/settings/idle-shutdown") { if (post) { st.idle = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.idle, host_mib: 16384 }); }
       if (path === "/api/settings/clipboard") return reply(post ? { ok: true, applies: "now" } : { enabled: true });
       if (path === "/api/health") return reply({ status: "ok", version: "0.3.0", service: "wsmd" });
-      if (path === "/api/shares" && post) {
-        if (body.shares.some((x) => x.path === "/home/u" && x.mode === "rw") && !body.confirm_home) { st.shareAsked++; return reply({ ok: false, needs_confirm: true, error: "Share your whole home folder?" }, 409); }
-        st.shares = body.shares.map((x) => ({ ...x, name: x.path.split("/").pop(), drive: false, warn_write: x.path === "/home/u" }));
-        return reply({ ok: true, shares: st.shares, default: "/home/u/Quince-share", warning: body.confirm_home ? "macOS can change every file in your home folder." : undefined });
+      if (path === "/api/shares/add-folder") {   // a job; the portal picks the home folder
+        st.picks++;
+        const r = sharesReply([...st.shares, { path: "/home/u", mode: "ro" }], !!(body && body.confirm_home));
+        const id = g.nextJob++; g.jobs[id] = { state: "done", result: r.body }; return reply({ job: id }, 202);
       }
+      if (path === "/api/shares" && post) { const r = sharesReply(body.shares, body.confirm_home === true); return reply(r.body, r.status); }
       if (path === "/api/shares") return reply({ ok: true, shares: st.shares, default: "/home/u/Quince-share" });
       if (path === "/api/settings/wsmacconfig" && post) { if (body.key === "runtime.graphics") st.graphics = body.value; return reply({ ok: true, applies: body.key === "runtime.graphics" ? "next-start" : "now" }); }
       if (path === "/api/settings/wsmacconfig")
@@ -395,14 +403,15 @@ function world(over = {}) {
     check($g("cfg-graphics").value === "reims-vgpu" && $g("cfg-graphics-badge").dataset.applies === "next-start" && $g("cfg-graphics-badge").textContent === "Next start", "graphics mode and badge");
     $g("cfg-graphics").value = "vmware-svga"; await $g("cfg-graphics").onchange(); await settle();
     check(g.posts.some((p) => p.body && p.body.key === "runtime.graphics" && p.body.value === "vmware-svga") && $g("restart-banner").hidden === false, "graphics mode saved, banner shown");
-    // Storage: shared folders; a whole home folder read-write asks (409 needs_confirm), then sends confirm_home.
+    // Storage: "Add folder…" picking $HOME gets needs_confirm (as quinced sends it); yes posts the list with confirm_home.
     await open("storage");
     check($g("cfg-automount-badge").dataset.applies === "next-start", "automount badge from applies");
-    const homeSel = $g("share-drives").children[1].children[1];
-    check(homeSel.value === "ro" && $g("share-drives").children[1].textContent.includes("/home/u"), "share rows rendered");
-    homeSel.value = "rw"; await homeSel.onchange(); await settle();
-    check(st.shareAsked === 1 && g.posts.some((p) => p.path === "/api/shares" && p.body.confirm_home === true), "home share asked, then confirmed");
-    check(st.shares[1].mode === "rw" && /home folder/.test($g("toast").textContent), "write warning shown: " + $g("toast").textContent);
+    const addBtn = $g("share-drives").children.at(-1).children[0];
+    check(addBtn.textContent === "Add folder…" && $g("share-drives").children[0].textContent.includes("/home/u/Quince-share"), "share rows rendered");
+    await addBtn.click(); await settle();
+    check(st.picks === 1 && st.homeAsked === 1 && asks.at(-1) === "Share your whole home folder with macOS?", "add-folder's needs_confirm asked: " + asks.at(-1));
+    check(g.posts.some((p) => p.path === "/api/shares" && p.body.confirm_home === true && p.body.shares.some((x) => x.path === "/home/u" && x.mode === "ro")), "confirmed with the list, no second picker");
+    check(st.shares.some((x) => x.path === "/home/u") && /whole home folder is shared/.test($g("toast").textContent), "write warning shown: " + $g("toast").textContent);
     // Interop: allowed apps are read-only, badges from applies.
     await open("interop");
     check($g("cfg-interop-allow").textContent === "Allowed: xdg-open, code", "allowed apps: " + $g("cfg-interop-allow").textContent);

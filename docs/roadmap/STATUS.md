@@ -118,6 +118,7 @@ Owner-accepted (PR #3 review, 2026-12-11); the porting map carries them:
 - P2: `keychain`, `devtools`, `git_credential`.
 - P3: `input_map` (VK/`KeyMapper` parts), `port_rules`, USB (`usb_passthrough`, usb filter test).
 - P4: `instance_snapshot`.
+- P4 (P3 G1 review M1): `instance_archive.cpp` still accepts only 4096..65536 MiB of memory and falls back to 5120, while Settings > Resources now allows up to host − 4096 MiB. Export/import or clone of an instance above 64 GiB comes back at 5 GB; align the archive range with the Settings map in P4.
 - P5: `wsmac-bench` (rulings round 5: P5 H1).
 
 The P1 and P2 plans are amended for these in the next plan round.

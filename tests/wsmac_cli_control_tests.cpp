@@ -257,7 +257,7 @@ static int run() {
     router.add({"GET", "/api/settings/wsmacconfig", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
         return json_response(200, {{"path", "/home/u/.config/quince/quince.conf"},
-                                   {"values", {{"network.localhostForwarding", true}, {"user.default", "wsm"}}},
+                                   {"values", {{"network.localhostForwarding", true}, {"user.default", "wsm"}}}, {"interop_allow", {"xdg-open", "code"}},
                                    {"applies", {{"network.localhostForwarding", "next-start"}, {"user.default", "now"}}}});
     }});
     router.add({"POST", "/api/settings/wsmacconfig", [&](const HttpRequest& r, const nlohmann::json& j) {
@@ -574,6 +574,9 @@ static int run() {
         CHECK(get.rc == 0 && get.out == "wsm\n");
         auto unknown = ctl({"--config", "get", "bogus.key"}, tok, port);
         CHECK(unknown.rc == 1 && has(unknown.err, "bogus.key") && unknown.out.empty());
+        auto file_only = ctl({"--config", "get", "interop.allow"}, tok, port);   // review M3: known, file only
+        CHECK(file_only.rc == 0 && file_only.out == "xdg-open, code  (file only)\n");
+        CHECK(ctl({"--config", "get", "ports.rules"}, tok, port).out == "(file only: see quince.conf)\n");
         auto set = ctl({"--config", "set", "network.localhostForwarding", "false"}, tok, port);
         CHECK(set.rc == 0 && set.out == "applies: next start\n");
         CHECK(config_posts.back() == nlohmann::json({{"key", "network.localhostForwarding"}, {"value", false}}));   // a JSON bool
@@ -619,7 +622,6 @@ static int run() {
     CHECK(punshared.rc == 1 && has(punshared.err, "not in a shared folder"));
     auto pu8 = ctl({"--path", "/home/u/Quince-share/\xc3\xbc"}, {}, port);
     CHECK(pu8.rc == 0 && pu8.out == "/Volumes/Quince-share/\xc3\xbc\n");
-
 
     auto runv = ctl({"uname"}, tok, port);
     CHECK(runv.rc == 1 && has(runv.err, "not implemented"));

@@ -330,7 +330,19 @@ int config_command(const Options& o, const std::string& token, uint16_t port, st
     if (!j || !j->contains("values") || !(*j)["values"].is_object()) return 1;
     const json& values = (*j)["values"];
     if (o.args[0] == "get") {
-        if (!values.contains(o.args[1])) { err << "quince: unknown setting: " << o.args[1] << "\n"; return 1; }
+        const std::string& key = o.args[1];
+        // A file-only key (interop.allow, ports.rules...) is known, only not settable here (review M3).
+        if (wsm::runtime::wsmac_config_value_error(key, "").rfind("file only", 0) == 0) {
+            if (key == "interop.allow" && j->contains("interop_allow") && (*j)["interop_allow"].is_array()) {
+                std::string list;
+                for (const auto& a : (*j)["interop_allow"]) list += (list.empty() ? "" : ", ") + text(a);
+                out << list << "  (file only)\n";
+            } else {
+                out << "(file only: see quince.conf)\n";
+            }
+            return 0;
+        }
+        if (!values.contains(key)) { err << "quince: unknown setting: " << key << "\n"; return 1; }
         out << text(values[o.args[1]]) << "\n";
         return 0;
     }
