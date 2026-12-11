@@ -646,8 +646,18 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         auto ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");
         CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
         CHECK(applied.size() == 1 && applied.back().mac_style);
+        // L-603: the switch to mac-style turns Capture on in the same write, and says so.
+        CHECK(nlohmann::json::parse(ok.body).value("capture_turned_on", false) == true);
+        CHECK(applied.back().capture_system_keys);
+        CHECK(get().at("values").at("keyboard.captureSystemKeys") == true);
+        // The user can turn it off again; a later write keeps that (only the switch turns it on).
+        CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":false})").status == 200);
+        CHECK(applied.size() == 2 && !applied.back().capture_system_keys);
+        ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");   // already mac-style: not a switch
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).value("capture_turned_on", false) == false);
+        CHECK(applied.size() == 3 && !applied.back().capture_system_keys);
         CHECK(post(R"({"key":"keyboard.translateShortcuts","value":true})").status == 200);
-        CHECK(applied.size() == 2 && applied.back().mac_style && applied.back().translate_shortcuts);
+        CHECK(applied.size() == 4 && applied.back().mac_style && applied.back().translate_shortcuts && !applied.back().capture_system_keys);
         CHECK(post(R"({"key":"keyboard.capsLock","value":"escape"})").status == 200);
         g = get();
         CHECK(g.at("values").at("keyboard.preset") == "mac-style" && g.at("values").at("keyboard.capsLock") == "escape");
@@ -663,9 +673,13 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(refused.status == 400 &&
               nlohmann::json::parse(refused.body).at("error").get<std::string>().find("no Command key") != std::string::npos);
         CHECK(applied.size() == applied_before);   // nothing applied
-        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
+        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
         // Other keys do not touch the keyboard.
         CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
+        // Back to windows-style: Capture stays as it is (L-603, kept simple).
+        CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":true})").status == 200);
+        CHECK(post(R"({"key":"keyboard.preset","value":"windows-style"})").status == 200);
+        CHECK(get().at("values").at("keyboard.captureSystemKeys") == true && applied.back().capture_system_keys);
         ctx.apply_keyboard = nullptr;
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.

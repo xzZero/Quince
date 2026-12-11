@@ -15,6 +15,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P0 | B6 | Graphify, phase review and PR | done | 184b71a | 2026-12-10 |
 | P0 | beta.1 | Import WSMac 0.1.0-beta.1 tree (PR #3) | in_progress | 145a69f | 2026-12-11 |
 | P1 | sync | Sync WSMac release/0.1.0-beta.1 @ 4d55789 (import 2ba1e26, backlog `docs/quince-analysis/wsmac-sync-0.1.0-beta.1-4d55789.md`) | in_progress | 2ba1e26 | 2026-12-11 |
+| P1 | sync | Sync WSMac release/0.2.0 @ 37617e6 (import fac30cf, backlog `docs/quince-analysis/wsmac-sync-0.2.0-37617e6.md`) | in_progress | fac30cf | 2026-12-11 |
 | P1 | S0 | Phase start, sandbox and the test-registration guard | done | 0d686d9 | 2026-12-11 |
 | P1 | K1 | Names, XDG paths and the `wsm-core` build | done | 52e2deb..a800e28 | 2026-12-11 |
 | P1 | K4 | Linux GPU list and fallback on a hybrid laptop (NVIDIA plan insert) | done | cfbe005 | 2026-12-11 |
