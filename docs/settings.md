@@ -97,7 +97,7 @@ file applies when a Mac app window next gets focus.
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `[keyboard] preset` | Settings > Keyboard ("Layout"), `.wsmacconfig` | `windows-style` | `windows-style`: Ctrl sends Command, the Windows key sends Control and Alt sends Option, so Ctrl+C copies as on Windows. `mac-style`: the Mac layout. Ctrl sends Control, the Windows key sends Command and Alt sends Option, so Ctrl+C is Control+C and copy is Win+C. |
+| `[keyboard] preset` | Settings > Keyboard ("Layout"), `.wsmacconfig` | `windows-style` | `windows-style`: Ctrl sends Command, the Windows key sends Control and Alt sends Option, so Ctrl+C copies as on Windows. `mac-style`: the Mac layout. Ctrl sends Control, the Windows key sends Command and Alt sends Option, so Ctrl+C is Control+C and copy is Win+C. Choosing `mac-style` in Settings also turns on `captureSystemKeys` (if it was off), so Win+V and other Win+letter shortcuts reach macOS; you can turn it off again. Going back to `windows-style` does not turn it off. A `.wsmacconfig` edited by hand is left as it is. |
 | `[keyboard] leftCtrl`, `rightCtrl`, `leftWin`, `rightWin`, `leftAlt`, `rightAlt`, `capsLock` | Settings > Keyboard ("Keys"), `.wsmacconfig` | `default` | What this key sends to macOS instead of the preset's choice: `command`, `control`, `option`, `capsLock`, `escape` or `none` (nothing). `default` follows the preset. At least one key must send Command. A change that leaves none is refused, and a file that leaves none gets a warning and uses the preset. |
 | `[keyboard] translateShortcuts` | Settings > Keyboard ("Ctrl shortcuts as Command"), `.wsmacconfig` | `false` | `true`: when a Ctrl key sends Control (as in `mac-style`), Ctrl plus C, V, X, Z, A, S, F, W, T, N or Q sends Command instead, so Windows habits keep working. Other Ctrl shortcuts, such as Ctrl+arrow for Spaces, stay Control. AltGr is never translated. |
 | `[keyboard] captureSystemKeys` | Settings > Keyboard ("Send Windows shortcuts to macOS"), `.wsmacconfig` | `false` | `true`: while a Mac app window has focus, Alt+Tab, Alt+Esc, the Windows key alone and Windows key shortcuts such as Win+Tab and Win+D go to macOS, not to Windows. WSMac uses a keyboard hook that is active only while a Mac app window has focus and is removed when focus leaves. Win+L always locks Windows, Ctrl+Alt+Del always reaches Windows, and Alt+F4 still closes the window. |
@@ -162,7 +162,8 @@ The Manager reads the file with `GET /api/settings/wsmacconfig` and writes one k
 comment header when it is missing). Only the keys listed in the tables, except
 `interop.allow`, can be written. A value that the parser would warn about, or that has a control
 character, gets 400 with the reason. A `keyboard.*` change that would leave no Command key gets
-400 too. The GET answer also has `keyboard_map`, what each of the seven keys sends now (after
+400 too. A switch of `keyboard.preset` to `mac-style` also writes `keyboard.captureSystemKeys = true`
+when it was off, and the answer then has `"capture_turned_on": true`. The GET answer also has `keyboard_map`, what each of the seven keys sends now (after
 the preset and the overrides), for the Keyboard page's test box. File access uses `GET /api/settings/file-access` (`on`, `off`
 or `unknown`, from an ssh probe that lists the folders) and
 `POST /api/settings/file-access/open`.

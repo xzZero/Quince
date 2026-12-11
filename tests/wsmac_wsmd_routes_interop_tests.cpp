@@ -5,6 +5,7 @@
 // ctx.interop_launch records the plan, and a fake ctx.git_credential stands in for git.
 #include "wsm/api_router.hpp"
 #include "wsm/app_installer.hpp"
+#include "wsm/devtools.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/interop_token.hpp"
 #include "wsm/keychain.hpp"
@@ -301,17 +302,19 @@ static int run(const std::filesystem::path& base) {
         ctx.guest_script = [&](const std::string& in, uint32_t ms, const std::function<void(const std::string&)>& on_line) {
             timeout_ms = ms;
             seen = in;
-            on_line("STAGE Installing Homebrew.");
-            on_line("DEVTOOLS clt=26.1.0 brew=7.0.20");
+            on_line("STAGE Installing MacPorts.");
+            on_line("DEVTOOLS clt=26.1.0 port=2.12.7");
             return 0;
         };
         auto done = wait_job(install(R"({"accept_license":true})"));
-        CHECK(done.at("result") == nlohmann::json({{"ok", true}, {"clt", "26.1.0"}, {"brew", "7.0.20"}}));
-        CHECK(seen.rfind("WSMAC_ACCEPT_LICENSE='yes'\n", 0) == 0 && seen.find("WSMAC_BREW_TEAM_ID='927JGANW46'\n") != std::string::npos);
+        CHECK(done.at("result") == nlohmann::json({{"ok", true}, {"clt", "26.1.0"}, {"port", "2.12.7"}}));
+        CHECK(seen.rfind("WSMAC_ACCEPT_LICENSE='yes'\n", 0) == 0 && seen.find("WSMAC_PORT_TEAM_ID='QTA3A3B7F3'\n") != std::string::npos);
+        CHECK(seen.find("WSMAC_PORT_PKG_URL_26='https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-26-Tahoe.pkg'\n") !=
+              std::string::npos);
         CHECK(ends_with_agent(seen, "wsmac-devtools.sh"));
         std::ifstream marker(runtime.current().config_dir() / "devtools");
         std::string line;
-        CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 brew=7.0.20");
+        CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 port=2.12.7");
         struct stat mst{};
         CHECK(::stat((runtime.current().config_dir() / "devtools").c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600);
         CHECK(timeout_ms == 3600000);   // an hour: the CLT download is about 1 GB
@@ -325,12 +328,11 @@ static int run(const std::filesystem::path& base) {
             std::filesystem::remove_all(marker_path);
         }
         ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>& on_line) {
-            on_line("ERROR Homebrew's installer has the wrong SHA-256 (00).");
+            on_line("ERROR MacPorts' installer has the wrong SHA-256 (00).");
             return 4;
         };
         auto bad = wait_job(install(R"({"accept_license":true})"));
-        CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "Homebrew's installer has the wrong SHA-256 (00).");
-        ctx.guest_script = nullptr;
+        CHECK(bad.at("result").at("ok") == false && bad.at("result").at("error") == "MacPorts' installer has the wrong SHA-256 (00).");
     }
     const auto wait_for = [&](const wsm::http::HttpResponse& started) {
         nlohmann::json t;

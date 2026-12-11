@@ -14,7 +14,7 @@
 #                        (all empty: no proxy. [proxy] in .wsmacconfig; the host's proxy by default)
 #   WSMAC_GIT_CREDENTIALS "true": the Git credential helper and its ~/.gitconfig block (P4 E3,
 #                        [interop] gitCredentials); anything else removes both
-#   wsmac_payload_wsmacpath, wsmac_payload_interop, wsmac_payload_boot, wsmac_payload_plist,
+#   wsmac_payload_wsmacpath, wsmac_payload_sim, wsmac_payload_interop, wsmac_payload_boot, wsmac_payload_plist,
 #   wsmac_payload_git_credential
 #                        functions that print the files to install
 # Host tests only: WSMAC_TEST_ROOT prefixes every absolute path, and WSMAC_SUDO replaces "sudo -n".
@@ -44,6 +44,7 @@ $sudo mkdir -p "$bin" "$shims" "$libexec" "$root/etc/paths.d" "$root/Library/WSM
 
 install_payload wsmac_payload_wsmacpath "$bin/quincepath" 755 || exit 1
 $sudo rm -f "$bin/wsmacpath" "$shims/code.exe" "$shims/explorer.exe"   # names of the Windows-era install
+install_payload wsmac_payload_sim "$bin/wsmac-sim" 755 || exit 1   # P7-A: the iOS Simulator helper
 
 # The interop shim: one file, called through links named after the programs it stands for (xdg-open, code).
 wsmac_payload_interop_port() { wsmac_payload_interop | sed "s/@WSMAC_API_PORT@/$WSMAC_API_PORT/g"; }

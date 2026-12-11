@@ -763,7 +763,15 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string text;
         if (!read_wsmacconfig(path, text)) return fail(500, "WSMac can't read " + path_utf8(path) + ".");
         const auto dot = key.find('.');
+        // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
+        // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
+        bool capture_turned_on = false;
+        if (key == "keyboard.preset" && value == "mac-style") {
+            const auto before = parse_wsmac_config(text).keyboard;
+            capture_turned_on = !before.mac_style && !before.capture_system_keys;
+        }
         text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
+        if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
         // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
         const bool keyboard = key.rfind("keyboard.", 0) == 0;
         const auto next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
@@ -771,7 +779,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
         if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"}});
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"},
+                                                  {"capture_turned_on", capture_turned_on}});
     }, kDefault, true, false});
 
     // Settings > Developer "Open .wsmacconfig": only the user's own file, never a path from the

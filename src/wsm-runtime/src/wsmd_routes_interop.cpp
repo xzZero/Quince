@@ -148,7 +148,7 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     r.add(std::move(git_cred));
     }
 
-    // P4 M4.1: the Command Line Tools and Homebrew. Installing them accepts Apple's licence, so the
+    // P4 M4.1: the Command Line Tools and MacPorts (L-405). Installing them accepts Apple's licence, so the
     // request must say so; only quince --devtools --accept-license sends it.
     r.add({"POST", "/api/devtools/install", [&ctx](const HttpRequest& req, const json& j) {
         if (!j.is_object() || !j.contains("accept_license") || !j["accept_license"].is_boolean() || !j["accept_license"].get<bool>())
@@ -163,7 +163,7 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto cfg = load_wsmac_config(wsmac_config_path());
             std::string in;
             try {
-                in = devtools_stdin(script, kBrewPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy)), true);
+                in = devtools_stdin(script, kPortPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy)), true);
             } catch (const std::invalid_argument& e) {
                 return {{"ok", false}, {"error", std::string("The proxy setting can't be sent to macOS: ") + e.what()}};
             }
@@ -172,14 +172,14 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 keep_devtools_line(lines, l);
                 if (l.rfind("STAGE ", 0) == 0) c.progress(0, l.substr(6));
             };
-            constexpr uint32_t kHour = 60 * 60 * 1000;   // the CLT download is about 1 GB, Homebrew about 150 MB
+            constexpr uint32_t kHour = 60 * 60 * 1000;   // the CLT download is about 1 GB
             const int rc = run_script(ctx, in, kHour, on_line);
             if (rc == -1) return {{"ok", false}, {"error", "Start macOS first."}};
             const auto r = devtools_result(rc, lines);
             if (!r.ok) return {{"ok", false}, {"error", r.error}};
             if (!wsm::core::write_secret_file(ctx.runtime.current().config_dir() / "devtools", r.line + "\n"))
                 return {{"ok", false}, {"error", "The developer tools are installed, but Quince could not record it."}};
-            return {{"ok", true}, {"clt", r.clt}, {"brew", r.brew}};
+            return {{"ok", true}, {"clt", r.clt}, {"port", r.port}};
         }, true);
         if (id == 0) return busy_response();
         return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});
