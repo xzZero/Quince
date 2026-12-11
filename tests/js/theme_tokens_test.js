@@ -32,4 +32,8 @@ if (fs.existsSync(snapFile)) {
     for (const k of new Set([...Object.keys(want[scheme] || {}), ...Object.keys(got[scheme])]))
       check(want[scheme]?.[k] === got[scheme][k], `${scheme} ${k}: snapshot ${JSON.stringify(want[scheme]?.[k])}, styles.css ${JSON.stringify(got[scheme][k])}`);
 }
+// Every /ui/<file> the pages name is in the asset directory (the setup wizard once pointed at a deleted wsm.png).
+for (const page of ["index.html", "setup.html", "setup.js", "app.js"])
+  for (const m of fs.readFileSync(path.join(path.dirname(process.argv[2]), page), "utf8").matchAll(/\/ui\/([\w.-]+)/g))
+    check(fs.existsSync(path.join(path.dirname(process.argv[2]), m[1])), `${page} names /ui/${m[1]}, which is missing`);
 done("theme_tokens_test");

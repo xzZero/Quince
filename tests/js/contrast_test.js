@@ -3,7 +3,8 @@
 // Text pairs need 4.5:1; control edges, the accent and the focus ring 3:1. A failure means: fix the
 // token, not this test. Usage: node contrast_test.js <src/wsm-manager/styles.css>
 const fs = require("fs");
-const { check, done } = require("./fake_dom");
+const { check, done, load, reply } = require("./fake_dom");
+process.on("unhandledRejection", (e) => { if (!/at renderApps /.test(String(e && e.stack || e))) throw e; });   // loading app.js renders into the fake DOM
 const css = fs.readFileSync(process.argv[2], "utf8");
 
 // The first block of each selector holds the token set (":root" is light, the dark block overrides it).
@@ -46,10 +47,11 @@ check(dark["--on-accent"] === "#0b1726", "dark on-accent");
 // Each of the nine GNOME accents in index.html gets a text colour (app.js onAccent: white, else
 // #0b1726, else black) that reaches 4.5:1.
 const html = fs.readFileSync(require("path").join(require("path").dirname(process.argv[2]), "index.html"), "utf8");
+const onAccent = load(require("path").join(require("path").dirname(process.argv[2]), "app.js"), { fetch: async () => reply([]), expose: ["onAccent"] }).exposed.onAccent;
 const accents = [...html.matchAll(/<option value="(#[0-9a-f]{6})"/g)].map((m) => m[1]);
 check(accents.length === 9, "nine GNOME accent presets: " + accents.length);
 for (const a of accents) {
-  const best = Math.max(ratio("#ffffff", a), ratio("#0b1726", a), ratio("#000000", a));
+  const best = ratio(onAccent(a), a);   // the colour the page itself picks
   check(best >= 4.5, `accent ${a}: best text contrast ${best.toFixed(2)}:1`);
 }
 done("contrast_test");

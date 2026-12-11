@@ -52,6 +52,8 @@ struct WsmdContext {
     std::function<void()> remount_share;                    // replaces streamer.set_share
     std::function<void(const KeyboardMap&)> apply_keyboard; // beta.1 import; default empty (nothing applied until P3's key path)
     std::function<void()> request_quit;                     // beta.1 import; quinced: raise its own SIGTERM (A5b's one exit path)
+    std::function<int(const std::vector<std::string>& args, std::string* out)> gsettings;
+        // P3 M3: runs gsettings <args> (the theme accent, Pin to dash); default /usr/bin/gsettings, no shell, 3 s; the exit code, -1 when it did not run
     // P2 D1 (I7, R1): the interop group (wsmd_routes_interop.cpp).
     std::string interop_token;   // the guest's own token (load_or_create_interop_token); empty: no guest routes
     std::function<std::string(const InteropPlan&)> interop_launch;

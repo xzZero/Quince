@@ -851,6 +851,42 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.request_quit = nullptr;
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
     }
+    {   // P3 M3 (M2 review): the Linux theme route. Theme and accent persist; "system" accent is GNOME's accent-color.
+        std::string accent_color = "'purple'\n";
+        int gs_rc = 0;
+        std::vector<std::vector<std::string>> gs_calls;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            gs_calls.push_back(argv);
+            if (out) *out = accent_color;
+            return gs_rc;
+        };
+        const auto theme = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
+        auto t = theme();
+        CHECK(t.at("theme") == "system" && t.at("accent") == "system" && t.at("accent_system") == "#9141ac" && !t.contains("style"));
+        CHECK(!gs_calls.empty() && gs_calls.back() == std::vector<std::string>({"get", "org.gnome.desktop.interface", "accent-color"}));
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"dark","accent":"#3FB6FF"})")).status == 200);
+        t = theme();
+        CHECK(t.at("theme") == "dark" && t.at("accent") == "#3fb6ff");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light"})")).status == 200);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a missing field is kept
+        for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
+            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a bad value leaves the file alone
+        for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
+                 {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
+                 {"red", "#e62d42"}, {"pink", "#d56199"}, {"slate", "#6f8396"}}) {
+            accent_color = "'" + name + "'\n";
+            CHECK(theme().at("accent_system") == hex);
+        }
+        accent_color = "'chartreuse'\n";
+        CHECK(theme().at("accent_system") == "#005fb8");   // an unknown name: the default
+        accent_color = "'red'\n"; gs_rc = 1;
+        CHECK(theme().at("accent_system") == "#005fb8");   // no gsettings or no key: the default
+        ctx.gsettings = nullptr;
+        // Without an injected runner the route runs /usr/bin/gsettings; whatever it answers is a palette colour.
+        const std::string real = theme().at("accent_system").get<std::string>();
+        CHECK(real.size() == 7 && real[0] == '#');
+    }
     return 0;
 }
 

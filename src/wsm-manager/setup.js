@@ -98,7 +98,7 @@ const VIEWS = {
         <span class="glow"></span>
         <span class="orbit"><i></i></span>
         <span class="orbit two"><i></i></span>
-        <img src="/ui/wsm.png" alt="" />
+        <img src="/ui/quince.png" alt="" />
       </div>
       <h2>Mac apps, at home on Windows</h2>
       <p class="lede">WSMac quietly adds a macOS runtime to this PC. Install a Mac app once and it opens like any Windows app.</p>
