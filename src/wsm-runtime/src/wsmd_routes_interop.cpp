@@ -13,6 +13,7 @@
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/runtime_password.hpp"
+#include "wsm/secret_file.hpp"
 #include "wsm/wsmac_config.hpp"
 
 #include <fcntl.h>
@@ -176,10 +177,8 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             if (rc == -1) return {{"ok", false}, {"error", "Start macOS first."}};
             const auto r = devtools_result(rc, lines);
             if (!r.ok) return {{"ok", false}, {"error", r.error}};
-            std::error_code ec;
-            const auto dir = ctx.runtime.current().config_dir();
-            std::filesystem::create_directories(dir, ec);
-            std::ofstream(dir / "devtools", std::ios::binary | std::ios::trunc) << r.line << "\n";
+            if (!wsm::core::write_secret_file(ctx.runtime.current().config_dir() / "devtools", r.line + "\n"))
+                return {{"ok", false}, {"error", "The developer tools are installed, but Quince could not record it."}};
             return {{"ok", true}, {"clt", r.clt}, {"brew", r.brew}};
         }, true);
         if (id == 0) return busy_response();

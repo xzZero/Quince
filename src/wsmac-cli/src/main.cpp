@@ -42,14 +42,6 @@ std::vector<wsm::runtime::Share> current_shares(const std::string& root) {
     return wsm::runtime::effective_shares(wsm::runtime::load_shares(root));
 }
 
-// Ruling R2: these verbs' main() branches come back with the P2 task that ports their code.
-const char* unsupported_until(Verb v) {
-    switch (v) {
-    case Verb::Devtools: return "X2";
-    default: return nullptr;
-    }
-}
-
 // Run and Shell: wake the runtime, then run the command over the system ssh. 255 = guest not reachable.
 int run_guest(const wsmac::Options& o, const std::string& root, const std::string& token, uint16_t port) {
     const auto start = wsm::api::run_job("/api/vm/start", nlohmann::json::object(), token, 905000, port);
@@ -120,10 +112,6 @@ int main(int argc, char** argv) {
         return 2;
     }
     const Verb verb = parsed.opt.verb;
-    if (const char* task = unsupported_until(verb)) {
-        std::cerr << "quince: this command is unsupported until P2 task " << task << ".\n";
-        return 1;
-    }
     const uint16_t port = wsm::core::api_port();
     const bool install = verb == Verb::Install;
     const bool guest = verb == Verb::Run || verb == Verb::Shell;

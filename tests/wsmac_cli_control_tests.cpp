@@ -414,6 +414,8 @@ static int run() {
             auto nodt = install({"--install", "--name", "fail-1", "--accept-license", "--devtools"});
             CHECK(nodt.rc == 1 && std::count(calls.begin() + static_cast<std::ptrdiff_t>(at_fail), calls.end(),
                                              std::string("POST /api/devtools/install")) == 0);
+            auto good = ctl({"--devtools", "--accept-license"}, tok, port);
+            CHECK(good.rc == 0 && has(good.out, "Command Line Tools 26.1 and Homebrew 7.0.20 are installed."));
             { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Homebrew's installer has the wrong SHA-256 (00)."}}; }
             auto bad = ctl({"--devtools", "--accept-license"}, tok, port);
             CHECK(bad.rc == 1 && has(bad.err, "wrong SHA-256"));

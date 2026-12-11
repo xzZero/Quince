@@ -78,7 +78,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P1 | icons, launchers stay P3; moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait (eventfd); P1 done C1 |
 | `src/wsm-core/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0; moved from wsm-runtime in A4 hardening (wsm-core api_client uses it); P1 done G1 |
-| `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
+| `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`); P2 done X2 |
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/drive_kind.hpp` | port | P1 | volume kind from `/sys/block`; P1 done K2 |
 | `src/wsm-runtime/include/wsm/file_access.hpp` | builds | P0 | |
@@ -189,7 +189,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_internal.hpp` | builds | P2 | new in P2 D1 (R1): kDefault, busy_response, read_file_text shared by the route files |
-| `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1 |
+| `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1; P2 done X2 |
 | `src/wsm-runtime/wsm.rc` | delete | P0 | Windows resource file |
 | `src/wsm-runtime/wsmac.manifest` | delete | P0 | Windows manifest (UTF-8 code page, R4) |
 | `src/wsmac-bench/CMakeLists.txt` | port | P3 | development tool, never packaged; links DXGI/psapi |
@@ -198,10 +198,10 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2; P2 done B2 (session.cpp built); P2 done C3 (cwd.cpp built); P2 done D3 (wsmacenv.cpp built) |
 | `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1 |
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1 |
-| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1 |
+| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2 |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | realpath of the folder and the share roots, then host_to_guest; P2 done C3; P2 done D3 (map_host_path shared) |
 | `src/wsmac-cli/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2 |
-| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1 |
+| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2 |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1 |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | system ssh via spawn_owned, self-pipe SIGINT/SIGTERM/SIGHUP, guest_exec stop and probe; P2 done B2 |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | QUINCEENV (names, /p /l via map_host_path); P2 done D3 |
@@ -278,13 +278,13 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/wsmac_bundle_id_tests.cpp` | port | P3 | |
-| `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1 |
+| `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2 |
 | `tests/wsmac_cwd_tests.cpp` | builds | P2 | C3: the guest working folder (realpath, links into and out of a share) |
-| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3 |
+| `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2 |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |
 | `tests/wsmac_config_tests.cpp` | port | P1 | P1 done K1; P2 done D1 (xdg-open allow) |
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
-| `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1 |
+| `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1; P2 done X2 |
 | `tests/wsmac_env_tests.cpp` | port | P2 | P2 done D3 |
 | `tests/wsmac_git_credential_tests.cpp` | port | P2 | P2 done D1 (R1: host git run under $TMPDIR, ctest wsmac_git_credential_host_tests) |
 | `tests/wsmac_gpu_choice_tests.cpp` | port | P1 | P1 done K1; P2 done P2-L120 |
@@ -334,7 +334,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_window_pixels_tests.cpp` | builds | P0 | |
 | `tests/wsmac_wsmd_routes_desktop_tests.cpp` | port | P3 | new in P1 A5a: the desktop group's checks moved from `wsmac_wsmd_routes_tests.cpp` |
 | `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks) |
-| `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P2 done D1 (fixture, exec and git-credential checks; devtools and keychain checks run against the staged scripts); P2 done X1 |
+| `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P2 done D1 (fixture, exec and git-credential checks; devtools and keychain checks run against the staged scripts); P2 done X1; P2 done X2 |
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |

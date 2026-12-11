@@ -304,6 +304,8 @@ static int run(const std::filesystem::path& base) {
         std::ifstream marker(runtime.current().config_dir() / "devtools");
         std::string line;
         CHECK(std::getline(marker, line) && line == "DEVTOOLS clt=26.1.0 brew=7.0.20");
+        struct stat mst{};
+        CHECK(::stat((runtime.current().config_dir() / "devtools").c_str(), &mst) == 0 && (mst.st_mode & 0777) == 0600);
         ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>& on_line) {
             on_line("ERROR Homebrew's installer has the wrong SHA-256 (00).");
             return 4;

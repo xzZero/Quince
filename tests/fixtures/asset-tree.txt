@@ -8,4 +8,5 @@ guest/agent/wsmacpath.sh
 guest/agent/wsmac-interop.sh
 guest/agent/com.wsmac.boot.plist
 guest/agent/git-credential-wsmac.sh
+guest/agent/wsmac-devtools.sh
 guest/agent/wsmac-keychain.sh
