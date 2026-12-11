@@ -177,6 +177,7 @@ int main(int argc, char** argv) {
     if (install) {
         struct sigaction sa {};
         sa.sa_handler = install_sigint;
+        sigemptyset(&sa.sa_mask);
         sigaction(SIGINT, &sa, nullptr);
         return wsmac::run_install(parsed.opt, token, port, std::cout, std::cerr, &g_install_cancelled);
     }

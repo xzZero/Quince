@@ -551,7 +551,7 @@ static int run() {
     auto pl2 = ctl({"--path", "-l", "~/Windows/data/x"}, {}, port);
     CHECK(pl2.rc == 0 && pl2.out == "/mnt/data/x\n");
     auto pbad = ctl({"--path", "-l", "/etc"}, {}, port);
-    CHECK(pbad.rc == 1 && has(pbad.err, "/etc: not in a shared folder") && pbad.out.empty());
+    CHECK(pbad.rc == 1 && has(pbad.err, "quince --path: /etc: not in a shared folder\n") && pbad.out.empty());
     auto punshared = ctl({"--path", "/home/u/elsewhere"}, {}, port);                         // not under a share
     CHECK(punshared.rc == 1 && has(punshared.err, "not in a shared folder"));
     auto pu8 = ctl({"--path", "/home/u/Quince-share/\xc3\xbc"}, {}, port);

@@ -39,9 +39,10 @@ inline std::optional<std::vector<std::string>> segments(const std::string& rest)
 
 } // namespace guest_paths_detail
 
-// The message for a path outside every share (C1, C3; quincepath says the same).
-inline std::string not_shared_message(const std::string& path) {
-    return "quincepath: " + path + ": not in a shared folder";
+// The message for a path outside every share (C1, C3; quincepath says the same; quince --path names
+// itself as tool).
+inline std::string not_shared_message(const std::string& path, const std::string& tool = "quincepath") {
+    return tool + ": " + path + ": not in a shared folder";
 }
 
 // "name<TAB>host root" lines: the share table C2 installs as /usr/local/wsmac/shares for

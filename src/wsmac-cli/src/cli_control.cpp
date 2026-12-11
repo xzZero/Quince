@@ -149,7 +149,7 @@ int path_tool(const Options& o, const std::vector<wsm::runtime::Share>& shares, 
     const std::string& input = o.args.at(1);
     const auto mapped = o.args.at(0) == "-g" ? wsm::runtime::host_to_guest(shares, input) : wsm::runtime::guest_to_host(shares, input);
     if (mapped) { out << *mapped << "\n"; return 0; }
-    err << wsm::runtime::not_shared_message(input) << "\n";
+    err << wsm::runtime::not_shared_message(input, "quince --path") << "\n";
     return 1;
 }
 
