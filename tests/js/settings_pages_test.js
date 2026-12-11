@@ -334,6 +334,7 @@ function world(over = {}) {
       if (path === "/api/usb/devices") return reply({ ok: true, devices: usb });
       if (path === "/api/usb/attach" || path === "/api/usb/detach") {
         const body = JSON.parse(init.body); u.posts.push({ path, body });
+        if (body.id === "chosen-046d:c31c" && path === "/api/usb/detach") { usb = []; return reply({ ok: true, applies: "next-start" }); }
         if (body.id !== "3-p2-4776") return reply({ ok: false, error: "No such USB device. Refresh the list." }, 404);
         usb[0].attached = path === "/api/usb/attach";
         return reply({ ok: true, applies: "next-start" });
@@ -362,6 +363,13 @@ function world(over = {}) {
     usb = [];
     await poll[0](); await settle();
     check(rows().length === 2, "no refresh while another page is shown");
+    // Review I1: a saved choice Quince doesn't offer (here unplugged) is listed with its reason and can be disconnected.
+    usb = [{ id: "chosen-046d:c31c", kind: "", vendor: 0x046d, product: 0xc31c, attached: true, offered: false, reason: "not plugged in" }];
+    wu.ctx.location.hash = "#settings/devices"; fire(wu.ctx, "hashchange"); await settle();
+    check(rows().length === 1 && rows()[0].children[0].textContent === "USB device 046d:c31c · not plugged in", "saved choice row: " + $u("usb-devices").textContent);
+    check(rows()[0].children[1].textContent === "Disconnect", "a saved choice can be disconnected");
+    await rows()[0].children[1].click(); await settle();
+    check(u.posts.at(-1).path === "/api/usb/detach" && u.posts.at(-1).body.id === "chosen-046d:c31c", "detach posts the choice's id");
   }
 
   // ---- P3 M3: banners from /api/vm/status ----

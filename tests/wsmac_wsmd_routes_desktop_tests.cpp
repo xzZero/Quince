@@ -242,19 +242,23 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         dev("3-3", "05e3", "0610", "09", "09/00/00");
         dev("3-4", "046d", "c31c", "00", "03/01/01");
         fs::create_directories(sys / "class" / "net");
+        fs::create_directories(sys / "class" / "input");
         ctx.usb_sysfs = sys.string();
-        const fs::path calls = bin / "calls.log", listing = bin / "usb-list";
-        std::ofstream(calls, std::ios::trunc).close();
+        const fs::path calls = bin / "calls.log", listing = bin / "usb-list", said = bin / "usb-said", fails = bin / "usb-fails";
+        const std::string vm = wsm::product::kVmName;
+        const auto clear = [&] { std::ofstream(calls, std::ios::trunc).close(); };
         const auto log = [&] { return read_text(calls); };
+        const auto devices = [&] { return json::parse(router.dispatch(req("GET", "/api/usb/devices", H)).body).at("devices"); };
+        clear();
         auto list = router.dispatch(req("GET", "/api/usb/devices", H));
         CHECK(list.status == 200);
-        auto devices = json::parse(list.body).at("devices");
-        CHECK(devices.is_array() && devices.size() == 1);                       // hub and keyboard never listed
-        CHECK(devices[0] == json({{"id", "3-p2-4776"}, {"kind", "apple"}, {"vendor", 0x05ac}, {"product", 0x12a8}, {"attached", false},
-                                  {"bus", 3}, {"address", 5}, {"port", "2"}}));
-        CHECK(log() == "usb " + std::string(wsm::product::kVmName) + "\n");    // attached comes from reims-ctl usb <vm>
+        CHECK(devices().size() == 1);                                            // hub and keyboard never listed
+        CHECK(devices()[0] == json({{"id", "3-p2-4776"}, {"kind", "apple"}, {"vendor", 0x05ac}, {"product", 0x12a8}, {"attached", false},
+                                    {"offered", true}, {"bus", 3}, {"address", 5}, {"port", "2"}}));
+        CHECK(log().rfind("usb " + vm + "\n", 0) == 0);                          // attached comes from reims-ctl usb <vm>
         const auto post = [&](const char* p, const std::string& body) { return router.dispatch(req("POST", p, with(H, json_ct), body)); };
-        std::ofstream(calls, std::ios::trunc).close();
+        const auto error_of = [](const wsm::http::HttpResponse& r) { return json::parse(r.body).value("error", ""); };
+        clear();
         CHECK(post("/api/usb/attach", R"({"id":"3-p4-49948"})").status == 404);   // the keyboard: refused, so unknown
         CHECK(post("/api/usb/attach", R"({"id":"3-p9-1"})").status == 404);
         CHECK(post("/api/usb/attach", R"({"id":7})").status == 400);
@@ -269,20 +273,58 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         }
         auto r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
         CHECK(r.status == 200 && json::parse(r.body) == json({{"ok", true}, {"applies", "next-start"}}));   // macOS not running
-        CHECK(log().find("usb " + std::string(wsm::product::kVmName) + " --add 3-2\n") != std::string::npos);
+        CHECK(log().find("usb " + vm + " --add 3-2\n") != std::string::npos && log().find("--remove") == std::string::npos);
         std::ofstream(listing) << " 1. [x] Apple iPhone  [05ac:12a8]\nGive it one with: reims-ctl usb NAME --add NUMBER\n";
-        CHECK(json::parse(router.dispatch(req("GET", "/api/usb/devices", H)).body).at("devices")[0].at("attached") == true);
-        std::ofstream(calls, std::ios::trunc).close();
+        CHECK(devices()[0].at("attached") == true);
+        clear();
         CHECK(post("/api/usb/detach", R"({"id":"3-p2-4776"})").status == 200);
-        CHECK(log().find("usb " + std::string(wsm::product::kVmName) + " --remove 3-2\n") != std::string::npos);
-        // reims-ctl took the choice but this user can't open the device (L-310: no udev rule or kvm group).
-        std::ofstream(listing, std::ios::trunc) << "quince-default: Apple iPhone can't be the guest's: you can't open /dev/bus/usb/003/005: add yourself to kvm\n";
-        r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
-        CHECK(r.status == 409 && json::parse(r.body).at("error").get<std::string>().find("can't open /dev/bus/usb/003/005") != std::string::npos);
+        CHECK(log().find("usb " + vm + " --remove 3-2\n") != std::string::npos);
+        fs::remove(listing);
+
+        // I1: a failed attach takes the saved choice back: this user can't open the device (L-310),
+        // QMP failed now (I2: never "applies now"), or reims-ctl failed.
+        for (const std::string& says : {std::string("quince-default: Apple iPhone can't be the guest's: you can't open /dev/bus/usb/003/005: add yourself to kvm\n"),
+                                        std::string("quince-default: Apple iPhone is the guest's from its next start; attaching it now failed: device busy\n"),
+                                        std::string()}) {
+            if (says.empty()) std::ofstream(fails) << "1"; else std::ofstream(said, std::ios::trunc) << says;
+            clear();
+            r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
+            CHECK(r.status == 409 && error_of(r).rfind("macOS can't use the device: ", 0) == 0);
+            CHECK(says.empty() || error_of(r).find(says.find("open") != std::string::npos ? "can't open /dev/bus/usb/003/005" : "device busy") != std::string::npos);
+            const auto add = log().find("usb " + vm + " --add 3-2\n"), back = log().find("usb " + vm + " --remove 3-2\n");
+            CHECK(add != std::string::npos && back != std::string::npos && back > add);
+            fs::remove(said);
+            fs::remove(fails);
+        }
+        // I2: a detach QEMU refused stays with macOS until it stops: not a 200.
+        std::ofstream(listing) << " 1. [x] Apple iPhone  [05ac:12a8]\n";
+        std::ofstream(said) << "quince-default: Apple iPhone stays the guest's until the VM stops: device in use\n";
+        r = post("/api/usb/detach", R"({"id":"3-p2-4776"})");
+        CHECK(r.status == 409 && error_of(r) == "Quince couldn't disconnect the device: it stays with macOS until macOS stops: device in use");
+        fs::remove(said);
+
+        // I1: every saved choice is listed and can be disconnected, also one Quince no longer
+        // offers (the keyboard) or that is not plugged in; neither can be attached.
+        std::ofstream(listing, std::ios::trunc) << " 1. [x] Apple iPhone  [05ac:12a8]\n 2. [x] Keyboard  [046d:c31c]  keyboard\n"
+                                                   " 3. [x] Gone  [1a86:7523]  not plugged in at 3-9\nGive it one with: reims-ctl usb NAME --add NUMBER\n";
+        auto rows = devices();
+        CHECK(rows.size() == 3 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == true);
+        CHECK(rows[1] == json({{"id", "chosen-046d:c31c"}, {"kind", ""}, {"vendor", 0x046d}, {"product", 0xc31c}, {"attached", true},
+                               {"offered", false}, {"reason", "it is a keyboard, mouse or other input device"}}));
+        CHECK(rows[2].at("id") == "chosen-1a86:7523-3-9" && rows[2].at("reason") == "not plugged in");
+        CHECK(post("/api/usb/attach", R"({"id":"chosen-046d:c31c"})").status == 404);
+        clear();
+        CHECK(post("/api/usb/detach", R"({"id":"chosen-046d:c31c"})").status == 200);
+        CHECK(post("/api/usb/detach", R"({"id":"chosen-1a86:7523-3-9"})").status == 200);
+        CHECK(log().find("usb " + vm + " --remove 046d:c31c\n") != std::string::npos);
+        CHECK(log().find("usb " + vm + " --remove 1a86:7523\n") != std::string::npos);   // reims-ctl finds an unplugged one by its ids
+        // M2: a listing reims-ctl changed the format of is an error, not "nothing chosen".
+        std::ofstream(listing, std::ios::trunc) << "{\"devices\": []}\n";
+        CHECK(router.dispatch(req("GET", "/api/usb/devices", H)).status == 502);
         fs::remove(listing);
         fs::remove(calls);
         ctx.usb_sysfs = (base / "nosys").string();
-        CHECK(json::parse(router.dispatch(req("GET", "/api/usb/devices", H)).body).at("devices") == json::array());
+        CHECK(devices() == json::array());
     }
     auto wins = router.dispatch(req("GET", "/api/windows", H));
     CHECK(wins.status == 200 && json::parse(wins.body).is_array());                                  // valid JSON array

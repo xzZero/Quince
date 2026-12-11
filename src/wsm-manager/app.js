@@ -1372,7 +1372,7 @@ async function refreshUsbDevices(quiet) {
       const hex = (n) => Number(n).toString(16).padStart(4, "0");
       const kinds = { bluetooth: "Bluetooth adapter", serial: "Serial device (USB-serial, ESP32)", apple: "Apple device" };
       const label = `${kinds[d.kind] || "USB device"} ${hex(d.vendor)}:${hex(d.product)}`;
-      name.textContent = label;
+      name.textContent = d.offered === false ? `${label} · ${d.reason}` : label;   // a saved choice Quince no longer offers: Disconnect only
       const button = document.createElement("button"); button.className = "btn";
       button.textContent = d.attached ? "Disconnect" : "Connect";
       button.setAttribute("aria-label", `${button.textContent} ${label}`);

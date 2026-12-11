@@ -58,6 +58,19 @@ int run(const fs::path& sys) {
     device(sys, "3-7", "zz10", "ea60", "00", {"ff/00/00"});                             // not hex: skipped
     device(sys, "3-8", "10c4", "ea60", "00", {"ff/00/00"}, "4");                        // busnum not the name's bus
     device(sys, "3-09", "10c4", "ea60", "00", {"ff/00/00"});                            // not Linux's port form
+    // Review C1: never the keyboard or mouse in use.
+    device(sys, "3-12", "2341", "8036", "ef", {"03/00/00", "02/02/01", "0a/00/00"});   // Leonardo: non-boot HID + CDC-ACM
+    const fs::path ch340 = device(sys, "3-13", "1a86", "7523", "ff", {"ff/01/02"});      // serial chip, but an input device is below it
+    const fs::path bt = device(sys, "3-14", "0a12", "0001", "e0", {"e0/01/01"});          // Bluetooth adapter, a BT keyboard on it
+    device(sys, "3-15", "05ac", "0250", "00", {});                                         // no active configuration
+    const auto input = [&](const fs::path& under, const std::string& n) {
+        fs::create_directories(under / "input" / n);
+        fs::create_directories(sys / "class" / "input");
+        fs::create_directory_symlink(under / "input" / n, sys / "class" / "input" / n);
+    };
+    input(ch340 / "3-13:1.0" / "ttyUSB0" / "0003:1A86:7523.0004", "input7");
+    input(bt / "3-14:1.0" / "bluetooth" / "hci0" / "hci0:256" / "0005:05AC:0267.0005", "input9");
+    input(sys / "devices" / "platform" / "i8042" / "serio0", "input0");                // a built-in keyboard: not USB
     fs::create_directories(net / "wlan0");
     fs::create_directory_symlink(rtl / "3-6:1.2", net / "wlan0" / "device");           // the interface, as Linux links it
     fs::create_directories(sys / "devices" / "pci0000:00" / "0000:00:1f.6");
@@ -69,13 +82,16 @@ int run(const fs::path& sys) {
     CHECK((host_net == std::set<uint32_t>{usb_vid_pid(0x0BDA, 0xB851)}));
     CHECK(host_network_usb_ids_sysfs(sys / "missing").empty());
 
+    const auto inputs = input_usb_devices_sysfs(sys / "class" / "input");
+    CHECK((inputs == std::set<std::string>{"3-13", "3-14"}));
+    CHECK(input_usb_devices_sysfs(sys / "missing").empty());
     const auto infos = enumerate_usb_sysfs(usb);
     CHECK(enumerate_usb_sysfs(sys / "missing").empty());
     const auto find = [&](unsigned vid, unsigned pid) {
         return std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& d) { return d.vendor == vid && d.product == pid; });
     };
     // Every well-formed device is read, before the filter; the malformed ones are not.
-    CHECK(infos.size() == 7);
+    CHECK(infos.size() == 11);
     CHECK(find(0x1D6B, 0x0003) == infos.end());                                          // usbN is a root hub, not a port
     const auto iphone = find(0x05AC, 0x12A8);
     CHECK(iphone != infos.end() && iphone->bus == 3 && iphone->address == 5 && iphone->port == "2");
@@ -86,13 +102,22 @@ int run(const fs::path& sys) {
     std::map<std::string, std::string> kinds;
     std::vector<UsbDevice> offered;
     for (const auto& d : infos)
-        if (auto k = usb_device_kind(d, host_net)) {
+        if (auto k = usb_refusal(d, inputs).empty() ? usb_device_kind(d, host_net) : std::nullopt) {
             char id[10];
             std::snprintf(id, sizeof id, "%04x:%04x", d.vendor, d.product);
             kinds[id] = *k;
             offered.push_back({d.bus, d.address, d.product, d.vendor, *k, d.port});
         }
     CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}}));
+    // C1: why each is refused, and a plain device (CP210x, an iPhone) still is offered.
+    const auto refusal = [&](unsigned vid, unsigned pid, const std::set<std::string>& in) { return usb_refusal(*find(vid, pid), in); };
+    CHECK(refusal(0x2341, 0x8036, {}) == "it is a keyboard, mouse or other input device");
+    CHECK(usb_device_kind(*find(0x2341, 0x8036), host_net) == std::optional<std::string>("serial"));   // the beta.1 filter alone offered it
+    CHECK(refusal(0x1A86, 0x7523, inputs) == "this computer uses it for input");
+    CHECK(refusal(0x0A12, 0x0001, inputs) == "this computer uses it for input");
+    CHECK(refusal(0x0A12, 0x0001, {}) == "Bluetooth adapters aren't offered yet (L-328)");
+    CHECK(refusal(0x05AC, 0x0250, {}) == "it has no readable configuration");
+    CHECK(refusal(0x10C4, 0xEA60, inputs).empty() && refusal(0x05AC, 0x12A8, inputs).empty());
     // The RTL8851BU has Bluetooth interfaces but backs wlan0: never offered.
     CHECK(usb_device_kind(*find(0x0BDA, 0xB851), {}) == std::optional<std::string>("bluetooth"));
     CHECK(!usb_device_kind(*find(0x0BDA, 0xB851), host_net));
@@ -110,9 +135,12 @@ int run(const fs::path& sys) {
         " 2. [ ] CP2102 [x] fake  [10c4:ea60]\n"
         " 3. [x] FT232R  [0403:6001]  serial, port 3-4\n"
         " 4. [x] Gone  [1a86:7523]  not plugged in\n"
+        " 5. [x] Away  [1a86:55d3]  not plugged in at 3-9, x\n"
+        " 6. [x] Odd  [1a86:55d4]  port 3-9;rm\n"
         "Give quince-default one with: reims-ctl usb quince-default --add NUMBER\n";
     const auto chosen = reims_usb_chosen(listing);
-    CHECK(chosen.size() == 3);
+    CHECK(chosen.size() == 5 && chosen[3].port == "3-9" && chosen[4].port.empty());   // a port not in Linux's form is dropped
+    CHECK(reims_usb_listing_known(listing) && !reims_usb_listing_known("{}") && reims_usb_listing_known("No USB devices are plugged into this host, other than hubs.\n"));
     CHECK(usb_chosen(chosen, ip));
     CHECK(!usb_chosen(chosen, {3, 5, 0xEA60, 0x10C4, "serial", "1"}));                   // a name holding "[x]" is not chosen
     CHECK(usb_chosen(chosen, {3, 6, 0x6001, 0x0403, "serial", "4"}));                    // its port

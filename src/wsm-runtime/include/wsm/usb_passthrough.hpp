@@ -20,6 +20,7 @@ struct UsbDeviceInfo {
     uint8_t cls = 0, sub = 0, protocol = 0;          // device descriptor class triple
     std::vector<UsbInterfaceClass> interfaces;
     std::string port;                                // Linux's port path after "<bus>-" ("1.4.2"); empty if unknown
+    std::string name;                                // Linux: its sysfs name ("3-2.1"); empty from libusb
 };
 
 // A device WSMac offers to macOS. kind: "apple" (iPhone, iPad), "bluetooth" (an adapter: Windows
@@ -61,6 +62,8 @@ inline std::optional<std::string> usb_device_kind(const UsbDeviceInfo& d, const 
     return std::nullopt;
 }
 
+// usb_port_path, usb_qom_id and usb_host_add_command are beta.1's libusb and QMP path, kept only for
+// wsmac_usb_filter_tests (unchanged by ruling 1): Linux attaches through reims-ctl usb (P3 D2).
 // QEMU's usb_host_get_port (hw/usb/host-libusb.c): "1" or "1.4.2" from libusb_get_port_numbers.
 // QEMU compares within a 16-byte buffer, so a longer path could never match: empty (hostaddr) then.
 inline std::string usb_port_path(const uint8_t* ports, int count) {
@@ -94,12 +97,15 @@ inline std::string usb_host_add_command(const UsbDevice& d) {
 
 // P3 D2: Linux reads the devices from sysfs (no libusb), and attaches through reims-ctl usb.
 namespace usb_detail {
-inline std::string attr(const std::filesystem::path& p) {   // a sysfs attribute's first line; "" when unreadable
-    std::ifstream in(p);
-    std::string s;
-    std::getline(in, s);
-    return s;
+// A sysfs attribute's first line, read from at most 64 bytes (a fake or odd tree is not read whole); "" when unreadable.
+inline std::string attr(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    char buf[64] = {};
+    in.read(buf, sizeof buf);
+    const std::string s(buf, static_cast<size_t>(in.gcount()));
+    return s.substr(0, s.find('\n'));
 }
+inline constexpr size_t kMaxEntries = 4096;   // a sysfs directory read stops here (bounded)
 // Exactly `digits` hex digits (idVendor "05ac", bDeviceClass "09"), else nullopt.
 inline std::optional<unsigned> hex(const std::string& s, size_t digits) {
     if (s.size() != digits) return std::nullopt;
@@ -149,7 +155,10 @@ inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::pat
     using namespace usb_detail;
     std::vector<std::string> names;
     std::error_code ec;
-    for (fs::directory_iterator it(sys_usb, ec), end; !ec && it != end; it.increment(ec)) names.push_back(it->path().filename().string());
+    for (fs::directory_iterator it(sys_usb, ec), end; !ec && it != end; it.increment(ec)) {
+        if (names.size() == kMaxEntries) break;
+        names.push_back(it->path().filename().string());
+    }
     std::sort(names.begin(), names.end());
     std::vector<UsbDeviceInfo> out;
     for (const auto& name : names) {
@@ -172,6 +181,7 @@ inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::pat
         d.address = *address; d.vendor = *vid; d.product = *pid;
         d.cls = static_cast<uint8_t>(*cls); d.sub = static_cast<uint8_t>(*sub); d.protocol = static_cast<uint8_t>(*proto);
         d.port = ports.size() > 15 ? std::string() : ports;
+        d.name = name;
         out.push_back(std::move(d));
     }
     return out;
@@ -182,7 +192,8 @@ inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path
     namespace fs = std::filesystem;
     std::set<uint32_t> out;
     std::error_code ec;
-    for (fs::directory_iterator it(sys_class_net, ec), end; !ec && it != end; it.increment(ec)) {
+    size_t seen = 0;
+    for (fs::directory_iterator it(sys_class_net, ec), end; !ec && it != end && seen++ < usb_detail::kMaxEntries; it.increment(ec)) {
         std::error_code e;
         const fs::path dev = fs::canonical(it->path() / "device", e);
         if (e) continue;   // lo and other virtual devices
@@ -192,6 +203,46 @@ inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path
         }
     }
     return out;
+}
+
+// The sysfs names ("3-4") of the USB devices behind every /sys/class/input device: the keyboards,
+// mice and other input the host is using now, also through a Bluetooth adapter (its hci node is
+// below the adapter's USB device). Each input's real path is walked up to the first USB device.
+inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path& sys_class_input) {
+    namespace fs = std::filesystem;
+    std::set<std::string> out;
+    std::error_code ec;
+    size_t seen = 0;
+    for (fs::directory_iterator it(sys_class_input, ec), end; !ec && it != end && seen++ < usb_detail::kMaxEntries; it.increment(ec)) {
+        std::error_code e;
+        fs::path p = fs::canonical(it->path(), e);
+        for (int depth = 0; !e && depth < 32 && p.has_relative_path(); ++depth, p = p.parent_path()) {
+            unsigned bus = 0;
+            std::string ports;
+            if (usb_detail::port_name(p.filename().string(), bus, ports) && usb_detail::hex(usb_detail::attr(p / "idVendor"), 4)) {
+                out.insert(p.filename().string());
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+// Why Quince never offers a device (P3 D2 review C1), checked before usb_device_kind; "" when it may.
+// The keyboard and mouse the user types with can never be taken: any HID interface (boot or not,
+// as on a Leonardo or ESP32-S3 keyboard + serial board), any device behind a current input device,
+// and every Bluetooth adapter (L-328) are refused. Without readable interfaces (no active
+// configuration) a device can't be judged: refused (fail closed).
+inline std::string usb_refusal(const UsbDeviceInfo& d, const std::set<std::string>& input_devices) {
+    if (d.interfaces.empty()) return "it has no readable configuration";
+    if (input_devices.count(d.name)) return "this computer uses it for input";
+    std::vector<UsbInterfaceClass> all = d.interfaces;
+    all.push_back({d.cls, d.sub, d.protocol});
+    for (const auto& c : all) {
+        if (c.cls == 0x03) return "it is a keyboard, mouse or other input device";
+        if (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x01) return "Bluetooth adapters aren't offered yet (L-328)";
+    }
+    return {};
 }
 
 // reims-ctl usb's arguments: by Linux's port name ("3-2") when known, else by "vvvv:pppp".
@@ -221,11 +272,23 @@ inline std::vector<UsbChoice> reims_usb_chosen(const std::string& listing) {
         if (!vid || !pid) continue;
         UsbChoice c{usb_vid_pid(*vid, *pid), {}};
         const std::string notes = line.substr(open + 11);
-        if (const auto p = notes.find("port "); p != std::string::npos)
-            c.port = notes.substr(p + 5, notes.find(',', p) == std::string::npos ? std::string::npos : notes.find(',', p) - p - 5);
+        for (const std::string key : {"port ", "not plugged in at "})
+            if (const auto p = notes.find(key); p != std::string::npos && c.port.empty()) {
+                const auto end = notes.find(',', p);
+                c.port = notes.substr(p + key.size(), end == std::string::npos ? std::string::npos : end - p - key.size());
+                unsigned bus = 0;
+                std::string ports;
+                if (!usb_detail::port_name(c.port, bus, ports)) c.port.clear();   // only Linux's port form ("3-2.1")
+            }
         out.push_back(c);
     }
     return out;
+}
+// Whether `reims-ctl usb <vm>` printed its list (rows, or its "Give" or "No USB devices" line): an
+// unknown format must not read as "nothing chosen" (review M2).
+inline bool reims_usb_listing_known(const std::string& listing) {
+    return listing.find(". [") != std::string::npos || listing.find("\nGive ") != std::string::npos || listing.rfind("Give ", 0) == 0 ||
+           listing.find("No USB devices are plugged") != std::string::npos;
 }
 inline bool usb_chosen(const std::vector<UsbChoice>& chosen, const UsbDevice& d) {
     for (const auto& c : chosen)

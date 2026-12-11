@@ -12,6 +12,7 @@
 #include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include <cctype>
 #include <cmath>
 #include <memory>
+#include <set>
 #include <vector>
 
 // Every handler has the router's (request, body) signature; many use neither.
@@ -264,51 +266,92 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return HttpResponse{200, list.dump(-1, ' ', false, json::error_handler_t::replace), "application/json", {}};
     }, kDefault, true, false});
 
-    // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Only a
-    // device in the filtered list made at request time can be attached: hubs, keyboards and mice,
-    // disks and the host's network adapters never appear (usb_device_kind), so no route reaches them.
-    const auto usb_devices = [&ctx] {
+    // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Rows are
+    // made at request time: the offered devices (usb_refusal, then usb_device_kind: never a hub,
+    // input device, Bluetooth adapter, disk or host network adapter), then every choice reims-ctl
+    // saved that no offered row matches (unplugged, or refused now), which can only be disconnected.
+    struct UsbRow { json j; std::string arg; bool offered; };
+    const auto usb_rows = [&ctx](std::vector<UsbRow>& rows) -> std::string {
         const std::filesystem::path sys(ctx.usb_sysfs);
-        std::vector<UsbDevice> out;
-        if (!std::filesystem::is_directory(sys / "class" / "net")) return out;   // host adapters unknown: offer nothing
-        const auto net = host_network_usb_ids_sysfs(sys / "class" / "net");
-        for (const auto& d : enumerate_usb_sysfs(sys / "bus" / "usb" / "devices"))
-            if (const auto kind = usb_device_kind(d, net)) out.push_back({d.bus, d.address, d.product, d.vendor, *kind, d.port});
-        return out;
-    };
-    r.add({"GET", "/api/usb/devices", [&ctx, usb_devices](const HttpRequest& req, const json& j) {
-        const auto devices = usb_devices();
-        std::string listing;   // reims-ctl usb <vm>: the VM's chosen devices
-        // shortcut: each poll is a reims-ctl run and a runtime-log entry (every 2 s while Devices shows); read vm.toml's [[usb]] if the log grows too fast.
-        if (!devices.empty()) ctx.runtime.reims_command("usb " + ctx.runtime.current().name, &listing);
+        std::string listing;
+        if (ctx.runtime.reims_command("usb " + ctx.runtime.current().name, &listing) != 0 || !reims_usb_listing_known(listing))
+            return "Quince couldn't read the VM's USB devices from reims-ctl.";
         const auto chosen = reims_usb_chosen(listing);
+        std::vector<UsbDeviceInfo> infos;
+        std::set<std::string> inputs;
+        std::set<uint32_t> net;
+        // Host adapters or input devices unknown: offer nothing (fail closed).
+        if (std::filesystem::is_directory(sys / "class" / "net") && std::filesystem::is_directory(sys / "class" / "input")) {
+            infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices");
+            inputs = input_usb_devices_sysfs(sys / "class" / "input");
+            net = host_network_usb_ids_sysfs(sys / "class" / "net");
+        }
+        std::vector<UsbDevice> offered;
+        for (const auto& i : infos)
+            if (usb_refusal(i, inputs).empty())
+                if (const auto kind = usb_device_kind(i, net)) {
+                    const UsbDevice d{i.bus, i.address, i.product, i.vendor, *kind, i.port};
+                    offered.push_back(d);
+                    rows.push_back({{{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
+                                     {"attached", usb_chosen(chosen, d)}, {"offered", true}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}},
+                                    reims_usb_args("", true, d)[3], true});
+                }
+        for (const auto& c : chosen) {
+            if (std::any_of(offered.begin(), offered.end(), [&](const UsbDevice& d) { return usb_chosen({c}, d); })) continue;
+            char ids[10];
+            std::snprintf(ids, sizeof ids, "%04x:%04x", c.ids >> 16, c.ids & 0xFFFFu);
+            const auto plugged = std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& i) {
+                return usb_vid_pid(i.vendor, i.product) == c.ids && (c.port.empty() || c.port == i.name);
+            });
+            std::string reason = plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
+            if (reason.empty()) reason = "Quince doesn't offer this kind of device";
+            rows.push_back({{{"id", "chosen-" + std::string(ids) + (c.port.empty() ? "" : "-" + c.port)}, {"kind", ""}, {"vendor", c.ids >> 16},
+                             {"product", c.ids & 0xFFFFu}, {"attached", true}, {"offered", false}, {"reason", reason}},
+                            plugged != infos.end() && !c.port.empty() ? c.port : std::string(ids), false});   // reims-ctl finds an unplugged one by its ids
+        }
+        return {};
+    };
+    r.add({"GET", "/api/usb/devices", [usb_rows](const HttpRequest& req, const json& j) {
+        std::vector<UsbRow> rows;
+        if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
         json list = json::array();
-        for (const auto& d : devices)
-            list.push_back({{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
-                            {"attached", usb_chosen(chosen, d)}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}});
+        for (const auto& row : rows) list.push_back(row.j);
         return json_response(200, {{"ok", true}, {"devices", list}});   // beta.1's envelope: quince -l --usb reads it
     }, kDefault, false, false});   // polled every 2 s: not behind the exclusive routes
+    // shortcut: each poll is a reims-ctl run and a runtime-log entry (every 2 s while Devices shows); read vm.toml's [[usb]] if the log grows too fast.
     for (const bool add : {true, false})
-        r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_devices, add](const HttpRequest& req, const json& j) {
+        r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_rows, add](const HttpRequest& req, const json& j) {
             const auto it = j.find("id");
             if (it == j.end() || !it->is_string()) return fail(400, "Send the device's id.");
             if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
-            for (const auto& d : usb_devices()) {
-                if (usb_device_id(d) != it->get<std::string>()) continue;
-                const bool running = ctx.runtime.pid() != 0;
-                std::string args, out;
-                for (const auto& a : reims_usb_args(ctx.runtime.current().name, add, d)) args += (args.empty() ? "" : " ") + a;
-                const int rc = ctx.runtime.reims_command(args, &out);
-                // reims-ctl keeps the choice and exits 0 when this user can't open the device (L-310).
-                static const std::string cant = "can't be the guest's: ";
-                const auto why = out.find(cant);
-                if (rc == 0 && why == std::string::npos) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
-                std::string line = why != std::string::npos ? out.substr(why + cant.size()) : out;
-                while (!line.empty() && (line.back() == '\n' || line.back() == ' ')) line.pop_back();
-                if (why == std::string::npos && line.rfind('\n') != std::string::npos) line = line.substr(line.rfind('\n') + 1);   // its last line
-                return fail(409, "macOS can't use the device: " + line.substr(0, line.find('\n')));
+            std::vector<UsbRow> rows;
+            if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
+            const auto row = std::find_if(rows.begin(), rows.end(), [&](const UsbRow& r) { return r.j.at("id") == *it && (r.offered || !add); });
+            if (row == rows.end()) return fail(404, "No such USB device. Refresh the list.");
+            const std::string vm = ctx.runtime.current().name;
+            const bool running = ctx.runtime.pid() != 0;
+            std::string out;
+            const int rc = ctx.runtime.reims_command("usb " + vm + (add ? " --add " : " --remove ") + row->arg, &out);
+            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-310), or
+            // QMP failed now: then the attach is not done, and nothing may stay armed (review I1, I2).
+            std::string why;
+            for (const auto& [marker, say] : std::vector<std::pair<std::string, std::string>>{
+                     {"can't be the guest's: ", ""}, {"attaching it now failed: ", ""},
+                     {"stays the guest's until the VM stops: ", "it stays with macOS until macOS stops: "}})
+                if (const auto at = out.find(marker); at != std::string::npos && why.empty()) why = say + out.substr(at + marker.size());
+            if (rc != 0 && why.empty()) {   // reims-ctl's own error: its last line
+                why = out;
+                while (!why.empty() && (why.back() == '\n' || why.back() == ' ')) why.pop_back();
+                if (why.rfind('\n') != std::string::npos) why = why.substr(why.rfind('\n') + 1);
+                if (why.empty()) why = "reims-ctl failed";
             }
-            return fail(404, "No such USB device. Refresh the list.");
+            if (why.empty()) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
+            why = why.substr(0, why.find('\n'));
+            if (add) {
+                ctx.runtime.reims_command("usb " + vm + " --remove " + row->arg);   // roll back the saved choice
+                return fail(409, "macOS can't use the device: " + why);
+            }
+            return fail(409, "Quince couldn't disconnect the device: " + why);
         }, std::chrono::seconds(30), true, false});
 }
 
