@@ -6,6 +6,11 @@
 #include <string>
 #include <vector>
 
+#include <pty.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #define CHECK(cond) do { \
@@ -215,6 +220,40 @@ int main() {
         ::close(fds[1]);
         CHECK(wsmac::read_secret_line(fds[0], "Password for x.p12: ") == "pw");
         ::close(fds[0]);
+        // S1 (X1 minor): a line is cut at 4096 bytes, so endless stdin cannot grow memory.
+        CHECK(::pipe(fds) == 0);
+        const std::string endless(5000, 'a');
+        CHECK(::write(fds[1], endless.data(), endless.size()) == static_cast<ssize_t>(endless.size()));
+        ::close(fds[1]);
+        CHECK(wsmac::read_secret_line(fds[0], "") == std::string(4096, 'a'));
+        ::close(fds[0]);
+        // S1 (X1 minor): SIGTERM, SIGHUP and SIGQUIT, like SIGINT, turn echo back on before they end
+        // the process (a pty stands in for the terminal).
+        for (const int sig : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
+            int m = -1, s = -1;
+            CHECK(::openpty(&m, &s, nullptr, nullptr, nullptr) == 0);
+            const pid_t pid = ::fork();
+            if (pid == 0) {
+                const rlimit no_core{0, 0};
+                ::setrlimit(RLIMIT_CORE, &no_core);
+                ::close(m);
+                wsmac::read_secret_line(s, "");
+                ::_exit(0);
+            }
+            termios t{};
+            bool quiet = false;
+            for (int i = 0; i < 250 && !quiet; ++i) {
+                quiet = ::tcgetattr(s, &t) == 0 && !(t.c_lflag & ECHO);
+                if (!quiet) ::usleep(20000);
+            }
+            ::kill(pid, sig);
+            int st = 0;
+            ::waitpid(pid, &st, 0);
+            CHECK(quiet && WIFSIGNALED(st) && WTERMSIG(st) == sig);
+            CHECK(::tcgetattr(s, &t) == 0 && (t.c_lflag & ECHO));
+            ::close(m);
+            ::close(s);
+        }
     }
     {   // P4 V1: --snapshot <name> lists, --snapshot <name> <snap> takes one; restore and delete need both.
         const auto l = P({"--snapshot", "wsmac-default"});

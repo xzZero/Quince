@@ -15,6 +15,7 @@
 #include <csignal>
 #include <cstdio>
 #include <iostream>
+#include <iterator>
 
 #include <termios.h>
 #include <unistd.h>
@@ -309,7 +310,7 @@ std::string reply_error(const wsm::api::Reply& r) {
 }
 
 
-// read_secret_line: the saved terminal, for the SIGINT handler (one prompt at a time).
+// read_secret_line: the saved terminal, for the SIGINT/SIGTERM/SIGHUP/SIGQUIT handler (one prompt at a time).
 struct termios g_saved_tty {};
 int g_tty_fd = -1;
 
@@ -464,21 +465,25 @@ int run_xcode_install(const Options& o, const std::string& token, uint16_t port,
 }
 
 std::string read_secret_line(int fd, const std::string& prompt) {
-    struct sigaction old {};
+    constexpr int kSignals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};   // each would leave echo off
+    struct sigaction old[std::size(kSignals)] {};
     const bool tty = ::isatty(fd) == 1 && ::tcgetattr(fd, &g_saved_tty) == 0;
     if (tty) {
         std::cerr << prompt << std::flush;
         g_tty_fd = fd;
         struct sigaction sa {};
         sa.sa_handler = restore_tty_and_reraise;
-        ::sigaction(SIGINT, &sa, &old);
+        sigemptyset(&sa.sa_mask);
+        for (const int s : kSignals) sigaddset(&sa.sa_mask, s);
+        for (size_t i = 0; i < std::size(kSignals); ++i) ::sigaction(kSignals[i], &sa, &old[i]);
         struct termios quiet = g_saved_tty;
         quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
         ::tcsetattr(fd, TCSAFLUSH, &quiet);
     }
-    // One byte at a time: nothing after the line is consumed.
+    // One byte at a time: nothing after the line is consumed. At most 4096 bytes (a tty's own
+    // line limit), so a redirected stdin without a newline cannot grow memory.
     std::string line;
-    for (char c; ;) {
+    for (char c; line.size() < 4096;) {
         const ssize_t n = ::read(fd, &c, 1);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0 || c == '\n') break;
@@ -486,7 +491,7 @@ std::string read_secret_line(int fd, const std::string& prompt) {
     }
     if (tty) {
         ::tcsetattr(fd, TCSAFLUSH, &g_saved_tty);
-        ::sigaction(SIGINT, &old, nullptr);
+        for (size_t i = 0; i < std::size(kSignals); ++i) ::sigaction(kSignals[i], &old[i], nullptr);
         std::cerr << "\n";
     }
     if (!line.empty() && line.back() == '\r') line.pop_back();

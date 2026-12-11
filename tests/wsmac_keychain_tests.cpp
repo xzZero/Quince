@@ -67,6 +67,8 @@ int main() {
     const fs::path base = fs::temp_directory_path() / ("wsmac-keychain-" + std::to_string(::getpid()));
     std::error_code ec;
     fs::remove_all(base, ec);
+    // S1 (X1 minor): removed on every return, an early CHECK failure too.
+    struct RemoveAll { fs::path p; ~RemoveAll() { std::error_code e; fs::remove_all(p, e); } } const remove_base{base};
     fs::create_directories(base / "keys");
     const fs::path log = base / "fake-ssh.log";
     const fs::path kh = base / "kh";
@@ -88,7 +90,6 @@ int main() {
     std::ofstream(dir / "unlock", std::ios::binary) << keychain_unlock_stdin(script, "kc-secret");
     const std::string cmd = std::string("'") + WSMAC_TEST_SH + "' '" + WSMAC_KEYCHAIN_TESTS + "' '" + dir.string() + "'";
     const int rc = std::system(cmd.c_str());
-    fs::remove_all(base, ec);
     CHECK(rc == 0);
     std::cout << "wsmac_keychain_tests passed\n";
     return 0;

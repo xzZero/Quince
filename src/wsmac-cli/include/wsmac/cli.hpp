@@ -107,7 +107,8 @@ int run_control(const Options&, const std::string& token, uint16_t port, std::os
                 const std::vector<wsm::runtime::Share>& shares = {});
 
 // P2 X1 (--keychain-import): one line from fd without its "\n" and one trailing "\r". On a tty it
-// prints prompt to stderr and reads with echo off; the terminal is restored after, also on SIGINT.
+// prints prompt to stderr and reads with echo off; the terminal is restored after, also on SIGINT,
+// SIGTERM, SIGHUP and SIGQUIT. At most 4096 bytes are read.
 std::string read_secret_line(int fd, const std::string& prompt);
 
 // --install (P3 H2): POST /api/setup/begin, then one line per change of /api/setup/progress every

@@ -39,6 +39,12 @@
     } \
 } while (0)
 
+namespace wsm::runtime {
+struct ProvisionerTestAccess {   // a running setup, without one
+    static void set_busy(Provisioner& p, bool busy) { p.running_ = busy; }
+};
+} // namespace wsm::runtime
+
 using Headers = std::map<std::string, std::string>;
 using wsm::http::HttpRequest;
 using namespace std::chrono_literals;
@@ -338,7 +344,13 @@ static int run(const std::filesystem::path& base) {
         // P2 X1: a symlink to a .p12 is refused (O_NOFOLLOW), even to a valid file.
         const fs::path link_p12 = root_path / "link.p12";
         fs::create_symlink(p12, link_p12);
-        CHECK(import(nlohmann::json{{"file", link_p12.string()}}.dump()).status == 400);
+        const auto linked = import(nlohmann::json{{"file", link_p12.string()}}.dump());
+        CHECK(linked.status == 400 && nlohmann::json::parse(linked.body).value("error", "").find("is a link") != std::string::npos);
+        // S1 (X1 minor): a running setup answers busy before the file is opened or read.
+        wsm::runtime::ProvisionerTestAccess::set_busy(provisioner, true);
+        const auto busy_import = import(nlohmann::json{{"file", (root_path / "missing.p12").string()}}.dump());
+        wsm::runtime::ProvisionerTestAccess::set_busy(provisioner, false);
+        CHECK(busy_import.status == 409);
         // No runtime password on this test root: the job says so and runs nothing.
         bool ran = false;
         ctx.guest_script = [&](const std::string&, uint32_t, const std::function<void(const std::string&)>&) { ran = true; return 0; };
