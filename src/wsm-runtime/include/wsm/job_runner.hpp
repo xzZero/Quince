@@ -49,6 +49,8 @@ public:
     bool serial_busy() const;
     // True while a job of this kind runs.
     bool running(const std::string& kind) const;
+    // True while any job runs (quinced keeps the VM awake, P2-JOBS).
+    bool any_running() const;
     // {"id","kind","state":"running"|"done"|"failed"} plus "result" (done) or "error" (failed).
     // nullopt for an unknown id; the last 64 finished jobs are kept.
     std::optional<nlohmann::json> status(uint64_t id) const;

@@ -160,7 +160,7 @@ int main() {
     guest_link.start();
 
     std::atomic<int64_t> cli_keepalive_ms{0};
-    std::atomic<bool> app_sync_busy{false};
+    std::atomic<int> app_sync_busy{0};
     wsm::runtime::JobRunner jobs;
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
@@ -253,13 +253,13 @@ int main() {
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
             // P3: windows come from the window streamer; headless there are none.
             const int64_t keepalive = cli_keepalive_ms.load();
-            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), ctx.extra_busy);
+            const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), jobs.any_running() || ctx.guest_busy.load() > 0, ctx.extra_busy);
             const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
                               !fs::exists(config_dir / "no-autopause");
             // P4: the maintenance compact (compact-pending) moves here with wsmd_routes_instances.cpp.
-            if (wsm::runtime::idle_pause_due(idle_since, now, idle, app_sync_busy.load()) && runtime.pause(e))
+            if (wsm::runtime::idle_pause_due(idle_since, now, idle, app_sync_busy.load() > 0) && runtime.pause(e))
                 idle_paused_at = clock_ms(CLOCK_MONOTONIC);
         }
     }).detach();
@@ -276,10 +276,11 @@ int main() {
             if (!guest_link.connected() || provisioner.busy() || installer.busy() ||
                 fs::exists(runtime.current().setup_running()) || !fs::exists(runtime.current().ready_marker()))
                 continue;
-            app_sync_busy = true;
             std::string out;
-            const int rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
-            app_sync_busy = false;
+            int rc;
+            {   wsm::runtime::BusyGuard scan(app_sync_busy);   // released even if guest_exec throws
+            rc = wsm::runtime::guest_exec(wsm::runtime::guest_ssh_for_root(wsm_root), wsm::runtime::kAppScanCommand, 30000, &out);
+            }
             if (rc != 0) continue;
             wsm::runtime::AppSyncPlan plan;
             {

@@ -43,6 +43,7 @@ namespace {
 
 // ctx.guest_script, else run_guest_script over the guest's ssh while the guest link is connected; -1 when not.
 int run_script(WsmdContext& ctx, const std::string& in, uint32_t timeout_ms, const std::function<void(const std::string&)>& on_line) {
+    BusyGuard busy(ctx.guest_busy);   // P2-JOBS
     if (ctx.guest_script) return ctx.guest_script(in, timeout_ms, on_line);
     if (!ctx.guest_link.connected()) return -1;
     return run_guest_script(guest_ssh_for_root(ctx.root), in, timeout_ms, on_line);
