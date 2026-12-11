@@ -2,13 +2,16 @@
 //   sleep <ms>     prints "started", then sleeps
 //   echo <text>    prints the text, exits 0
 //   exit <code>    exits with the code
+//   start <vm>     waits while start-gate exists beside it (see below)
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
 #include <windows.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -24,6 +27,18 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (std::strcmp(argv[1], "exit") == 0 && argc > 2) return std::atoi(argv[2]);
+    // start <vm> while a file start-gate is beside this exe: writes start-entered there and waits
+    // (at most 20 s) until the gate is removed, a slow QEMU start (security review DL2).
+    if (std::strcmp(argv[1], "start") == 0 && argc > 2 && !std::isdigit(static_cast<unsigned char>(argv[2][0]))) {
+        char self[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, self, MAX_PATH);
+        std::string dir(self);
+        dir.resize(dir.find_last_of('\\') + 1);
+        if (GetFileAttributesA((dir + "start-gate").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (FILE* f = std::fopen((dir + "start-entered").c_str(), "wb")) std::fclose(f);
+            for (int i = 0; i < 800 && GetFileAttributesA((dir + "start-gate").c_str()) != INVALID_FILE_ATTRIBUTES; ++i) Sleep(25);
+        }
+    }
     // spawn <ms>: a grandchild that sleeps (like QEMU), prints "pid <n>", then sleeps itself.
     // start <ms>: the same grandchild, then exits at once (reims-ctl start leaves QEMU running).
     if ((std::strcmp(argv[1], "spawn") == 0 || std::strcmp(argv[1], "start") == 0) && argc > 2) {

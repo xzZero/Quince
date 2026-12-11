@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <WinHvPlatform.h>
 #include <dxgi1_6.h>
+#include <psapi.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 #include <vector>
@@ -239,6 +241,17 @@ std::string whpx_unavailable_message(const WhpxCapabilities& caps) {
            "or close other virtualization software (older VirtualBox or VMware, Android emulators).";
 }
 
+namespace {
+std::vector<HMODULE> loaded_modules() {
+    std::vector<HMODULE> mods(1024);
+    DWORD needed = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &needed))
+        return {};
+    mods.resize(std::min<size_t>(mods.size(), needed / sizeof(HMODULE)));
+    return mods;
+}
+} // namespace
+
 GpuAdapterInfo probe_primary_gpu() {
     GpuAdapterInfo info{};
 
@@ -289,6 +302,7 @@ GpuAdapterInfo probe_primary_gpu() {
             ci.sType = 1; // VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
             ci.pApplicationInfo = &appInfo;
 
+            const auto modules_before = loaded_modules();
             VkInstance inst = nullptr;
             if (fnCreateInstance(&ci, nullptr, &inst) == 0 && inst != nullptr) {
                 uint32_t devCount = 0;
@@ -331,6 +345,15 @@ GpuAdapterInfo probe_primary_gpu() {
                             }
                         }
                     }
+                }
+                // The drivers the instance loaded stay loaded: NVIDIA's nvoglv64.dll starts a thread
+                // at instance creation, and when vkDestroyInstance unloads it before that thread
+                // runs, the process crashes (seen on a busy host).
+                for (HMODULE m : loaded_modules()) {
+                    HMODULE pinned = nullptr;
+                    if (std::find(modules_before.begin(), modules_before.end(), m) == modules_before.end())
+                        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                           reinterpret_cast<LPCWSTR>(m), &pinned);
                 }
                 fnDestroyInstance(inst, nullptr);
             }

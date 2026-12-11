@@ -3,6 +3,7 @@
 #include "wsm/macos_profile.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_runner.hpp"
+#include "wsm/ssh_private_key.hpp"
 #include "wsm/vm_toml.hpp"
 
 #include <nlohmann/json.hpp>
@@ -248,6 +249,47 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
     const std::string toml = imported_vm_toml(name, read_vm_toml(dir / "vm.toml").value_or(VmToml{}), ssh_port);
     std::ofstream out(dir / "vm.toml", std::ios::binary | std::ios::trunc);
     if (!(out << toml).flush()) { err = "WSMac couldn't write the instance's vm.toml."; out.close(); remove_members(dir); return false; }
+    return true;
+}
+
+bool clone_instance(const VmPaths& src, const VmPaths& dst, const Compact& copy_disk, int ssh_port, std::string& err) {
+    std::error_code ec;
+    if (fs::exists(dst.vm_dir(), ec)) { err = "An instance named " + dst.name + " exists."; return false; }
+    if (!dst.is_default() && fs::exists(dst.config_dir(), ec)) { err = "WSMac's folder for " + dst.name + " exists already."; return false; }
+    const auto fail = [&](const std::string& why) {
+        err = why;
+        std::error_code rec;
+        fs::remove_all(dst.vm_dir(), rec);
+        if (!dst.is_default()) fs::remove_all(dst.config_dir(), rec);
+        return false;
+    };
+    if (!fs::create_directories(dst.vm_dir(), ec)) return fail("WSMac couldn't make the folder for " + dst.name + ".");
+    std::string why;
+    if (!copy_disk(src.vm_dir() / "disk.qcow2", dst.vm_dir() / "disk.qcow2", why)) return fail(why);
+    for (const char* f : {"opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd"})
+        if (!CopyFileW((src.vm_dir() / f).c_str(), (dst.vm_dir() / f).c_str(), TRUE))
+            return fail(std::string("WSMac couldn't copy ") + f + ".");
+    {
+        std::ofstream out(dst.vm_dir() / "vm.toml", std::ios::binary | std::ios::trunc);
+        if (!(out << imported_vm_toml(dst.name, read_vm_toml(src.vm_dir() / "vm.toml").value_or(VmToml{}), ssh_port)).flush())
+            return fail("WSMac couldn't write the clone's vm.toml.");
+    }
+    fs::create_directories(dst.config_dir(), ec);
+    if (fs::exists(src.guest_dir(), ec)) {
+        fs::copy(src.guest_dir(), dst.guest_dir(), fs::copy_options::recursive, ec);
+        if (ec) return fail("WSMac couldn't copy the instance's guest key and password.");
+        // Security review L4: the copies inherit the instances folder's ACL; the private key must be
+        // this account's only from the start, not from its first use.
+        const fs::path key = dst.guest_dir() / "id_ed25519";
+        if (!restrict_to_current_account(dst.guest_dir(), true) || (fs::exists(key, ec) && !restrict_to_current_account(key)))
+            return fail("WSMac couldn't limit the copied guest key to your Windows account.");
+    }
+    const std::pair<fs::path, fs::path> files[] = {{src.ready_marker(), dst.ready_marker()},
+                                                   {src.config_dir() / "macos", dst.config_dir() / "macos"},
+                                                   {src.config_dir() / "devtools", dst.config_dir() / "devtools"}};
+    for (const auto& [from, to] : files)
+        if (fs::exists(from, ec) && !fs::copy_file(from, to, ec))
+            return fail("WSMac couldn't copy " + from.filename().string() + ".");
     return true;
 }
 

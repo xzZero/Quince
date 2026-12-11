@@ -147,6 +147,9 @@ void PortForwarder::on_report(const GuestSsh& g, const std::vector<uint16_t>& re
     std::vector<uint16_t> excluded = cfg.network_exclude_ports;
     excluded.push_back(wsm::product::kApiPort);      // never take WSMac's own ports
     excluded.push_back(wsm::product::kWebDavPort);
+    // B-5: a manual TCP rule owns its host port. Read fresh, so a rule added while macOS runs counts.
+    for (const auto& r : config_().port_rules)
+        if (!r.udp) excluded.push_back(r.host_port);
     const auto unreported = [&](uint16_t p) { return std::find(reported.begin(), reported.end(), p) == reported.end(); };
     for (auto* set : {&skipped_, &failed_})
         for (auto it = set->begin(); it != set->end();) it = unreported(*it) ? set->erase(it) : std::next(it);
@@ -191,7 +194,8 @@ void PortForwarder::on_report(const GuestSsh& g, const std::vector<uint16_t>& re
 }
 
 namespace {
-HANDLE spawn_owned(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write) {
+HANDLE spawn_owned(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write, HANDLE own_job = nullptr,
+                   const wchar_t* work_dir = nullptr) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
     if (nul == INVALID_HANDLE_VALUE) return nullptr;
@@ -231,9 +235,11 @@ HANDLE spawn_owned(const std::vector<std::wstring>& argv, HANDLE* stdout_read, H
         std::lock_guard<std::mutex> lock(children_mutex);
         ok = !children_closing &&
              CreateProcessW(argv[0].c_str(), line.data(), nullptr, nullptr, TRUE,
-                            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr,
+                            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, work_dir,
                             &si.StartupInfo, &pi);
-        if (ok && children_job && !AssignProcessToJobObject(children_job, pi.hProcess)) {
+        // own_job (nested in wsmacd's): the caller can end the child and everything it starts.
+        if (ok && ((children_job && !AssignProcessToJobObject(children_job, pi.hProcess)) ||
+                   (own_job && !AssignProcessToJobObject(own_job, pi.hProcess)))) {
             TerminateProcess(pi.hProcess, 1);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
@@ -261,5 +267,12 @@ HANDLE spawn_owned(const std::vector<std::wstring>& argv, HANDLE* stdout_read, H
 
 HANDLE spawn_owned_ssh(const std::vector<std::wstring>& argv, HANDLE* stdout_read) { return spawn_owned(argv, stdout_read, nullptr); }
 HANDLE spawn_owned_ssh_stdin(const std::vector<std::wstring>& argv, HANDLE* stdin_write) { return spawn_owned(argv, nullptr, stdin_write); }
+HANDLE spawn_owned_ssh_io(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write) {
+    return spawn_owned(argv, stdout_read, stdin_write);
+}
+HANDLE spawn_owned_io_in_job(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write, HANDLE job,
+                             const std::filesystem::path& work_dir) {
+    return spawn_owned(argv, stdout_read, stdin_write, job, work_dir.empty() ? nullptr : work_dir.c_str());
+}
 
 } // namespace wsm::runtime

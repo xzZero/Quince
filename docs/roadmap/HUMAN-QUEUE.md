@@ -18,5 +18,6 @@ WSMac history: see upstream.
 - G6: owner installs Xcode in the guest by hand.
 - Graphify: sign in via /mcp so B6 can build the repo graph.
 - GitHub: enable private vulnerability reporting in xzZero/Quince settings.
+- beta.1 import: `tests/fixtures/window_pixels/` holds nine macOS title-bar PPM fixtures (crops of Apple UI) in a public repo, used by `wsmac_window_pixels_tests`. Options: keep them (with a note that they are test-only Apple UI crops), or replace them with synthetic fixtures. Recommendation: keep for now, decide before the first public release. Date: 2026-12-11.
 
 ## Resolved

@@ -11,7 +11,7 @@ const GiB = 1024 ** 3;
 function world(over = {}) {
   const s = {
     vm: "ready", theme: { theme: "system", accent: "system", accent_system: "#0078d4" },
-    exclude: "5432", forwards: [3000, 5432], posts: [], jobs: {}, nextJob: 1,
+    exclude: "5432", forwards: [3000, 5432], rules: [], posts: [], jobs: {}, nextJob: 1,
     storage: null, disk: null,
     resources: { cpus: 4, memory_mib: 5120, host_cpus: 6, host_mib: 16384, max_cpus: 6, max_mib: 10240, running: true, host_commit_free_mib: 7000 },
     ...over,
@@ -26,13 +26,22 @@ function world(over = {}) {
     if (path === "/api/settings/theme" && init.method === "POST") { Object.assign(s.theme, body); return reply({ ok: true }); }
     if (path === "/api/settings/theme") return reply(s.theme);
     if (path === "/api/forwards") return reply({ ports: s.forwards });
+    if (path === "/api/settings/ports/add") {
+      if ((body.guest_port === 22 || body.lan) && !body.confirm) return reply({ ok: false, needs_confirm: true, error: "Confirm this rule." }, 409);
+      if (body.host_port === 17521) return reply({ ok: false, error: "Port 17521 is WSMac's own API port. Choose another host port." }, 400);
+      s.rules.push({ protocol: body.protocol, host_port: body.host_port, guest_port: body.guest_port, lan: !!body.lan });
+      return reply({ ok: true, applies: "now" });
+    }
+    if (path === "/api/settings/ports/remove") { s.rules = s.rules.filter((r) => !(r.protocol === body.protocol && r.host_port === body.host_port)); return reply({ ok: true }); }
+    if (path === "/api/settings/ports") return reply({ rules: s.rules });
     if (path === "/api/settings/wsmacconfig" && init.method === "POST") { if (body.key === "network.excludePorts") s.exclude = body.value; return reply({ ok: true, applies: "restart" }); }
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "x", values: { "network.excludePorts": s.exclude, "network.localhostForwarding": true, "proxy.mode": "auto" }, interop_allow: [], warnings: [], applies: {} });
     if (path === "/api/update/status") return reply({ current: "0.3.0", error: "Updates are disabled in this build." });
     if (path === "/api/instances") return reply({ default: "wsmac-default", instances: [
-      { name: "wsmac-default", state: "running", macos: "tahoe", ready: true }, { name: "work", state: "stopped", macos: "sonoma", ready: true },
-      { name: "imp", state: "stopped", macos: "unknown", ready: true }] });
+      { name: "wsmac-default", state: "running", macos: "tahoe", macos_name: "macOS Tahoe", macos_version: 26, ready: true },
+      { name: "work", state: "stopped", macos: "sonoma", macos_name: "macOS Sonoma", macos_version: 14, ready: true },
+      { name: "imp", state: "stopped", macos: "unknown", macos_name: "macOS (version unknown)", macos_version: 0, ready: true }] });
     if (path === "/api/versions") return reply({ online: false, versions: [{ slug: "tahoe", name: "macOS Tahoe", supported: true }, { slug: "sonoma", name: "macOS Sonoma", supported: false }] });
     if (path === "/api/settings/gpu") return (s.gpuWait || Promise.resolve()).then(() => reply(s.gpu || { gpus: [], selected: "auto" }));
     if (path === "/api/settings/storage") return s.storage ? reply(s.storage) : reply("Not Found", 404);
@@ -46,6 +55,8 @@ function world(over = {}) {
       return job({ ok: true, restart_needed: s.vm === "ready" && !body.restart, applies: body.restart ? "now" : "next-start" });
     }
     if (path === "/api/settings/resources") return reply({ ...s.resources, running: s.vm === "ready" });
+    if (path === "/api/diagnostics/export") return job(s.report || { ok: true, path: "D:/Reports/WSMac-diagnostics-1.txt" });
+    if (path === "/api/diagnostics/show") return reply(s.show || { ok: true }, s.show ? 404 : 200);
     if (path === "/api/jobs/cancel") { s.cancelled = body.id; return reply({ ok: true }); }
     if (path.startsWith("/api/jobs?id=")) {
       const j = s.jobs[Number(path.split("=")[1])];
@@ -108,6 +119,60 @@ function world(over = {}) {
   s.forwards = []; s.exclude = "";
   await w.ctx.refreshWsmacConfig(); await w.ctx.refreshPorts(); await settle();
   check($("ports-note").textContent.startsWith("No ports are forwarded now."), "empty ports note");
+
+  // ---- port rules (B-5): add, LAN switch and its warning, confirm for LAN and guest 22, remove ----
+  {
+    const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
+    check(html.includes("Devices on your network can reach this macOS service"), "LAN warning text in the page");
+    const asked = [];
+    let answer = true;
+    const s3 = world();
+    const w3 = load(file, { fetch: s3.fetch, extra: { confirm: (m) => { asked.push(m); return answer; } } });
+    await settle();
+    const $3 = (id) => w3.document.getElementById(id);
+    w3.ctx.location.hash = "#settings/ports"; fire(w3.ctx, "hashchange"); await settle();
+    check($3("rules-list").children.length === 0, "no rules at first");
+    check($3("rule-lan").getAttribute("aria-checked") === "false" && $3("rule-lan-warning").hidden === true, "LAN off, no warning");
+    const submit = async () => { await Promise.all(fire($3("rule-form"), "submit")); await settle(); };
+    const adds = () => s3.posts.filter((p) => p.path === "/api/settings/ports/add");
+    // A plain TCP rule: no question, saved, listed with a named Remove button.
+    $3("rule-host").value = "8080"; $3("rule-guest").value = "80";
+    await submit();
+    check(asked.length === 0, "no confirm for a localhost rule");
+    check(JSON.stringify(adds().at(-1).body) === JSON.stringify({ protocol: "tcp", host_port: 8080, guest_port: 80, lan: false, confirm: false }), "add body: " + JSON.stringify(adds().at(-1)));
+    check($3("rule-remove-tcp-8080").getAttribute("aria-label") === "Remove TCP rule for Windows port 8080", "remove button name");
+    check($3("rule-tcp-8080").textContent.includes("This PC only"), "row says loopback: " + $3("rule-tcp-8080").textContent);
+    check($3("rule-host").value === "" && $3("rule-guest").value === "", "form cleared");
+    // Bad ports are caught before any request.
+    $3("rule-host").value = "70000"; $3("rule-guest").value = "80";
+    await submit();
+    check($3("rule-error").textContent === "Ports are numbers from 1 to 65535." && adds().length === 1, "local port check: " + $3("rule-error").textContent);
+    // LAN: the switch shows the warning, and adding asks first; No sends nothing.
+    await $3("rule-lan").click();
+    check($3("rule-lan").getAttribute("aria-checked") === "true" && $3("rule-lan-warning").hidden === false, "LAN on shows the warning");
+    $3("rule-protocol").value = "udp"; $3("rule-host").value = "5000"; $3("rule-guest").value = "5000";
+    answer = false;
+    await submit();
+    check(asked.length === 1 && asked[0].includes("Devices on your network can reach this macOS service") && adds().length === 1, "LAN asks, No keeps it out");
+    answer = true;
+    await submit();
+    check(adds().at(-1).body.lan === true && adds().at(-1).body.confirm === true && adds().at(-1).body.protocol === "udp", "LAN rule sent with confirm");
+    check($3("rule-udp-5000").textContent.includes("Reachable from other devices"), "LAN row: " + $3("rule-udp-5000").textContent);
+    check($3("rule-lan").getAttribute("aria-checked") === "false" && $3("rule-lan-warning").hidden === true, "LAN switch back off after adding");
+    // Guest port 22 asks too (SSH).
+    $3("rule-protocol").value = "tcp"; $3("rule-host").value = "2222"; $3("rule-guest").value = "22";
+    await submit();
+    check(asked.length === 3 && asked[2].includes("SSH") && adds().at(-1).body.confirm === true, "guest 22 asks: " + asked[2]);
+    // wsmacd's refusal is shown next to the form.
+    $3("rule-host").value = "17521"; $3("rule-guest").value = "80";
+    await submit();
+    check($3("rule-error").textContent === "Port 17521 is WSMac's own API port. Choose another host port.", "server refusal shown: " + $3("rule-error").textContent);
+    // Remove: sent, row gone, focus stays in the list or the form.
+    await $3("rule-remove-tcp-8080").click(); await settle();
+    check(s3.posts.some((p) => p.path === "/api/settings/ports/remove" && p.body.protocol === "tcp" && p.body.host_port === 8080), "remove sent");
+    check(!s3.rules.some((r) => r.host_port === 8080) && $3("rules-list").children.length === 2, "row removed");
+    check(w3.document.activeElement && w3.document.activeElement.id.startsWith("rule-"), "focus kept: " + (w3.document.activeElement && w3.document.activeElement.id));
+  }
 
   // ---- instances: default badge, Make default disabled while macOS runs ----
   await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshInstances(); await settle();
@@ -234,6 +299,21 @@ function world(over = {}) {
   s.disk.grow_failed = true; s.disk.nearly_full = false;
   await w.ctx.refreshDisk(); await settle();
   check(/couldn't use the new space/.test($("disk-warning").textContent) && $("disk-warning").hidden === false, "grow failure shown: " + $("disk-warning").textContent);
+
+  // ---- P6 U4: diagnostic report from Settings: the saved path, then Show in folder ----
+  $("report-show").hidden = true;   // as index.html has it
+  await $("export-report").click(); await settle();
+  check($("report-saved").textContent === "Saved to D:/Reports/WSMac-diagnostics-1.txt", "saved path: " + $("report-saved").textContent);
+  check($("report-show").hidden === false, "Show in folder offered after saving");
+  await $("report-show").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/diagnostics/show"), "Show in folder asks wsmacd (no path sent)");
+  check(!s.posts.some((p) => p.path === "/api/diagnostics/show" && p.body && Object.keys(p.body).length), "no path in the show request");
+  s.show = { ok: false, error: "Save a diagnostic report first." };
+  await $("report-show").click(); await settle();
+  check($("toast").textContent === "Save a diagnostic report first.", "show error toasted: " + $("toast").textContent);
+  s.report = { ok: false, error: "Couldn't write the report." };
+  await $("export-report").click(); await settle();
+  check($("report-saved").textContent === "Couldn't write the report." && $("report-show").hidden === true, "failed save: error, no Show in folder");
 
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("settings_pages_test");

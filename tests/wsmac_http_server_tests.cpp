@@ -67,7 +67,7 @@ static std::string raw_roundtrip(uint16_t port, const std::string& data) {
     SOCKET s = raw_connect(port);
     if (s == INVALID_SOCKET) return {};
     send_str(s, data);
-    return recv_until_close(s, 3000);
+    return recv_until_close(s, 10000);
 }
 
 static std::string ping_request(uint16_t port) {
@@ -120,44 +120,71 @@ static int run() {
         const auto st = jobs.status(std::stoull(*wsm::http::query_param(r.query, "id")));
         return st ? json_response(200, *st) : json_response(404, {{"ok", false}});
     }, std::chrono::milliseconds(10000), false});
-    // 1 s deadline: long enough that the 4 idle connections below still count on a loaded host.
-    wsm::http::HttpServer s(router, {4, 1000ms, 1024});
+    // 1 s deadline for the slow-loris check; the connection cap is tested on its own server below.
+    wsm::http::HttpServer s(router, {32, 1000ms, 1024});
     std::string err;
     CHECK(s.listen(port, err));
     CHECK(s.port() == port);
     s.start();
     const std::string p = std::to_string(port);
+    // Client timeouts for checks on the reply, not on its timing: a loaded host may stall this
+    // below-normal test for seconds.
+    constexpr DWORD kWait = 10000;
 
-    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port).status == 200);
-    CHECK(wsm::api::request("GET", "/api/ping", "", {}, 2000, port).status == 401);
-    auto e = wsm::api::request("POST", "/api/echo", "tok", R"({"a":1})", 2000, port);
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, port).status == 200);
+    CHECK(wsm::api::request("GET", "/api/ping", "", {}, kWait, port).status == 401);
+    auto e = wsm::api::request("POST", "/api/echo", "tok", R"({"a":1})", kWait, port);
     CHECK(e.status == 200 && nlohmann::json::parse(e.body)["a"] == 1);
-    CHECK(wsm::api::request("POST", "/api/echo", "tok", {}, 2000, port).body == "{}");
-    const auto peer = nlohmann::json::parse(wsm::api::request("GET", "/api/peer", "tok", {}, 2000, port).body);
+    CHECK(wsm::api::request("POST", "/api/echo", "tok", {}, kWait, port).body == "{}");
+    const auto peer = nlohmann::json::parse(wsm::api::request("GET", "/api/peer", "tok", {}, kWait, port).body);
     CHECK(peer["local"] == port && peer["peer"] != 0 && peer["peer"] != port);
     CHECK(peer["owner"] == static_cast<int64_t>(GetCurrentProcessId()) && peer["guest"] == false);
     SOCKET slow = raw_connect(port);
     send_str(slow, "GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:");   // slow-loris
     auto t0 = steady_clock::now();
-    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port).status == 200);              // not blocked by it
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, port).status == 200);              // not blocked by it
     CHECK(recv_until_close(slow, 3000).empty() && steady_clock::now() - t0 < 2s);                     // closed at the deadline
     CHECK(raw_roundtrip(port, "POST /api/echo HTTP/1.1\r\nHost: 127.0.0.1:" + p + "\r\nContent-Length: 5000\r\n\r\n" + std::string(5000, 'x')).rfind("HTTP/1.1 413", 0) == 0);
     CHECK(raw_roundtrip(port, std::string(2000, 'x')).rfind("HTTP/1.1 413", 0) == 0);                 // no header end within the cap
     CHECK(raw_roundtrip(port, "garbage\r\n\r\n").rfind("HTTP/1.1 400", 0) == 0);
     CHECK(raw_roundtrip(port, ping_request(port)).rfind("HTTP/1.1 200", 0) == 0);
-    std::vector<SOCKET> idle;
-    for (int i = 0; i < 4; ++i) idle.push_back(raw_connect(port));
-    Sleep(100);
-    CHECK(raw_roundtrip(port, ping_request(port)).rfind("HTTP/1.1 503", 0) == 0);                       // connection cap
-    for (auto s2 : idle) closesocket(s2);
-    Sleep(100);
-    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port).status == 200);              // slots freed
-    auto done = wsm::api::run_job("/api/job", {{"ms", 700}}, "tok", 5000, port);                  // polled to the end
+    // Connection cap, on a server of its own: when it starts it holds no connection (above, a
+    // handler may still hold its slot after its client saw the close), and its long deadline
+    // keeps the idle connections counted however long a loaded host stalls this test.
+    {
+        uint16_t cap_port = 0;
+        {
+            wsm::http::HttpServer probe(router);
+            CHECK(probe.listen(0, err));
+            cap_port = probe.port();
+        }
+        wsm::http::ApiRouter cap_router("tok", cap_port);
+        cap_router.add({"GET", "/api/ping", [](const HttpRequest&, const nlohmann::json&) { return json_response(200, {{"ok", true}}); }});
+        wsm::http::HttpServer capped(cap_router, {4, 60000ms, 1024});
+        CHECK(capped.listen(cap_port, err));
+        capped.start();
+        std::vector<SOCKET> idle;
+        for (int i = 0; i < 4; ++i) idle.push_back(raw_connect(cap_port));
+        // accept() takes queued connections in order, so the 4 idle ones fill the cap first. The
+        // 5th sends nothing: the server answers before reading, so nothing is unread at its close.
+        CHECK(recv_until_close(raw_connect(cap_port), 10000).rfind("HTTP/1.1 503", 0) == 0);        // connection cap
+        for (auto s2 : idle) closesocket(s2);
+        // The handlers free their slots once they see the closes: wait for that. A request may
+        // still get the 503 as a reset (status 0): the server closes unread, so the request sent
+        // after its close is answered with a reset, which drops the 503 before it is read.
+        auto freed = wsm::api::request("GET", "/api/ping", "", {}, kWait, cap_port);
+        for (const auto until = steady_clock::now() + 10s; (freed.status == 503 || freed.status == 0) && steady_clock::now() < until;)
+            freed = wsm::api::request("GET", "/api/ping", "", {}, kWait, cap_port);
+        CHECK(freed.status == 401);
+        CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, cap_port).status == 200);   // slots freed
+        capped.stop();
+    }
+    auto done = wsm::api::run_job("/api/job", {{"ms", 700}}, "tok", kWait, port);                  // polled to the end
     CHECK(done && (*done)["ok"] == true && (*done)["slept"] == 700);
-    auto failed = wsm::api::run_job("/api/job", {{"ms", 10}, {"fail", true}}, "tok", 5000, port);
+    auto failed = wsm::api::run_job("/api/job", {{"ms", 10}, {"fail", true}}, "tok", kWait, port);
     CHECK(failed && (*failed)["ok"] == false && (*failed)["error"] == "job broke");
     CHECK(!wsm::api::run_job("/api/job", {{"ms", 3000}}, "tok", 800, port));                         // timeout
-    auto direct = wsm::api::run_job("/api/echo", {{"ok", false}, {"error", "now"}}, "tok", 2000, port);  // not a job
+    auto direct = wsm::api::run_job("/api/echo", {{"ok", false}, {"error", "now"}}, "tok", kWait, port);  // not a job
     CHECK(direct && (*direct)["error"] == "now");
     // Review item 9: a client sends the token only to this install's daemon, run by this user.
     wchar_t self[32768]{};
@@ -169,11 +196,11 @@ static int run() {
     CHECK(wsm::core::sibling_daemon_exe().filename() == L"wsmacd.exe");
     // P2 review M4: the check runs on every connection that carries the token.
     wsm::core::trusted_api_server() = std::filesystem::path(system) / L"cmd.exe";
-    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port).status == 0);           // not sent
-    CHECK(wsm::api::request("GET", "/api/ping", "", {}, 2000, port).status == 401);            // no token: no check
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, port).status == 0);           // not sent
+    CHECK(wsm::api::request("GET", "/api/ping", "", {}, kWait, port).status == 401);            // no token: no check
     CHECK(!wsm::api::run_job("/api/job", {{"ms", 10}}, "tok", 1000, port));
     wsm::core::trusted_api_server() = self;
-    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 2000, port).status == 200);
+    CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, port).status == 200);
     // P2 review L8: only a listener on 127.0.0.1 counts. Another loopback address stands in
     // for 0.0.0.0 or a LAN address (no firewall prompt).
     {

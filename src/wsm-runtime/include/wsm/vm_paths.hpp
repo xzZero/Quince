@@ -22,6 +22,7 @@ struct VmPaths {
     std::filesystem::path config_dir() const;
     std::filesystem::path ready_marker() const;  // config_dir()\runtime-ready.json
     std::filesystem::path setup_running() const;
+    std::filesystem::path maintenance_running() const;   // config_dir()\maintenance-running during a snapshot, restore or clone
     std::filesystem::path guest_dir() const;
     bool is_default() const;
 };

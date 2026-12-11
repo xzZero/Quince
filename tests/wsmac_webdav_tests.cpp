@@ -339,6 +339,26 @@ int main() {
     CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"Programs") == 0; }));
     CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"WindowsPowerShell") == 0; }));
     CHECK(guards([](const fs::path& p) { return _wcsicmp(p.filename().c_str(), L"PowerShell") == 0; }));
+    // Security review L2: with the profile shared, the host's global Git config (it can name a
+    // credential helper command) is neither read nor written, nor its folder moved. Paths are only
+    // resolved here; no Git config file is opened.
+    {
+        PWSTR prof = nullptr;
+        CHECK(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &prof)));
+        const fs::path profile = prof;
+        CoTaskMemFree(prof);
+        _putenv_s("XDG_CONFIG_HOME", (base / "xdg").string().c_str());
+        const auto with_xdg = wsm::runtime::share_protected_paths(base / "root", base / "bin", base / "ui");
+        _putenv_s("XDG_CONFIG_HOME", "");
+        using wsm::runtime::ShareUse;
+        CHECK(!wsm::runtime::share_path_allowed(profile / ".gitconfig", profile, ShareUse::Entry, with_xdg));
+        CHECK(!wsm::runtime::share_path_allowed(profile / ".GITCONFIG", profile, ShareUse::Entry, with_xdg));
+        CHECK(!wsm::runtime::share_path_allowed(profile / ".config" / "git" / "config", profile, ShareUse::Entry, with_xdg));
+        CHECK(!wsm::runtime::share_path_allowed(profile / ".config" / "git", profile, ShareUse::Entry, with_xdg));
+        CHECK(!wsm::runtime::share_path_allowed(profile / ".config", profile, ShareUse::Tree, with_xdg));
+        CHECK(wsm::runtime::share_path_allowed(profile / "notes-7f3a.txt", profile, ShareUse::Entry, with_xdg));
+        CHECK(!wsm::runtime::share_path_allowed(base / "xdg" / "git" / "config", base, ShareUse::Entry, with_xdg));
+    }
     // ...and so are shortcuts on the Desktop (reads and writes), and the Desktop as a whole tree.
     {
         PWSTR desk = nullptr;

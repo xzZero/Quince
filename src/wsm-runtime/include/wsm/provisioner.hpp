@@ -13,10 +13,12 @@
 #include <atomic>
 #include "wsm/cancel_token.hpp"
 #include "wsm/product.hpp"
+#include "wsm/sleep_ledger.hpp"
 #include "wsm/vm_paths.hpp"
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <source_location>
 #include <string>
 #include <thread>
 #include <vector>
@@ -143,13 +145,15 @@ private:
     uint64_t disk_bytes() const;
 public:
     const std::string& vm_dir() const { return vm_dir_; }
-    // Worker-thread wait that ends early, with SetupCancelled, when setup is cancelled.
-    void pause_ms(DWORD ms) const;
+    // Worker-thread wait that ends early, with SetupCancelled, when setup is cancelled. The time
+    // slept goes to the sleep ledger under the caller's line (P5 W1).
+    void pause_ms(DWORD ms, std::source_location at = std::source_location::current()) const;
     void log(const std::string& line) const;
 private:
 
     std::string root_, vm_dir_, reims_ctl_, qemu_img_, share_dir_;
     CancelToken cancel_;  // stops a running reims-ctl call (set by Task C2)
+    mutable SleepLedger sleeps_;   // P5 W1: logged as one "[sleeps]" line when a setup or repair ends
     std::string vm_ = wsm::product::kVmName;   // the VM setup drives now (repair may use a test copy)
     VmPaths selected_;                         // the selected instance; guarded by sel_mu_
     mutable std::mutex sel_mu_;

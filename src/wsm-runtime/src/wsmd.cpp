@@ -5,6 +5,7 @@
 #include "wsm/api_token.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/port_forwarder.hpp"
+#include "wsm/port_rules.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/http_server.hpp"
 #include "wsm/single_instance.hpp"
@@ -28,6 +29,7 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/guest_clock.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
@@ -75,9 +77,19 @@ std::string read_file_text(const std::string& path) {
 // Tray clicks and console Ctrl+C / close land here; main's loop is the only place that acts.
 std::atomic<int> g_tray_request{-1};
 
+void request_tray_action(wsm::runtime::TrayAction action) {
+    // L-326: from the Quit request until this process exits (the handle is never closed), a
+    // Manager started meanwhile sees the event and waits instead of exiting silently.
+    if (action == wsm::runtime::TrayAction::Quit) {
+        static const HANDLE quitting = CreateEventW(nullptr, TRUE, FALSE, wsm::product::kQuittingEvent);
+        (void)quitting;
+    }
+    g_tray_request.store(static_cast<int>(action));
+}
+
 // Ctrl+C, Ctrl+Break and closing the console take the tray's Quit path (TD-14).
 BOOL WINAPI console_ctrl_handler(DWORD) {
-    g_tray_request.store(static_cast<int>(wsm::runtime::TrayAction::Quit));
+    request_tray_action(wsm::runtime::TrayAction::Quit);
     return TRUE;
 }
 
@@ -131,6 +143,7 @@ LRESULT CALLBACK end_session_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int main() {
+    SetThreadDescription(GetCurrentThread(), L"wsmac-main");   // P5 H1
     // A second wsmacd steps back before any side effect: no registry, file or port writes (TD-11).
     const wsm::core::SingleInstance one_daemon(wsm::product::kDaemonMutex);
     if (!one_daemon.acquired()) {
@@ -170,6 +183,14 @@ int main() {
         std::error_code payload_ec;
         std::filesystem::remove_all(wsm_root + "\\cache\\tmp\\wsm-payload", payload_ec);
     }
+    // No instance job survives a restart: remove maintenance markers a crash left (security review L3).
+    {
+        std::error_code mark_ec, rm_ec;
+        const std::filesystem::path config_dir = std::filesystem::path(wsm_root) / "runtime" / "config";
+        std::filesystem::remove(config_dir / "maintenance-running", mark_ec);
+        for (std::filesystem::directory_iterator it(config_dir / "instances", mark_ec), end; !mark_ec && it != end; it.increment(mark_ec))
+            std::filesystem::remove(it->path() / "maintenance-running", rm_ec);
+    }
     // Keep existing installations on their legacy registry; isolate new installations so
     // another copy's default instance cannot block creation or be accidentally controlled.
     if (!GetEnvironmentVariableA("REIMS_CTL_CONFIG_DIR", nullptr, 0) &&
@@ -196,7 +217,7 @@ int main() {
                                  wsm::runtime::kReimsCtlVersion + "); see docs/reims-ctl-contract.md\n");
     wsm::compositor::RootlessCompositor compositor;
     wsm::services::ClipboardBridge clipboard;
-    wsm::runtime::AppRegistry apps(wsm_root + "\\runtime\\config\\apps.json");
+    wsm::runtime::AppRegistry apps(wsm::runtime::instance_apps_file(runtime.current()));   // L-319
     apps.load();
 
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
@@ -228,6 +249,12 @@ int main() {
         }
     }).detach();
 
+    // KB-1 [keyboard]: to the key path and the compositor's system-key hook. Read at start, again
+    // when an app window gets focus (a hand edit of .wsmacconfig), and given by Settings at once.
+    const auto apply_keyboard = [&](const wsm::runtime::KeyboardMap& k) {
+        streamer.set_keyboard(k);
+        compositor.set_capture_system_keys(k.capture_system_keys);
+    };
     wsm::compositor::InputCallbacks input_cbs{};
     input_cbs.on_key = [&](const wsm::proto::InputKeyEvent& ev) {
         streamer.on_key(ev);
@@ -242,6 +269,8 @@ int main() {
         streamer.on_scroll(ev);
     };
     input_cbs.on_window_action = [&](const wsm::proto::WindowActionEvent& ev) {
+        if (ev.action == static_cast<uint32_t>(wsm::proto::WindowActionKind::Focus))
+            apply_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
         streamer.on_window_action(ev);
     };
 
@@ -281,6 +310,7 @@ int main() {
     // After start(): the compositor makes the process per-monitor DPI-aware, before which
     // GetDpiForSystem() always reports 96 (100 %).
     apply_ui_scale();
+    apply_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
 
     // Shared clipboard: Windows <-> the Mac apps (text), unless turned off in Settings (TD-35).
     clipboard.set_enabled(!std::filesystem::exists(std::filesystem::path(wsm_root) / "runtime" / "config" / "clipboard-off"));
@@ -381,6 +411,7 @@ int main() {
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
     std::thread([&] {
+        SetThreadDescription(GetCurrentThread(), L"wsmac-supervise");
         Sleep(3000);
         std::string e;
         // Only a runtime that finished setup; a half-set-up one belongs to setup.
@@ -389,9 +420,48 @@ int main() {
             runtime.ensure_running(e);
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
+        // P4 E1: a paused or suspended VM keeps its old time; set the guest clock from the host's
+        // after a resume, or when the host slept (wall clock ran ahead of the unbiased one).
+        auto prev_st = runtime.status().state;
+        const auto clocks = [] {
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            ULONGLONG unbiased = 0;
+            QueryUnbiasedInterruptTime(&unbiased);
+            return std::pair<int64_t, int64_t>(static_cast<int64_t>(((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) / 10000),
+                                               static_cast<int64_t>(unbiased / 10000));
+        };
+        auto last_clocks = clocks();
+        wsm::runtime::PortRuleSync port_rule_sync;   // B-5: manual port rules, once per QEMU process
         for (;;) {
             Sleep(5000);
-            auto st = runtime.status().state;
+            const auto rs = runtime.status();
+            auto st = rs.state;
+            port_rule_sync.tick(rs.pid, rs.instance, wsm::runtime::runtime_ssh_port(wsm_root, rs.instance),
+                                [] { return wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).port_rules; },
+                                wsm::runtime::runtime_hmp(runtime), wsm::runtime::port_rule_free,
+                                [&](const std::string& line) {
+                                    std::lock_guard<std::mutex> l(forward_log_mu);
+                                    std::ofstream(wsm_root + "\\logs\\port-forward.log", std::ios::app) << line << "\n";
+                                });
+            {
+                const auto c = clocks();
+                const bool slept = wsm::runtime::host_slept(c.first - last_clocks.first, c.second - last_clocks.second);
+                last_clocks = c;
+                const bool resumed = prev_st == wsm::runtime::RtState::Paused && st == wsm::runtime::RtState::Running;
+                prev_st = st;
+                if ((resumed || slept) && st == wsm::runtime::RtState::Running && streamer.watching())
+                    std::thread([&streamer, wsm_root] {
+                        std::string out;
+                        if (streamer.quick("date -u +%s", &out, 5000, false) != 0) return;
+                        const auto guest = wsm::runtime::parse_guest_epoch(out);
+                        const int64_t host = static_cast<int64_t>(std::time(nullptr));
+                        const auto fix = guest ? wsm::runtime::clock_fix_command(host, *guest) : std::nullopt;
+                        if (!fix || streamer.quick(*fix, nullptr, 5000, false) != 0) return;
+                        wsm::runtime::append_log(wsm_root + "\\logs\\runtime.log",
+                                                 "clock: guest was " + std::to_string(host - *guest) + " s off, set from host\n");
+                    }).detach();
+            }
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
@@ -547,6 +617,7 @@ int main() {
     // Static so the captureless WinEvent callback can reach it.
     static const std::filesystem::path runtime_qemu = wsm::runtime::runtime_qemu_executable(wsm_root);
     std::thread([] {
+        SetThreadDescription(GetCurrentThread(), L"wsmac-winevent");
         auto proc = [](HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG, DWORD, DWORD) {
             if (obj != OBJID_WINDOW || !h || GetAncestor(h, GA_ROOT) != h) return;
             DWORD pid = 0;
@@ -558,7 +629,7 @@ int main() {
         MSG m;
         while (GetMessageW(&m, nullptr, 0, 0) > 0) DispatchMessageW(&m);
     }).detach();
-    std::thread([] { for (;;) { hide_runtime_windows_once(runtime_qemu); Sleep(400); } }).detach();
+    std::thread([] { SetThreadDescription(GetCurrentThread(), L"wsmac-hide-poll"); for (;;) { hide_runtime_windows_once(runtime_qemu); Sleep(400); } }).detach();
 
     // Windows shutting down or restarting: shut macOS down properly first. Killing it mid-flight
     // marks its disk dirty, and the next start then spends many minutes checking the disk.
@@ -587,13 +658,15 @@ int main() {
                                          streamer, installer, updater, share, share_off_file, auto_start_file,
                                          foreground_requests, cli_keepalive_ms, interop_token, jobs, configure_startup, ui_scale_setting, apply_ui_scale,
                                          [&] { return forwarder.forwarded(); }};
+    routes_ctx.apply_keyboard = apply_keyboard;
+    routes_ctx.request_quit = [] { request_tray_action(wsm::runtime::TrayAction::Quit); };   // P5 Q1
     wsm::runtime::register_wsmd_routes(router, routes_ctx);
     server.start();
 
     std::cout << "[wsmd] WSMac Runtime Daemon listening on http://127.0.0.1:" << wsm::product::kApiPort << "\n";
 
     wsm::runtime::TrayIcon tray;
-    tray.start([](wsm::runtime::TrayAction action) { g_tray_request.store(static_cast<int>(action)); });
+    tray.start([](wsm::runtime::TrayAction action) { request_tray_action(action); });
 
     // The Quit branch is the only exit: it ends with ExitProcess (TD-14).
     for (;;) {
@@ -629,6 +702,9 @@ int main() {
             if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) do {
                 if (_wcsicmp(entry.szExeFile, wsm::product::kManagerExe) != 0 ||
                     !wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) continue;
+                // L-326: a Manager started during this quit waits for it and then starts WSMac again.
+                const auto waiting = wsm::core::manager_waiting_name(entry.th32ProcessID);
+                if (wsm::core::event_exists(waiting)) continue;
                 HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
                 if (!process) continue;
                 EnumWindows([](HWND window, LPARAM pid) -> BOOL {
@@ -636,7 +712,7 @@ int main() {
                     if (owner == static_cast<DWORD>(pid)) PostMessageW(window, WM_CLOSE, 0, 0);
                     return TRUE;
                 }, entry.th32ProcessID);
-                if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT &&
+                if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT && !wsm::core::event_exists(waiting) &&
                     wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) TerminateProcess(process, 0);
                 CloseHandle(process);
             } while (Process32NextW(snapshot, &entry));

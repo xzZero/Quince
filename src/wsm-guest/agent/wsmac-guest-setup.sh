@@ -12,7 +12,10 @@
 #   WSMAC_PROXY_HTTP, WSMAC_PROXY_HTTPS   "host:port" for the system web and secure web proxy
 #   WSMAC_PROXY_BYPASS   comma list of host patterns;  WSMAC_PROXY_PAC   automatic proxy URL
 #                        (all empty: no proxy. [proxy] in .wsmacconfig; the host's proxy by default)
-#   wsmac_payload_wsmacpath, wsmac_payload_interop, wsmac_payload_boot, wsmac_payload_plist
+#   WSMAC_GIT_CREDENTIALS "true": the Git credential helper and its ~/.gitconfig block (P4 E3,
+#                        [interop] gitCredentials); anything else removes both
+#   wsmac_payload_wsmacpath, wsmac_payload_interop, wsmac_payload_boot, wsmac_payload_plist,
+#   wsmac_payload_git_credential
 #                        functions that print the files to install
 # Host tests only: WSMAC_TEST_ROOT prefixes every absolute path, and WSMAC_SUDO replaces "sudo -n".
 set -u
@@ -86,15 +89,52 @@ done || exit 1
 mkdir -p "$root$HOME/.wsmac" && chmod 700 "$root$HOME/.wsmac" || exit 1
 (umask 077 && printf '%s\n' "$WSMAC_TOKEN" > "$root$HOME/.wsmac/interop-token") || exit 1
 
+# Git credential sharing (P4 E3), off by default. On: the helper is installed and ~/.gitconfig
+# ends with exactly one marked block naming it (by full path: a non-login ssh PATH lacks
+# /usr/local/wsmac/bin). The block's empty "helper =" first clears the helpers set before it
+# (Apple's Git sets osxkeychain), so a credential from Windows is not stored again in the guest's
+# keychain. Off: the helper and the block go, and the rest of the file stays as it was. Written
+# as text: git is never called here (it may be the Command Line Tools stub, which opens an
+# install dialog). A failure here only warns (in a subshell): nothing else depends on it.
+(
+gitconfig=$root$HOME/.gitconfig
+git_helper=/usr/local/wsmac/bin/git-credential-wsmac
+if [ -f "$gitconfig" ] && grep -q '^# >>> wsmac >>>$' "$gitconfig"; then
+    awk '/^# >>> wsmac >>>$/ { skip = 1 } !skip { print } /^# <<< wsmac <<<$/ { skip = 0 }' "$gitconfig" > "$tmp/gitconfig" || exit 1
+    if [ -s "$tmp/gitconfig" ]; then cat "$tmp/gitconfig" > "$gitconfig" || exit 1
+    else rm -f "$gitconfig"; fi   # the block was all of it: WSMac made the file
+fi
+if [ "${WSMAC_GIT_CREDENTIALS-}" = true ]; then
+    wsmac_payload_git_credential_port() { wsmac_payload_git_credential | sed "s/@WSMAC_API_PORT@/$WSMAC_API_PORT/g"; }
+    install_payload wsmac_payload_git_credential_port "$root$git_helper" 755 || exit 1
+    # shortcut: a file without a final newline gets one and keeps it when the block goes again;
+    # record the original ending if a user reports the extra newline.
+    if [ -s "$gitconfig" ] && [ -n "$(tail -c 1 "$gitconfig")" ]; then echo >> "$gitconfig" || exit 1; fi
+    printf '# >>> wsmac >>>\n[credential]\n\thelper =\n\thelper = %s\n# <<< wsmac <<<\n' "$git_helper" >> "$gitconfig" || exit 1
+else
+    $sudo rm -f "$root$git_helper"
+fi
+) || echo "wsmac-guest-setup: warning: Git credential sharing was not fully set" >&2
+
 # The system proxy follows the host (P4 E2's design): every enabled network service gets the web,
 # secure web and automatic proxy and the bypass list. The marker records that WSMac set them, so
 # with no proxy only a proxy WSMac set is turned off; a proxy the user set in macOS stays.
 # Failures here only warn: nothing else in the setup depends on the proxy.
 proxy_marker=$root/usr/local/wsmac/proxy
+proxy_bypass_defaults='*.local,169.254/16'   # macOS's own bypass list for a new service
 proxy_services() { $sudo networksetup -listallnetworkservices 2>/dev/null | sed 1d | grep -v '^\*'; }
 if [ -n "${WSMAC_PROXY_HTTP-}${WSMAC_PROXY_HTTPS-}${WSMAC_PROXY_PAC-}" ]; then
     proxy_services | while IFS= read -r svc; do
         [ -n "$svc" ] || continue
+        # set -f: a pattern such as *.corp must reach networksetup as it is, not as a file list.
+        # IFS back to default before $sudo ("sudo -n") is split (alpha T2).
+        # The host list (10.0.2.2 first) plus macOS's defaults, which "Empty" would drop (A2-7 M1).
+        # Before any proxy goes on: a share request made while a proxy is on without 10.0.2.2 in
+        # the list goes to the proxy with the share token, and the mount dies (A2-7 M1 T2).
+        # Fail closed: without the list this service gets no proxy at all (G2).
+        (set -f; IFS=,; set -- ${WSMAC_PROXY_BYPASS-} $proxy_bypass_defaults; unset IFS
+         $sudo networksetup -setproxybypassdomains "$svc" "$@") ||
+            { echo "wsmac-guest-setup: warning: bypass list not set for $svc; its proxy is not set" >&2; continue; }
         if [ -n "${WSMAC_PROXY_HTTP-}" ]; then
             $sudo networksetup -setwebproxy "$svc" "${WSMAC_PROXY_HTTP%:*}" "${WSMAC_PROXY_HTTP##*:}"
         else $sudo networksetup -setwebproxystate "$svc" off; fi
@@ -103,10 +143,6 @@ if [ -n "${WSMAC_PROXY_HTTP-}${WSMAC_PROXY_HTTPS-}${WSMAC_PROXY_PAC-}" ]; then
         else $sudo networksetup -setsecurewebproxystate "$svc" off; fi
         if [ -n "${WSMAC_PROXY_PAC-}" ]; then $sudo networksetup -setautoproxyurl "$svc" "$WSMAC_PROXY_PAC"
         else $sudo networksetup -setautoproxystate "$svc" off; fi
-        # set -f: a pattern such as *.corp must reach networksetup as it is, not as a file list.
-        # IFS back to default before $sudo ("sudo -n") is split (alpha T2).
-        (set -f; IFS=,; set -- ${WSMAC_PROXY_BYPASS-}; unset IFS; [ $# -gt 0 ] || set -- Empty
-         $sudo networksetup -setproxybypassdomains "$svc" "$@")
     done || echo "wsmac-guest-setup: warning: the proxy was not fully set" >&2
     $sudo touch "$proxy_marker" || echo "wsmac-guest-setup: warning: proxy marker not written" >&2
 elif [ -e "$proxy_marker" ]; then
@@ -115,7 +151,8 @@ elif [ -e "$proxy_marker" ]; then
         $sudo networksetup -setwebproxystate "$svc" off
         $sudo networksetup -setsecurewebproxystate "$svc" off
         $sudo networksetup -setautoproxystate "$svc" off
-        $sudo networksetup -setproxybypassdomains "$svc" Empty
+        (set -f; IFS=,; set -- $proxy_bypass_defaults; unset IFS
+         $sudo networksetup -setproxybypassdomains "$svc" "$@")
     done || echo "wsmac-guest-setup: warning: the proxy was not fully turned off" >&2
     $sudo rm -f "$proxy_marker"
 fi

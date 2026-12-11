@@ -105,6 +105,13 @@ int main() {
         };
         CHECK(paint(0, 0, 178) == Verdict::Ack);
         CHECK(paint(73, 114, 200) == Verdict::Ack);
+        // Tahoe 26.7 Recovery's muted ANSI blue (A2-8 T2, logs\last-recovery-screen.ppm): only
+        // ~29 above green. Missed, the long install command was never acked and setup failed.
+        CHECK(paint(109, 150, 179) == Verdict::Ack);
+        CHECK(paint(107, 146, 174) == Verdict::Ack);
+        CHECK(paint(38, 44, 56) == Verdict::None);      // Tahoe's slate Terminal background
+        CHECK(paint(236, 236, 236) == Verdict::None);
+        CHECK(paint(150, 160, 175) == Verdict::None);   // a grey-blue UI tint is not the ack
         CHECK(paint(108, 170, 113) == Verdict::Green);
         CHECK(paint(194, 54, 33) == Verdict::Red);
     }

@@ -330,8 +330,8 @@ bool share_final_allowed(const std::wstring& final_path, const std::filesystem::
         const auto desktop = share_final_path(desktop_path);
         if (!desktop) return false;
         if (use != ShareUse::Entry && same_or_under(*desktop, *f)) return false;
-        const fs::path final_path(*f);
-        if (equal_no_case(final_path.parent_path().wstring(), *desktop) && equal_no_case(final_path.extension().wstring(), L".lnk"))
+        const fs::path target(*f);
+        if (equal_no_case(target.parent_path().wstring(), *desktop) && equal_no_case(target.extension().wstring(), L".lnk"))
             return false;
     }
     return true;
@@ -358,7 +358,24 @@ std::vector<std::filesystem::path> share_protected_paths(const std::filesystem::
                                               root / "cache" / "tmp", runtime_storage_path(root), bin_dir, ui_dir};
     // A storage move's old and new copies (the old one is no longer behind the junctions).
     for (const auto& p : move_protected_paths(root)) out.push_back(p);
-    if (auto p = known_folder(FOLDERID_Profile); !p.empty()) out.push_back(p / ".wsmacconfig");
+    if (auto p = known_folder(FOLDERID_Profile); !p.empty()) {
+        out.push_back(p / ".wsmacconfig");
+        // Git's global config can name a credential helper command (security review L2).
+        out.push_back(p / ".gitconfig");
+        out.push_back(p / ".config" / "git");
+    }
+    // Git reads these instead when set.
+    const auto env_dir = [](const wchar_t* var) {
+        wchar_t value[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(var, value, MAX_PATH);
+        const std::filesystem::path p = n && n < MAX_PATH ? std::filesystem::path(value) : std::filesystem::path();
+        return p.is_absolute() ? p : std::filesystem::path();
+    };
+    if (const auto h = env_dir(L"HOME"); !h.empty()) {
+        out.push_back(h / ".gitconfig");
+        out.push_back(h / ".config" / "git");
+    }
+    if (const auto x = env_dir(L"XDG_CONFIG_HOME"); !x.empty()) out.push_back(x / "git");
     if (auto p = known_folder(FOLDERID_LocalAppData); !p.empty()) out.push_back(p / wsm::product::kDataDirName);
     if (auto p = known_folder(FOLDERID_Startup); !p.empty()) out.push_back(p);
     if (auto p = known_folder(FOLDERID_CommonStartup); !p.empty()) out.push_back(p);

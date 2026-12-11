@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <condition_variable>
+#include <filesystem>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -69,5 +70,11 @@ private:
 HANDLE spawn_owned_ssh(const std::vector<std::wstring>& argv, HANDLE* stdout_read);
 // The same, with stdout and stderr on NUL and stdin from a pipe: *stdin_write is its write end.
 HANDLE spawn_owned_ssh_stdin(const std::vector<std::wstring>& argv, HANDLE* stdin_write);
+// Both: stdin from a pipe (*stdin_write) and stdout to a pipe (*stdout_read); stderr on NUL.
+HANDLE spawn_owned_ssh_io(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write);
+// The same, also in job (assigned while suspended, so nothing it starts escapes the job), and
+// started in work_dir (empty: wsmacd's own working folder).
+HANDLE spawn_owned_io_in_job(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write, HANDLE job,
+                             const std::filesystem::path& work_dir = {});
 
 } // namespace wsm::runtime

@@ -34,15 +34,26 @@ constexpr const char* kUsage =
     "\n"
     "Commands:\n"
     "  --status            Show the state of the macOS runtime\n"
-    "  -l, --list [-v] [-o]\n"
+    "  -l, --list [-v] [-o | --usb]\n"
     "                      List the macOS instances (* = default); -v adds state and macOS,\n"
-    "                      -o (--online) lists the macOS versions instead\n"
+    "                      -o (--online) lists the macOS versions instead; --usb lists the USB\n"
+    "                      devices that can be given to macOS (Settings > Devices connects them)\n"
     "  --unregister <name>  Delete an instance and its disk (stopped, not the default while others exist);\n"
     "                      one added with --import-in-place is only unregistered: its <dir> is kept\n"
     "  --export <name> <file.tar>\n"
     "                      Write a stopped instance to a tar. It holds the whole macOS disk (account,\n"
     "                      files, the auto-login password obfuscated in /etc/kcpassword) and vm.toml\n"
     "                      (host paths, the MAC address): keep exports private, as you would the PC\n"
+    "  --snapshot <name> [<snapshot>]\n"
+    "                      List a stopped instance's snapshots, or take one (disk and UEFI settings)\n"
+    "  --restore <name> <snapshot>, --snapshot-delete <name> <snapshot>\n"
+    "                      Put a stopped instance back to a snapshot, or delete the snapshot\n"
+    "  --clone <name> <new name>\n"
+    "                      Copy a stopped instance (its disk, account and settings) as a new instance\n"
+    "  --keychain-import <file>\n"
+    "                      Import a signing identity (.p12, .pfx; asks for its password) or a\n"
+    "                      provisioning profile (.mobileprovision) into macOS for codesign and Xcode\n"
+    "  --keychain-unlock   Unlock the macOS login keychain for codesign over wsmac\n"
     "  --import <name> <file.tar> [<dir>]\n"
     "                      Add an exported instance as <name>; then run --repair <name>\n"
     "  --import-in-place <name> <dir>\n"
@@ -52,7 +63,14 @@ constexpr const char* kUsage =
     "  --install [--version <macOS>] [--name <name>] --accept-license\n"
     "                      Install macOS (default tahoe) without the setup window; --accept-license\n"
     "                      accepts Apple's macOS licence; --name is needed once an instance exists;\n"
-    "                      --allow-unsupported installs a listed version not supported yet (testing)\n"
+    "                      --allow-unsupported installs a listed version not supported yet (testing);\n"
+    "                      --devtools then installs the developer tools (see below)\n"
+    "  --devtools --accept-license\n"
+    "                      Install the Xcode Command Line Tools and Homebrew in macOS; this accepts\n"
+    "                      Apple's Command Line Tools licence\n"
+    "  --xcode-install <Xcode.xip> --accept-license\n"
+    "                      Install Xcode from Apple's .xip and its iOS platform; this accepts\n"
+    "                      Apple's Xcode licence (an Apple silicon-only Xcode is refused)\n"
     "  --set-default <name>\n"
     "                      Make <name> the default instance (no macOS may be running)\n"
     "  --move-storage <folder> | --resume | --rollback | --delete-old\n"
@@ -67,13 +85,17 @@ constexpr const char* kUsage =
     "  --path [-u|-w|-m] <path>\n"
     "                      Convert a path: -u Windows to guest (default), -w guest to Windows,\n"
     "                      -m guest to Windows with forward slashes\n"
-    "  --ssh-proxy         Relay stdin/stdout to the guest SSH port (for ssh ProxyCommand)\n"
+    "  --ssh-proxy [<name>]\n"
+    "                      Relay stdin/stdout to the guest SSH port (for ssh ProxyCommand); with\n"
+    "                      a name, only while WSMac works on that instance\n"
     "  --integrate [--remove]\n"
-    "                      Add (or remove) the Windows Terminal profile and the SSH config entry\n"
+    "                      Add (or remove) the Windows Terminal profile and the SSH config entries:\n"
+    "                      \"wsmac\" for the default instance, \"wsmac-<name>\" for each instance\n"
     "  --enable-file-access, --disable-file-access\n"
     "                      Open the macOS setting that lets wsmac read your shared folders\n"
     "                      (Privacy & Security > Full Disk Access for remote logins)\n"
     "                      and wait until you change it\n"
+    "  --quit              Shut macOS down and quit WSMac on Windows\n"
     "  --version           Show version information\n"
     "  --help              Show this help\n";
 
@@ -166,6 +188,25 @@ int list_versions(const std::string& token, uint16_t port, std::ostream& out, st
     return 0;
 }
 
+// H11-2: GET /api/usb/devices. WHERE is bus:port (stable across a re-enumeration) or bus:addr.
+int list_usb(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
+    const auto j = call("GET", "/api/usb/devices", token, port, 30000, err);
+    if (!j) return 1;
+    out << "  " << column("ID", 11) << column("KIND", 11) << column("WHERE", 13) << "STATE\n";
+    if (j->contains("devices") && (*j)["devices"].is_array())
+        for (const auto& d : (*j)["devices"]) {
+            if (!d.is_object()) continue;
+            char id[16];
+            std::snprintf(id, sizeof(id), "%04x:%04x", d.value("vendor", 0u) & 0xFFFFu, d.value("product", 0u) & 0xFFFFu);
+            const std::string p = d.value("port", std::string());
+            const std::string where = std::to_string(d.value("bus", 0u)) +
+                (p.empty() ? ":addr " + std::to_string(d.value("address", 0u)) : ":port " + p);
+            out << "  " << column(id, 11) << column(d.value("kind", std::string()), 11) << column(where, 13)
+                << (d.value("attached", false) ? "attached" : "-") << "\n";
+        }
+    return 0;
+}
+
 std::string absolute_utf8(const std::wstring& p) {
     std::error_code ec;
     const auto a = std::filesystem::absolute(std::filesystem::path(p), ec);
@@ -183,6 +224,7 @@ int instance_job(const Options& o, const std::string& token, uint16_t port, std:
         if (o.args.size() > 1) body["dir"] = absolute_utf8(o.args.at(1));
     }
     if (o.verb == Verb::ImportInPlace) { path = "/api/instances/import-in-place"; body["dir"] = absolute_utf8(o.args.at(0)); }
+    if (o.verb == Verb::Clone) { path = "/api/instances/clone"; body["new_name"] = to_utf8(o.args.at(0)); }   // P4 V2
     const auto j = wsm::api::run_job(path, body, token, 36000000, port);   // an export of a large disk takes hours
     if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 1; }
     if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
@@ -352,7 +394,7 @@ int run_install(const Options& o, const std::string& token, uint16_t port, std::
         const std::string line = pct + p.value("title", std::string()) + (detail.empty() ? "" : ": " + detail);
         if (line != last) { out << line << std::endl; last = line; }   // L-308: shown at once when redirected
         if (!p.value("busy", false)) {
-            if (p.value("state", std::string()) == "ready") return 0;
+            if (p.value("state", std::string()) == "ready") return o.devtools ? run_devtools(token, port, out, err) : 0;
             const std::string why = p.value("error", std::string());
             err << "wsmac: " << (why.empty() ? "setup stopped." : why) << "\n";
             return 1;
@@ -360,7 +402,107 @@ int run_install(const Options& o, const std::string& token, uint16_t port, std::
     }
 }
 
-bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms) {
+int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err, uint32_t guest_wait_ms) {
+    if (!wait_for_guest(token, port, guest_wait_ms)) {
+        err << "wsmac: the macOS guest did not answer within " << guest_wait_ms / 60000 << " minutes.\n";
+        return 255;
+    }
+    const Heartbeat keep_awake(token, port);
+    std::string last;
+    const auto j = wsm::api::run_job("/api/devtools/install", json{{"accept_license", true}}, token, 2 * 60 * 60 * 1000, port,
+                                     [&](const json& st) {
+                                         const std::string stage = st.value("stage", std::string());
+                                         if (!stage.empty() && stage != last) { out << stage << std::endl; last = stage; }
+                                     });
+    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("the developer tools install failed")) << "\n"; return 1; }
+    out << "Command Line Tools " << j->value("clt", std::string("?")) << " and Homebrew " << j->value("brew", std::string("?"))
+        << " are installed.\n";
+    return 0;
+}
+
+int run_xcode_install(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+                      std::chrono::milliseconds poll) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(o.args.at(0)), ec)) {
+        err << "wsmac: " << to_utf8(o.args.at(0)) << " was not found.\n";
+        return 1;
+    }
+    const json body{{"path", absolute_utf8(o.args.at(0))}, {"accept_license", true}, {"ios_platform", true}, {"open_after", false}};
+    const auto started = call("POST", "/api/apps/install", token, port, 30000, err, body.dump());
+    if (!started) return 255;
+    const uint64_t job = started->value("job", 0ull);
+    const Heartbeat keep_awake(token, port);   // unpacking Xcode takes up to two hours
+    std::string last;
+    for (;;) {
+        std::this_thread::sleep_for(poll);
+        const auto s = call("GET", "/api/apps/install/status", token, port, 30000, err);
+        if (!s) return 255;
+        if (s->value("job", 0ull) != job) { err << "wsmac: another install replaced this one.\n"; return 1; }
+        const std::string stage = s->value("stage", std::string());
+        if (!stage.empty() && stage != last) { out << stage << std::endl; last = stage; }
+        if (!s->value("done", false)) continue;
+        if (s->value("ok", false)) { out << "Xcode is installed.\n"; return 0; }
+        err << "wsmac: " << s->value("error", std::string("the install failed")) << "\n";
+        return 1;
+    }
+}
+
+// P4 K1: wsmacd checks the file and runs the guest step as a job; the password is in the body only.
+int keychain_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
+    const bool import = o.verb == Verb::KeychainImport;
+    const json body = import ? json{{"file", absolute_utf8(o.args.at(0))}, {"password", o.password}} : json::object();
+    const auto j = wsm::api::run_job(import ? "/api/keychain/import" : "/api/keychain/unlock", body, token, 5 * 60 * 1000, port);
+    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("the keychain step failed")) << "\n"; return 1; }
+    const std::string result = j->value("result", std::string());
+    if (result == "unlocked") out << "The login keychain is unlocked.\n";
+    else out << "Imported " << result << ".\n";   // "identity <name>" or "profile <UUID>"
+    return 0;
+}
+
+// P4 V1: list, take, restore or delete a snapshot of a stopped instance.
+int snapshot_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
+    if (o.verb == Verb::Snapshot && o.args.empty()) {
+        const auto j = call("GET", "/api/instances/snapshots?name=" + *o.instance, token, port, 60000, err);
+        if (!j) return 1;
+        const auto list = j->contains("snapshots") && (*j)["snapshots"].is_array() ? (*j)["snapshots"] : json::array();
+        if (list.empty()) out << *o.instance << " has no snapshots.\n";
+        for (const auto& s : list) if (s.is_string()) out << s.get<std::string>() << "\n";
+        return 0;
+    }
+    const char* action = o.verb == Verb::Snapshot ? "create" : o.verb == Verb::Restore ? "restore" : "delete";
+    const auto j = wsm::api::run_job("/api/instances/snapshot",
+                                     json{{"name", *o.instance}, {"snapshot", to_utf8(o.args.at(0))}, {"action", action}}, token,
+                                     3 * 60 * 60 * 1000, port);
+    if (!j || !j->is_object()) { err << "wsmac: WSMac's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "wsmac: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+    out << "Done.\n";
+    return 0;
+}
+
+int run_quit(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
+             const std::function<bool()>& daemon_running, std::chrono::milliseconds timeout) {
+    // 202 is the answer; no answer at all is fine when wsmacd is already gone.
+    const auto reply = wsm::api::request("POST", "/api/quit", token, "{}", 10000, port);
+    if (reply.status != 202 && daemon_running()) {
+        err << "wsmac: WSMac did not accept the quit request: " << (reply.status ? reply_error(reply) : "no answer") << "\n";
+        return 1;
+    }
+    out << "Shutting macOS down and quitting WSMac..." << std::endl;
+    const auto end = std::chrono::steady_clock::now() + timeout;
+    while (daemon_running()) {
+        if (std::chrono::steady_clock::now() >= end) {
+            err << "wsmac: WSMac is still running after " << timeout.count() / 1000 << " s.\n";
+            return 1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(500, timeout.count())));
+    }
+    out << "WSMac has quit.\n";
+    return 0;
+}
+
+bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms, uint16_t* ssh_port) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     auto next_start = std::chrono::steady_clock::now();
     for (;;) {
@@ -369,6 +511,9 @@ bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms
         if (reply.status == 200 && j.is_object() && j.value("guest_connected", false)) {
             // The guest is the instance wsmacd runs, not necessarily the default one: its port and key.
             wsm::runtime::set_active_instance(j.value("instance", std::string()));
+            const auto sp = j.find("ssh_port");   // L-302: that instance's forward, as wsmacd reads it
+            if (ssh_port && sp != j.end() && sp->is_number_integer() && sp->get<int>() > 0 && sp->get<int>() <= 65535)
+                *ssh_port = static_cast<uint16_t>(sp->get<int>());
             return true;
         }
         // L-228: QEMU stops as "paused" on a WHPX VP exit after the start job ended. Only a new
@@ -382,6 +527,34 @@ bool wait_for_guest(const std::string& token, uint16_t port, uint32_t timeout_ms
         if (left <= 0) return false;
         Sleep(static_cast<DWORD>(std::min<long long>(left, 500)));
     }
+}
+
+std::optional<uint16_t> ssh_proxy_port(const std::optional<std::string>& instance, const std::string& token, uint16_t port,
+                                       uint32_t timeout_ms, std::ostream& err) {
+    if (instance) {
+        const auto current = wsm::api::service_instance(token, port);
+        if (!current) { err << "wsmac: WSMac's service did not answer.\n"; return std::nullopt; }
+        if (*current != *instance) {
+            err << "wsmac: this ssh entry is for " << *instance << ", but WSMac works on " << *current
+                << ". Run 'wsmac --set-default " << *instance << "' first.\n";
+            return std::nullopt;
+        }
+    }
+    const auto start = wsm::api::run_job("/api/vm/start", json::object(), token, 905000, port);
+    if (!start || !start->is_object() || !start->value("ok", false)) { err << "wsmac: the macOS runtime didn't start.\n"; return std::nullopt; }
+    uint16_t ssh_port = 0;
+    if (!wait_for_guest(token, port, timeout_ms, &ssh_port) || !ssh_port) { err << "wsmac: the macOS guest did not answer.\n"; return std::nullopt; }
+    return ssh_port;
+}
+
+bool guest_still_running(const std::string& token, uint16_t port) {
+    const auto reply = wsm::api::request("GET", "/api/vm/status", token, {}, 3000, port);
+    const json j = json::parse(reply.body, nullptr, false);
+    if (reply.status != 200 || !j.is_object()) return true;
+    const std::string state = j.value("state", std::string());
+    for (const char* down : {"stopping", "stopped", "paused", "starting", "not_installed"})
+        if (state == down) return false;
+    return j.value("guest_connected", false);
 }
 
 bool heartbeat_once(const std::string& token, uint16_t port) {
@@ -447,11 +620,13 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     case Verb::PathTool:
         return path_tool(o, shares, out, err);
     case Verb::List:
-        return o.online ? list_versions(token, port, out, err) : list_instances(o.verbose, token, port, out, err);
+        return o.usb ? list_usb(token, port, out, err)
+             : o.online ? list_versions(token, port, out, err) : list_instances(o.verbose, token, port, out, err);
     case Verb::Unregister:
     case Verb::Export:
     case Verb::Import:
     case Verb::ImportInPlace:
+    case Verb::Clone:
         return instance_job(o, token, port, out, err);
     case Verb::Repair:
         return repair(*o.instance, token, port, out, err);
@@ -459,6 +634,19 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         return run_install(o, token, port, out, err);
     case Verb::FileAccess:
         return run_file_access(o, token, port, out, err);
+    case Verb::KeychainImport:
+    case Verb::KeychainUnlock:
+        return keychain_command(o, token, port, out, err);
+    case Verb::Snapshot:
+    case Verb::Restore:
+    case Verb::SnapshotDelete:
+        return snapshot_command(o, token, port, out, err);
+    case Verb::Quit:
+        break;   // main runs it: it needs the process check
+    case Verb::Devtools:
+        return run_devtools(token, port, out, err);
+    case Verb::XcodeInstall:
+        return run_xcode_install(o, token, port, out, err);
     case Verb::SetDefault: {
         const auto j = call("POST", "/api/instances/default", token, port, 30000, err, json{{"name", *o.instance}}.dump());
         if (!j) return 1;

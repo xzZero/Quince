@@ -28,6 +28,8 @@ struct InstallStatus {
     bool done = false;
     bool ok = false;
     bool opens = true;               // the app is opened afterwards (false: added quietly)
+    bool accept_xcode_license = true; // P4 X1: wsm-install.sh gets WSM_XCODE_LICENSE=accept
+    bool ios_platform = false;        // and WSM_XCODE_IOS=1
     int percent = 0;
     std::string stage;               // user-facing, e.g. "Installing CotEditor"
     std::string error;               // user-facing on failure
@@ -42,7 +44,9 @@ public:
     ~AppInstaller();
 
     // Starts installing `path`. Returns the job id, or 0 when another install is running.
-    uint64_t start(const std::string& path, bool open_after = true);
+    // accept_xcode_license: an Xcode in it gets its licence accepted and first-launch components
+    // (WSM's drop-in behaviour, kept by the owner, Q-P4-2); ios_platform: also the iOS platform.
+    uint64_t start(const std::string& path, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
     // Adds an app that ships with macOS (e.g. "/Applications/Safari.app") to the library:
     // nothing is copied, only its icon, Start menu entry and Desktop shortcut are made.
     uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
@@ -51,7 +55,7 @@ public:
     std::string status_json() const;
 
 private:
-    void run(uint64_t job, std::string path, bool open_after, bool builtin);
+    void run(uint64_t job, std::string path, bool open_after, bool builtin, bool xcode_license = true, bool ios_platform = false);
     void set(int percent, const std::string& stage);
     void fail(const std::string& error);
 

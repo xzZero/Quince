@@ -10,11 +10,14 @@ target_compile_definitions(quince_test_sandbox_check PRIVATE QUINCE_DEV_ROOT="${
 add_test(NAME quince_test_sandbox_check COMMAND quince_test_sandbox_check)
 
 foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
-        wsmac_port_forward_tests wsmac_app_quit_tests)
+        wsmac_port_forward_tests wsmac_app_quit_tests wsmac_bench_tests wsmac_sleep_ledger_tests
+        wsmac_stream_dirty_tests wsmac_window_pixels_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
+target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsmac-bench/include")
+target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 foreach(_s IN ITEMS
@@ -22,7 +25,11 @@ foreach(_s IN ITEMS
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
         "wsmac-offline-setup-tests.sh|src/wsm-guest/provision/wsm-offline-setup.sh"
         "wsmac-pick-disk-tests.sh|src/wsm-guest/provision/wsm-pick-disk.sh"
-        "wsm-stage-installer-tests.sh|src/wsm-guest/provision/wsm-stage-installer.sh")
+        "wsm-stage-installer-tests.sh|src/wsm-guest/provision/wsm-stage-installer.sh"
+        "wsmac-devtools-tests.sh|src/wsm-guest/agent/wsmac-devtools.sh"
+        "wsmac-git-credential-tests.sh|src/wsm-guest/agent/git-credential-wsmac.sh"
+        "wsmac-install-xcode-tests.sh|src/wsm-guest/agent/wsm-install.sh"
+        "wsmac-sim-tests.sh|src/wsm-guest/agent/wsmac-sim.sh")
     string(REPLACE "|" ";" _p "${_s}")
     list(GET _p 0 _test)
     list(GET _p 1 _script)
@@ -36,7 +43,8 @@ add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURREN
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
-            settings_nav:app.js settings_sync:app.js settings_pages:app.js contrast:styles.css)
+            settings_nav:app.js settings_sync:app.js settings_pages:app.js contrast:styles.css
+            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)
