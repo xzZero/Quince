@@ -2,6 +2,7 @@
 // ported in P2 D1) with a fake credential helper only: GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL keep
 // the real Git config and helpers out, and HOME points at a temp folder. No real credential is read.
 #include "wsm/git_credential.hpp"
+#include "wsm/interop.hpp"
 #include "wsm/share_policy.hpp"
 
 #include <stdlib.h>
@@ -90,7 +91,41 @@ int main() {
     setenv("PATH", ((dir / "bin").string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "")).c_str(), 1);
     const fs::path git = wsm::runtime::host_git_exe({});
     CHECK(git.empty() || git == "/usr/bin/git");
+    CHECK(git == (wsm::runtime::trusted_binary("/usr/bin/git", {}) ? fs::path("/usr/bin/git") : fs::path()));
     CHECK(wsm::runtime::host_git_exe({{"usr", "/usr", wsm::runtime::DriveAccess::ReadOnly}}).empty());   // under a share
+
+    // P2 X3: run_git_credential against a fake git the test controls (runs with or without
+    // /usr/bin/git). It records its argv, cwd, environment and stdin: the request goes on stdin
+    // only, never in argv; the prompt is off; the ceiling is work_dir's PARENT (git ignores a
+    // ceiling equal to its own cwd: P2 D1 ruling); git's code and stdout come back.
+    {
+        const std::string d = dir.generic_string();
+        std::ofstream(dir / "bin" / "git", std::ios::binary | std::ios::trunc)
+            << "#!/bin/sh\n"
+               "printf '%s\\n' \"$@\" > '" << d << "/argv.txt'\n"
+               "pwd -P > '" << d << "/cwd.txt'\n"
+               "printf '%s\\n%s\\n' \"$GIT_TERMINAL_PROMPT\" \"$GIT_CEILING_DIRECTORIES\" > '" << d << "/env.txt'\n"
+               "cat > '" << d << "/stdin.txt'\n"
+               "if [ \"$1 $2\" = 'credential slow' ]; then sleep 30; fi\n"
+               "printf 'username=fake-user\\npassword=fake-pass\\n'\n"
+               "exit 7\n";
+        const fs::path work = dir / "fake-work";
+        const std::string request = "protocol=https\nhost=example.invalid\nusername=u\npassword=fake-secret\n";
+        std::string out;
+        CHECK(wsm::runtime::run_git_credential(dir / "bin" / "git", "approve", request, out, 30000, work) == 7);
+        CHECK(out == "username=fake-user\npassword=fake-pass\n");
+        CHECK(slurp(dir / "argv.txt") == "credential\napprove\n");   // no secret in argv
+        CHECK(slurp(dir / "stdin.txt") == request);
+        CHECK(slurp(dir / "cwd.txt") == fs::canonical(work).string() + "\n");
+        CHECK(slurp(dir / "env.txt") == "0\n" + work.parent_path().string() + "\n");
+        CHECK((fs::status(work).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+        // Timeout without real git: 255, output empty, and git's whole group is gone promptly.
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(wsm::runtime::run_git_credential(dir / "bin" / "git", "slow", "protocol=https\nhost=x\n", out, 1000, work) == 255);
+        CHECK(out.empty() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+        CHECK(wsm::runtime::run_git_credential(dir / "bin" / "git", nullptr, request, out, 1000, work) == -1);
+        std::ofstream(dir / "bin" / "git", std::ios::binary | std::ios::trunc) << "#!/bin/sh\n";   // back to the planted stub
+    }
     if (git.empty()) {
         std::cout << "/usr/bin/git is absent or not root-owned: the git run is skipped\n";
         fs::remove_all(dir, ec);

@@ -60,6 +60,14 @@ grep -q 'fake-pass\|ZmFrZS1wYXNz' "$base/args" && { echo "FAIL password in curl 
 grep -q "$token" "$base/args" && { echo "FAIL token in curl argv"; fail=1; }
 [ -z "$(ls -A "$base/tmp")" ] || { echo "FAIL files left in TMPDIR: $(ls -A "$base/tmp")"; fail=1; }
 
+# P2 X3: control characters (CR, \001, an injected protocol line) reach the host byte for byte,
+# where git_credential_input refuses them; the helper never strips or splits them.
+export STUB_REPLY='{"ok":false,"error":"The credential request has a control character."}'
+inject=$(printf 'protocol=https\nhost=github.com\r\x01\nprotocol=http\n')
+out=$(printf '%s' "$inject" | sh "$base/bin/git-credential-wsmac" get 2>/dev/null); rc=$?
+[ $rc -eq 1 ] && [ -z "$out" ] || { echo "FAIL inject: exit $rc [$out]"; fail=1; }
+[ "$(cat "$base/stdin")" = "{\"op\":\"get\",\"input\":\"$(b64 "$inject")\"}" ] || { echo "FAIL inject body: $(cat "$base/stdin")"; fail=1; }
+
 # An unknown operation is ignored (git's protocol): exit 0, curl not run.
 rm -f "$base/args"
 sh "$base/bin/git-credential-wsmac" capability < /dev/null; rc=$?

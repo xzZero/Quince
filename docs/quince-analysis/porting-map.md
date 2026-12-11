@@ -82,7 +82,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/drive_kind.hpp` | port | P1 | volume kind from `/sys/block`; P1 done K2 |
 | `src/wsm-runtime/include/wsm/file_access.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/git_credential.hpp` | port | P2 | host Git for Windows credential helper → host `git credential`; P2 done D1 (R1: host_git_exe, run_git_credential on spawn_owned; X3 keeps the route behaviour and T2) |
+| `src/wsm-runtime/include/wsm/git_credential.hpp` | port | P2 | host Git for Windows credential helper → host `git credential`; P2 done D1 (R1: host_git_exe, run_git_credential on spawn_owned; X3 keeps the route behaviour and T2); P2 done X3 |
 | `src/wsm-runtime/include/wsm/gpu_choice.hpp` | builds | P0 | P2 done P2-L120 |
 | `src/wsm-runtime/include/wsm/guest_app_path.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/guest_clock.hpp` | port | P1 | `gmtime_s` → `gmtime_r`; P1 done C3 |
@@ -151,7 +151,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/api_router.cpp` | port | P1 | P1 done A2 |
 | `src/wsm-runtime/src/app_installer.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/src/app_registry.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
-| `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp`; P2 done D1 (R1) |
+| `src/wsm-runtime/src/git_credential.cpp` | port | P2 | see `git_credential.hpp`; P2 done D1 (R1); P2 done X3 |
 | `src/wsm-runtime/src/gpu_choice.cpp` | builds | P0 | P2 done P2-L120 |
 | `src/wsm-runtime/src/guest_link.cpp` | builds | P1 | new in P1 G1; P1 done G1; P2 done P2-L120 |
 | `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | P1 done G1; P2 done C1 |
@@ -189,7 +189,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_internal.hpp` | builds | P2 | new in P2 D1 (R1): kDefault, busy_response, read_file_text shared by the route files |
-| `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1; P2 done X2 |
+| `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1; P2 done X2; P2 done X3 |
 | `src/wsm-runtime/wsm.rc` | delete | P0 | Windows resource file |
 | `src/wsm-runtime/wsmac.manifest` | delete | P0 | Windows manifest (UTF-8 code page, R4) |
 | `src/wsmac-bench/CMakeLists.txt` | port | P3 | development tool, never packaged; links DXGI/psapi |
@@ -262,7 +262,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsm_runtime_storage_tests.cpp` | port | P1 | P1 done K2 |
 | `tests/wsmac-boot-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-devtools-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac-git-credential-tests.sh` | builds | P0 | guest script test |
+| `tests/wsmac-git-credential-tests.sh` | builds | P0 | guest script test; P2 done X3 |
 | `tests/wsmac-grow-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-guest-setup-tests.sh` | port | P1 | driven by `wsmac_guest_setup_tests.cpp` (port); P1 done G1 |
 | `tests/wsmac-install-xcode-tests.sh` | builds | P0 | guest script test |
@@ -286,7 +286,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_desktop_probe_tests.cpp` | port | P1 | P1 done G1 |
 | `tests/wsmac_devtools_tests.cpp` | port | P2 | devtools block moved from `wsmac_guest_setup_tests` by P1 G1; P2 done X2 |
 | `tests/wsmac_env_tests.cpp` | port | P2 | P2 done D3 |
-| `tests/wsmac_git_credential_tests.cpp` | port | P2 | P2 done D1 (R1: host git run under $TMPDIR, ctest wsmac_git_credential_host_tests) |
+| `tests/wsmac_git_credential_tests.cpp` | port | P2 | P2 done D1 (R1: host git run under $TMPDIR, ctest wsmac_git_credential_host_tests); P2 done X3 |
 | `tests/wsmac_gpu_choice_tests.cpp` | port | P1 | P1 done K1; P2 done P2-L120 |
 | `tests/wsmac_guest_clock_tests.cpp` | port | P1 | P1 done C3 |
 | `tests/wsmac_guest_link_tests.cpp` | builds | P1 | new in P1 G1; P1 done G1; P2 done P2-L120 |
@@ -334,7 +334,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_window_pixels_tests.cpp` | builds | P0 | |
 | `tests/wsmac_wsmd_routes_desktop_tests.cpp` | port | P3 | new in P1 A5a: the desktop group's checks moved from `wsmac_wsmd_routes_tests.cpp` |
 | `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks) |
-| `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P2 done D1 (fixture, exec and git-credential checks; devtools and keychain checks run against the staged scripts); P2 done X1; P2 done X2 |
+| `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P2 done D1 (fixture, exec and git-credential checks; devtools and keychain checks run against the staged scripts); P2 done X1; P2 done X2; P2 done X3 |
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
