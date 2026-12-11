@@ -62,14 +62,14 @@ foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activa
         DEPENDS "${WL_PROTOCOLS}/${_x}.xml" VERBATIM)
     list(APPEND _wl_c "${_wl_gen}/${_n}-protocol.c" "${_wl_gen}/${_n}-client-protocol.h")
 endforeach()
-add_library(quince-wayland STATIC src/wayland_display.cpp src/wayland_host.cpp src/window_streamer.cpp ${_wl_c})
+# W7: the desktop route group drives the streamer, so it is built here, not in quince-core.
+add_library(quince-wayland STATIC src/wayland_display.cpp src/wayland_host.cpp src/window_streamer.cpp src/wsmd_routes_desktop.cpp ${_wl_c})
 target_include_directories(quince-wayland PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_wl_gen}" ${WAYLAND_INCLUDE_DIRS})
 target_link_libraries(quince-wayland PUBLIC quince-core ${WAYLAND_LIBRARIES})
 
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)
-# shortcut: --no-as-needed (libwayland only) until W7 calls WaylandHost::connect from quinced; drop it then.
-target_link_libraries(quinced PRIVATE quince-core quince-wayland "-Wl,--push-state,--no-as-needed" ${WAYLAND_LIBRARIES} "-Wl,--pop-state")
+target_link_libraries(quinced PRIVATE quince-core quince-wayland)
 install(TARGETS quinced)
 
 # C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.

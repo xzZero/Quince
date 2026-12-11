@@ -235,7 +235,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(nlohmann::json::parse(vs.body).at("graphics") == "reims-vgpu" && !nlohmann::json::parse(vs.body).contains("reims_metal"));   // K5
     {
         auto j = nlohmann::json::parse(vs.body);
-        CHECK(vs.status == 200 && j["guest_connected"] == false && !j.contains("open_windows") && !j.contains("compositor_gpu"));
+        // P3 W7: open_windows and display are back (0 and false without the desktop group); no compositor_gpu.
+        CHECK(vs.status == 200 && j["guest_connected"] == false && j["open_windows"] == 0 && j["display"] == false && !j.contains("compositor_gpu"));
     }
     // Share policy (owner, 2026-12-07): one shared folder by default, no whole filesystem.
     auto shares = router.dispatch(req("GET", "/api/shares", H));

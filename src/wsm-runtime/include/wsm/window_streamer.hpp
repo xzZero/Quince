@@ -283,12 +283,13 @@ public:
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
-    // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
+    // Copies a file into the runtime user's home (remote path relative to $HOME). Copies out of the
+    // guest go through guest_copy_from, which caps the size (the uncapped scp copy_from_guest is gone, W7).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
-    bool copy_from_guest(const std::string& remote, const std::string& local) const;
     // Shared clipboard (text, W5). A guest C line goes to sink.set_clipboard_text; set_guest_clipboard
     // (the host selection, from HostEvents::host_selection) pastes into the Mac. Off: both stop at once.
-    // shortcut: W7 wires clipboard_changed, the saved clipboard-off at quinced start, and destroys WaylandHost before this.
+    // quinced (W7): clipboard_changed and the saved clipboard-off at start call this; bind_input's
+    // clipboard_on lets the host skip reading the selection while off.
     void set_clipboard_enabled(bool on) { clip_on_.store(on); }
     void set_guest_clipboard(const std::string& text);
     // The host shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
@@ -311,7 +312,8 @@ public:
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
-    std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+    std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics, nlohmann)
+    std::vector<GuestWin> windows() const;   // the same list (GET /api/windows)
     // Quits macOS did not confirm (L-117); the apps keep running. force_quit kills one of them
     // on the user's explicit request; other pids are refused.
     std::vector<QuitLedger::Entry> unconfirmed_quits();
@@ -376,6 +378,8 @@ public:
     // paths: host paths (UTF-8). Each is realpath'ed; a protected path (J14), a ".." component, a
     // folder or special file outside the shares is refused (log "drop: refused <reason>", no path).
     void open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths);
+    // The same checks and copies, opened in the app with this bundle id (POST /api/apps/launch files, W7).
+    void open_files(const std::string& bundle, const std::vector<std::string>& paths);
     // Finder at the host shares (Settings > Files).
     void reveal_windows_drives();
 private:

@@ -1,17 +1,32 @@
-// The desktop (P3) route group's checks, moved unchanged from wsmac_wsmd_routes_tests.cpp by P1 A5a (its routes
-// moved to src/wsm-runtime/src/wsmd_routes_desktop.cpp). Not built: in QUINCE_TESTS_NOT_PORTED until
-// P3 builds the group. The blocks ran inside that file's run(): they use its fixture (root_path,
-// root, router, ctx, H, json_ct, text_ct, host, token, runtime, provisioner, installer, jobs,
-// req, with); P3 gives this file the same fixture, on WsmdContext as it is then.
-// Their Windows values (USERPROFILE, GetCurrentProcessId, Sleep, C:\ paths) are ported with them.
+// The desktop (P3) route group (wsmd_routes_desktop.cpp), on real objects on a temp root: the WSMac
+// checks P1 A5a moved here from wsmac_wsmd_routes_tests.cpp (Linux values, P3 ruling 1), plus P3 W7's
+// lazy display, launch dedupe and no-display answers. The streamer is never started; FakeSink is
+// the desktop; fake_reims_ctl stands in for reims-ctl. The /api/apps/import checks went with the
+// route (decision 15); the port-rules block is N1's (its routes are built by N1, J5b).
 #include "wsm/api_router.hpp"
+#include "wsm/app_installer.hpp"
+#include "wsm/guest_link.hpp"
+#include "wsm/product.hpp"
+#include "wsm/runtime_host.hpp"
+#include "wsm/window_streamer.hpp"
+#include "wsm/wsmac_config.hpp"
 #include "wsm/wsmd_routes.hpp"
-#include "wsm/port_rules.hpp"
-#include "wsm/ssh_port.hpp"
+#include "support/fake_sink.hpp"
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond) do { \
@@ -21,23 +36,167 @@
     } \
 } while (0)
 
-static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cpp */) {
-    namespace fs = std::filesystem;
-    {   // alpha integration (desktop routes): not guest-reachable.
+using Headers = std::map<std::string, std::string>;
+using wsm::http::HttpRequest;
+using json = nlohmann::json;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+
+static HttpRequest req(std::string method, std::string target, Headers headers, std::string body = {}) {
+    HttpRequest r;
+    r.method = std::move(method);
+    const auto q = target.find('?');
+    r.path = target.substr(0, q);
+    if (q != std::string::npos) r.query = target.substr(q + 1);
+    r.headers = std::move(headers);
+    r.body = std::move(body);
+    return r;
+}
+
+static Headers with(Headers a, const Headers& b) {
+    for (const auto& [k, v] : b) a[k] = v;
+    return a;
+}
+
+static wsm::runtime::GuestLink idle_link() {   // never started: guest_connected stays false
+    return wsm::runtime::GuestLink([] { return std::optional<wsm::runtime::GuestSsh>(); },
+                                   [](const wsm::runtime::GuestSsh&) { return 1; });
+}
+
+// The pure parts behind the routes: the Display setting and the portal's Response line.
+static int pure_checks(const fs::path& root) {
+    using wsm::runtime::portal_response_path;
+    using wsm::runtime::ui_scale_factor;
+    using wsm::runtime::ui_scale_setting;
+    CHECK(ui_scale_setting(root.string()) == "auto" && ui_scale_factor("auto") == 1.0f);
+    fs::create_directories(root / "runtime" / "config");
+    for (const auto& [text, want] : std::vector<std::pair<std::string, std::string>>{
+             {"150\n", "150"}, {"300", "300"}, {"130", "auto"}, {"350", "auto"}, {"-25", "auto"}, {"1e3", "auto"}, {"", "auto"}}) {
+        std::ofstream(root / "runtime" / "config" / "ui-scale", std::ios::trunc) << text;
+        CHECK(ui_scale_setting(root.string()) == want);
+    }
+    fs::remove(root / "runtime" / "config" / "ui-scale");
+    CHECK(ui_scale_factor("150") == 1.5f && ui_scale_factor("100") == 1.0f);
+
+    const std::string h = "/org/freedesktop/portal/desktop/request/1_42/t";
+    const std::string resp = h + ": org.freedesktop.portal.Request.Response (uint32 ";
+    CHECK(portal_response_path(resp + "0, {'uris': <['file:///home/u/My%20Dir']>, 'choices': <@a(ss) []>})", h) == std::optional<std::string>("/home/u/My Dir"));
+    CHECK(portal_response_path(resp + "0, {'uris': <[\"file:///home/u/it's\"]>})", h) == std::optional<std::string>("/home/u/it's"));
+    CHECK(portal_response_path(resp + "1, @a{sv} {})", h) == std::optional<std::string>(""));                     // cancelled
+    CHECK(portal_response_path(resp + "0, {'uris': <['file://host/x']>})", h) == std::optional<std::string>(""));   // not local
+    CHECK(portal_response_path(resp + "0, {'uris': <['file:///a%00b']>})", h) == std::optional<std::string>(""));   // NUL
+    CHECK(portal_response_path(resp + "0, {'uris': <['file:///a%0Ab']>})", h) == std::optional<std::string>(""));   // newline
+    CHECK(portal_response_path(resp + "0, {'uris': <['file:///a%zz']>})", h) == std::optional<std::string>(""));    // bad escape
+    CHECK(portal_response_path(resp + "0, {'uris': <['https://x/y']>})", h) == std::optional<std::string>(""));
+    CHECK(!portal_response_path("/org/freedesktop/portal/desktop/request/1_43/t: org.freedesktop.portal.Request.Response (uint32 0, {'uris': <['file:///x']>})", h));
+    CHECK(!portal_response_path("Monitoring signals from all objects owned by org.freedesktop.portal.Desktop", h));
+    CHECK(!portal_response_path(resp + "0, {'uris': <['file:///x']>})", ""));
+    return 0;
+}
+
+static int run(const fs::path& base, const fs::path& fake_reims) {
+    const fs::path root_path = base / "root";
+    const std::string root = root_path.string();
+    const fs::path home = base / "home";
+    fs::create_directories(home / wsm::product::kShareName);
+    setenv("HOME", home.c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (base / "config").c_str(), 1);
+    setenv(wsm::product::kRootEnvVar, root.c_str(), 1);
+    fs::create_directories(root_path);
+    if (const int rc = pure_checks(base / "pure")) return rc;
+    const fs::path ui = base / "ui";
+    fs::create_directories(ui);
+    std::ofstream(ui / "index.html") << "ok";
+    const std::string ui_dir = ui.string();
+    // An installed, stopped macOS: a launch would start it through the fake reims-ctl.
+    const fs::path vm = root_path / "runtime" / "reims-ctl" / "vms" / wsm::product::kVmName;
+    fs::create_directories(vm);
+    std::ofstream(vm / "vm.toml") << "name = \"" << wsm::product::kVmName << "\"\ncpus = 2\nmemory_mib = 4096\n[network]\nssh_port = 53299\n";
+    const fs::path bin = root_path / "cache" / "cargo" / "bin";
+    fs::create_directories(bin);
+    fs::copy_file(fake_reims, bin / "reims-ctl");
+    const fs::path gate = bin / "start-gate", entered = bin / "start-entered";
+
+    wsm::runtime::Provisioner provisioner(root);
+    wsm::runtime::RuntimeHost runtime(root);
+    wsm::runtime::AppRegistry apps((root_path / "runtime/config/apps.json").string());
+    apps.upsert({"com.apple.TextEdit", "TextEdit", "1.0", "", "/System/Applications/TextEdit.app", "", ""});
+    std::mutex apps_mu;
+    auto link = idle_link();
+    wsm::runtime::AppInstaller installer(root, runtime, link, [] { return std::optional<wsm::runtime::GuestSsh>(); }, apps, apps_mu);
+    wsm::runtime::WebDavServer share(wsm::core::webdav_port(), std::string(32, 'a'));
+    const std::string share_off_file = root + "/runtime/config/share-off";
+    std::atomic<int64_t> cli_keepalive_ms{0};
+    wsm::runtime::JobRunner jobs;
+    wsm::desktop::FakeSink sink;
+    wsm::runtime::WindowStreamer streamer(sink, root, [] { return std::optional<wsm::runtime::GuestSsh>(); }, link);
+    wsm::runtime::WsmdContext ctx{root, ui_dir, provisioner, runtime, share, link, share_off_file, cli_keepalive_ms, jobs,
+                                  apps, apps_mu, installer};
+    int ui_scale_applied = 0;
+    std::vector<bool> clipboard_set, associations_set;
+    wsm::desktop::WindowSink* desktop = nullptr;   // no graphical session until set
+    ctx.streamer = &streamer;
+    ctx.desktop = [&] { return desktop; };
+    ctx.display_connected = [&] { return desktop != nullptr; };
+    ctx.open_windows = [&] { return streamer.window_count(); };
+    ctx.apply_ui_scale = [&] { ++ui_scale_applied; };
+    ctx.clipboard_changed = [&](bool on) { clipboard_set.push_back(on); };
+    ctx.file_associations = [&](bool on) { associations_set.push_back(on); return true; };
+
+    const std::string token(64, 'f');
+    const std::string host = "127.0.0.1:" + std::to_string(wsm::product::kApiPort);
+    wsm::http::ApiRouter router(token, wsm::core::api_port());
+    wsm::runtime::register_wsmd_routes(router, ctx);
+    wsm::runtime::register_desktop_routes(router, ctx);
+    router.set_guest_detector([](const HttpRequest& q) { return q.header("host").rfind("10.0.2.2:", 0) == 0; });
+    const Headers H = {{"host", host}, {"authorization", "Bearer " + token}};
+    const Headers json_ct = {{"content-type", "application/json"}};
+    const Headers text_ct = {{"content-type", "text/plain"}};
+    const auto wait_job = [&](uint64_t id) {
+        json t;
+        for (int i = 0; i < 300; ++i) {
+            t = json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+            if (t.at("state") != "running") break;
+            std::this_thread::sleep_for(50ms);
+        }
+        return t;
+    };
+
+    {   // Every desktop route: the token, and never the guest (H5).
+        const std::vector<std::pair<const char*, const char*>> routes = {
+            {"POST", "/api/apps/launch"}, {"POST", "/api/apps/check"}, {"POST", "/api/apps/force-quit"},
+            {"GET", "/api/apps/quit-unconfirmed"}, {"GET", "/api/stream/status"}, {"GET", "/api/stream/latency"},
+            {"GET", "/api/stream/windows"}, {"POST", "/api/stream/key"}, {"POST", "/api/stream/dump"}, {"GET", "/api/windows"},
+            {"GET", "/api/settings/clipboard"}, {"POST", "/api/settings/clipboard"}, {"GET", "/api/settings/ui-scale"},
+            {"POST", "/api/settings/ui-scale"}, {"GET", "/api/settings/theme"}, {"POST", "/api/settings/theme"},
+            {"GET", "/api/settings/file-associations"}, {"POST", "/api/settings/file-associations"},
+            {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"}};
         const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
                                {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
-        for (const char* p : {"/api/settings/clipboard", "/api/settings/ui-scale", "/api/settings/theme"})
-            CHECK(router.dispatch(req("GET", p, guest)).status == 403);
-        for (const char* p : {"/api/settings/clipboard", "/api/settings/ui-scale", "/api/settings/theme"})
-            CHECK(router.dispatch(req("POST", p, guest, "{}")).status == 403);
+        for (const auto& [m, p] : routes) {
+            const std::string body = std::string(m) == "POST" ? "{}" : "";
+            CHECK(router.dispatch(req(m, p, {{"host", host}, {"content-type", "application/json"}}, body)).status == 401);
+            CHECK(router.dispatch(req(m, p, guest, body)).status == 403);
+        }
     }
+    // decision 15: host-side .app registration is gone; a .app goes through /api/apps/install.
+    CHECK(router.dispatch(req("POST", "/api/apps/import", with(H, json_ct), R"({"path":"/x/A.app"})")).status == 404);
+
+    // The moved WSMac checks.
     CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, text_ct), "150")).status == 415);            // old text body
     CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, json_ct), R"({"setting":"huge"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, json_ct), R"({"setting":130})")).status == 400);
+    CHECK(ui_scale_applied == 0);
     CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, json_ct), R"({"setting":150})")).status == 200);
     CHECK(ui_scale_applied == 1);
+    {
+        const auto s = json::parse(router.dispatch(req("GET", "/api/settings/ui-scale", H)).body);
+        CHECK(s.at("setting") == "150" && s.at("scale") == 150);
+        CHECK(router.dispatch(req("POST", "/api/settings/ui-scale", with(H, json_ct), R"({"setting":"auto"})")).status == 200);
+        CHECK(json::parse(router.dispatch(req("GET", "/api/settings/ui-scale", H)).body).at("scale") == 100);
+    }
     {   // UI-1 theme: defaults, round trip, and a bad value leaves the file alone.
-        const auto theme = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
+        const auto theme = [&] { return json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
         auto t = theme();
         CHECK(t.at("theme") == "system" && t.at("accent") == "system");                                   // theme_default
         const std::string sys = t.at("accent_system").get<std::string>();
@@ -50,7 +209,6 @@ static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cp
         for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
             CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);  // theme_rejects_bad
         CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");
-        // UI-B style: fluent by default, orchard round trip, anything else refused.
         CHECK(theme().at("style") == "fluent");                                                           // style_default
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"style":"orchard"})")).status == 200);
         t = theme();
@@ -66,8 +224,7 @@ static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cp
     CHECK(router.dispatch(req("GET", "/api/apps/icon?id=%zz", H)).status == 400);                               // TD-02 regression
     CHECK(router.dispatch(req("GET", "/ui/..%2Findex.html", {{"host", host}})).status == 404);
     CHECK(router.dispatch(req("GET", "/ui/..%2F..%2F..%2Fsecret.txt", {{"host", host}})).status == 404);
-    CHECK(router.dispatch(req("GET", "/ui/C:%5Cwindows%5Cwin.ini", {{"host", host}})).status == 404);           // TD-47
-    CHECK(router.dispatch(req("GET", "/ui/%2Fwindows%2Fwin.ini", {{"host", host}})).status == 404);
+    CHECK(router.dispatch(req("GET", "/ui/%2Fetc%2Fpasswd", {{"host", host}})).status == 404);                  // TD-47, Linux form
     CHECK(router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), R"({"id":"com.example.none"})")).status == 404);
     CHECK(router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), R"({"id":7})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/stream/key", with(H, json_ct), R"({"qcode":"A; rm"})")).status == 400);
@@ -78,19 +235,113 @@ static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cp
     CHECK(router.dispatch(req("POST", "/api/apps/force-quit", with(H, json_ct), R"({"pid":123})")).status == 409);
     CHECK(router.dispatch(req("POST", "/api/apps/force-quit", with(H, json_ct), R"({"pid":"123"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/apps/force-quit", with(H, json_ct), R"({"pid":0})")).status == 400);
-    // E6 (TD-35): the clipboard toggle, kept as runtime\config\clipboard-off.
+    // E6 (TD-35): the clipboard toggle, kept as runtime/config/clipboard-off; quinced hears each change.
     const auto clip_off = root_path / "runtime" / "config" / "clipboard-off";
-    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == true);
+    CHECK(json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == true);
     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":false})")).status == 200);
-    CHECK(std::filesystem::exists(clip_off));
-    CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == false);
+    CHECK(fs::exists(clip_off));
+    CHECK(json::parse(router.dispatch(req("GET", "/api/settings/clipboard", H)).body).at("enabled") == false);
     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":true})")).status == 200);
-    CHECK(!std::filesystem::exists(clip_off));
+    CHECK(!fs::exists(clip_off));
     CHECK(router.dispatch(req("POST", "/api/settings/clipboard", with(H, json_ct), R"({"enabled":"no"})")).status == 400);
+    CHECK((clipboard_set == std::vector<bool>{false, true}));
     auto wins = router.dispatch(req("GET", "/api/windows", H));
-    CHECK(wins.status == 200 && nlohmann::json::parse(wins.body).is_array());                                  // valid JSON array
+    CHECK(wins.status == 200 && json::parse(wins.body).is_array());                                  // valid JSON array
     for (const auto& [name, value] : wins.headers) CHECK(name.find("Access-Control") == std::string::npos);
 
+    {   // L1/L3: Open .dmg and .pkg files with Quince (the beta.1 marker, applied through the hook).
+        const auto marker = root_path / "runtime" / "config" / "file-associations";
+        CHECK(json::parse(router.dispatch(req("GET", "/api/settings/file-associations", H)).body).at("enabled") == false);
+        CHECK(router.dispatch(req("POST", "/api/settings/file-associations", with(H, json_ct), R"({"enabled":true})")).status == 200);
+        CHECK(fs::exists(marker) && json::parse(router.dispatch(req("GET", "/api/settings/file-associations", H)).body).at("enabled") == true);
+        CHECK(router.dispatch(req("POST", "/api/settings/file-associations", with(H, json_ct), R"({"enabled":1})")).status == 400);
+        ctx.file_associations = [&](bool on) { associations_set.push_back(on); return false; };   // xdg-mime failed
+        CHECK(router.dispatch(req("POST", "/api/settings/file-associations", with(H, json_ct), R"({"enabled":false})")).status == 500);
+        CHECK(fs::exists(marker));                                                                        // left as it was
+        ctx.file_associations = nullptr;
+        CHECK(router.dispatch(req("POST", "/api/settings/file-associations", with(H, json_ct), R"({"enabled":false})")).status == 200);
+        CHECK(!fs::exists(marker) && (associations_set == std::vector<bool>{true, false}));
+    }
+
+    {   // status_graphics_mode: [runtime] graphics = vmware-svga (CLI-only mode, J11) and the display fields.
+        const auto conf = wsm::runtime::wsmac_config_path();
+        fs::create_directories(conf.parent_path());
+        std::ofstream(conf, std::ios::trunc) << "[runtime]\ngraphics = vmware-svga\n";
+        const auto st = json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body);
+        fs::remove(conf);
+        CHECK(st.at("graphics") == "vmware-svga");
+        CHECK(st.at("display") == false && st.at("open_windows") == 0);
+    }
+
+    // launch_no_display_503: no graphical session; answered before macOS is started.
+    std::ofstream(gate) << "hold";
+    {
+        const auto r = router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), R"({"id":"com.apple.TextEdit"})"));
+        CHECK(r.status == 503 && json::parse(r.body) == json({{"ok", false}, {"error", "no graphical session"}}));
+        CHECK(router.dispatch(req("POST", "/api/fs/open", with(H, json_ct), "{}")).status == 503);
+        std::this_thread::sleep_for(200ms);
+        CHECK(!fs::exists(entered) && !jobs.any_running());   // reims-ctl start never ran
+        CHECK(router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), R"({"id":"com.apple.TextEdit","files":"/x"})")).status == 400);
+        const std::string many = R"({"id":"com.apple.TextEdit","files":[)" + [] {
+            std::string s;
+            for (int i = 0; i < 33; ++i) s += std::string(i ? "," : "") + "\"/x" + std::to_string(i) + "\"";
+            return s;
+        }() + "]}";
+        CHECK(router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), many)).status == 400);     // over 32 files
+    }
+
+    desktop = &sink;
+    CHECK(json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("display") == true);
+    {   // Single instance: a second launch with no files joins the running job; one with files is its own job.
+        const auto launch = [&](const std::string& body) {
+            const auto r = router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct), body));
+            return r.status == 202 ? json::parse(r.body).at("job").get<uint64_t>() : 0;
+        };
+        const uint64_t first = launch(R"({"id":"com.apple.TextEdit"})");
+        CHECK(first != 0);
+        for (int i = 0; i < 200 && !fs::exists(entered); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(fs::exists(entered));                                          // held in reims-ctl start
+        CHECK(launch(R"({"id":"com.apple.TextEdit"})") == first);
+        const uint64_t with_file = launch(R"({"id":"com.apple.TextEdit","files":["/nonexistent/a.txt"]})");
+        CHECK(with_file != 0 && with_file != first);
+        fs::remove(gate);
+        CHECK(wait_job(first).at("state") == "done" && wait_job(with_file).at("state") == "done");
+    }
+    {   // The activation token: "a b" is dropped (the streamer sees ""), a valid one reaches the window.
+        streamer.handle_watch_line("S 1440 900");
+        streamer.handle_watch_line("W 7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit");
+        const auto launch_with = [&](const std::string& tok) {
+            const auto r = router.dispatch(req("POST", "/api/apps/launch", with(H, json_ct),
+                                               json({{"id", "com.apple.TextEdit"}, {"activation_token", tok}}).dump()));
+            return r.status == 202 && wait_job(json::parse(r.body).at("job").get<uint64_t>()).at("state") == "done";
+        };
+        const auto activations = [&] {
+            std::vector<std::string> out;
+            for (const auto& c : sink.calls()) if (c.rfind("activate ", 0) == 0) out.push_back(c);
+            return out;
+        };
+        CHECK(launch_with("a b") && activations().empty());
+        CHECK(launch_with(std::string(257, 'a')) && activations().empty());   // over 256
+        CHECK(launch_with("x11:tok_1.ok-2"));
+        CHECK((activations() == std::vector<std::string>{"activate " + std::to_string(wsm::runtime::WindowStreamer::kIdBase | 7) + " x11:tok_1.ok-2"}));
+    }
+    {   // TD-20: guest strings are escaped in /api/windows and /api/stream/windows.
+        streamer.handle_watch_line("W 7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit;9|43|0|30|40|320|200|x\"y|com.x.y");
+        const auto w = json::parse(router.dispatch(req("GET", "/api/windows", H)).body, nullptr, false);
+        CHECK(w.is_array() && w.size() == 2);
+        CHECK(w.is_array() && std::any_of(w.begin(), w.end(), [](const json& e) { return e.value("owner", "") == "x\"y"; }));
+        const auto sw = json::parse(router.dispatch(req("GET", "/api/stream/windows", H)).body, nullptr, false);
+        CHECK(sw.is_array() && sw.size() == 2);
+        CHECK(json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("open_windows") == 2);
+    }
+    streamer.stop();
+    return 0;
+}
+
+// N1 ports them (with register_port_usb_routes, J5b): beta.1's port-rules route checks, moved here by
+// P1 A5a with their Windows values (USERPROFILE, 17521). Not built until then.
+#if 0
+static int port_rule_checks(/* run()'s fixture, plus ctx.hmp and ctx.port_probe */) {
     {   // B-5: manual port rules from Settings > Ports. QEMU is a fake HMP; the probe says 8080 is busy.
         const auto profile = root_path / "b5profile";
         fs::create_directories(profile);
@@ -191,4 +442,16 @@ static int run_desktop_checks(/* the run() fixture of wsmac_wsmd_routes_tests.cp
         ctx.port_probe = nullptr;
     }
     return 0;
+}
+#endif
+
+int main(int argc, char** argv) {
+    if (argc < 2) { std::cerr << "usage: wsmac_wsmd_routes_desktop_tests <fake_reims_ctl>\n"; return 2; }
+    const auto base = fs::temp_directory_path() / ("wsmac-routes-desktop-tests-" + std::to_string(getpid()));
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    const int rc = run(base, argv[1]);
+    fs::remove_all(base, ec);
+    if (rc == 0) std::cout << "wsmac_wsmd_routes_desktop_tests passed\n";
+    return rc;
 }

@@ -147,6 +147,12 @@ add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
 add_test(NAME quince_window_streamer_tests COMMAND quince_window_streamer_tests)
 
+# W7: the desktop route group (lazy display, launch dedupe, the moved WSMac checks), with fake_reims_ctl.
+add_executable(wsmac_wsmd_routes_desktop_tests wsmac_wsmd_routes_desktop_tests.cpp)
+target_link_libraries(wsmac_wsmd_routes_desktop_tests PRIVATE quince-wayland)
+add_dependencies(wsmac_wsmd_routes_desktop_tests fake_reims_ctl)
+add_test(NAME wsmac_wsmd_routes_desktop_tests COMMAND wsmac_wsmd_routes_desktop_tests $<TARGET_FILE:fake_reims_ctl>)
+
 # W5: clipboard pure parts, caps, echo, the guest paste through wsmac_fake_ssh.
 add_executable(quince_clipboard_tests quince_clipboard_tests.cpp)
 target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
@@ -244,7 +250,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
-    wsmac_wsmd_routes_desktop_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )
 

@@ -248,8 +248,8 @@ struct WaylandHost::Impl {
     int chx = 0, chy = 0;
     std::thread th;
     std::atomic<bool> stop{false};
-    // shortcut: fixed at 1 (Auto); W7 wires the Display setting (/api/settings/ui-scale) in.
-    float scale = 1.0f;
+    // The Display setting (W7 set_ui_scale): written on the Wayland thread, read by ui_scale() anywhere.
+    std::atomic<float> scale{1.0f};
 
     mutable std::mutex mu;   // guards wins (written on the Wayland thread only), tasks, lost, Surface queue state
     std::list<TokenReq> tokens;   // Wayland thread only
@@ -269,7 +269,7 @@ struct WaylandHost::Impl {
     void post(std::function<void()> f);
     void wake() { uint64_t one = 1; if (::write(efd.v, &one, sizeof one) < 0) {} }   // a full counter still wakes
     Surface* get(uint64_t id) { auto it = wins.find(id); return it == wins.end() ? nullptr : it->second.get(); }
-    int lp(int pt) const { return int(std::clamp<long long>(std::llround(std::clamp(pt, 1, kMaxPx) * double(scale)), 1, kMaxPx)); }
+    int lp(int pt) const { return int(std::clamp<long long>(std::llround(std::clamp(pt, 1, kMaxPx) * double(scale.load())), 1, kMaxPx)); }
     bool ready(const Surface& s);
     void run();
     void drop_windows();
@@ -277,6 +277,8 @@ struct WaylandHost::Impl {
     void do_destroy(uint64_t id);
     xdg_positioner* positioner(const WinDesc& d, const Surface& parent);
     void commit_locked(Surface& s, int buf_id, Rect damage);
+    void send_input_region(Surface& s, bool always);
+    void rescale_all(float k);
     void try_flush(Surface& s);
     void set_inhibitor(Surface& s);
     void flush_scroll();
@@ -589,7 +591,7 @@ void Impl::selection_changed(wl_data_offer* offer) {
     std::vector<std::string> mimes;
     if (auto it = offers.find(offer); offer && it != offers.end()) mimes = it->second.mimes;
     const auto mime = wsm::runtime::pick_text_mime(mimes);
-    if (offer && mime && kbd_focus && ev.host_selection) {
+    if (offer && mime && kbd_focus && ev.host_selection && (!ev.clipboard_on || ev.clipboard_on())) {   // off: never read (W5 M4)
         int fds[2];
         if (::pipe2(fds, O_CLOEXEC) == 0) {
             UniqueFd rd(fds[0]), wr(fds[1]);
@@ -683,6 +685,25 @@ bool Impl::ready(const Surface& s) {   // under mu
     return it != wins.end() && it->second->mapped;
 }
 
+// Under mu. Only when the alpha mask changed, or always (a scale change moved every surface-local px).
+void Impl::send_input_region(Surface& s, bool always) {
+    if ((!always && s.input_want == s.input_sent) || s.fw <= 0 || s.fh <= 0) return;
+    if (s.input_want.empty()) {
+        wl_surface_set_input_region(s.surf.get(), nullptr);   // all opaque: the whole surface
+    } else {
+        Own<wl_region, wl_region_destroy> r(wl_compositor_create_region(comp.get()));
+        // Buffer px of the newest frame to surface-local logical px (the viewport's size).
+        const double sx = double(lp(s.d.w_pt)) / s.fw, sy = double(lp(s.d.h_pt)) / s.fh;
+        for (const Rect& q : s.input_want) {
+            if (q.w <= 0 || q.h <= 0) continue;
+            const int x0 = int(std::floor(q.x * sx)), y0 = int(std::floor(q.y * sy));
+            wl_region_add(r.get(), x0, y0, int(std::ceil((q.x + q.w) * sx)) - x0, int(std::ceil((q.y + q.h) * sy)) - y0);
+        }
+        wl_surface_set_input_region(s.surf.get(), r.get());
+    }
+    s.input_sent = s.input_want;
+}
+
 // damage: what changed since the previous commit, taken when this commit was reserved.
 void Impl::commit_locked(Surface& s, int buf_id, Rect damage) {
     const ShmRing::Buf* b = s.ring.find(buf_id);
@@ -700,22 +721,7 @@ void Impl::commit_locked(Surface& s, int buf_id, Rect damage) {
         s.cb.reset(wl_surface_frame(s.surf.get()));
         wl_callback_add_listener(s.cb.get(), &kFrame, &s);
     }
-    if (s.input_want != s.input_sent && s.fw > 0 && s.fh > 0) {   // only when the alpha mask changed
-        if (s.input_want.empty()) {
-            wl_surface_set_input_region(s.surf.get(), nullptr);   // all opaque: the whole surface
-        } else {
-            Own<wl_region, wl_region_destroy> r(wl_compositor_create_region(comp.get()));
-            // Buffer px of the newest frame to surface-local logical px (the viewport's size).
-            const double sx = double(lp(s.d.w_pt)) / s.fw, sy = double(lp(s.d.h_pt)) / s.fh;
-            for (const Rect& q : s.input_want) {
-                if (q.w <= 0 || q.h <= 0) continue;
-                const int x0 = int(std::floor(q.x * sx)), y0 = int(std::floor(q.y * sy));
-                wl_region_add(r.get(), x0, y0, int(std::ceil((q.x + q.w) * sx)) - x0, int(std::ceil((q.y + q.h) * sy)) - y0);
-            }
-            wl_surface_set_input_region(s.surf.get(), r.get());
-        }
-        s.input_sent = s.input_want;
-    }
+    send_input_region(s, false);
     wl_surface_commit(s.surf.get());
     if (!s.mapped) {   // child popups waited for this
         s.mapped = true;
@@ -737,7 +743,7 @@ void Impl::try_flush(Surface& s) {   // Wayland thread, under mu
 xdg_positioner* Impl::positioner(const WinDesc& d, const Surface& parent) {
     xdg_positioner* p = xdg_wm_base_create_positioner(wm.get());
     xdg_positioner_set_size(p, lp(d.w_pt), lp(d.h_pt));
-    auto at = [&](int pt, int max_pt) { return int(std::clamp<long long>(std::llround(double(pt) * scale), 0, lp(max_pt) - 1)); };
+    auto at = [&](int pt, int max_pt) { return int(std::clamp<long long>(std::llround(double(pt) * scale.load()), 0, lp(max_pt) - 1)); };
     int x = at(d.x_pt, parent.d.w_pt);
     if (d.above_parent) {
         xdg_positioner_set_anchor_rect(p, x, 0, 1, 1);
@@ -752,6 +758,26 @@ xdg_positioner* Impl::positioner(const WinDesc& d, const Surface& parent) {
                                                     XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y |
                                                     XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y);
     return p;
+}
+
+// W7: the Display setting changed (Wayland thread). Every viewport, popup position and input region
+// is in logical px, so each is sent again now, not only at the window's next size change or frame.
+void Impl::rescale_all(float k) {
+    k = std::clamp(k, 1.0f, 3.0f);
+    std::lock_guard<std::mutex> l(mu);   // input_want is written by present() under mu
+    if (k == scale.load()) return;
+    scale.store(k);
+    for (auto& [id, s] : wins) {
+        wp_viewport_set_destination(s->vp.get(), lp(s->d.w_pt), lp(s->d.h_pt));
+        // shortcut: an xdg_wm_base older than v3 cannot reposition a popup; it keeps its old offset until reopened.
+        if (s->pop && wm_ver >= XDG_POPUP_REPOSITION_SINCE_VERSION)
+            if (Surface* p = get(s->d.parent)) {
+                Own<xdg_positioner, xdg_positioner_destroy> pos(positioner(s->d, *p));
+                xdg_popup_reposition(s->pop.get(), pos.get(), 0);
+            }
+        send_input_region(*s, true);
+        wl_surface_commit(s->surf.get());
+    }
 }
 
 void Impl::set_inhibitor(Surface& s) {
@@ -1040,7 +1066,11 @@ bool WaylandHost::present(uint64_t id, int w, int h, int stride, const uint8_t* 
     return true;
 }
 
-float WaylandHost::ui_scale() const { return impl_->scale; }
+float WaylandHost::ui_scale() const { return impl_->scale.load(); }
+
+void WaylandHost::set_ui_scale(float k) {
+    impl_->post([h = impl_.get(), k] { h->rescale_all(k); });
+}
 
 void WaylandHost::set_state(uint64_t id, WinState st) {
     impl_->post([h = impl_.get(), id, st] {
@@ -1100,6 +1130,53 @@ WindowSink::Stats WaylandHost::stats(uint64_t id) const {
     std::lock_guard<std::mutex> l(impl_->mu);
     auto it = impl_->wins.find(id);
     return it == impl_->wins.end() ? Stats{} : it->second->q.stats();
+}
+
+// ---- LazyDesktop (W7) ----
+
+LazyDesktop::LazyDesktop(Connect connect, HostEvents ev, std::function<void()> on_connected)
+    : connect_(std::move(connect)), ev_(std::move(ev)), on_connected_(std::move(on_connected)) {}
+
+bool LazyDesktop::connected() const {
+    std::shared_lock<std::shared_mutex> l(mu_);
+    return host_ && !lost_->load();
+}
+
+void LazyDesktop::drop_host() {   // caller holds connect_mu_
+    std::unique_ptr<WindowSink> old;
+    {
+        std::unique_lock<std::shared_mutex> l(mu_);   // waits for the sink calls in flight; none can start on it after
+        old = std::move(host_);
+    }
+    old.reset();   // here, outside mu_: ~WaylandHost joins its threads, whose callbacks may call the streamer
+}
+
+void LazyDesktop::disconnect() {
+    std::lock_guard<std::mutex> one(connect_mu_);
+    drop_host();
+}
+
+WindowSink* LazyDesktop::connect() {
+    std::lock_guard<std::mutex> one(connect_mu_);
+    if (connected()) return this;
+    drop_host();   // a lost host goes first (its Wayland thread has ended)
+    // A new flag per host: a late display_lost from an old host cannot mark a new one lost.
+    auto lost = std::make_shared<std::atomic<bool>>(false);
+    HostEvents ev = ev_;
+    ev.display_lost = [lost, owner = ev_.display_lost] {   // Wayland thread: only flags it
+        lost->store(true);
+        if (owner) owner();
+    };
+    auto host = connect_ ? connect_(std::move(ev)) : nullptr;
+    if (!host) return nullptr;
+    host->set_ui_scale(scale_.load());
+    {
+        std::unique_lock<std::shared_mutex> l(mu_);
+        host_ = std::move(host);
+        lost_ = lost;
+    }
+    if (on_connected_) on_connected_();
+    return this;
 }
 
 } // namespace wsm::desktop

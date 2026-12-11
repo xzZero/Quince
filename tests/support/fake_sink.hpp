@@ -28,6 +28,7 @@ public:
         return present_result;
     }
     float ui_scale() const override { return scale; }
+    void set_ui_scale(float k) override { scale = k; log("scale " + std::to_string(int(k * 100))); }
     void set_state(uint64_t id, WinState s) override {
         static const char* const names[] = {"normal", "minimized", "maximized", "fullscreen"};
         log("state " + std::to_string(id) + " " + names[static_cast<int>(s)]);

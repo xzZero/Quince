@@ -29,6 +29,7 @@ public:
     // window yet, or both buffers busy); the latest frame per window is kept and shown on the next frame callback.
     virtual bool present(uint64_t id, int w_px, int h_px, int stride, const uint8_t* bgra, Rect dirty) = 0;
     virtual float ui_scale() const = 0;                 // logical px per guest point (Display setting; auto = 1)
+    virtual void set_ui_scale(float) {}                 // P3 W7: the Display setting changed (1..3)
     virtual void set_state(uint64_t id, WinState) = 0;
     virtual void move_by_user(uint64_t id) = 0;         // xdg_toplevel.move with the last press serial
     virtual void activate(uint64_t id, const std::string& token) = 0;   // "" = request our own token

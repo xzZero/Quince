@@ -31,6 +31,7 @@
 #include "wsm/resource_change.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -92,26 +93,11 @@ std::string json_escape_str(const std::string& s) {
     return out;
 }
 
-// Registry lookup under apps_mu (the installer thread writes the registry too).
-bool find_app(WsmdContext& ctx, const std::string& id, AppBundleInfo& info) {
-    std::lock_guard<std::mutex> lock(ctx.apps_mu);
-    return ctx.apps.find(id, info);
-}
-
 // L-319: the library is the selected instance's app list; call after every select.
 void follow_instance_apps(WsmdContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.apps_mu);
     ctx.apps = AppRegistry(instance_apps_file(ctx.runtime.current()));
     ctx.apps.load();
-}
-
-// {"qcode":"[a-z0-9_]{1,32}"}; nullopt when the pattern does not match.
-std::optional<std::string> qcode_field(const json& j) {
-    std::string q = j.at("qcode").get<std::string>();
-    if (q.empty() || q.size() > 32) return std::nullopt;
-    for (char c : q)
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return std::nullopt;
-    return q;
 }
 
 // The shares as the API shows them (TD-06, owner's policy of 2026-12-07):
@@ -134,33 +120,6 @@ HttpResponse shares_reply(const WsmdContext& ctx) {
     }
     return wsm::http::json_response(200, {{"ok", true}, {"shares", list}, {"default", u8(default_share_folder(root))}});
 }
-
-// Long operations run as jobs (TD-04): the request answers 202 {"ok":true,"job":<id>} at once,
-// and the job's result is the JSON body the route used to return. A job of the same kind that
-// is still running is joined instead of started twice.
-
-using JobKind = std::function<std::string(const json&)>;
-
-JobKind fixed_kind(const char* kind) {
-    return [kind](const json&) { return std::string(kind); };
-}
-
-// serial: the job changes VM, disk or setup state. It never runs beside setup or a serial
-// job of another kind (L-106); both checks run inside exclusive routes, so they cannot race.
-Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false) {
-    return [&ctx, kind = std::move(kind), work = std::move(work), serial](const HttpRequest& req, const json& j) {
-        if (serial && ctx.provisioner.busy()) return busy_response();
-        const uint64_t id = ctx.jobs.start(kind(j), [work, req, j] {
-            const HttpResponse r = work(req, j);
-            json body = json::parse(r.body, nullptr, false);
-            return body.is_discarded() ? json{{"ok", false}, {"error", "Internal error."}} : body;
-        }, serial);
-        if (id == 0) return busy_response();
-        return wsm::http::json_response(202, {{"ok", true}, {"job", id}});
-    };
-}
-
-Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job(ctx, std::move(kind), std::move(work), true); }
 
 // quince.conf with the [proxy] credentials (user:password@ in a proxy URL) replaced by <redacted>.
 std::string redact_config(const std::string& text) {
@@ -280,6 +239,105 @@ bool auto_start_enabled(WsmdContext& ctx) {
     return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
 }
 
+std::string ui_scale_setting(const std::string& root) {
+    std::ifstream f(std::filesystem::path(root) / "runtime" / "config" / "ui-scale");
+    std::string v;
+    std::getline(f, v);
+    while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+    if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return "auto";
+    const int pct = std::stoi(v);
+    return pct >= 100 && pct <= 300 && pct % 25 == 0 ? v : "auto";
+}
+
+float ui_scale_factor(const std::string& setting) {
+    return setting == "auto" ? 1.0f : std::clamp(static_cast<float>(std::atoi(setting.c_str())) / 100.0f, 1.0f, 3.0f);
+}
+
+std::optional<std::string> portal_response_path(const std::string& line, const std::string& handle) {
+    const std::string head = handle + ": org.freedesktop.portal.Request.Response (uint32 ";
+    if (handle.empty() || line.rfind(head, 0) != 0) return std::nullopt;
+    if (line.compare(head.size(), 2, "0,") != 0) return std::string();   // 1 cancelled, 2 failed
+    const auto at = line.find("'uris': <[", head.size());
+    if (at == std::string::npos || at + 11 > line.size()) return std::string();
+    // GVariant text: the string is in '...' (or "..." when it holds a '), backslash escapes inside.
+    const char quote = line[at + 10];
+    if (quote != '\'' && quote != '"') return std::string();
+    std::string uri;
+    size_t i = at + 11;
+    for (; i < line.size() && line[i] != quote; ++i) {
+        if (line[i] == '\\' && i + 1 < line.size()) ++i;
+        uri += line[i];
+    }
+    if (i >= line.size() || uri.rfind("file:///", 0) != 0) return std::string();
+    std::string path;
+    for (size_t k = 7; k < uri.size(); ++k) {   // strict percent decoding; no NUL or control byte
+        unsigned char c = static_cast<unsigned char>(uri[k]);
+        if (c == '%') {
+            if (k + 2 >= uri.size() || !std::isxdigit(static_cast<unsigned char>(uri[k + 1])) ||
+                !std::isxdigit(static_cast<unsigned char>(uri[k + 2]))) return std::string();
+            c = static_cast<unsigned char>(std::stoi(uri.substr(k + 1, 2), nullptr, 16));
+            k += 2;
+        }
+        if (c < 0x20 || c == 0x7f) return std::string();
+        path += static_cast<char>(c);
+    }
+    return path;
+}
+
+std::string portal_pick(const std::string& title, bool directory) {
+    // The Response signal is watched before the request is made, so it cannot be missed.
+    int mon_fd = -1;
+    const pid_t mon = spawn_owned({"/usr/bin/gdbus", "monitor", "--session", "--dest", "org.freedesktop.portal.Desktop"},
+                                  {.stdout_read = &mon_fd});
+    if (mon < 0) return {};
+    std::string buf, picked;
+    const auto read_line = [&](std::chrono::steady_clock::time_point until, std::string& line) {
+        for (;;) {
+            if (const auto nl = buf.find('\n'); nl != std::string::npos) {
+                line = buf.substr(0, nl);
+                buf.erase(0, nl + 1);
+                return true;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            pollfd p{mon_fd, POLLIN, 0};
+            if (left <= 0 || ::poll(&p, 1, static_cast<int>(std::min<long long>(left, 1000))) < 0) return false;
+            if (!(p.revents & (POLLIN | POLLHUP))) continue;
+            char tmp[4096];
+            const ssize_t n = ::read(mon_fd, tmp, sizeof tmp);
+            if (n <= 0 || buf.size() > (1u << 20)) return false;
+            buf.append(tmp, static_cast<size_t>(n));
+        }
+    };
+    std::string line;
+    if (read_line(std::chrono::steady_clock::now() + std::chrono::seconds(5), line)) {   // "Monitoring signals ..."
+        int call_fd = -1;
+        const pid_t call = spawn_owned({"/usr/bin/gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+                                        "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                                        "org.freedesktop.portal.FileChooser.OpenFile", "", title,
+                                        directory ? "{'directory': <true>}" : "{}"}, {.stdout_read = &call_fd});
+        std::string reply;
+        if (call >= 0) {
+            char tmp[1024];
+            for (ssize_t n; reply.size() < 4096 && (n = ::read(call_fd, tmp, sizeof tmp)) != 0;) {
+                if (n < 0) { if (errno == EINTR) continue; break; }
+                reply.append(tmp, static_cast<size_t>(n));
+            }
+            ::close(call_fd);
+            if (!wait_owned(call, std::chrono::seconds(10))) kill_owned(call, std::chrono::milliseconds(200));
+        }
+        // (objectpath '/org/freedesktop/portal/desktop/request/1_42/t',)
+        const auto a = reply.find("'/org/freedesktop/portal/desktop/request/");
+        const auto b = a == std::string::npos ? a : reply.find('\'', a + 1);
+        const std::string handle = b == std::string::npos ? std::string() : reply.substr(a + 1, b - a - 1);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        while (!handle.empty() && read_line(until, line))
+            if (const auto got = portal_response_path(line, handle)) { picked = *got; break; }
+    }
+    ::close(mon_fd);
+    kill_owned(mon, std::chrono::milliseconds(200));
+    return picked;
+}
+
 void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const Handler index_page = [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
@@ -336,7 +394,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(ctx.runtime.current().setup_running())) {
             error = "Stop setup before changing its storage location.";
         } else {
-            const auto selected = ctx.pick_folder ? ctx.pick_folder() : std::string();   // no picker until P3
+            const auto selected = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
             } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error)) {
@@ -541,7 +599,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // Adds a folder the user picks: read-write, but read-only on the Windows drive, in the user
     // folder or as a whole drive until they change it (default_share_access).
     r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx](const HttpRequest& req, const json& j) {
-        const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // no picker until P3
+        const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
         const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
         const std::filesystem::path root(ctx.root);
@@ -625,6 +683,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"pid", rt.pid},
                         {"ssh_port", runtime_ssh_port(ctx.root, rt.instance)}, {"qmp_reachable", rt.qmp_reachable},
                         {"guest_connected", connected}, {"vcpus", vcpus}, {"ram_mb", ram_mb},
+                        // P3 W7: Mac windows on the desktop now, and whether a host display is connected (never connects).
+                        {"open_windows", ctx.open_windows ? ctx.open_windows() : size_t{0}},
+                        {"display", ctx.display_connected && ctx.display_connected()},
                         {"graphics", graphics_for(macos_profile(instance_macos(vm)), load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
         resp = wsm::http::json_response(200, body);
         return resp;

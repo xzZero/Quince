@@ -20,6 +20,8 @@
 #include "wsm/guest_setup.hpp"
 #include "wsm/share_policy.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -544,10 +546,6 @@ bool WindowStreamer::copy_to_guest(const std::string& local, const std::string& 
     return scp(local, "wsm@127.0.0.1:" + remote_rel, 120 * 60 * 1000) == 0;   // a 12 GB Xcode archive on a slow disk
 }
 
-bool WindowStreamer::copy_from_guest(const std::string& remote, const std::string& local) const {
-    return scp("wsm@127.0.0.1:" + remote, local, 120000) == 0;
-}
-
 void WindowStreamer::kick() {
     kick_watch_.store(true);
     {
@@ -729,10 +727,14 @@ void WindowStreamer::reveal_windows_drives() {
 
 void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths) {
     GuestWin g;
-    if (!lookup(host_window_id, g) || paths.empty()) return;
+    if (lookup(host_window_id, g)) open_files(g.bundle, paths);
+}
+
+void WindowStreamer::open_files(const std::string& bundle, const std::vector<std::string>& paths) {
+    if (paths.empty()) return;
     bool share_on;
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
-    helper([this, bundle = g.bundle, list = paths, share_on] {
+    helper([this, bundle, list = paths, share_on] {
         if (share_on) mount_share();
         const auto guarded = share_protected_paths(wsm::core::resolve_wsm_root(), wsm::core::exe_dir(), wsm::core::asset_dir());
         const auto refuse = [&](const char* why) { stream_log(root_) << "drop: refused " << why << "\n"; };   // never the path
@@ -993,27 +995,25 @@ void WindowStreamer::stop() {
     close_shell();
 }
 
+std::vector<GuestWin> WindowStreamer::windows() const {
+    std::vector<GuestWin> out;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& [wid, g] : wins_) out.push_back(g);
+    return out;
+}
+
 std::string WindowStreamer::debug_json() const {
-    std::vector<GuestWin> wins;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        for (const auto& [wid, g] : wins_) wins.push_back(g);
-    }
     // stats() outside mu_ keeps mu_ short. upsert/destroy do run under mu_ (apply_window_list):
     // that relies on WindowSink's rule that its calls never call back into the streamer.
-    std::ostringstream o;
-    o << "[";
-    bool first = true;
-    for (const auto& g : wins) {
+    // Built with nlohmann: owner and bundle are guest strings (WSMac TD-20).
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto& g : windows()) {
         const auto st = sink_.stats(kIdBase | g.wid);
-        o << (first ? "" : ",") << "{\"wid\":" << g.wid << ",\"pid\":" << g.pid << ",\"layer\":" << g.layer << ",\"z\":" << g.z
-          << ",\"x\":" << g.x << ",\"y\":" << g.y << ",\"w\":" << g.w << ",\"h\":" << g.h << ",\"missing\":" << g.missing << ",\"covered\":" << g.covered_rects
-          << ",\"bundle\":\"" << g.bundle << "\",\"identity_sent\":" << (g.created ? "true" : "false")
-          << ",\"presented\":" << st.presented << ",\"skipped\":" << st.skipped << "}";
-        first = false;
+        list.push_back({{"wid", g.wid}, {"pid", g.pid}, {"layer", g.layer}, {"z", g.z}, {"x", g.x}, {"y", g.y}, {"w", g.w},
+                        {"h", g.h}, {"missing", g.missing}, {"covered", g.covered_rects}, {"owner", g.owner}, {"bundle", g.bundle},
+                        {"identity_sent", g.created}, {"presented", st.presented}, {"skipped", st.skipped}});
     }
-    o << "]";
-    return o.str();
+    return list.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 // The last presented frame as a 32-bit top-down BMP (diagnostics).
@@ -2292,6 +2292,9 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
     };
     // Files from GNOME (paths already parsed by the host). The drop point is not used: macOS opens them in the app.
     h.drop = [this](uint64_t id, std::vector<std::string> paths, double, double) { open_dropped_files(id, paths); };
+    // W5/W7: the host selection goes to the guest; Settings > clipboard off stops the host reading it at all.
+    h.host_selection = [this](std::string text) { set_guest_clipboard(text); };
+    h.clipboard_on = [this] { return clip_on_.load(); };
     h.configure = [this](uint64_t id, int w, int h_px, desktop::WinState st) { on_configure(id, w, h_px, st); };
     // GNOME's close button, Alt+F4, the dock's Quit for the window: its red button (P6 C1).
     h.close = [this](uint64_t id) {
@@ -2351,9 +2354,9 @@ void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, deskto
     request_place(p);
 }
 
-// Under mu_: every window again (sync_host_window), so the sink sizes it at its new ui_scale.
-// shortcut: WaylandHost only resizes a viewport when w_pt changes and keeps popup positions; W7,
-// which sets the scale, must refresh both (and the input regions) on a scale change.
+// Under mu_: every window again (sync_host_window). quinced calls it after a new host connection
+// (the windows are made there) and after a Display setting change (WaylandHost::set_ui_scale has
+// refreshed the viewports, popup positions and input regions itself, W7).
 void WindowStreamer::rescale() {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& [wid, g] : wins_) if (g.created) sync_host_window(g);

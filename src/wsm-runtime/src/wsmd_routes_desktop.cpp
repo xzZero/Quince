@@ -1,68 +1,315 @@
-// quinced's desktop route group (P3): app windows, the stream, UI settings, port rules and USB.
-// Moved verbatim from wsmd_routes.cpp by P1 A5a; not built until P3.
-// P3 brings back in WsmdContext: streamer, ui_scale_setting, apply_ui_scale, and (beta.1) hmp and
-// port_probe for the port rules; compositor and clipboard were deleted in P0, so their uses go.
-// It uses core helpers of wsmd_routes.cpp (serial_job, as_job, fixed_kind, find_app, qcode_field,
-// json_escape_str, read_file_text, path_utf8, read_wsmacconfig, write_wsmacconfig), which P3 shares.
-// /api/apps/import (host-side .app registration) is deleted by P3 W7 (decision 15).
+// quinced's desktop route group (P3): app windows, the stream and the UI settings. Moved from
+// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives).
+// It registers none of the core routes (/api/apps, /api/apps/icon, /api/apps/install*,
+// /api/apps/add-builtin, /api/apps/remove, /api/diagnostics/show stay in wsmd_routes.cpp; round 6 I3).
+// /api/apps/import (host-side .app registration) is deleted (decision 15): a .app goes through
+// POST /api/apps/install like any other file.
 #include "wsm/wsmd_routes.hpp"
-#include "wsm/port_rules.hpp"
-#include "wsm/qmp_unix.hpp"
-#include "wsm/shell_integration.hpp"
-#include "wsm/usb_passthrough.hpp"
+#include "wsmd_routes_internal.hpp"
+#include "wsm/clipboard_bridge.hpp"
+#include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
-#include "wsm/wsmac_config.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+// Every handler has the router's (request, body) signature; many use neither.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 
 namespace wsm::runtime {
+
+using wsm::http::HttpRequest;
+using wsm::http::HttpResponse;
+using wsm::http::json_response;
+using json = nlohmann::json;
+using namespace routes_internal;   // kDefault, find_app, qcode_field, as_job, serial_job, fixed_kind
+
 namespace {
 
-std::string pick_macos_file_dialog() {
-    std::string out;
-    // Run GetOpenFileNameW on a dedicated STA thread so it never deadlocks wsmd's MTA thread
-    std::thread sta_dlg([&]() {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        wchar_t file_buf[MAX_PATH * 4] = {};
-        HWND owner = FindWindowW(wsm::product::kManagerWindowClass, nullptr);
-        if (owner) SetForegroundWindow(owner);
-        OPENFILENAMEW ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = owner;
-        ofn.lpstrFilter = L"macOS Apps & Installers (*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg)\0*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg\0All Files (*.*)\0*.*\0";
-        ofn.lpstrFile = file_buf;
-        ofn.nMaxFile = MAX_PATH * 4;
-        ofn.lpstrTitle = L"Select a macOS Application (.dmg, .pkg, .zip)";
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameW(&ofn)) {
-            int len = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);
-            if (len > 1) {
-                out.resize(static_cast<size_t>(len - 1));
-                WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, out.data(), len, nullptr, nullptr);
-            }
-        }
-        if (SUCCEEDED(hr)) CoUninitialize();
-    });
-    sta_dlg.join();
-    return out;
-}
+HttpResponse fail(int status, const std::string& why) { return json_response(status, {{"ok", false}, {"error", why}}); }
 
-// The app's icon as PNG: the PNG payload stored inside the .ico written at import time.
-std::string icon_png_cached(const std::string& root, const wsm::runtime::AppBundleInfo& info) {
-    const std::string ico = wsm::runtime::app_icon_file(root, info.id, ".ico");
-    if (ico.empty()) return {};
-    if (!std::filesystem::exists(ico) && !info.icon_path.empty())
-        wsm::runtime::convert_icns_to_ico(info.icon_path, ico);
-    std::ifstream f(ico, std::ios::binary);
-    if (!f) return {};
-    std::string d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    auto p = d.find("\x89PNG");
-    return p == std::string::npos ? std::string{} : d.substr(p);
-}
+// No graphical session (CLI-only, an SSH login): what the routes that need a window answer.
+HttpResponse no_display() { return fail(503, "no graphical session"); }
 
-std::string app_launch_kind(const json& j) { return "app-launch:" + j.at("id").get<std::string>(); }
+// The activation token from the launcher (xdg-activation, L4/W4): [A-Za-z0-9._:-]{1,256}, else "".
+std::string activation_token(const json& j) {
+    const auto it = j.find("activation_token");
+    if (it == j.end() || !it->is_string()) return {};
+    const std::string t = it->get<std::string>();
+    if (t.empty() || t.size() > 256) return {};
+    for (unsigned char c : t)
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == ':' || c == '-')) return {};
+    return t;
+}
 
 } // namespace
 
 void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    const std::filesystem::path config = std::filesystem::path(ctx.root) / "runtime" / "config";
+
+    // Clipboard sharing with Mac apps (TD-35): on unless runtime/config/clipboard-off exists.
+    const auto clipboard_off = config / "clipboard-off";
+    r.add({"GET", "/api/settings/clipboard", [clipboard_off](const HttpRequest& req, const json& j) {
+        return json_response(200, {{"enabled", clipboard_flag_on(clipboard_off)}});
+    }, kDefault, false, false});
+    r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
+        const bool enabled = j.at("enabled").get<bool>();
+        const bool ok = set_clipboard_flag(clipboard_off, enabled);
+        if (ok && ctx.clipboard_changed) ctx.clipboard_changed(enabled);   // quinced: streamer.set_clipboard_enabled
+        return json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
+    }, kDefault, true, false});
+
+    // General > "Open .dmg and .pkg files with Quince" (beta.1's opt-in file-associations marker).
+    const auto associations = config / "file-associations";
+    r.add({"GET", "/api/settings/file-associations", [associations](const HttpRequest& req, const json& j) {
+        return json_response(200, {{"enabled", std::filesystem::exists(associations)}});
+    }, kDefault, false, false});
+    r.add({"POST", "/api/settings/file-associations", [&ctx, associations](const HttpRequest& req, const json& j) {
+        const bool enabled = j.at("enabled").get<bool>();
+        if (ctx.file_associations && !ctx.file_associations(enabled))
+            return fail(500, "Quince couldn't change the file associations.");
+        std::error_code ec;
+        if (enabled) {
+            std::filesystem::create_directories(associations.parent_path(), ec);
+            std::ofstream(associations, std::ios::trunc) << "on\n";
+        } else {
+            std::filesystem::remove(associations, ec);
+        }
+        return json_response(std::filesystem::exists(associations) == enabled ? 200 : 500, {{"ok", true}, {"enabled", enabled}});
+    }, kDefault, true, false});
+
+    // Display > "Mac app size": "auto" (GNOME's own scaling, 1 logical px per point) or 100..300 %.
+    r.add({"GET", "/api/settings/ui-scale", [&ctx](const HttpRequest& req, const json& j) {
+        const std::string setting = ui_scale_setting(ctx.root);
+        return json_response(200, {{"setting", setting}, {"scale", static_cast<int>(std::lround(ui_scale_factor(setting) * 100))}});
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/ui-scale", [&ctx, config](const HttpRequest& req, const json& j) {
+        // Body {"setting":"auto"} or {"setting":100..300} in steps of 25.
+        const json& setting = j.at("setting");
+        const std::string value = setting.is_string() ? setting.get<std::string>() : std::string();
+        const long long pct = setting.is_number_integer() ? setting.get<long long>() : 0;
+        if (value != "auto" && !(pct >= 100 && pct <= 300 && pct % 25 == 0)) return json_response(400, {{"ok", false}});
+        std::error_code ec;
+        std::filesystem::create_directories(config, ec);
+        std::ofstream(config / "ui-scale", std::ios::trunc) << (value == "auto" ? "auto" : std::to_string(pct)) << "\n";
+        if (ctx.apply_ui_scale) ctx.apply_ui_scale();
+        return json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
+    // UI-1: the Manager's theme ("system" follows the desktop) and accent ("system" or #rrggbb), and
+    // (UI-B) its style ("fluent" or "orchard"), lines in runtime/config/theme. It is per-user UI
+    // state, so not a quince.conf key. An older file without a style line reads as fluent.
+    const auto theme_file = config / "theme";
+    const auto read_theme = [theme_file] {
+        json t{{"theme", "system"}, {"accent", "system"}, {"style", "fluent"}};
+        std::ifstream in(theme_file);
+        for (std::string line; std::getline(in, line);) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "theme" || k == "accent" || k == "style") t[k] = v;
+        }
+        return t;
+    };
+    const auto valid_accent = [](const std::string& v) {
+        return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
+    };
+    r.add({"GET", "/api/settings/theme", [read_theme](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        // shortcut: GNOME's default blue, not the desktop's accent-color setting; G1 reads the portal's Settings when it styles the Manager.
+        t["accent_system"] = "#3584e4";
+        return json_response(200, t);
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/theme", [read_theme, valid_accent, theme_file, config](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        const auto take = [&](const char* key, const auto& ok) {
+            const auto f = j.find(key);
+            if (f == j.end()) return true;
+            if (!f->is_string() || !ok(f->get<std::string>())) return false;
+            std::string v = f->get<std::string>();
+            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            t[key] = v;
+            return true;
+        };
+        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
+                        take("accent", valid_accent) &&
+                        take("style", [](const std::string& v) { return v == "fluent" || v == "orchard"; });
+        if (!ok) return fail(400, "Choose a theme (system, light, dark), an accent (system or #rrggbb) and a style (fluent, orchard).");
+        std::error_code ec;
+        std::filesystem::create_directories(config, ec);
+        std::ofstream(theme_file, std::ios::trunc) << "theme=" << t["theme"].get<std::string>() << "\naccent=" << t["accent"].get<std::string>()
+                                                 << "\nstyle=" << t["style"].get<std::string>() << "\n";
+        return json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
+    // Finder at the shared folders inside macOS (~/Windows/<share>).
+    r.add({"POST", "/api/fs/open", [&ctx, job = serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
+        std::string start_err;
+        if (!ctx.share.enabled()) return fail(409, "Turn on the shared folders in macOS first.");
+        if (!ctx.runtime.ensure_running(start_err)) return fail(409, start_err);
+        for (int i = 0; i < 60 && !ctx.streamer->watching(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!ctx.streamer->watching()) return fail(409, "macOS is still starting. Try again in a minute.");
+        ctx.streamer->reveal_windows_drives();
+        return json_response(200, {{"ok", true}});
+    })](const HttpRequest& req, const json& j) {
+        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
+        return job(req, j);
+    }, kDefault, true, false});
+
+    // Settings > Apps > Add: a host installer file, through the portal (quinced sets pick_app).
+    r.add({"POST", "/api/dialog/pick-app", as_job(ctx, fixed_kind("pick-app-dialog"), [&ctx](const HttpRequest& req, const json& j) {
+        const std::string picked = ctx.pick_app ? ctx.pick_app() : std::string();
+        if (picked.empty()) return json_response(200, {{"ok", false}, {"cancelled", true}});
+        return json_response(200, {{"ok", true}, {"path", picked}});
+    }), kDefault, true, false});
+
+    // {id, files?: [host paths, at most 32], activation_token?}. An unknown app is answered at once,
+    // and so is a host without a display (before macOS is started). Single instance: a launch of an
+    // app whose launch job still runs, with no files, joins that job (JobRunner key launch:<id>).
+    // Not serial: two apps (or files for a running one) may open side by side; setup and a stop
+    // still refuse it (L-106).
+    const auto file_launches = std::make_shared<std::atomic<uint64_t>>(0);
+    r.add({"POST", "/api/apps/launch", [&ctx, file_launches](const HttpRequest& req, const json& j) {
+        const std::string id = j.at("id").get<std::string>();
+        AppBundleInfo info;
+        if (!find_app(ctx, id, info)) return fail(404, "App not found");
+        std::vector<std::string> files;
+        if (const auto f = j.find("files"); f != j.end()) {
+            if (!f->is_array() || f->size() > 32) return fail(400, "files is a list of at most 32 paths.");
+            for (const auto& p : *f) {
+                if (!p.is_string()) return fail(400, "files is a list of at most 32 paths.");
+                files.push_back(p.get<std::string>());   // each is checked by open_files (W6 rules)
+            }
+        }
+        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
+        if (ctx.provisioner.busy()) return busy_response();
+        if (ctx.jobs.running("vm-stop") || ctx.jobs.running("vm-terminate")) return fail(409, "macOS is shutting down. Try again when it has stopped.");
+        const std::string token = activation_token(j);
+        const std::string kind = "launch:" + info.id + (files.empty() ? "" : ":" + std::to_string(++*file_launches));
+        const uint64_t job = ctx.jobs.start(kind, [&ctx, info, files, token]() -> json {
+            std::string err;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool was_running = ctx.runtime.status().state == RtState::Running;
+            if (!ctx.runtime.ensure_running(err)) return {{"ok", false}, {"error", err}};
+            // Reconnect the window watcher only after a resume or boot (every launch re-created every window).
+            if (!was_running || !ctx.streamer->watching()) ctx.streamer->kick();
+            // A cold boot: wait for macOS (at most 3 min) while QEMU runs.
+            for (int i = 0; i < 180 && !ctx.guest_link.connected(); ++i) {
+                const auto st = ctx.runtime.status().state;
+                if (st != RtState::Running && st != RtState::Starting) break;
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            const bool sent = ctx.streamer->launch_app(info.id, err, token);
+            if (!files.empty()) ctx.streamer->open_files(info.id, files);
+            json out{{"ok", true}, {"dispatched", sent},
+                     {"ms", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()},
+                     {"runtime_state", rt_state_name(ctx.runtime.status().state)}};
+            // Xcode with the default memory: macOS runs out while it indexes or builds and Xcode quits.
+            if (info.id == "com.apple.dt.Xcode") {
+                int cpus = 4;
+                uint64_t mib = 5120;
+                ctx.runtime.resources(cpus, mib);
+                if (mib < 8192) out["hint"] = "Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources.";
+            }
+            return out;
+        });
+        if (job == 0) return busy_response();
+        return json_response(202, {{"ok", true}, {"job", job}});
+    }, kDefault, true, false});
+
+    // Apps whose quit macOS did not confirm (L-117): they keep running, e.g. behind a consent
+    // prompt. [{"pid","bundle"}]. Force quit is the user's explicit choice and takes only a listed pid.
+    r.add({"GET", "/api/apps/quit-unconfirmed", [&ctx](const HttpRequest& req, const json& j) {
+        json list = json::array();
+        if (ctx.streamer)
+            for (const auto& e : ctx.streamer->unconfirmed_quits()) list.push_back({{"pid", e.pid}, {"bundle", e.bundle}});
+        return json_response(200, list);
+    }, kDefault, false, false});
+    r.add({"POST", "/api/apps/force-quit", [&ctx](const HttpRequest& req, const json& j) {
+        const auto pid = j.find("pid");
+        if (pid == j.end() || !pid->is_number_unsigned() || pid->get<uint64_t>() == 0 || pid->get<uint64_t>() > UINT32_MAX)
+            return fail(400, "Invalid pid.");
+        std::string err = "That app has no pending quit.";
+        if (!ctx.streamer || !ctx.streamer->force_quit(pid->get<uint32_t>(), err)) return fail(409, err);
+        return json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
+    r.add({"POST", "/api/apps/check", [&ctx](const HttpRequest& req, const json& j) {
+        // The app was opened but no window came (#155): why, in words the user can act on.
+        AppBundleInfo info;
+        if (!find_app(ctx, j.at("id").get<std::string>(), info)) return fail(404, "App not found");
+        if (!ctx.streamer) return no_display();
+        const std::string res = ctx.streamer->check_app(info.bundle_path);
+        const auto sp = res.find(' ');
+        const std::string reason = res.substr(0, sp), detail = sp == std::string::npos ? "" : res.substr(sp + 1);
+        std::string msg;
+        if (reason == "running") msg = detail == "menu-bar" ? info.name + " is running in the macOS menu bar (it has no window)." : "";
+        else if (reason == "arm64") msg = info.name + " is built only for Apple silicon Macs and can't run in Quince's macOS.";
+        else if (reason == "needs-macos") msg = info.name + " needs a newer macOS (" + detail.substr(0, detail.find(' ')) + ") than Quince's runtime has.";
+        else if (reason == "crashed") msg = info.name + " quit while starting (" + detail + "). It may need hardware or a macOS feature Quince's runtime doesn't have.";
+        else if (reason == "damaged") msg = info.name + " looks damaged (" + detail + "). Try adding it again from a fresh download.";
+        else if (reason == "missing") msg = info.name + " is no longer installed in macOS. Add it again.";
+        else if (reason == "unknown") msg = info.name + " didn't open a window. It may still be starting; try opening it again.";
+        return json_response(200, {{"ok", true}, {"reason", reason}, {"message", msg}});
+    }, kDefault, true, false});
+
+    r.add({"GET", "/api/stream/status", [&ctx](const HttpRequest& req, const json& j) {
+        WindowStreamer* s = ctx.streamer;
+        return json_response(200, {{"watching", s && s->watching()}, {"launching", s && s->launching()},
+                                   {"setup_active", s && s->setup_active()}, {"setup_needs_attention", s && s->setup_needs_attention()},
+                                   {"windows", s ? s->window_count() : size_t{0}}, {"frames", s ? s->frames_presented() : uint64_t{0}},
+                                   {"transport", s && s->vnc_live() ? "vnc" : "screendump"}, {"latency_end", "commit"}});
+    }, kDefault, false, false});
+    r.add({"GET", "/api/stream/latency", [&ctx](const HttpRequest& req, const json& j) {
+        if (!ctx.streamer) return no_display();
+        return HttpResponse{200, ctx.streamer->latency_json(), "application/json", {}};
+    }, kDefault, true, false});
+    r.add({"POST", "/api/stream/key", [&ctx](const HttpRequest& req, const json& j) {
+        // Diagnostics: body = QEMU qcode ("a", "ret"); pressed through the same path as a real key.
+        const auto qcode = qcode_field(j);
+        if (!qcode) return fail(400, "Invalid key.");
+        if (!ctx.streamer) return no_display();
+        ctx.streamer->debug_key(*qcode);
+        return json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+    r.add({"GET", "/api/stream/windows", [&ctx](const HttpRequest& req, const json& j) {
+        return HttpResponse{200, ctx.streamer ? ctx.streamer->debug_json() : "[]", "application/json", {}};
+    }, kDefault, true, false});
+    r.add({"POST", "/api/stream/dump", [&ctx](const HttpRequest& req, const json& j) {
+        // Body {"window_id"}: runtime window id. Saves the frame last presented for it (diagnostics).
+        const json& id_field = j.at("window_id");
+        if (!id_field.is_number_unsigned() || id_field.get<uint64_t>() > UINT32_MAX) return json_response(400, {{"ok", false}});
+        const uint32_t window_id = id_field.get<uint32_t>();
+        const auto out = std::filesystem::path(ctx.root) / "cache" / "tmp" / ("frame-" + std::to_string(window_id) + ".bmp");
+        const bool ok = ctx.streamer && ctx.streamer->debug_dump_frame(window_id, out.string());
+        return json_response(ok ? 200 : 404, {{"ok", ok}});
+    }, kDefault, true, false});
+
+    r.add({"GET", "/api/windows", [&ctx](const HttpRequest& req, const json& j) {
+        // Built with nlohmann: titles and owners are guest strings (WSMac TD-19, TD-20).
+        json list = json::array();
+        if (ctx.streamer)
+            for (const auto& w : ctx.streamer->windows())
+                list.push_back({{"id", WindowStreamer::kIdBase | w.wid}, {"pid", w.pid}, {"title", w.owner.empty() ? w.bundle : w.owner},
+                                {"owner", w.owner}, {"bundle", w.bundle}, {"width", w.w}, {"height", w.h}});
+        return HttpResponse{200, list.dump(-1, ' ', false, json::error_handler_t::replace), "application/json", {}};
+    }, kDefault, true, false});
+}
+
+
+// N1 (port rules, J5b) and D2 (USB) finish these beta.1 handlers, moved here verbatim by P1 A5a; they
+// are not built until then (port_rules.hpp and usb_passthrough.hpp are their beta.1 imports).
+#if 0
+void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const Handler usb = [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         const std::string& method = req.method;
@@ -70,7 +317,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         // These QMP devices last only for the current QEMU process.
         static std::string usb_vm_pid;
         static std::set<std::string> attached_usb;
-        std::string pid = read_file_text(ctx.runtime.vm_dir() + "\\qemu.pid");
+        std::string pid = read_file_text(ctx.runtime.vm_dir() + "/qemu.pid");
         if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
         std::vector<wsm::runtime::UsbDevice> devices;
         if (!wsm::runtime::enumerate_usb(ctx.root, devices)) {
@@ -101,7 +348,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const std::string qid = wsm::runtime::usb_qom_id(target);
             bool attach = path == "/api/usb/attach";
             if (!valid || (found != 1 && attach) || pid.empty() ||
-                std::filesystem::exists(ctx.root + "\\runtime\\config\\setup-running") ||
+                std::filesystem::exists(ctx.runtime.current().setup_running()) ||
                 (attach && attached_usb.count(id)) || (!attach && !attached_usb.count(id))) {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Device unavailable. Refresh the list and start macOS.\"}");
             } else {
@@ -231,280 +478,6 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         remove_port_rule(rule, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()));
         return wsm::http::json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
-
-    r.add({"GET", "/api/settings/ui-scale", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", "{\"setting\":\"" + ctx.ui_scale_setting() + "\",\"scale\":" +
-                             std::to_string(static_cast<int>(std::lround(ctx.compositor.ui_scale() * 100))) +
-                             ",\"windows\":" + std::to_string(static_cast<int>(std::lround(GetDpiForSystem() * 100.0 / 96))) + "}");
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"POST", "/api/settings/ui-scale", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Body {"setting":"auto"} or {"setting":100..300} in steps of 25.
-        const json& setting = j.at("setting");
-        const std::string value = setting.is_string() ? setting.get<std::string>() : std::string();
-        const long long pct = setting.is_number_integer() ? setting.get<long long>() : 0;
-        if (value == "auto" || (pct >= 100 && pct <= 300 && pct % 25 == 0)) {
-            std::error_code uec;
-            std::filesystem::create_directories(ctx.root + "\\runtime\\config", uec);
-            std::ofstream(ctx.root + "\\runtime\\config\\ui-scale") << (value == "auto" ? "auto" : std::to_string(pct)) << "\n";
-            ctx.apply_ui_scale();
-            resp = http_response(200, "OK", "{\"ok\":true}");
-        } else {
-            resp = http_response(400, "Bad Request", "{\"ok\":false}");
-        }
-        return resp;
-    }, kDefault, true, false});
-
-    // UI-1: the Manager's theme ("system" follows Windows) and accent ("system" or #rrggbb), and
-    // (UI-B) its style ("fluent" or "orchard"), lines in runtime\config\theme. It is per-user UI
-    // state, so not a .wsmacconfig key. An older file without a style line reads as fluent.
-    const auto theme_file = ctx.root + "\\runtime\\config\\theme";
-    const auto read_theme = [theme_file] {
-        json t{{"theme", "system"}, {"accent", "system"}, {"style", "fluent"}};
-        std::ifstream in(theme_file);
-        for (std::string line; std::getline(in, line);) {
-            const auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent" || k == "style") t[k] = v;
-        }
-        return t;
-    };
-    const auto valid_accent = [](const std::string& v) {
-        return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
-    };
-    r.add({"GET", "/api/settings/theme", [read_theme](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        // The Windows accent: HKCU DWM AccentColor is 0xAABBGGRR. Fluent's default blue when unset.
-        DWORD abgr = 0, size = sizeof(abgr);
-        char hex[8] = "#005fb8";
-        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", RRF_RT_REG_DWORD, nullptr, &abgr, &size) == ERROR_SUCCESS)
-            snprintf(hex, sizeof(hex), "#%02x%02x%02x", static_cast<unsigned>(abgr & 0xff), static_cast<unsigned>((abgr >> 8) & 0xff), static_cast<unsigned>((abgr >> 16) & 0xff));
-        t["accent_system"] = hex;
-        return wsm::http::json_response(200, t);
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/theme", [read_theme, valid_accent, theme_file, &ctx](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        const auto take = [&](const char* key, const auto& ok) {
-            const auto f = j.find(key);
-            if (f == j.end()) return true;
-            if (!f->is_string() || !ok(f->get<std::string>())) return false;
-            std::string v = f->get<std::string>();
-            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            t[key] = v;
-            return true;
-        };
-        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
-                        take("accent", valid_accent) &&
-                        take("style", [](const std::string& v) { return v == "fluent" || v == "orchard"; });
-        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb) and a style (fluent, orchard)."}});
-        std::error_code ec;
-        std::filesystem::create_directories(ctx.root + "\\runtime\\config", ec);
-        std::ofstream(theme_file, std::ios::trunc) << "theme=" << t["theme"].get<std::string>() << "\naccent=" << t["accent"].get<std::string>()
-                                                 << "\nstyle=" << t["style"].get<std::string>() << "\n";
-        return wsm::http::json_response(200, json{{"ok", true}});
-    }, kDefault, true, false});
-
-    r.add({"POST", "/api/fs/open", serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Finder at the Windows drives inside macOS (~/Windows/C, ~/Windows/D ...).
-        std::string start_err;
-        if (!ctx.share.enabled()) {
-            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Turn on Windows drives in macOS first.\"}");
-        } else if (!ctx.runtime.ensure_running(start_err)) {
-            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
-        } else {
-            std::thread([&ctx] {
-                for (int i = 0; i < 60 && !ctx.streamer.watching(); ++i) Sleep(1000);
-                if (ctx.streamer.watching()) ctx.streamer.reveal_windows_drives();
-            }).detach();
-            resp = http_response(200, "OK", "{\"ok\":true}");
-        }
-        return resp;
-    }), kDefault, true, false});
-
-    r.add({"POST", "/api/dialog/pick-app", as_job(ctx, fixed_kind("pick-app-dialog"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        std::string picked = pick_macos_file_dialog();
-        if (picked.empty()) {
-            resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-        } else {
-            resp = http_response(200, "OK", "{\"ok\":true,\"path\":\"" + json_escape_str(picked) + "\"}");
-        }
-        return resp;
-    }), kDefault, true, false});
-
-    r.add({"POST", "/api/apps/import", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const std::string app_path = j.at("path").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        std::string imp_err;
-        bool registered;
-        { std::lock_guard<std::mutex> lock(ctx.apps_mu); registered = ctx.apps.register_app(app_path, info, imp_err); }
-        if (registered) {
-            std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
-            if (!info.icon_path.empty() && !ico_out.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
-            std::string lnk;
-            wsm::runtime::create_app_start_menu_shortcut(info.name, info.id, ico_out, lnk);
-            resp = http_response(200, "OK", "{\"ok\":true,\"id\":\"" + json_escape_str(info.id) + "\",\"name\":\"" + json_escape_str(info.name) + "\"}");
-        } else {
-            resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(imp_err) + "\"}");
-        }
-        return resp;
-    }, kDefault, true, false});
-
-    const Handler launch_job = serial_job(ctx, app_launch_kind, [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        ++ctx.foreground_requests;
-        const std::string app_id = j.at("id").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        if (!find_app(ctx, app_id, info)) {
-            resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        } else {
-            std::string start_err;
-            // Opens the app inside the runtime; its windows then appear on the Windows desktop.
-            // A paused runtime resumes instantly; a cold one boots, and the open is retried
-            // in the background so this request returns at once.
-            auto t0 = GetTickCount64();
-            const bool was_running = ctx.runtime.status().state == wsm::runtime::RtState::Running;
-            ctx.runtime.ensure_running(start_err);
-            // Reconnect the window watcher only after a resume/boot. Doing it on every launch
-            // dropped and re-created every open window (flicker) and slowed the launch.
-            if (!was_running || !ctx.streamer.watching()) ctx.streamer.kick();
-            std::string launch_err;
-            bool sent = ctx.streamer.launch_app(info.id, launch_err);
-            if (!sent) {
-                std::string id = info.id;
-                std::thread([&ctx, id] {
-                    std::string e;
-                    for (int i = 0; i < 60 && !ctx.streamer.launch_app(id, e); ++i) Sleep(3000);
-                }).detach();
-            }
-            // Xcode with the default 5 GB: macOS runs out of memory while it indexes or builds
-            // and Xcode quits. Point at Settings > Resources.
-            std::string hint;
-            if (info.id == "com.apple.dt.Xcode") {
-                int cpus = 4; uint64_t mib = 5120;
-                ctx.runtime.resources(cpus, mib);
-                if (mib < 8192) hint = ",\"hint\":\"Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources.\"";
-            }
-            resp = http_response(200, "OK",
-                                 std::string("{\"ok\":true") + hint + ",\"dispatched\":" + (sent ? "true" : "false") +
-                                 ",\"ms\":" + std::to_string(GetTickCount64() - t0) +
-                                 ",\"runtime_state\":\"" + std::string(wsm::runtime::rt_state_name(ctx.runtime.status().state)) + "\"}");
-        }
-        return resp;
-    });
-    // An unknown app is answered at once; only a real launch becomes a job.
-    r.add({"POST", "/api/apps/launch", [&ctx, launch_job](const HttpRequest& req, const json& j) {
-        AppBundleInfo info;
-        if (!find_app(ctx, j.at("id").get<std::string>(), info))
-            return http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        return launch_job(req, j);
-    }, kDefault, true, false});
-
-    // Apps whose quit macOS did not confirm (L-117): they keep running, e.g. behind a consent
-    // prompt. [{"pid","bundle"}]. Force quit is the user's explicit choice and takes only a
-    // listed pid.
-    r.add({"GET", "/api/apps/quit-unconfirmed", [&ctx](const HttpRequest& req, const json& j) {
-        json list = json::array();
-        for (const auto& e : ctx.streamer.unconfirmed_quits()) list.push_back({{"pid", e.pid}, {"bundle", e.bundle}});
-        return wsm::http::json_response(200, list);
-    }, kDefault, false, false});
-
-    r.add({"POST", "/api/apps/force-quit", [&ctx](const HttpRequest& req, const json& j) {
-        const auto pid = j.find("pid");
-        if (pid == j.end() || !pid->is_number_unsigned() || pid->get<uint64_t>() == 0 || pid->get<uint64_t>() > UINT32_MAX)
-            return wsm::http::json_response(400, {{"ok", false}, {"error", "Invalid pid."}});
-        std::string err;
-        if (!ctx.streamer.force_quit(pid->get<uint32_t>(), err)) return wsm::http::json_response(409, {{"ok", false}, {"error", err}});
-        return wsm::http::json_response(200, {{"ok", true}});
-    }, kDefault, true, false});
-
-    r.add({"POST", "/api/apps/check", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // The app was opened but no window came (#155): why, in words the user can act on.
-        const std::string app_id = j.at("id").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        if (!find_app(ctx, app_id, info)) {
-            resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        } else {
-            const std::string r = ctx.streamer.check_app(info.bundle_path);
-            const std::string reason = r.substr(0, r.find(' '));
-            const std::string detail = r.find(' ') == std::string::npos ? "" : r.substr(r.find(' ') + 1);
-            std::string msg;
-            if (reason == "running") msg = detail == "menu-bar" ? info.name + " is running in the macOS menu bar (it has no window)." : "";
-            else if (reason == "arm64") msg = info.name + " is built only for Apple silicon Macs and can't run in WSMac's macOS.";
-            else if (reason == "needs-macos") msg = info.name + " needs a newer macOS (" + detail.substr(0, detail.find(' ')) + ") than WSMac's runtime has.";
-            else if (reason == "crashed") msg = info.name + " quit while starting (" + detail + "). It may need hardware or a macOS feature WSMac's runtime doesn't have.";
-            else if (reason == "damaged") msg = info.name + " looks damaged (" + detail + "). Try adding it again from a fresh download.";
-            else if (reason == "missing") msg = info.name + " is no longer installed in macOS. Add it again.";
-            else if (reason == "unknown") msg = info.name + " didn't open a window. It may still be starting; try opening it again.";
-            resp = http_response(200, "OK", "{\"ok\":true,\"reason\":\"" + json_escape_str(reason) + "\",\"message\":\"" + json_escape_str(msg) + "\"}");
-        }
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"GET", "/api/stream/status", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", std::string("{\"watching\":") + (ctx.streamer.watching() ? "true" : "false") +
-                             ",\"launching\":" + (ctx.streamer.launching() ? "true" : "false") +
-                             ",\"setup_active\":" + (ctx.streamer.setup_active() ? "true" : "false") +
-                             ",\"setup_needs_attention\":" + (ctx.streamer.setup_needs_attention() ? "true" : "false") +
-                             ",\"windows\":" + std::to_string(ctx.streamer.window_count()) +
-                             ",\"frames\":" + std::to_string(ctx.streamer.frames_presented()) +
-                             ",\"transport\":\"" + (ctx.streamer.vnc_live() ? "vnc" : "screendump") + "\",\"latency_end\":\"commit\"}");
-        return resp;
-    }, kDefault, false, false});
-
-    r.add({"GET", "/api/stream/latency", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", ctx.streamer.latency_json());
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"POST", "/api/stream/key", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Diagnostics: body = QEMU qcode ("a", "ret"); pressed through the same path as a real key.
-        const auto qcode = qcode_field(j);
-        if (!qcode) return http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Invalid key.\"}");
-        ctx.streamer.debug_key(*qcode);
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"GET", "/api/stream/windows", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", ctx.streamer.debug_json());
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"POST", "/api/stream/dump", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Body {"window_id"}: runtime window id. Saves the frame last presented for it (diagnostics).
-        const json& id_field = j.at("window_id");
-        if (!id_field.is_number_unsigned() || id_field.get<uint64_t>() > UINT32_MAX)
-            return http_response(400, "Bad Request", "{\"ok\":false}");
-        const uint32_t window_id = id_field.get<uint32_t>();
-        std::string out = ctx.root + "\\cache\\tmp\\frame-" + std::to_string(window_id) + ".bmp";
-        bool ok = ctx.streamer.debug_dump_frame(window_id, out);
-        resp = http_response(ok ? 200 : 404, ok ? "OK" : "Not Found", std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
-        return resp;
-    }, kDefault, true, false});
-
-    r.add({"GET", "/api/windows", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Built with nlohmann::json, so window titles are escaped (TD-19).
-        json list = json::array();
-        for (const auto& w : ctx.compositor.list_windows())
-            list.push_back({{"id", w.window_id}, {"pid", w.pid}, {"title", w.title}, {"width", w.width},
-                            {"height", w.height}, {"frames", w.frames_presented}});
-        resp = wsm::http::json_response(200, list);
-        return resp;
-    }, kDefault, true, false});
 }
-
+#endif
 } // namespace wsm::runtime

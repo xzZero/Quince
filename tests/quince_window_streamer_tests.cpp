@@ -971,7 +971,37 @@ void test_drop_files() {
         CHECK(!r.guest.ran("scp"));
         CHECK(!r.guest.ran("open -b"));
     }
+    {   // W7 launch with files: the same checks, for an app by bundle id (no window needed)
+        DropRig r("w7files");
+        touch(r.home / "Quince-share" / "b.txt");
+        touch(r.home / ".ssh" / "id_ed25519", "secret");
+        r.ws->open_files("com.apple.Notes", {(r.home / "Quince-share" / "b.txt").string(), (r.home / ".ssh" / "id_ed25519").string()});
+        CHECK(r.settled());
+        CHECK(r.guest.ran("open -b com.apple.Notes \"$HOME/Windows/Quince-share/b.txt\""));
+        CHECK(r.guest.ran("Quince-share/b.txt\" 2>&1"));   // the protected key was not added after it
+    }
     if (!home_env.empty()) ::setenv("HOME", home_env.c_str(), 1);
+}
+
+// W7: bind_input fills the clipboard callbacks and keeps the owner's display_lost (merge, not overwrite).
+void test_bind_input_clipboard() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("w7bind");
+    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    int lost = 0;
+    wsm::desktop::HostEvents h;
+    h.display_lost = [&] { ++lost; };
+    ws.bind_input(h);
+    CHECK(h.host_selection && h.clipboard_on && h.pointer && h.display_lost);
+    h.display_lost();
+    CHECK(lost == 1);
+    CHECK(h.clipboard_on());
+    ws.set_clipboard_enabled(false);   // Settings > clipboard off: the host must not read the selection
+    CHECK(!h.clipboard_on());
+    ws.set_clipboard_enabled(true);
+    CHECK(h.clipboard_on());
+    fs::remove_all(root);
 }
 
 int main() {
@@ -991,6 +1021,7 @@ int main() {
     test_title_bar_close_and_scale();
     test_parse_uri_list();
     test_drop_files();
+    test_bind_input_clipboard();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "ok\n";
     return 0;

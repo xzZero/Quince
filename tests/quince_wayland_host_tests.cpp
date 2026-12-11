@@ -160,6 +160,7 @@ public:
     void stop() { quit_ = true; if (th_.joinable()) th_.join(); }
     std::vector<Commit> commits() { std::lock_guard<std::mutex> l(mu_); return commits_; }
     std::vector<uint32_t> regions() { std::lock_guard<std::mutex> l(mu_); return regions_; }
+    std::vector<std::pair<int, int>> viewports() { std::lock_guard<std::mutex> l(mu_); return viewports_; }   // the first viewport's set_destination calls
 private:
     void send(const std::vector<uint32_t>& m) { if (::write(fd_, m.data(), m.size() * 4) < 0) {} }
     void configure() {
@@ -185,12 +186,18 @@ private:
         } else if (obj == 2 && op == 0) {   // wl_registry.bind(name, iface, version, new_id)
             uint32_t words = (a[1] + 3) / 4;
             if (a[0] == 3) wm_ = a[2 + words + 1];
+            if (a[0] == 4) vpr_ = a[2 + words + 1];
             if (a[0] == 5) {   // wl_seat: a keyboard only
                 std::vector<uint32_t> m;
                 put(m, a[2 + words + 1], 0, {2});
                 send(m);
                 seat_ = a[2 + words + 1];
             }
+        } else if (vpr_ && obj == vpr_ && op == 1 && !vp_) {   // wp_viewporter.get_viewport(new_id, surface)
+            vp_ = a[0];
+        } else if (vp_ && obj == vp_ && op == 2) {   // wp_viewport.set_destination(w, h)
+            std::lock_guard<std::mutex> l(mu_);
+            viewports_.push_back({int(a[0]), int(a[1])});
         } else if (seat_ && obj == seat_ && op == 1) {   // get_keyboard(new_id)
             kbd_ = a[0];
         } else if (obj == wm_ && op == 2 && !xs_) {   // get_xdg_surface(new_id, surface)
@@ -265,6 +272,8 @@ private:
     Commit damage_{0, 0, 0, 0};
     std::vector<Commit> commits_;
     std::vector<uint32_t> regions_;
+    std::vector<std::pair<int, int>> viewports_;
+    uint32_t vpr_ = 0, vp_ = 0;
     std::thread th_;
 };
 
@@ -449,6 +458,79 @@ static void input_region_sent_on_change() {
     CHECK(show(opaque, 4));
     CHECK(comp.regions().size() == 2 && comp.regions()[1] == 0);    // all opaque: the full region again
 }
+// W7 scale_change_refreshes_viewport: a Display setting change resizes the open window's viewport at
+// once (not only when the guest size changes), and the host reports the new scale.
+static void scale_change_refreshes_viewport() {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    FakeCompositor comp(sv[1]);
+    auto host = WaylandHost::connect("wayland-quince-test", HostEvents{});
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    if (!host) return;
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    d.app_id = "quince.com.apple.TextEdit";
+    host->upsert(d);
+    CHECK(wait_for([&] { return comp.viewports().size() == 1; }));
+    CHECK(comp.viewports().size() == 1 && comp.viewports()[0] == std::make_pair(64, 48));
+    host->set_ui_scale(1.5f);
+    CHECK(wait_for([&] { return host->ui_scale() == 1.5f; }));
+    CHECK(wait_for([&] { return comp.viewports().size() == 2; }));
+    CHECK(comp.viewports().size() == 2 && comp.viewports()[1] == std::make_pair(96, 72));
+    host->upsert(d);   // nothing changed: no new viewport call
+    host->set_ui_scale(1.5f);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(comp.viewports().size() == 2);
+    host.reset();
+}
+
+// W7 lazy display (spec 9): no host until connect(); a failed connect leaves none; display_lost
+// makes the next connect() replace the host; the scale and the owner's display_lost carry over.
+static void lazy_desktop() {
+    std::vector<HostEvents> made;
+    bool fail = false;
+    FakeSink* live = nullptr;
+    int connected = 0, owner_lost = 0;
+    HostEvents ev;
+    ev.display_lost = [&] { ++owner_lost; };
+    LazyDesktop lazy([&](HostEvents e) -> std::unique_ptr<WindowSink> {
+        if (fail) return nullptr;
+        made.push_back(e);
+        auto s = std::make_unique<FakeSink>();
+        live = s.get();
+        return s;
+    }, ev, [&] { ++connected; });
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    uint8_t px[4] = {};
+    lazy.upsert(d);                                  // no host: dropped
+    CHECK(!lazy.present(d.id, 1, 1, 4, px, {0, 0, 1, 1}));
+    CHECK(!lazy.connected() && made.empty());
+    lazy.set_ui_scale(1.25f);
+    CHECK(lazy.ui_scale() == 1.25f);
+    fail = true;
+    CHECK(lazy.connect() == nullptr && connected == 0);   // no display: CLI-only, no crash
+    fail = false;
+    CHECK(lazy.connect() == &lazy && lazy.connected() && made.size() == 1 && connected == 1);
+    CHECK(live && live->ui_scale() == 1.25f);        // the setting reaches a new host
+    CHECK(lazy.connect() == &lazy && made.size() == 1 && connected == 1);   // kept: no second connect
+    lazy.upsert(d);
+    CHECK(lazy.present(d.id, 1, 1, 4, px, {0, 0, 1, 1}));
+    CHECK(lazy.stats(d.id).presented == 1);
+    made[0].display_lost();                          // the compositor went away
+    CHECK(owner_lost == 1 && !lazy.connected());
+    CHECK(lazy.connect() == &lazy && made.size() == 2 && connected == 2);
+    CHECK(lazy.stats(d.id).presented == 0);          // a fresh host
+    lazy.disconnect();
+    CHECK(!lazy.connected() && !lazy.present(d.id, 1, 1, 4, px, {0, 0, 1, 1}));
+}
+
 static void fake_sink_lines() {
     FakeSink s;
     WinDesc d;
@@ -481,6 +563,8 @@ int main() {
     destroy_ends_keyboard_focus();
     input_region_rects();
     input_region_sent_on_change();
+    scale_change_refreshes_viewport();
+    lazy_desktop();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }

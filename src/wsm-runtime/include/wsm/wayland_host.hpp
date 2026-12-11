@@ -3,10 +3,13 @@
 // WSMac's DirectComposition RootlessCompositor). One thread, "wsmac-wayland", touches Wayland objects.
 #include "wsm/window_sink.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +26,8 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
     std::function<void(std::string text)> host_selection;   // W5: the host selection (valid UTF-8, <= kClipboardMax) from a short-lived reader thread; never blocks
+    // W7 (W5 M4, privacy): false = Settings turned sharing off; the host selection is then not read at all. Empty: on.
+    std::function<bool()> clipboard_on;
     // W6: the file paths of a text/uri-list drop (parse_uri_list: decoded, untrusted); surface-local logical px like pointer.
     std::function<void(uint64_t id, std::vector<std::string> uris, double x_px, double y_px)> drop;
     std::function<void()> display_lost;
@@ -100,6 +105,7 @@ public:
     void destroy(uint64_t id) override;
     bool present(uint64_t id, int w_px, int h_px, int stride, const uint8_t* bgra, Rect dirty) override;
     float ui_scale() const override;
+    void set_ui_scale(float k) override;   // W7: viewports, popup positions and input regions follow
     void set_state(uint64_t id, WinState) override;
     void move_by_user(uint64_t id) override;
     void activate(uint64_t id, const std::string& token) override;
@@ -111,6 +117,57 @@ public:
 private:
     explicit WaylandHost(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
+};
+
+// P3 W7: quinced's lazy display (spec 9). The streamer's sink for its whole life: calls go to the
+// connected host, and are dropped (present: false) while there is none. connect() makes the host on
+// first need and again after display_lost; a lost host is destroyed there, on the caller's thread
+// (never the Wayland thread, never under a streamer lock), once no sink call can still be using it.
+class LazyDesktop final : public WindowSink {
+public:
+    using Connect = std::function<std::unique_ptr<WindowSink>(HostEvents)>;   // nullptr: no display
+    // ev: the streamer's callbacks (bind_input); display_lost is chained, not replaced. on_connected
+    // runs after each new connection, outside the sink lock (quinced: start the streamer, re-upsert).
+    LazyDesktop(Connect connect, HostEvents ev, std::function<void()> on_connected = {});
+    ~LazyDesktop() override { disconnect(); }
+    WindowSink* connect();     // this, or nullptr when no host can be made now
+    bool connected() const;    // a live host now; never connects
+    void disconnect();         // destroys the host: after the streamer stopped, before it is destroyed
+
+    void upsert(const WinDesc& d) override { with([&](WindowSink& h) { h.upsert(d); }); }
+    void destroy(uint64_t id) override { with([&](WindowSink& h) { h.destroy(id); }); }
+    bool present(uint64_t id, int w_px, int h_px, int stride, const uint8_t* bgra, Rect dirty) override {
+        bool shown = false;
+        with([&](WindowSink& h) { shown = h.present(id, w_px, h_px, stride, bgra, dirty); });
+        return shown;
+    }
+    float ui_scale() const override { return scale_.load(); }
+    void set_ui_scale(float k) override { scale_.store(k); with([&](WindowSink& h) { h.set_ui_scale(k); }); }
+    void set_state(uint64_t id, WinState s) override { with([&](WindowSink& h) { h.set_state(id, s); }); }
+    void move_by_user(uint64_t id) override { with([&](WindowSink& h) { h.move_by_user(id); }); }
+    void activate(uint64_t id, const std::string& t) override { with([&](WindowSink& h) { h.activate(id, t); }); }
+    void set_clipboard_text(const std::string& s) override { with([&](WindowSink& h) { h.set_clipboard_text(s); }); }
+    void inhibit_shortcuts(bool on) override { with([&](WindowSink& h) { h.inhibit_shortcuts(on); }); }
+    Stats stats(uint64_t id) const override {
+        Stats s;
+        with([&](WindowSink& h) { s = h.stats(id); });
+        return s;
+    }
+
+private:
+    void drop_host();
+    template <class F> void with(F f) const {   // shared: sink calls never block (window_sink.hpp)
+        std::shared_lock<std::shared_mutex> l(mu_);
+        if (host_) f(*host_);
+    }
+    Connect connect_;
+    HostEvents ev_;
+    std::function<void()> on_connected_;
+    std::mutex connect_mu_;                  // one connect() or disconnect() at a time
+    mutable std::shared_mutex mu_;           // host_: shared for sink calls, exclusive to swap it
+    std::unique_ptr<WindowSink> host_;
+    std::shared_ptr<std::atomic<bool>> lost_ = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<float> scale_{1.0f};
 };
 
 } // namespace wsm::desktop

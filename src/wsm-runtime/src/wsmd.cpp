@@ -6,6 +6,7 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/clipboard_bridge.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/guest_clock.hpp"
 #include "wsm/guest_link.hpp"
@@ -25,9 +26,14 @@
 #include "wsm/share_policy.hpp"
 #include "wsm/single_instance.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/wayland_display.hpp"
+#include "wsm/wayland_host.hpp"
 #include "wsm/webdav_server.hpp"
+#include "wsm/window_streamer.hpp"
+#include "wsm/wsmac_config.hpp"
 #include "wsm/wsmd_routes.hpp"
 
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -53,6 +59,31 @@ int64_t clock_ms(clockid_t id) {
     timespec ts{};
     clock_gettime(id, &ts);
     return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+}
+
+// The text of `systemctl --user show-environment` (W0: where a unit finds WAYLAND_DISPLAY), at most
+// 256 KiB within 3 s; "" when it fails.
+std::string manager_environment() {
+    int fd = -1;
+    const pid_t pid = wsm::runtime::spawn_owned({"/usr/bin/systemctl", "--user", "show-environment"}, {.stdout_read = &fd});
+    if (pid < 0) return {};
+    std::string out;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+        pollfd p{fd, POLLIN, 0};
+        if (left <= 0 || ::poll(&p, 1, static_cast<int>(left)) <= 0) break;
+        char buf[4096];
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n <= 0 || out.size() > (256u << 10)) break;
+        out.append(buf, static_cast<size_t>(n));
+    }
+    ::close(fd);
+    if (wsm::runtime::wait_owned(pid, std::chrono::milliseconds(200)) != 0) {
+        wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200));
+        return {};
+    }
+    return out;
 }
 
 int fail(const std::string& msg) {
@@ -164,7 +195,52 @@ int main() {
     wsm::runtime::JobRunner jobs;
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
-    ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
+    // P3 W7: the Mac windows (spec 9). The streamer is made here and started only when a host display
+    // connects: on the first app launch or Finder open, or when macOS comes up while a display can
+    // be found. CLI-only and no-display hosts never start it and never touch Wayland, so their idle
+    // rules stay P2's (L-205, P2-JOBS); a launch there answers 503.
+    const fs::path xdg_runtime = [] { const char* x = std::getenv("XDG_RUNTIME_DIR"); return fs::path(x ? x : ""); }();
+    wsm::runtime::WindowStreamer* streamer_p = nullptr;   // set below; LazyDesktop calls back only after connect()
+    wsm::desktop::HostEvents owner_events;
+    owner_events.display_lost = [] { std::cerr << "[quinced] the Wayland display went away; Mac windows return on the next launch\n"; };
+    wsm::desktop::LazyDesktop desktop(
+        [&](wsm::desktop::HostEvents ev) -> std::unique_ptr<wsm::desktop::WindowSink> {
+            const std::string name = wsm::desktop::resolve_wayland_display(std::getenv("WAYLAND_DISPLAY"), manager_environment, xdg_runtime);
+            if (name.empty()) return nullptr;
+            streamer_p->bind_input(ev);   // W3: merged into LazyDesktop's events (its display_lost is kept)
+            auto host = wsm::desktop::WaylandHost::connect(name, std::move(ev));
+            if (!host) std::cerr << "[quinced] cannot connect to the Wayland display " << name << "\n";
+            return host;
+        },
+        owner_events,
+        [&] {   // a new host: the keyboard setting's shortcut inhibitor, then every open window on it
+            streamer_p->set_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
+            streamer_p->start();
+            streamer_p->rescale();
+        });
+    wsm::runtime::WindowStreamer streamer(desktop, wsm_root, guest_ssh, guest_link);
+    streamer_p = &streamer;
+    streamer.set_share_list([&share] { return share.shares(); });
+    streamer.set_share(share.guest_url(), !fs::exists(share_off_file));
+    // W5 M4: a saved "off" holds from the start, so the host never reads the selection then.
+    streamer.set_clipboard_enabled(wsm::runtime::clipboard_flag_on(config_dir / "clipboard-off"));
+    desktop.set_ui_scale(wsm::runtime::ui_scale_factor(wsm::runtime::ui_scale_setting(wsm_root)));
+    ctx.streamer = &streamer;
+    ctx.desktop = [&] { return desktop.connect(); };
+    ctx.display_connected = [&] { return desktop.connected(); };
+    ctx.open_windows = [&] { return streamer.window_count(); };
+    ctx.clipboard_changed = [&](bool on) { streamer.set_clipboard_enabled(on); };
+    ctx.apply_ui_scale = [&] {   // the host re-sends viewports, popup positions and input regions (W4 shortcut)
+        desktop.set_ui_scale(wsm::runtime::ui_scale_factor(wsm::runtime::ui_scale_setting(wsm_root)));
+        streamer.rescale();
+    };
+    ctx.apply_keyboard = [&](const wsm::runtime::KeyboardMap& k) { streamer.set_keyboard(k); };
+    ctx.pick_folder = [] { return wsm::runtime::portal_pick("Choose a folder to share", true); };
+    ctx.pick_app = [] { return wsm::runtime::portal_pick("Choose a macOS app or installer", false); };
+    ctx.remount_share = [&] {
+        streamer.set_share(share.guest_url(), !fs::exists(share_off_file));
+        mounter.request(guest_link.connected());
+    };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.
     ctx.request_quit = [] { kill(getpid(), SIGTERM); };
     // P2 D1: the guest's own token (guest_link deploys the same file); empty: no guest routes.
@@ -180,6 +256,7 @@ int main() {
     if (ctx.interop_token.empty()) std::cerr << "[quinced] Interop is off: cannot create or read the interop token\n";
     wsm::runtime::register_wsmd_routes(router, ctx);
     wsm::runtime::register_interop_routes(router, ctx);
+    wsm::runtime::register_desktop_routes(router, ctx);
     forwarder.start();
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
@@ -204,11 +281,16 @@ int main() {
         // P4 E1: a paused or suspended VM keeps its old time; set the guest clock from the host's
         // after a resume, or when the host slept (CLOCK_MONOTONIC stops while it sleeps).
         auto prev_st = runtime.status().state;
+        bool prev_guest = false;   // W7: macOS came up while a display can be found: its windows show (spec 9)
         int64_t last_wall = clock_ms(CLOCK_REALTIME), last_mono = clock_ms(CLOCK_MONOTONIC);
         // P3: beta.1's PortRuleSync tick (manual port rules) comes back with port_rules.
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(5));
             const auto st = runtime.status().state;
+            if (const bool up = guest_link.connected(); up != prev_guest) {
+                prev_guest = up;
+                if (up && !desktop.connected()) desktop.connect();
+            }
             {
                 const int64_t wall = clock_ms(CLOCK_REALTIME), mono = clock_ms(CLOCK_MONOTONIC);
                 const bool slept = wsm::runtime::host_slept(wall - last_wall, mono - last_mono);
@@ -251,10 +333,10 @@ int main() {
                 trial_since = 0;
             }
             // Idle = no app window, no install or setup, nothing sent to the guest for a while.
-            // P3: windows come from the window streamer; headless there are none.
+            // P3 W7: open Mac windows hold it awake; without a display the streamer never runs, so 0.
             const int64_t keepalive = cli_keepalive_ms.load();
             const bool busy = wsm::runtime::runtime_busy(provisioner.busy(), installer.busy(), jobs.any_running() || ctx.guest_busy.load() > 0, ctx.extra_busy);
-            const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), 0, busy,
+            const bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running, guest_link.connected(), streamer.window_count(), busy,
                                                                guest_link.quiet_ms(), keepalive ? now - keepalive : INT64_MAX) &&
                               fs::exists(runtime.current().ready_marker()) && !setup_running &&
                               !fs::exists(config_dir / "no-autopause");
@@ -325,7 +407,12 @@ int main() {
         std::string err;
         if (!runtime.shutdown(err)) wsm::runtime::append_log(runtime_log, "quit: " + err + "\n");
     }
+    // W2: every owned child (a share mount's ssh too) ends first, so streamer.stop() never waits on one.
     wsm::runtime::stop_child_processes();
+    streamer.stop();
+    // W1/W5: the host goes after its producer (the streamer) stopped and before the streamer object:
+    // its reader threads call the streamer until ~WaylandHost joins them.
+    desktop.disconnect();
     std::cout.flush();
     std::cerr.flush();
     // Detached handler and job threads hold references to main's locals: no destructor may run.
