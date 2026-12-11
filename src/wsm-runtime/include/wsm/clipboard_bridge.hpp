@@ -21,7 +21,7 @@
 namespace wsm::runtime {
 
 inline constexpr size_t kClipboardMax = 1000000;     // WSMac's cap, both ways
-inline const char* kGuestPasteCommand = "LANG=en_US.UTF-8 /usr/bin/pbcopy";   // the text goes on stdin
+inline constexpr const char* kGuestPasteCommand = "LANG=en_US.UTF-8 /usr/bin/pbcopy";   // the text goes on stdin
 
 // The first of "text/plain;charset=utf-8", "UTF8_STRING", "text/plain" offered; nullopt when none,
 // or when "x-kde-passwordManagerHint" is offered (password managers mark secrets with it).
@@ -34,6 +34,23 @@ inline std::optional<std::string> pick_text_mime(const std::vector<std::string>&
 }
 
 bool valid_utf8(std::string_view);   // window_streamer.cpp: no overlong forms, surrogates or > U+10FFFF
+
+// Orders host selection reads (W5 review I1): each change takes a number on arrival; a reader hands its
+// result over only while its number is still the latest, so a slow older read never overwrites a newer
+// one. The callback runs under the lock: it must not block (HostEvents rule).
+class SelectionSeq {
+public:
+    uint64_t next() { std::lock_guard<std::mutex> l(mu_); return ++n_; }
+    bool run_if_latest(uint64_t seq, const std::function<void()>& f) {
+        std::lock_guard<std::mutex> l(mu_);
+        if (seq != n_) return false;
+        f();
+        return true;
+    }
+private:
+    std::mutex mu_;
+    uint64_t n_ = 0;
+};
 
 class ClipboardEcho {   // suppresses the copy that comes straight back (compared by hash and size)
 public:

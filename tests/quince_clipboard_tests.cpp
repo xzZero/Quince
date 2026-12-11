@@ -174,7 +174,7 @@ void test_host_to_guest() {   // the paste through wsmac_fake_ssh
     CHECK(in != std::string::npos && end != std::string::npos);
     CHECK(out.substr(0, in).find("pbcopy") != std::string::npos);
     CHECK(out.substr(0, in).find("p4ss") == std::string::npos);   // never in argv
-    CHECK(out.substr(in + 10, end - in - 10) == text + "\n" || out.substr(in + 10, end - in - 10) == text);   // byte-exact
+    CHECK(out.substr(in + 10, end - in - 10) == text);   // byte-exact
     // Off, invalid UTF-8 and an echo send nothing more.
     fs::remove(log);
     ws.set_clipboard_enabled(false);
@@ -198,12 +198,29 @@ void test_setting() {   // /api/settings/clipboard's state file (the route itsel
     fs::remove_all(root);
 }
 
+void test_selection_order() {   // W5 review I1: a slow older read finishing after a newer one must not win
+    SelectionSeq seq;
+    std::string winner;
+    const uint64_t older = seq.next(), newer = seq.next();
+    std::thread slow([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        seq.run_if_latest(older, [&] { winner = "older"; });
+    });
+    CHECK(seq.run_if_latest(newer, [&] { winner = "newer"; }));
+    slow.join();
+    CHECK(winner == "newer");
+    const uint64_t cleared = seq.next();   // a cleared selection also outdates a read in flight
+    CHECK(!seq.run_if_latest(newer, [&] { winner = "stale"; }) && winner == "newer");
+    CHECK(seq.run_if_latest(cleared, [] {}));
+}
+
 int main() {
     test_pure();
     test_cap_host();
     test_guest_to_host();
     test_host_to_guest();
     test_setting();
+    test_selection_order();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "quince_clipboard_tests passed\n";
     return 0;

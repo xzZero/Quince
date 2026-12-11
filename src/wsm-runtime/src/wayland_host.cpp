@@ -234,6 +234,7 @@ struct WaylandHost::Impl {
     std::map<wl_data_offer*, Offer> offers;   // every wl_data_offer the compositor introduced, until the next selection
     Own<wl_data_source, wl_data_source_destroy> src;   // our selection: the guest's text
     std::string src_text;
+    wsm::runtime::SelectionSeq sel_seq;   // W5 review I1: the newest host selection wins
     std::optional<std::string> pending_text;   // guest text waiting for keyboard focus (the latest wins)
     struct Worker { std::thread t; std::shared_ptr<std::atomic<bool>> done; };
     std::mutex wk_mu;
@@ -460,7 +461,10 @@ const wl_data_source_listener kSource = {
         const std::string m = mime;
         const bool ok = m == "text/plain;charset=utf-8" || m == "UTF8_STRING" || m == "text/plain";
         // A reader that never reads must not hold the Wayland thread: write on a worker, 2 s at most.
-        if (!ok || !h->spawn_worker([fd, text = h->src_text] {
+        auto out = std::make_shared<UniqueFd>(fd);   // closed on every path, also when no worker starts
+        if (!ok) return;
+        if (!h->spawn_worker([out, text = h->src_text] {
+                const int fd = out->v;
                 ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
                 size_t done = 0;
                 const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -474,8 +478,7 @@ const wl_data_source_listener kSource = {
                     if (n <= 0) break;
                     done += size_t(n);
                 }
-                ::close(fd);
-            })) ::close(fd);
+            })) std::fprintf(stderr, "clipboard: busy, a paste into GNOME was dropped\n");
     },
     [](void* data, wl_data_source* s) { auto* h = static_cast<Impl*>(data); if (h->src.get() == s) h->src.reset(); },
     [](void*, wl_data_source*) {},
@@ -571,20 +574,23 @@ void Impl::offer_text(std::string text) {
 
 // The host selection changed (Wayland thread): read it on a worker, never here.
 void Impl::selection_changed(wl_data_offer* offer) {
+    const uint64_t seq = sel_seq.next();   // every change, also a cleared or non-text one, outdates the reads in flight
     std::vector<std::string> mimes;
     if (auto it = offers.find(offer); offer && it != offers.end()) mimes = it->second.mimes;
     const auto mime = wsm::runtime::pick_text_mime(mimes);
     if (offer && mime && kbd_focus && ev.host_selection) {
         int fds[2];
         if (::pipe2(fds, O_CLOEXEC) == 0) {
-            wl_data_offer_receive(offer, mime->c_str(), fds[1]);
-            ::close(fds[1]);
+            UniqueFd rd(fds[0]), wr(fds[1]);
+            wl_data_offer_receive(offer, mime->c_str(), wr.v);
+            wr = UniqueFd();
             wl_display_flush(dpy.get());
-            const int rfd = fds[0];
-            if (!spawn_worker([this, rfd] {
-                    wsm::runtime::deliver_selection(rfd, ev.host_selection,
+            auto in = std::make_shared<UniqueFd>(std::move(rd));   // std::function needs a copyable lambda
+            if (!spawn_worker([this, in, seq] {
+                    wsm::runtime::deliver_selection(std::exchange(in->v, -1),
+                        [this, seq](std::string t) { sel_seq.run_if_latest(seq, [&] { ev.host_selection(std::move(t)); }); },
                         [](const std::string& m) { std::fprintf(stderr, "%s\n", m.c_str()); });
-                })) ::close(rfd);
+                })) std::fprintf(stderr, "clipboard: busy, a copy from GNOME was dropped\n");
         }
     }
     offers.clear();   // destroys this offer and any other the compositor introduced

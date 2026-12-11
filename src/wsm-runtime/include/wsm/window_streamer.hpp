@@ -283,6 +283,7 @@ public:
     bool copy_from_guest(const std::string& remote, const std::string& local) const;
     // Shared clipboard (text, W5). A guest C line goes to sink.set_clipboard_text; set_guest_clipboard
     // (the host selection, from HostEvents::host_selection) pastes into the Mac. Off: both stop at once.
+    // shortcut: W7 wires clipboard_changed, the saved clipboard-off at quinced start, and destroys WaylandHost before this.
     void set_clipboard_enabled(bool on) { clip_on_.store(on); }
     void set_guest_clipboard(const std::string& text);
     // The host shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
@@ -487,6 +488,8 @@ private:
     std::string guest_path_of_host(const std::string& path) const;   // "" outside every share
     std::atomic<bool> clip_on_{true};
     ClipboardEcho clip_echo_;
+    std::atomic<uint64_t> paste_seq_{0};   // W5 review I1: guest pastes run one at a time, a newer one skips the older
+    std::mutex paste_mu_;
     std::mutex sh_mu_;
     std::atomic<pid_t> sh_pid_{-1};   // persistent ssh + zsh -s (sh_mu_; stop() signals it without the lock)
     int sh_in_ = -1, sh_out_ = -1;    // (sh_mu_)

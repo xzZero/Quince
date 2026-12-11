@@ -589,7 +589,10 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
 void WindowStreamer::set_guest_clipboard(const std::string& text) {
     if (!clip_on_.load() || text.empty() || text.size() > kClipboardMax || !valid_utf8(text) || !watching_.load()) return;
     if (!clip_echo_.to_guest(text)) return;   // came from the guest
-    helper([this, text] {
+    const uint64_t seq = ++paste_seq_;
+    helper([this, text, seq] {
+        std::lock_guard<std::mutex> one(paste_mu_);   // one paste at a time, in order
+        if (seq != paste_seq_.load()) return;          // a newer text is waiting
         // The text goes on stdin, never into argv or a shell line.
         const auto g = ssh_();
         if (!g) return;
@@ -597,7 +600,8 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
             return mine = spawn_tracked(argv, o, i, merge);
         };
-        detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &text, true, -1, &spawn);
+        const int rc = detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &text, true, -1, &spawn);
+        if (rc != 0) stream_log(root_) << "clipboard: paste into the guest failed (exit " << rc << ")\n";
         if (mine > 0) untrack(mine);
     });
 }
