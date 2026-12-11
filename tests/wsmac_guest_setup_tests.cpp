@@ -1,5 +1,5 @@
 // Guest helper deployment (P2 C2): the stdin the host sends to "sh -s", run_guest_setup and
-// run_guest_script against the fake ssh, and the real guest setup script under bash with
+// run_guest_script against the fake ssh, and the real guest setup script under sh with
 // WSMAC_TEST_ROOT (stubs only: no sudo, no guest).
 #include "wsm/guest_setup.hpp"
 
@@ -143,7 +143,7 @@ int main() {
     }
     unsetenv("WSMAC_FAKE_SSH_LOG");
 
-    // The script itself, twice (Quince-share data, then Quince-share without the shims on PATH), under bash.
+    // The script itself, twice (Quince-share data, then Quince-share without the shims on PATH), under sh (dash here).
     std::ofstream(base / "first", std::ios::binary) << in;
     std::ofstream(base / "second", std::ios::binary) << guest_setup_stdin(*files, kSecond, false, kToken, 17521, "v-test");
     // Paths from the build and the test's own temp dir: no quote in them.

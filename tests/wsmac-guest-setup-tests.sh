@@ -13,6 +13,12 @@ trap cleanup EXIT
 # WSMAC_SUDO: a two-word prefix like the real "sudo -n" (alpha T2: IFS=, once split it wrongly).
 export WSMAC_TEST_ROOT=$base WSMAC_SUDO="env --" HOME=/home
 mkdir -p "$base/Volumes/Installer" "$base/home"
+# An earlier install's names: the setup removes them (the link only, never its target).
+mkdir -p "$base/usr/local/wsmac/bin" "$base/usr/local/wsmac/interop"
+echo decoy > "$base/decoy"
+echo old > "$base/usr/local/wsmac/bin/wsmacpath"
+echo old > "$base/usr/local/wsmac/interop/code.exe"
+ln -s "$base/decoy" "$base/usr/local/wsmac/interop/explorer.exe"
 ln -s /elsewhere "$base/Volumes/X"
 ln -s /Users/wsm/Windows/Q "$base/Volumes/Macintosh HD"   # not a letter link: kept
 fail=0
@@ -57,6 +63,7 @@ check test -x "$base/usr/local/wsmac/bin/quincepath" -a ! -e "$base/usr/local/ws
 check test "$(readlink "$base/usr/local/wsmac/interop/xdg-open")" = wsmac-interop
 check test ! -e "$base/usr/local/wsmac/interop/code.exe" -a ! -L "$base/usr/local/wsmac/interop/code.exe"
 check test ! -e "$base/usr/local/wsmac/interop/explorer.exe" -a ! -L "$base/usr/local/wsmac/interop/explorer.exe"
+check test "$(cat "$base/decoy")" = decoy
 check test "$(cat "$base/etc/paths.d/wsmac")" = "$(printf '/usr/local/wsmac/bin\n/usr/local/wsmac/interop')"
 check test -x "$base/usr/local/wsmac/libexec/wsmac-boot.sh"
 check grep -q com.wsmac.boot "$base/Library/LaunchDaemons/com.wsmac.boot.plist"
