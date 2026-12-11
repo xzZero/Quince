@@ -353,6 +353,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
 | `tests/quinced-unit-check.sh` | builds | P1 | added by Task C4; P1 done C4; P1 done A5b |
 | `tests/quinced-smoke-tests.sh` | builds | P1 | added by Task A5b; P1 done A5b |
+| `tests/quince-debug-tests.sh` | builds | P2 | added by Task F3; P2 done F3 |
 | `tests/qemu-scripts-tests.sh` | builds | P1 | added by Task Q1; P1 done Q1 |
 | `tests/quinced-no-display-libs.sh` | builds | P1 | added by Task A5b; P1 done A5b |
 | `packaging/patches/QEMU-SOURCES.txt` | port | P1 | drop the WHPX patches from the list; P1 done Q1 |
