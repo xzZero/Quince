@@ -573,6 +573,277 @@ void test_stalled_qmp_stop() {
     fs::remove_all(root);
 }
 
+
+// ---- P3 W4: window behaviour ----
+
+void test_title_hit_and_rules() {
+    const WindowGeometry g;   // Tahoe
+    const int close_x = close_button(g, g.btn1_x, g.btn_y).first;
+    CHECK(close_x == 26);
+    CHECK(title_hit(close_x, g.btn_y, g, 49, 26, 72, 26, false) == TitleHit::Close);
+    CHECK(title_hit(49, 26, g, 49, 26, 72, 26, false) == TitleHit::Minimize);
+    CHECK(title_hit(72, 26, g, 49, 26, 72, 26, false) == TitleHit::Zoom);
+    CHECK(title_hit(300, 8, g, 49, 26, 72, 26, true) == TitleHit::Caption);
+    CHECK(title_hit(300, 8, g, 49, 26, 72, 26, false) == TitleHit::None);
+    CHECK(title_hit(300, 100, g, 49, 26, 72, 26, true) == TitleHit::None);
+
+    std::map<uint32_t, GuestWin> wins;
+    auto add = [&](uint32_t wid, uint32_t pid, int layer, int z) {
+        GuestWin w; w.wid = wid; w.pid = pid; w.layer = layer; w.z = z; w.created = true; wins[wid] = w;
+    };
+    add(1, 7, 0, 0); add(2, 7, 0, 1); add(3, 8, 0, 2); add(4, 7, 101, 3);
+    CHECK(popup_parent(7, 1, wins) == 1);   // focused
+    CHECK(popup_parent(7, 3, wins) == 2);   // focus on another app: frontmost of pid 7
+    CHECK(popup_parent(7, 0, wins) == 2);
+    CHECK(popup_parent(9, 1, wins) == 0);   // no window of pid 9
+    wins[2].created = false;
+    CHECK(popup_parent(7, 0, wins) == 1);
+
+    CHECK(ui_scale_setting(0) == 1.0f);
+    CHECK(ui_scale_setting(1.75) == 1.75f && ui_scale_setting(2.5) == 2.5f && ui_scale_setting(1.0) == 1.0f);
+    CHECK(!ui_scale_setting(1.1) && !ui_scale_setting(0.75) && !ui_scale_setting(2.75) && !ui_scale_setting(-1));
+
+    MenuBarHover h;   // L-306: 300 ms in the strip shows it; 1 s after leaving both hides it
+    CHECK(!h.update(true, false, false, 1000));
+    CHECK(!h.update(true, false, false, 1299));
+    CHECK(h.update(true, false, false, 1300));
+    CHECK(h.update(false, true, true, 1500));     // over the bar
+    CHECK(h.update(false, false, true, 2499));
+    CHECK(!h.update(false, false, true, 2500));
+    CHECK(!h.update(true, false, false, 2600));   // a new visit waits again
+}
+
+void test_popups_focus_configure() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("w4pop");
+    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    std::vector<std::string> places;
+    ws.set_place_for_tests([&](uint32_t wid, int x, int y, int w, int h) {
+        places.push_back(std::to_string(wid) + " " + std::to_string(x) + "," + std::to_string(y) + " " + std::to_string(w) + "x" + std::to_string(h));
+    });
+    wsm::desktop::HostEvents he;
+    ws.bind_input(he);
+    const uint64_t a = WindowStreamer::kIdBase | 7, b = WindowStreamer::kIdBase | 8;
+    ws.handle_watch_line("S 1440 900");
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(!has(sink.calls(), "activate"));   // nothing of ours had focus
+    he.focus(a, true);                        // host to guest: window 7 is raised in macOS (beta.1)
+    // A menu of pid 7 hangs from its focused window, not the frontmost one; pid 99 has no window.
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit;"
+                         "9|7|101|130|140|100|80|TextEdit|com.apple.TextEdit;10|99|101|0|0|50|50|Other|com.x");
+    const auto menu = sink.desc(WindowStreamer::kIdBase | 9);
+    CHECK(menu.popup && menu.parent == a && menu.x_pt == 30 && menu.y_pt == 40);
+    CHECK(!has(sink.calls(), "upsert " + std::to_string(WindowStreamer::kIdBase | 10)));
+    CHECK(!has(sink.calls(), "activate"));   // 8 was already in front in the last list
+    // A modal panel (layer 8) is a toplevel with its app's window as parent.
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit;"
+                         "11|7|8|200|200|300|200|TextEdit|com.apple.TextEdit");
+    const auto modal = sink.desc(WindowStreamer::kIdBase | 11);
+    CHECK(!modal.popup && modal.parent == b);
+    // Guest to host: macOS brings 8 to the front while 7 has focus: we ask for focus on 8.
+    sink.clear();
+    ws.handle_watch_line("W 8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit;7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(!has(sink.calls(), "activate"));   // 7 in front: it has focus already
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(count(sink.calls(), "activate " + std::to_string(b) + " ") == 1);
+    ws.handle_watch_line("W 7|7|0|100|100|400|300|TextEdit|com.apple.TextEdit;8|7|0|150|150|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(count(sink.calls(), "activate " + std::to_string(b) + " ") == 1);
+
+    // Maximized at ui_scale 2: 1600x1000 surface px are 800x500 guest points; Normal restores.
+    sink.scale = 2.0f;
+    he.configure(a, 1600, 1000, wsm::desktop::WinState::Maximized);
+    CHECK(places.size() == 1 && places[0] == "7 100,100 800x500");
+    he.configure(a, 1600, 1000, wsm::desktop::WinState::Normal);
+    CHECK(places.size() == 2 && places[1] == "7 100,100 400x300");
+    he.configure(a, 0, 0, wsm::desktop::WinState::Normal);   // ours to choose: nothing
+    CHECK(places.size() == 2);
+
+    // A new ui_scale upserts every window again.
+    sink.clear();
+    ws.rescale();
+    CHECK(count(sink.calls(), "upsert " + std::to_string(a) + " quince.com.apple.TextEdit 400x300") == 1);
+    CHECK(count(sink.calls(), "upsert " + std::to_string(b) + " quince.com.apple.TextEdit 400x300") == 1);
+    ws.stop();
+    fs::remove_all(root);
+}
+
+// A guest that answers every command with exit 0 and runs none of them: quick()'s shell reads its
+// lines; every other ssh records its argv and exits 0.
+struct FakeGuest {
+    std::mutex mu;
+    std::vector<std::string> argv;
+    GuestSpawn spawn() {
+        return [this](const std::vector<std::string>& a, int* out, int* in, bool merge) -> pid_t {
+            std::string all;
+            for (const auto& s : a) all += s + " ";
+            { std::lock_guard<std::mutex> l(mu); argv.push_back(all); }
+            if (all.find("zsh -s") != std::string::npos)
+                return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", "while IFS= read -r l; do echo \"__WSM_RC__ 0\"; done"}, out, in, merge);
+            return wsm::runtime::detail::spawn_ssh({"/bin/true"}, out, in, merge);
+        };
+    }
+    bool ran(const std::string& part) {
+        std::lock_guard<std::mutex> l(mu);
+        return std::any_of(argv.begin(), argv.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
+    }
+};
+
+void test_launch_token() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("w4tok");
+    const GuestSsh g = pinned_ssh(root);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    FakeGuest guest;
+    ws.set_spawn_for_tests(guest.spawn());
+    std::string err;
+    CHECK(ws.launch_app("com.apple.TextEdit", err, "tok"));
+    ws.handle_watch_line("S 1440 900");
+    ws.handle_watch_line("W 5|3|0|0|0|300|200|Notes|com.apple.Notes");
+    ws.handle_watch_line("W 5|3|0|0|0|300|200|Notes|com.apple.Notes;7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit");
+    ws.handle_watch_line("W 5|3|0|0|0|300|200|Notes|com.apple.Notes;7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit;"
+                         "8|42|0|30|40|640|480|TextEdit|com.apple.TextEdit");
+    const auto calls = sink.calls();
+    CHECK(count(calls, "activate " + std::to_string(WindowStreamer::kIdBase | 7) + " tok") == 1);
+    CHECK(std::count_if(calls.begin(), calls.end(), [](const std::string& c) { return c.find(" tok") != std::string::npos; }) == 1);
+    ws.stop();
+    fs::remove_all(root);
+}
+
+// A fake QEMU: VNC of a w x h screen in one plain colour, and QMP recording each input line.
+struct FakeScreen {
+    int vnc = -1, qmp = -1;
+    std::atomic<bool> done{false};
+    std::mutex mu;
+    std::vector<std::string> lines;
+    std::thread vnc_peer, qmp_peer;
+    FakeScreen(const std::string& dir, int W, int H) {
+        vnc = listen_unix(dir + "/vnc.sock");
+        qmp = listen_unix(dir + "/in.sock");
+        vnc_peer = std::thread([this, W, H] {
+            const int c = accept4(vnc, nullptr, nullptr, SOCK_CLOEXEC);
+            if (c < 0) return;
+            uint8_t b[64];
+            bool ok = write_s(c, "RFB 003.008\n", 12) && read_n(c, b, 12);
+            const uint8_t types[2] = {1, 1};
+            ok = ok && write_s(c, types, 2) && read_n(c, b, 1);
+            const uint8_t zero4[4] = {0, 0, 0, 0};
+            ok = ok && write_s(c, zero4, 4) && read_n(c, b, 1);
+            uint8_t init[24] = {uint8_t(W >> 8), uint8_t(W), uint8_t(H >> 8), uint8_t(H), 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0};
+            ok = ok && write_s(c, init, 24) && read_n(c, b, 20) && read_n(c, b, 12) && read_n(c, b, 10);
+            std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 0);
+            for (size_t i = 0; i < px.size(); i += 4) { px[i] = 200; px[i + 1] = 200; px[i + 2] = 200; }
+            const uint8_t hdr[16] = {0, 0, 0, 1, 0, 0, 0, 0, uint8_t(W >> 8), uint8_t(W), uint8_t(H >> 8), uint8_t(H), 0, 0, 0, 0};
+            ok = ok && write_s(c, hdr, 16) && write_s(c, px.data(), px.size());
+            while (ok && !done.load()) {
+                pollfd p{c, POLLIN, 0};
+                if (poll(&p, 1, 50) > 0 && read(c, b, sizeof b) <= 0) break;
+            }
+            close(c);
+        });
+        qmp_peer = std::thread([this] {
+            const int c = accept4(qmp, nullptr, nullptr, SOCK_CLOEXEC);
+            if (c < 0) return;
+            const char* hello = "{\"QMP\":{\"version\":{}}}\n";
+            write_s(c, hello, std::strlen(hello));
+            std::string buf;
+            char tmp[4096];
+            for (;;) {
+                const ssize_t n = read(c, tmp, sizeof tmp);
+                if (n <= 0) break;
+                buf.append(tmp, static_cast<size_t>(n));
+                size_t nl;
+                while ((nl = buf.find('\n')) != std::string::npos) {
+                    { std::lock_guard<std::mutex> l(mu); lines.push_back(buf.substr(0, nl)); }
+                    buf.erase(0, nl + 1);
+                    write_s(c, "{\"return\":{}}\n", 14);
+                }
+            }
+            close(c);
+        });
+    }
+    ~FakeScreen() {
+        done = true;
+        shutdown(vnc, SHUT_RDWR); shutdown(qmp, SHUT_RDWR);
+        close(vnc); close(qmp);
+        vnc_peer.join(); qmp_peer.join();
+    }
+    void clear() { std::lock_guard<std::mutex> l(mu); lines.clear(); }
+    bool sent(const std::string& part, int ms = 3000) {
+        return wait_until([&] {
+            std::lock_guard<std::mutex> l(mu);
+            return std::any_of(lines.begin(), lines.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
+        }, ms);
+    }
+};
+
+std::string abs_x(int gx, int sw) { return "\"axis\":\"x\",\"value\":" + std::to_string(static_cast<long>(gx) * 32767 / (sw - 1)) + "}"; }
+std::string abs_y(int gy, int sh) { return "\"axis\":\"y\",\"value\":" + std::to_string(static_cast<long>(gy) * 32767 / (sh - 1)) + "}"; }
+
+void test_title_bar_close_and_scale() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("w4bar");
+    const std::string dir = runtime_socket_dir(root.string());
+    CHECK(!dir.empty());
+    if (dir.empty()) return;
+    const GuestSsh g = pinned_ssh(root);
+    FakeGuest guest;
+    auto screen = std::make_unique<FakeScreen>(dir, 400, 300);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    ws.set_spawn_for_tests(guest.spawn());
+    wsm::desktop::HostEvents he;
+    ws.bind_input(he);
+    ws.start();
+    const uint64_t id = WindowStreamer::kIdBase | 7;
+    ws.handle_watch_line("S 400 300");
+    ws.handle_watch_line("W 7|42|0|0|0|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(wait_until([&] { return has(sink.calls(), "present " + std::to_string(id)); }, 5000));
+    CHECK(ws.hit_title(id, 300, 8) == TitleHit::Caption);
+    const auto press = [&](int x, int y) {
+        screen->clear();
+        he.pointer(id, x, y);
+        he.button(id, "left", true);
+        he.button(id, "left", false);
+    };
+    // Caption: the desktop moves the window; nothing goes to the guest.
+    press(300, 8);
+    CHECK(has(sink.calls(), "move " + std::to_string(id)));
+    CHECK(!screen->sent("\"button\":\"left\"", 300));
+    // Yellow: minimised on the desktop, not in macOS (L-302). Green: maximised.
+    press(49, 26);
+    CHECK(has(sink.calls(), "state " + std::to_string(id) + " minimized"));
+    press(72, 26);
+    CHECK(has(sink.calls(), "state " + std::to_string(id) + " maximized"));
+    CHECK(screen->sent(abs_x(72, 400)));          // the pointer moves still go
+    CHECK(!screen->sent("\"button\":\"left\"", 300));   // but no press reached the guest
+    // A plain spot of the content is an ordinary click.
+    press(200, 200);
+    CHECK(screen->sent("\"down\":true,\"button\":\"left\""));
+
+    // ui_scale 1.5: (150, 75) surface px are guest (g.x + 100, g.y + 50).
+    sink.scale = 1.5f;
+    screen->clear();
+    he.pointer(id, 150, 75);
+    CHECK(screen->sent(abs_x(100, 400)) && screen->sent(abs_y(50, 300)));
+    sink.scale = 1.0f;
+
+    // Close (GNOME's button, Alt+F4): the red button at (close_x, btn_y), then a graceful quit.
+    screen->clear();
+    he.close(id);
+    CHECK(screen->sent(abs_x(26, 400)) && screen->sent(abs_y(26, 300)));
+    CHECK(screen->sent("\"down\":true,\"button\":\"left\""));
+    ws.handle_watch_line("W ");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+    ws.handle_watch_line("W ");
+    CHECK(wait_until([&] { return guest.ran("tell application id"); }, 3000));
+    CHECK(guest.ran("com.apple.TextEdit"));
+    CHECK(!guest.ran("kill"));
+    ws.stop();
+    screen.reset();
+    fs::remove_all(root);
+}
 int main() {
     test_parse_watch_line();
     test_apply_window_list();
@@ -584,6 +855,10 @@ int main() {
     test_stalled_mount_stop();
     test_icon_copy_capped();
     test_stalled_qmp_stop();
+    test_title_hit_and_rules();
+    test_popups_focus_configure();
+    test_launch_token();
+    test_title_bar_close_and_scale();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "ok\n";
     return 0;

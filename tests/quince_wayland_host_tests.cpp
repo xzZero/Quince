@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -154,6 +156,7 @@ public:
     explicit FakeCompositor(int fd) : fd_(fd), th_([this] { loop(); }) {}
     ~FakeCompositor() { stop(); }
     void send_configure() { std::lock_guard<std::mutex> l(mu_); want_configure_ = true; }
+    void send_keyboard_enter() { std::lock_guard<std::mutex> l(mu_); want_enter_ = true; }   // on the first window
     void stop() { quit_ = true; if (th_.joinable()) th_.join(); }
     std::vector<Commit> commits() { std::lock_guard<std::mutex> l(mu_); return commits_; }
 private:
@@ -173,6 +176,7 @@ private:
                 put(m, 2, 0, global(2, "wl_shm", 1));
                 put(m, 2, 0, global(3, "xdg_wm_base", 2));
                 put(m, 2, 0, global(4, "wp_viewporter", 1));
+                put(m, 2, 0, global(5, "wl_seat", 1));
             }
             put(m, a[0], 0, {1});
             put(m, 1, 1, {a[0]});
@@ -180,6 +184,14 @@ private:
         } else if (obj == 2 && op == 0) {   // wl_registry.bind(name, iface, version, new_id)
             uint32_t words = (a[1] + 3) / 4;
             if (a[0] == 3) wm_ = a[2 + words + 1];
+            if (a[0] == 5) {   // wl_seat: a keyboard only
+                std::vector<uint32_t> m;
+                put(m, a[2 + words + 1], 0, {2});
+                send(m);
+                seat_ = a[2 + words + 1];
+            }
+        } else if (seat_ && obj == seat_ && op == 1) {   // get_keyboard(new_id)
+            kbd_ = a[0];
         } else if (obj == wm_ && op == 2 && !xs_) {   // get_xdg_surface(new_id, surface)
             xs_ = a[0];
             surf_ = a[1];
@@ -212,6 +224,15 @@ private:
         std::vector<uint8_t> in;
         while (!quit_) {
             { std::lock_guard<std::mutex> l(mu_); if (want_configure_ && top_) { want_configure_ = false; configure(); } }
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (want_enter_ && kbd_ && top_) {   // wl_keyboard.enter(serial, surface, keys [])
+                    want_enter_ = false;
+                    std::vector<uint32_t> m;
+                    put(m, kbd_, 1, {++serial_, surf_, 0});
+                    send(m);
+                }
+            }
             pollfd p{fd_, POLLIN, 0};
             if (::poll(&p, 1, 5) <= 0) continue;
             uint8_t buf[65536];
@@ -236,7 +257,8 @@ private:
     int fd_;
     std::atomic<bool> quit_{false};
     std::mutex mu_;
-    bool want_configure_ = false, advertised_ = false, attached_ = false;
+    bool want_configure_ = false, want_enter_ = false, advertised_ = false, attached_ = false;
+    uint32_t seat_ = 0, kbd_ = 0;
     uint32_t shown_ = 0, wm_ = 0, xs_ = 0, top_ = 0, surf_ = 0, frame_cb_ = 0, serial_ = 0;
     Commit damage_{0, 0, 0, 0};
     std::vector<Commit> commits_;
@@ -310,6 +332,50 @@ static void damage_per_commit() {
     CHECK(lost == 1);
 }
 
+
+// P3 W4: popups go before their parents (xdg-shell), nested ones deepest first.
+static void popup_teardown_order() {
+    const std::map<uint64_t, uint64_t> parent_of = {{5, 9}, {9, 1}, {3, 5}, {7, 2}};   // 1 <- 9 <- 5 <- 3; 2 <- 7
+    auto pos = [](const std::vector<uint64_t>& v, uint64_t id) { return std::find(v.begin(), v.end(), id) - v.begin(); };
+    const auto one = popup_teardown(parent_of, 1);
+    CHECK(one.size() == 3 && pos(one, 3) < pos(one, 5) && pos(one, 5) < pos(one, 9));
+    const auto all = popup_teardown(parent_of, 0);
+    CHECK(all.size() == 4 && pos(all, 3) < pos(all, 5) && pos(all, 5) < pos(all, 9) && pos(all, 7) < 4);
+    CHECK(popup_teardown(parent_of, 7).empty());
+}
+
+// P3 W4 (W3 review): destroying the window that holds keyboard focus ends that focus: focus(false)
+// fires, so keys held in the guest are released (bind_input), as on a keyboard leave.
+static void destroy_ends_keyboard_focus() {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    FakeCompositor comp(sv[1]);
+    std::mutex mu;
+    std::vector<std::pair<uint64_t, bool>> focus;
+    std::atomic<int> configures{0};
+    HostEvents ev;
+    ev.configure = [&](uint64_t, int, int, WinState) { ++configures; };
+    ev.focus = [&](uint64_t id, bool on) { std::lock_guard<std::mutex> l(mu); focus.push_back({id, on}); };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    if (!host) return;
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    d.app_id = "quince.com.apple.TextEdit";
+    host->upsert(d);
+    CHECK(wait_for([&] { return configures >= 1; }));
+    comp.send_keyboard_enter();
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> l(mu); return focus.size() == 1; }));
+    host->destroy(d.id);
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> l(mu); return focus.size() == 2; }));
+    std::lock_guard<std::mutex> l(mu);
+    CHECK(focus.size() == 2 && focus[0] == std::make_pair(d.id, true) && focus[1] == std::make_pair(d.id, false));
+}
 static void fake_sink_lines() {
     FakeSink s;
     WinDesc d;
@@ -338,6 +404,8 @@ int main() {
     display_lost_case(true);
     damage_per_commit();
     fake_sink_lines();
+    popup_teardown_order();
+    destroy_ends_keyboard_focus();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }

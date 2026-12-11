@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -13,12 +14,13 @@
 namespace wsm::desktop {
 
 struct HostEvents {              // called on the Wayland thread; must not block
-    std::function<void(uint64_t id, double x_pt, double y_pt)> pointer;      // surface-local / ui_scale
+    // Surface-local logical px (the streamer divides by ui_scale, P3 W4); id 0: the pointer left our windows.
+    std::function<void(uint64_t id, double x_px, double y_px)> pointer;
     std::function<void(uint64_t id, const char* qemu_button, bool down)> button;  // "left" "right" "middle" "side" "extra"
     std::function<void(uint64_t id, double dx, double dy)> scroll;           // in wheel notches (value120 / 120; 15 px per notch)
     std::function<void(uint64_t id, uint32_t evdev, bool down)> key;
     std::function<void(uint64_t id, bool focused)> focus;
-    std::function<void(uint64_t id, int w_pt, int h_pt, WinState)> configure;
+    std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
     std::function<void(std::string text)> host_selection;                    // W5
     std::function<void(uint64_t id, std::vector<std::string> uris, double x_pt, double y_pt)> drop;   // W6
@@ -71,6 +73,10 @@ private:
     bool waiting_ = false;
     WindowSink::Stats stats_;
 };
+
+// Popups (id -> parent id) in the order xdg-shell destroys them, each before its parent: root's
+// descendants (root not listed), or with root 0 every popup.
+std::vector<uint64_t> popup_teardown(const std::map<uint64_t, uint64_t>& parent_of, uint64_t root);
 
 class WaylandHost final : public WindowSink {
 public:

@@ -597,7 +597,7 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
     });
 }
 
-bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
+bool WindowStreamer::launch_app(const std::string& app, std::string& err, const std::string& activation_token) {
     auto cmd = gui_open_command(app);
     int timeout_ms = 30000;
     if (app == "com.apple.dt.Xcode") {
@@ -613,15 +613,21 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         std::lock_guard<std::mutex> lk(mu_);
         if (hidden_bundle_ == app) hidden_bundle_.clear();
         bool visible = false;
-        for (const auto& [wid, window] : wins_)
-            if (window.bundle == app || window.owner == app ||
-                (app.find('/') != std::string::npos && guest_app_name(app) == window.owner)) visible = true;
+        const GuestWin* front = nullptr;   // its front window on the desktop: takes the token now
+        for (const auto& [wid, window] : wins_) {
+            if (!(window.bundle == app || window.owner == app ||
+                  (app.find('/') != std::string::npos && guest_app_name(app) == window.owner))) continue;
+            visible = true;
+            if (app_layer(window.layer) && !window.toolbar_popup && window.created && (!front || window.z > front->z)) front = &window;
+        }
         if (!visible) pending_launches_[app] = asked_ms = now_ms();
+        if (!activation_token.empty() && front) sink_.activate(kIdBase | front->wid, activation_token);
+        else if (!activation_token.empty()) launch_tokens_[app] = activation_token;
     }
     std::string out;
     int rc = quick(cmd, &out, timeout_ms);
     if (rc != 0) {
-        { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); }
+        { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); launch_tokens_.erase(app); }
         err = out.empty() ? ("exit " + std::to_string(rc)) : out; return false;
     }
     last_input_ms_.store(now_ms());
@@ -1372,6 +1378,16 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
         sink_.destroy(kIdBase | wid);
         wins_.erase(wid);
     }
+    // A launch with an activation token (L4): the app's first window takes it, once.
+    std::set<uint32_t> token_used;
+    auto take_token = [&](GuestWin& g) {
+        if (!g.created || !app_layer(g.layer) || g.bundle.empty()) return;
+        const auto t = launch_tokens_.find(g.bundle);
+        if (t == launch_tokens_.end()) return;
+        sink_.activate(kIdBase | g.wid, t->second);
+        launch_tokens_.erase(t);
+        token_used.insert(g.wid);
+    };
     for (auto& [wid, s] : seen) {
         auto it = wins_.find(wid);
         if (it == wins_.end()) {
@@ -1404,6 +1420,7 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
                 }
             }
             sync_host_window(wins_[wid]);
+            take_token(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
@@ -1417,18 +1434,32 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
                 g.bundle = s.bundle;
                 g.created = false;
                 sync_host_window(g);
+                take_token(g);
             }
         }
+    }
+    // Guest to host: macOS brought another of our windows to the front while one of ours has
+    // focus (a new document window, a raise from the Dock): we ask GNOME to focus it with our own
+    // xdg_activation token. A window just activated with its launch token is left to that.
+    const GuestWin* front = nullptr;
+    for (const auto& [wid, w] : wins_)
+        if (seen.count(wid) && app_layer(w.layer) && !w.toolbar_popup && w.created && (!front || w.z > front->z)) front = &w;
+    const uint32_t front_wid = front ? front->wid : 0;
+    if (front_wid != front_wid_ && !disconnected) {
+        front_wid_ = front_wid;
+        const uint64_t fid = focused_host_id_.load();
+        if (front_wid && fid && fid != (kIdBase | front_wid) && !token_used.count(front_wid)) sink_.activate(kIdBase | front_wid, "");
     }
     if (!disconnected) leave_native_fullscreen();
 }
 
 
 // Caller holds mu_. App-layer windows are toplevels with the app's id and name (L-303: the
-// owner, not the window's own title); menus and popovers are popups of the frontmost app window
-// of their pid, at their offset from it, and are not shown without one (W4 refines the parent).
+// owner, not the window's own title); a modal panel (layer 8) names its app's front window as
+// parent. Menus and popovers are popups of popup_parent at their offset from it, and are not
+// shown without one. The menu bar (menubar_loop) is a popup above its window; its menus hang
+// from it, and neither shows while the bar is hidden (L-306).
 void WindowStreamer::sync_host_window(GuestWin& g) {
-    if (g.wid == kMenuBarWid || g.menubar_child) return;   // P3 W4: the menu bar and its menus (L-306)
     // Wayland gives clients no global position: the offset only keeps moves and fits consistent.
     pid_offset_.emplace(g.pid, std::make_pair(0, 0));
     desktop::WinDesc d;
@@ -1437,16 +1468,33 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     d.h_pt = g.h;
     d.app_id = app_id_for(g.bundle);
     d.title = g.owner.empty() ? g.bundle : g.owner;
-    if (!app_layer(g.layer)) {
-        const GuestWin* parent = nullptr;
-        for (const auto& [wid, w] : wins_)
-            if (wid != kMenuBarWid && w.pid == g.pid && app_layer(w.layer) && !w.toolbar_popup && w.created && (!parent || w.z > parent->z))
-                parent = &w;
-        if (!parent) return;
+    if (g.wid == kMenuBarWid || g.menubar_child) {
+        const auto bar = wins_.find(kMenuBarWid);
+        if (bar == wins_.end() || !menubar_parent_) return;
         d.popup = true;
-        d.parent = kIdBase | parent->wid;
-        d.x_pt = g.x - parent->x;
-        d.y_pt = g.y - parent->y;
+        if (g.wid == kMenuBarWid) {
+            d.parent = kIdBase | menubar_parent_;
+            d.above_parent = true;
+            d.title = "Menu bar";
+        } else {
+            d.parent = kIdBase | kMenuBarWid;
+            d.x_pt = g.x - bar->second.x;
+            d.y_pt = g.y - bar->second.y;
+        }
+    } else if (!app_layer(g.layer)) {
+        const uint64_t fid = focused_host_id_.load();
+        const uint32_t pw = popup_parent(g.pid, fid & kIdBase ? static_cast<uint32_t>(fid) : 0, wins_);
+        if (!pw) return;
+        const GuestWin& parent = wins_.at(pw);
+        d.popup = true;
+        d.parent = kIdBase | pw;
+        d.x_pt = g.x - parent.x;
+        d.y_pt = g.y - parent.y;
+    } else if (g.layer == 8) {
+        const GuestWin* front = nullptr;
+        for (const auto& [wid, w] : wins_)
+            if (w.pid == g.pid && w.layer == 0 && !w.toolbar_popup && w.created && (!front || w.z > front->z)) front = &w;
+        if (front) d.parent = kIdBase | front->wid;
     }
     sink_.upsert(d);
     g.created = true;
@@ -2005,6 +2053,21 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
     if (g.wid == kMenuBarWid && ev.pressed) menubar_click_ms_.store(now_ms());
     release_held_input(false, {}, static_cast<int>(ev.button));
     if (!ev.pressed && (suppressed_buttons_.fetch_and(~bit) & bit)) return true;
+    if (ev.pressed && ev.button == 0 && app_layer(g.layer)) {
+        // The title bar's own actions stay on the desktop; neither press nor release reaches macOS.
+        const TitleHit hit = hit_title(ev.window_id, ev.x, ev.y);
+        if (hit == TitleHit::Caption || hit == TitleHit::Minimize || hit == TitleHit::Zoom) {
+            suppressed_buttons_.fetch_or(bit);
+            if (hit == TitleHit::Caption) sink_.move_by_user(ev.window_id);   // the host owns the position
+            else if (hit == TitleHit::Minimize) sink_.set_state(ev.window_id, desktop::WinState::Minimized);   // L-302
+            else {
+                bool maximized;
+                { std::lock_guard<std::mutex> lk(mu_); maximized = host_fullscreen_.count(g.wid) > 0; }
+                sink_.set_state(ev.window_id, maximized ? desktop::WinState::Normal : desktop::WinState::Maximized);
+            }
+            return true;
+        }
+    }
     if (ev.pressed && !focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) {
         suppressed_buttons_.fetch_or(bit); return true;
     }
@@ -2130,8 +2193,11 @@ bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
 }
 
 void WindowStreamer::bind_input(desktop::HostEvents& h) {
+    // Surface-local logical px / ui_scale = guest points. id 0: the pointer left every Mac window.
     h.pointer = [this](uint64_t id, double x, double y) {
-        ptr_x_.store(static_cast<int>(std::lround(x))); ptr_y_.store(static_cast<int>(std::lround(y)));
+        const double k = sink_.ui_scale();
+        ptr_win_.store(id);
+        ptr_x_.store(static_cast<int>(std::lround(x / k))); ptr_y_.store(static_cast<int>(std::lround(y / k)));
         proto::InputMouseMoveEvent e{}; e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load();
         on_mouse_move(e);
     };
@@ -2153,8 +2219,21 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
         e.window_id = id; e.evdev_code = code; e.pressed = down;
         on_key(e);
     };
-    // The keyboard left every Mac window: nothing may stay held in macOS (beta.1 release_held_input).
-    h.focus = [this](uint64_t, bool focused) { if (!focused) on_focus_lost(); };
+    // Focus in: the window is raised in macOS (beta.1 focus_guest_window: queued input or a helper,
+    // never a wait on the Wayland thread). Focus out: nothing may stay held in macOS.
+    h.focus = [this](uint64_t id, bool focused) {
+        if (!focused) { on_focus_lost(); return; }
+        proto::WindowActionEvent e{};
+        e.window_id = id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Focus);
+        on_window_action(e);
+    };
+    h.configure = [this](uint64_t id, int w, int h_px, desktop::WinState st) { on_configure(id, w, h_px, st); };
+    // GNOME's close button, Alt+F4, the dock's Quit for the window: its red button (P6 C1).
+    h.close = [this](uint64_t id) {
+        proto::WindowActionEvent e{};
+        e.window_id = id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Close);
+        on_window_action(e);
+    };
 }
 
 void WindowStreamer::debug_key(const std::string& q) {
@@ -2163,68 +2242,95 @@ void WindowStreamer::debug_key(const std::string& q) {
     queue_events("E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
 }
 
-int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
+// Maximized and Fullscreen keep the frame from before in host_fullscreen_ (beta.1) and size the Mac
+// window to the desktop's size; Normal puts the saved frame back, or takes a tiled size.
+void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, desktop::WinState st) {
     GuestWin g;
-    if (!lookup(window_id, g)) return 0;
+    if (!lookup(window_id, g) || !app_layer(g.layer) || st == desktop::WinState::Minimized) return;
+    const double k = sink_.ui_scale();
+    const int w = static_cast<int>(std::lround(w_px / k)), h = static_cast<int>(std::lround(h_px / k));
+    if (st == desktop::WinState::Normal) {
+        bool saved;
+        { std::lock_guard<std::mutex> lk(mu_); saved = host_fullscreen_.count(g.wid) > 0; }
+        if (saved) { set_host_fullscreen(g, false); return; }
+        // A size GNOME chose (tiling); not one that only echoes a size the guest is still changing.
+        if (now_ms() - g.changed_ms < 1000) return;
+        proto::WindowActionEvent e{};
+        e.window_id = window_id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Resize);
+        e.arg1 = w; e.arg2 = h;
+        on_window_action(e);
+        return;
+    }
+    if (w < 40 || h < 40) return;
+    Place p;
+    p.wid = g.wid;
     {
-        std::lock_guard<std::mutex> lock(frame_mu_);
-        if (auto it = frames_by_win_.find(g.wid); it != frames_by_win_.end() && g.w > 0 && g.h > 0 &&
-            x >= 0 && y >= 0 && x < g.w && y < g.h && !it->second.px.empty()) {
-            const auto& frame = it->second;
-            const int px = std::clamp(x * frame.w / g.w, 0, frame.w - 1);
-            const int py = std::clamp(y * frame.h / g.h, 0, frame.h - 1);
-            if (frame.px[(static_cast<size_t>(py) * frame.w + px) * 4 + 3] < 16) return -1;   // HTTRANSPARENT (W4 replaces these hit codes with title_hit)
-        }
+        std::lock_guard<std::mutex> lk(mu_);
+        const bool already = !host_fullscreen_.emplace(g.wid, SavedFrame{g.x, g.y, g.w, g.h}).second;
+        const int top = menubar_h_ > 0 ? menubar_h_ : 30;
+        p.w = std::min(w, screen_w_);
+        p.h = std::min(h, screen_h_ - top);
+        if (already && std::abs(p.w - g.w) <= 4 && std::abs(p.h - g.h) <= 4) return;   // a repeated configure
+        p.x = std::clamp(g.x, 0, std::max(0, screen_w_ - p.w));
+        p.y = std::clamp(g.y, top, std::max(top, screen_h_ - p.h));
     }
-    if (!app_layer(g.layer)) return 0;
-    // macOS's yellow button minimizes the Windows window (in the runtime it would hide the
-    // window in the Dock, which nobody can see); green toggles host fullscreen without
-    // creating a hidden macOS Space. Red goes to the app and closes its window properly.
-    WindowGeometry geo;
-    { std::lock_guard<std::mutex> lk(mu_); geo = geometry_; }
-    auto close_to = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
-    if (!g.buttons_seen) {
-        if (const int ht = profile_button_hit(geo, x, y)) return ht;   // grey since it opened: either layout
-    } else {
-        if (close_to(g.min_x, g.min_y)) return 8;    // HTMINBUTTON
-        if (close_to(g.zoom_x, g.zoom_y)) return 9;  // HTMAXBUTTON: host fullscreen
-    }
-    const int buttons_w = geo.close_w;
-    if (y < 0 || y >= 52 || x < buttons_w - 10) return 0;   // title band; traffic lights excluded
-    std::lock_guard<std::mutex> lk(frame_mu_);
-    auto it = frames_by_win_.find(g.wid);
-    if (it == frames_by_win_.end()) return 0;
-    const Frame& f = it->second;
-    if (x >= f.w - 8 || y >= f.h) return 0;
-    // The bar can be grabbed wherever nothing sharp is drawn: plain title bar, Safari's glass
-    // toolbar with a gradient behind it, or the title text. A click there that doesn't move the
-    // window is handed to the app (compositor), so buttons and fields on the bar still work.
-    const uint8_t* c = &f.px[(static_cast<size_t>(y) * f.w + x) * 4];
-    auto px_at = [&](int xx, int yy) { return &f.px[(static_cast<size_t>(yy) * f.w + xx) * 4]; };
-    auto diff = [](const uint8_t* a, const uint8_t* b) {
-        return std::max(std::abs(a[0] - b[0]), std::max(std::abs(a[1] - b[1]), std::abs(a[2] - b[2])));
-    };
-    // 1. Smooth: no edge between neighbouring pixels (icons, glyphs and outlines have edges).
-    if (caption_is_plain(f.px.data(), f.w, f.h, x, y)) return 2;  // HTCAPTION
-    // 2. The window's title: grey anti-aliased text on mostly plain bar.
-    int plain = 0, total = 0;
-    for (int dy = -5; dy <= 5; ++dy) {
-        int yy = y + dy;
-        if (yy < 0 || yy >= f.h) continue;
-        for (int dx = -7; dx <= 7; ++dx) {
-            int xx = x + dx;
-            if (xx < 0 || xx >= f.w) continue;
-            const uint8_t* q = px_at(xx, yy);
-            ++total;
-            if (diff(q, c) <= 6) { ++plain; continue; }
-            bool grey = std::abs(q[0] - q[1]) <= 10 && std::abs(q[1] - q[2]) <= 10;
-            if (!grey) return 0;
-        }
-    }
-    if (total == 0 || plain * 2 < total) return 0;   // mostly bar, at most some text
-    return 2;  // HTCAPTION
+    request_place(p);
 }
 
+// Under mu_: every window again (sync_host_window), so the sink sizes it at its new ui_scale.
+void WindowStreamer::rescale() {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto& [wid, g] : wins_) if (g.created) sync_host_window(g);
+}
+
+// macOS's yellow button minimizes the desktop window (in the runtime it would hide the window in
+// the Dock, which nobody can see); green toggles maximized without creating a hidden macOS Space.
+// Red goes to the app and closes its window properly. Plain title bar moves the desktop window.
+TitleHit WindowStreamer::hit_title(uint64_t window_id, int x, int y) {
+    GuestWin g;
+    if (!lookup(window_id, g) || !app_layer(g.layer)) return TitleHit::None;
+    WindowGeometry geo;
+    { std::lock_guard<std::mutex> lk(mu_); geo = geometry_; }
+    if (!g.buttons_seen) {   // grey since it opened: either profile layout
+        if (const int ht = profile_button_hit(geo, x, y)) return ht == 8 ? TitleHit::Minimize : TitleHit::Zoom;
+    }
+    bool plain = false;
+    if (y >= 0 && y < 52 && x >= geo.close_w - 10) {   // title band; traffic lights excluded
+        std::lock_guard<std::mutex> lk(frame_mu_);
+        auto it = frames_by_win_.find(g.wid);
+        if (it != frames_by_win_.end() && x < it->second.w - 8 && y < it->second.h) {
+            const Frame& f = it->second;
+            // The bar can be grabbed wherever nothing sharp is drawn: plain title bar, Safari's glass
+            // toolbar with a gradient behind it, or the title text.
+            const uint8_t* c = &f.px[(static_cast<size_t>(y) * f.w + x) * 4];
+            auto px_at = [&](int xx, int yy) { return &f.px[(static_cast<size_t>(yy) * f.w + xx) * 4]; };
+            auto diff = [](const uint8_t* a, const uint8_t* b) {
+                return std::max(std::abs(a[0] - b[0]), std::max(std::abs(a[1] - b[1]), std::abs(a[2] - b[2])));
+            };
+            // 1. Smooth: no edge between neighbouring pixels (icons, glyphs and outlines have edges).
+            plain = caption_is_plain(f.px.data(), f.w, f.h, x, y);
+            // 2. The window's title: grey anti-aliased text on mostly plain bar.
+            if (!plain) {
+                int same = 0, total = 0;
+                bool colour = false;
+                for (int dy = -5; dy <= 5 && !colour; ++dy) {
+                    const int yy = y + dy;
+                    if (yy < 0 || yy >= f.h) continue;
+                    for (int dx = -7; dx <= 7; ++dx) {
+                        const int xx = x + dx;
+                        if (xx < 0 || xx >= f.w) continue;
+                        const uint8_t* q = px_at(xx, yy);
+                        ++total;
+                        if (diff(q, c) <= 6) { ++same; continue; }
+                        if (std::abs(q[0] - q[1]) > 10 || std::abs(q[1] - q[2]) > 10) { colour = true; break; }
+                    }
+                }
+                plain = !colour && total > 0 && same * 2 >= total;   // mostly bar, at most some text
+            }
+        }
+    }
+    return title_hit(x, y, geo, g.min_x, g.min_y, g.zoom_x, g.zoom_y, plain);
+}
 
 void WindowStreamer::dump_loop() {
     // Its own QMP connection, kept open (a new one per screendump cost a handshake per frame).
@@ -2304,59 +2410,47 @@ void WindowStreamer::fit_offscreen_windows() {
 }
 
 
-// beta.1 showed the app's menu bar strip above the focused window while the pointer hovered
-// there; Wayland gives no global pointer or window position, so W4 brings it back as a popup on
-// a title-bar hover (L-306). Until then this loop only fits windows that hang off the screen.
+// The app's menu bar (cut from the runtime's own bar, so clicks open the real macOS menus) as a
+// popup above the focused app window (L-306). Wayland gives no global pointer position, so the
+// space above the window that beta.1 watched becomes the window's own top 8 points (MenuBarHover).
 void WindowStreamer::menubar_loop() {
-    while (idle(1000)) fit_offscreen_windows();
-}
-
-void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
-    enum { WMSZ_LEFT = 1, WMSZ_RIGHT = 2, WMSZ_BOTTOM = 6, WMSZ_BOTTOMLEFT = 7, WMSZ_BOTTOMRIGHT = 8 };   // beta.1's edge codes (W4 maps xdg edges)
-    // macOS resizes its own window: the pointer presses on the window's edge, follows the
-    // Windows edge, and releases with it. Live, native resizing with the app's own minimum and
-    // fixed sizes; no Accessibility permission needed. Points are 1 pt inside the edge (macOS'
-    // resize band straddles it), so a window that can't be resized only gets a click on its
-    // border.
-    GuestWin g;
-    if (!lookup(window_id, g) || !app_layer(g.layer) || g.w <= 2 || g.h <= 2) return;
-    std::pair<int, int> off{0, 0};
-    {
+    int64_t last_fit = 0;
+    while (idle(40)) {
+        if (now_ms() - last_fit > 1000) { last_fit = now_ms(); fit_offscreen_windows(); }
+        const uint64_t fid = focused_host_id_.load();
+        const uint64_t over = ptr_win_.load();
+        const bool in_strip = fid && over == fid && ptr_y_.load() >= 0 && ptr_y_.load() < 8;
         std::lock_guard<std::mutex> lk(mu_);
-        if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
-    }
-    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
-    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT;
-    const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
-    if (!left && !right && !bottom) return;
-    auto grab = [&](int rx, int ry, int rw, int rh, int& px, int& py) {
-        px = left ? rx : right ? rx + rw - 1 : rx + rw / 2;
-        py = bottom ? ry + rh - 1 : ry + rh / 2;
-    };
-    int px = 0, py = 0;
-    if (phase == 0) {
-        grab(g.x, g.y, g.w, g.h, px, py);
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            resize_anchor_ = {px, py};
-            resize_window_ = window_id;
-        }
-        queue_abs(px, py);
-        queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
-        // The first Windows step usually already moved the edge.
-    } else {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (resize_window_ != window_id) return;
-    }
-    // Target rectangle in runtime coordinates (the Windows window sits at runtime + offset).
-    grab(x - off.first, y - off.second, w, h, px, py);
-    queue_abs(px, py);
-    if (phase == 2) {
-        queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
-        std::lock_guard<std::mutex> lk(mu_);
-        resize_window_ = 0;
-        resize_end_ms_ = now_ms();
-        last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
+        const bool shown = wins_.count(kMenuBarWid) > 0;
+        auto hide = [&] {
+            if (!shown) return;
+            sink_.destroy(kIdBase | kMenuBarWid);   // its menus go with it (popups of the bar)
+            wins_.erase(kMenuBarWid);
+            menubar_pid_ = 0;
+            menubar_parent_ = 0;
+        };
+        const auto it = (fid & kIdBase) ? wins_.find(static_cast<uint32_t>(fid)) : wins_.end();
+        if (it == wins_.end() || !app_layer(it->second.layer) || !it->second.created || menubar_h_ <= 0 ||
+            menubar_x1_ <= menubar_x0_) { hide(); continue; }
+        const GuestWin& g = it->second;
+        bool menus_open = false;
+        for (const auto& [wid, w] : wins_) menus_open |= w.menubar_child;
+        const bool over_bar = over == (kIdBase | kMenuBarWid) || menus_open || now_ms() - menubar_click_ms_.load() < 600;
+        if (!menubar_hover_.update(in_strip, over_bar, shown, now_ms())) { hide(); continue; }
+        // Show, or follow the focused window / the app's menus.
+        const int width = std::min(menubar_x1_ - menubar_x0_, g.w);
+        const auto bar = wins_.find(kMenuBarWid);
+        if (bar != wins_.end() && menubar_parent_ == g.wid && bar->second.x == menubar_x0_ && bar->second.w == width &&
+            bar->second.h == menubar_h_) continue;
+        menubar_pid_ = g.pid;
+        menubar_parent_ = g.wid;
+        GuestWin& b = wins_[kMenuBarWid];
+        b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
+        b.x = menubar_x0_; b.y = 0; b.w = width; b.h = menubar_h_;
+        b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
+        b.changed_ms = 0; b.last_hash = 0;
+        sync_host_window(b);              // a new parent re-creates the popup, and its menus with it
+        for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
     }
 }
 
@@ -2486,6 +2580,7 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
 }
 
 void WindowStreamer::request_place(const Place& p) {
+    if (place_hook_) { place_hook_(p.wid, p.x, p.y, p.w, p.h); return; }
     {
         std::lock_guard<std::mutex> lk(mu_);
         place_req_[p.wid] = p;

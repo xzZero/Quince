@@ -24,6 +24,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace wsm::desktop {
@@ -304,7 +305,7 @@ xdg_toplevel_listener make_toplevel_listener() {
         }
         Impl* h_ = s->host;
         if (h_->ev.configure)
-            h_->ev.configure(s->d.id, int(std::lround(w / h_->scale)), int(std::lround(h / h_->scale)), st);
+            h_->ev.configure(s->d.id, w, h, st);
     };
     t.close = [](void* data, xdg_toplevel*) {
         auto* s = static_cast<Surface*>(data);
@@ -338,12 +339,16 @@ wl_pointer_listener make_pointer_listener() {
         if (!s) return;
         h->ptr_focus = s->d.id;
         if (h->csurf) wl_pointer_set_cursor(ptr, serial, h->csurf.get(), h->chx, h->chy);
-        if (h->ev.pointer) h->ev.pointer(s->d.id, wl_fixed_to_double(x) / h->scale, wl_fixed_to_double(y) / h->scale);
+        if (h->ev.pointer) h->ev.pointer(s->d.id, wl_fixed_to_double(x), wl_fixed_to_double(y));
     };
-    p.leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) { static_cast<Impl*>(data)->ptr_focus = 0; };
+    p.leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) {
+        auto* h = static_cast<Impl*>(data);
+        h->ptr_focus = 0;
+        if (h->ev.pointer) h->ev.pointer(0, 0, 0);   // over none of our windows now
+    };
     p.motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
         auto* h = static_cast<Impl*>(data);
-        if (h->ptr_focus && h->ev.pointer) h->ev.pointer(h->ptr_focus, wl_fixed_to_double(x) / h->scale, wl_fixed_to_double(y) / h->scale);
+        if (h->ptr_focus && h->ev.pointer) h->ev.pointer(h->ptr_focus, wl_fixed_to_double(x), wl_fixed_to_double(y));
     };
     p.button = [](void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state) {
         auto* h = static_cast<Impl*>(data);
@@ -557,7 +562,8 @@ void Impl::do_upsert(const WinDesc& d) {
         return;
     }
     Surface* parent = get(d.parent);
-    // shortcut: a popup whose parent is unknown is dropped (its presents return false); W4 owns menu order.
+    // A popup whose parent is gone is dropped (its presents return false): the streamer names only
+    // parents it has upserted (popup_parent), and a parent's destroy takes its popups with it.
     if (d.popup && (!parent || !parent->xs)) return;
     auto s = std::make_unique<Surface>();
     s->host = this;
@@ -586,17 +592,30 @@ void Impl::do_upsert(const WinDesc& d) {
     wins[d.id] = std::move(s);
 }
 
-void Impl::do_destroy(uint64_t id) {
-    std::vector<std::unique_ptr<Surface>> gone;   // child popups first (xdg-shell order)
+static std::map<uint64_t, uint64_t> popup_parents(const std::map<uint64_t, std::unique_ptr<Surface>>& wins) {
+    std::map<uint64_t, uint64_t> out;
+    for (const auto& [id, s] : wins) if (s->pop) out[id] = s->d.parent;
+    return out;
+}
+
+void Impl::do_destroy(uint64_t id) {   // Wayland thread
+    std::vector<std::unique_ptr<Surface>> gone;   // nested popups deepest first, the window last (xdg-shell order)
+    std::vector<uint64_t> order;
     {
         std::lock_guard<std::mutex> l(mu);
-        for (auto it = wins.begin(); it != wins.end();) {
-            if (it->second->pop && it->second->d.parent == id) { gone.push_back(std::move(it->second)); it = wins.erase(it); }
-            else ++it;
-        }
-        if (auto it = wins.find(id); it != wins.end()) { gone.push_back(std::move(it->second)); wins.erase(it); }
+        order = popup_teardown(popup_parents(wins), id);
+        order.push_back(id);
+        for (uint64_t g : order)
+            if (auto it = wins.find(g); it != wins.end()) { gone.push_back(std::move(it->second)); wins.erase(it); }
     }
-    for (auto& s : gone) s.reset();   // in push order: popups, then the window
+    for (auto& s : gone) s.reset();
+    if (std::find(order.begin(), order.end(), ptr_focus) != order.end()) ptr_focus = 0;
+    // The compositor sends no keyboard leave for a destroyed surface: end the focus here (outside mu),
+    // so keys held in the guest are released (bind_input), as on a leave.
+    if (kbd_focus && std::find(order.begin(), order.end(), kbd_focus) != order.end()) {
+        const uint64_t f = std::exchange(kbd_focus, 0);
+        if (ev.focus) ev.focus(f, false);
+    }
 }
 
 void Impl::drop_windows() {   // Wayland thread or after join; popups before their parents
@@ -605,7 +624,7 @@ void Impl::drop_windows() {   // Wayland thread or after join; popups before the
         std::lock_guard<std::mutex> l(mu);
         gone.swap(wins);
     }
-    std::erase_if(gone, [](const auto& kv) { return kv.second->pop != nullptr; });
+    for (uint64_t id : popup_teardown(popup_parents(gone), 0)) gone.erase(id);
     gone.clear();
     tokens.clear();
 }
@@ -666,6 +685,20 @@ Impl::~Impl() {
     drop_windows();   // the rest goes in member order, the display last
 }
 
+
+std::vector<uint64_t> popup_teardown(const std::map<uint64_t, uint64_t>& parent_of, uint64_t root) {
+    std::vector<uint64_t> out;
+    std::set<uint64_t> seen;   // a parent loop cannot recurse forever
+    std::function<void(uint64_t)> below = [&](uint64_t p) {
+        for (const auto& [id, parent] : parent_of)
+            if (parent == p && seen.insert(id).second) { below(id); out.push_back(id); }
+    };
+    if (root) below(root);
+    else
+        for (const auto& [id, parent] : parent_of)
+            if (!parent_of.count(parent) && seen.insert(id).second) { below(id); out.push_back(id); }
+    return out;
+}
 // ---- WaylandHost ----
 
 WaylandHost::WaylandHost(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}

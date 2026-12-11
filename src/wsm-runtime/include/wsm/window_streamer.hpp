@@ -10,7 +10,7 @@
 //   - Input: pointer and key events on those windows are mapped back to runtime screen
 //     coordinates and injected over QMP (input-send-event), so the app receives them as HID input.
 // Limits (honest): windows that overlap inside the runtime show whatever is on top there; titles
-// are app names (L-303); the macOS menu bar is not mirrored yet (W4, L-306).
+// are app names (L-303); the macOS menu bar shows as a popup on a title-bar hover (L-306).
 #include "wsm/input_map.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
@@ -142,6 +142,82 @@ private:
     std::vector<Entry> entries_;
 };
 
+// Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
+// modal panels (8, e.g. Xcode's component chooser, password sheets), utility (19). They get
+// native desktop behaviour. Menus (101), the status bar (25) and other system layers are
+// transient. Treating every non-zero level as a menu made panels undraggable on Windows
+// (dragged inside macOS instead, with the windows behind them flickering).
+inline bool app_layer(int layer) { return layer >= 0 && layer < 20; }
+
+// One macOS window as the streamer tracks it (guarded by WindowStreamer::mu_).
+struct GuestWin {
+    uint32_t wid = 0;
+    uint32_t pid = 0;
+    int layer = 0;
+    int x = 0, y = 0, w = 0, h = 0;     // runtime screen points
+    std::string owner, bundle;
+    uint64_t last_hash = 0;
+    int64_t changed_ms = 0;   // last geometry change in the runtime
+    int z = 0;                // stacking order in the runtime (higher = in front)
+    // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
+    // profile values (geometry_, A2-5) until the window's frames show the buttons.
+    int min_x = 49, min_y = 26;
+    int zoom_x = 72, zoom_y = 26;
+    bool buttons_seen = false;   // its frames showed them; until then hit_title takes both profile layouts
+    bool created = false;
+    int missing = 0;             // consecutive window lists without it (activation blips)
+    bool menubar_child = false;   // a menu opened from the menu bar popup: placed under it
+    bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
+    int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame
+};
+
+// P3 W4: what a left press at (x, y) (guest points from the window's top left) hits in the title
+// bar. Buttons within 9 points of their centres (min_*, zoom_*: seen in the frames, else the
+// profile's; red one spacing left of yellow); Caption: the title band (y < 52, right of the buttons)
+// where the frame is plain there.
+enum class TitleHit { None, Caption, Close, Minimize, Zoom };
+inline TitleHit title_hit(int x, int y, const WindowGeometry& g, int min_x, int min_y, int zoom_x, int zoom_y, bool caption_plain) {
+    auto near = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
+    const auto red = close_button(g, min_x, min_y);
+    if (near(red.first, red.second)) return TitleHit::Close;
+    if (near(min_x, min_y)) return TitleHit::Minimize;
+    if (near(zoom_x, zoom_y)) return TitleHit::Zoom;
+    if (caption_plain && y >= 0 && y < 52 && x >= g.close_w - 10) return TitleHit::Caption;
+    return TitleHit::None;
+}
+
+// The parent toplevel for a non-app-layer window: the focused app window of the same pid, else the
+// frontmost app window of that pid, else 0 (not shown). Only windows already on the desktop count.
+inline uint32_t popup_parent(uint32_t pid, uint32_t focused_wid, const std::map<uint32_t, GuestWin>& wins) {
+    auto ok = [&](const GuestWin& w) { return w.pid == pid && app_layer(w.layer) && !w.toolbar_popup && w.created; };
+    if (auto f = wins.find(focused_wid); f != wins.end() && ok(f->second)) return focused_wid;
+    const GuestWin* best = nullptr;
+    for (const auto& [wid, w] : wins) if (ok(w) && (!best || w.z > best->z)) best = &w;
+    return best ? best->wid : 0;
+}
+
+// The Display setting (/api/settings/ui-scale): 0 = Auto (1.0, GNOME scales its outputs itself),
+// else 1.0 to 2.5 in 0.25 steps; anything else nullopt.
+inline std::optional<float> ui_scale_setting(double v) {
+    if (v == 0) return 1.0f;
+    const double q = v * 4;
+    if (v < 1.0 || v > 2.5 || q != static_cast<double>(static_cast<int>(q))) return std::nullopt;
+    return static_cast<float>(v);
+}
+
+// The menu bar's hover rule (L-306): shown once the pointer has rested 300 ms in the focused
+// window's top 8 points; hidden 1 s after it left both that strip and the bar (and its menus).
+struct MenuBarHover {
+    int64_t strip_since = 0, last_over = 0;
+    bool update(bool in_strip, bool over_bar, bool shown, int64_t now) {   // true: show it
+        if (!in_strip) strip_since = 0;
+        else if (!strip_since) strip_since = now;
+        const bool over = over_bar || (in_strip && (shown || now - strip_since >= 300));
+        if (over) last_over = now;
+        return over || (shown && now - last_over < 1000);
+    }
+};
+
 class WindowStreamer {
 public:
     // ssh: the current guest connection (nullopt: none). The watch session follows link's edges.
@@ -158,6 +234,8 @@ public:
     // Tests: every ssh and scp the streamer starts goes through f instead of detail::spawn_ssh.
     // Before start() only: the threads read spawn_ without a lock.
     void set_spawn_for_tests(GuestSpawn f) { assert(!running_.load()); spawn_ = std::move(f); }
+    // Tests: each placement request_place would start (wid, x, y, w, h in guest points) goes to f instead.
+    void set_place_for_tests(std::function<void(uint32_t, int, int, int, int)> f) { place_hook_ = std::move(f); }
     // Tests: live helper threads (the finished ones are joined first).
     size_t helper_count();
     // The guest's system icons tar to local, refused while it streams past max_bytes (P1 guest_copy_from).
@@ -174,18 +252,27 @@ public:
     void set_keyboard(const KeyboardMap& map);
     // [input] scrollDirection = natural (true) or traditional (false, the default) from now on.
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
-    // The input half of the host's events (pointer, button, scroll, key, focus) calls the on_* members
-    // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread.
+    // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
+    // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
+    // nothing here waits on the guest (input is queued, guest commands run on helpers).
     void bind_input(desktop::HostEvents& ev);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
+    // The desktop sized the window (w_px, h_px: surface-local logical px, 0 = ours to choose).
+    // Maximized, Fullscreen or a tiled size place the Mac window at that size in guest points
+    // (px / ui_scale); back to Normal restores the frame from before.
+    void on_configure(uint64_t window_id, int w_px, int h_px, desktop::WinState state);
+    // The Display setting changed: every window is upserted again at the sink's new ui_scale.
+    void rescale();
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
     std::string check_app(const std::string& bundle_path);
-    // Empty title-bar area (uniform pixels near the top) drags natively (W4 maps it to move_by_user).
-    int hit_caption(uint64_t window_id, int x, int y);
+    // What a press at (x, y) (window points) hits in the window's title bar (title_hit, with the
+    // frame's pixels for Caption and both profile layouts while its buttons were never seen).
+    TitleHit hit_title(uint64_t window_id, int x, int y);
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
-    bool launch_app(const std::string& bundle_id_or_path, std::string& err);
+    // activation_token (L4, xdg_activation): the app's first window is activated with it.
+    bool launch_app(const std::string& bundle_id_or_path, std::string& err, const std::string& activation_token = {});
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
@@ -231,33 +318,6 @@ public:
     bool vnc_live() const noexcept { return vnc_live_.load(); }
 
 private:
-    // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
-    // modal panels (8, e.g. Xcode's component chooser, password sheets), utility (19). They get
-    // native Windows behaviour. Menus (101), the status bar (25) and other system layers are
-    // transient. Treating every non-zero level as a menu made panels undraggable on Windows
-    // (dragged inside macOS instead, with the windows behind them flickering).
-    static bool app_layer(int layer) { return layer >= 0 && layer < 20; }
-    struct GuestWin {
-        uint32_t wid = 0;
-        uint32_t pid = 0;
-        int layer = 0;
-        int x = 0, y = 0, w = 0, h = 0;     // runtime screen points
-        std::string owner, bundle;
-        uint64_t last_hash = 0;
-        int64_t changed_ms = 0;   // last geometry change in the runtime
-        int z = 0;                // stacking order in the runtime (higher = in front)
-        // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
-        // profile values (geometry_, A2-5) until the window's frames show the buttons.
-        int min_x = 49, min_y = 26;
-        int zoom_x = 72, zoom_y = 26;
-        bool buttons_seen = false;   // its frames showed them; until then hit_caption takes both profile layouts
-        bool created = false;
-        int missing = 0;             // consecutive window lists without it (activation blips)
-        bool menubar_child = false;   // a menu opened from WSMac's menu bar: placed under it
-        bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
-        int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame
-    };
-
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
@@ -280,9 +340,13 @@ private:
     // The layer a toolbar popup takes (GuestWin::toolbar_popup): macOS's pop-up menu layer, so every
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
-    std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    std::atomic<uint64_t> focused_host_id_{0};   // the app window GNOME has given keyboard focus
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
-    std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
+    uint32_t menubar_parent_ = 0;                  // the app window the bar hangs above (mu_)
+    MenuBarHover menubar_hover_;                   // (menubar_loop only)
+    std::atomic<uint64_t> ptr_win_{0};             // the window under the pointer, 0 = none of ours
+    uint32_t front_wid_ = 0;                       // the guest's frontmost app window in the last list (mu_)
+    std::map<std::string, std::string> launch_tokens_;   // bundle -> activation token of its launch (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
     std::atomic<int64_t> menubar_click_ms_{0};
     // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
@@ -311,8 +375,6 @@ public:
 private:
     void queue_abs(int gx, int gy, bool urgent = true);
 public:
-    // Host edge drag -> the same edge dragged in the runtime (W4 maps Wayland's resize to it).
-    void on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h);
     // Keyboard focus left WSM's windows: release everything still held in the runtime.
     void on_focus_lost();
 private:
@@ -365,6 +427,7 @@ private:
     std::map<uint32_t, Place> place_req_;   // newest request per window (mu_)
     bool place_busy_ = false;              // (mu_)
     void request_place(const Place& p);
+    std::function<void(uint32_t, int, int, int, int)> place_hook_;   // tests only
     void drag_place(const Place& p);
     struct SavedFrame { int x = 0, y = 0, w = 0, h = 0; };   // no host origin: Wayland clients have none
     std::map<uint32_t, SavedFrame> host_fullscreen_;   // windows in WSMac fullscreen: frame before (mu_)
@@ -374,7 +437,6 @@ private:
     // It is left again and WSM's fullscreen used instead. Caller holds mu_.
     std::map<uint32_t, std::pair<int64_t, int>> native_fs_;   // pid -> last attempt, attempts (mu_)
     void leave_native_fullscreen();
-    std::pair<int, int> resize_anchor_{0, 0};
     std::map<uint32_t, int64_t> pid_empty_since_;         // app lost its last window at
     std::map<uint32_t, std::string> quit_bundle_;         // bundle id of each pid in pid_empty_since_
     std::mutex quit_mu_;
