@@ -1061,6 +1061,7 @@ async function refreshWsmacConfig() {
   if (r.applies) setBadge("cfg-graphics-badge", r.applies["runtime.graphics"]);
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
+  $("cfg-proxy-effective").textContent = r.proxy_effective ? "In effect: " + r.proxy_effective : "";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
   $("cfg-path").textContent = r.path || "—";
   const warnings = r.warnings || [];

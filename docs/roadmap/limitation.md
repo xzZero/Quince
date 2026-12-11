@@ -16,7 +16,6 @@ WSMac history: see upstream.
 
 ### P1
 
-- **L-101 GNOME proxy settings are not read.** The daemon takes a proxy only from the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) or `[proxy]` in `quince.conf`; GNOME's network settings (gsettings) are ignored. Workaround: set the variables or `[proxy]`. Fix: P8 if wanted.
 - **L-102 The user unit stops with the last login session.** `quinced` runs as a systemd user unit; without `loginctl enable-linger <user>` it stops at logout and the VM with it. Workaround: enable linger (owner action, needs the owner's sudo). Fix: P8 installer documents it.
 - **L-103 Guest-side install trust.** An installer (`.dmg`, `.pkg`, `.app`) the user picks runs inside the guest with the guest account's rights; the host checks only the source (inside the share, or `chosen_by_user`) and the type, not the content. Workaround: install only what you trust. Fix: none planned (same as WSMac).
 - **L-104 `.app` pack race.** A `.app` folder is checked, then packed by path with `tar`; an entry swapped in between is packed unchecked. The guest still runs it as in L-103. Workaround: do not install from a folder another user can write. Fix: pack from a held directory fd (P3 if wanted).
@@ -72,8 +71,11 @@ WSMac history: see upstream.
 
 - **L-327 Pin to dash needs quinced to have the desktop session bus.** `POST /api/apps/pin` runs `gsettings` as quinced. A quinced started by `systemctl --user` without `DBUS_SESSION_BUS_ADDRESS` in its environment cannot read or write `org.gnome.shell favorite-apps` (the same for the system accent of the theme, which then falls back to the default blue). Pin then answers 500 with "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session." The systemd unit is not changed. T2 step (not run): on a real GNOME session, pin an app from the library and check the dash.
 
+- **L-309 A GNOME proxy script (PAC) is not evaluated.** With Settings > Network > Proxy on Automatic, Quince reads GNOME's manual proxy (`org.gnome.system.proxy`, through `gsettings`) after the environment. When GNOME is set to "Automatic" (a PAC script URL), Quince uses no proxy and shows "Your system uses an automatic proxy script, which Quince doesn't read. Set the proxy by hand in Settings > Network." Workaround: set Manual, or the proxy variables. Fix: not planned. T2 step (not run): on a real GNOME session set a manual proxy and check "In effect" in Settings > Network.
+
 ## Resolved
 
+- **L-101** resolved by P3-N2: Automatic reads the environment, then GNOME's proxy through `gsettings` (manual mode: http and https host and port, ignore-hosts; a PAC script is L-309).
 - **L-003** resolved 2026-12-11 by the owner's NVIDIA driver install (580.196.07): the Quadro M2200 is reims GPU 1; G4 passed (Metal 3) and P1 T2 ran on it.
 - **L-004** resolved 2026-12-11: the user is in `kvm`; `/dev/udmabuf` opens (`reims-ctl doctor`: usable).
 - **L-005 (P1 part)** resolved by `phase/P1-core`: the headless core builds as `quince-core` and `quinced` on Linux (see `docs/roadmap/reports/P1.md`).

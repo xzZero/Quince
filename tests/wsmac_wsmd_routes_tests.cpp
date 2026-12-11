@@ -967,6 +967,26 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.request_quit = nullptr;
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
     }
+    {   // P3 N2: GET /api/settings/wsmacconfig shows the proxy Automatic finds (env, then GNOME via ctx.gsettings; never the real dconf).
+        for (const char* v : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}) unsetenv(v);
+        std::string mode = "'manual'\n";
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            std::string v;
+            if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy" && argv[2] == "mode") v = mode;
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy.http" && argv[2] == "host") v = "'proxy.corp'\n";
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy.http" && argv[2] == "port") v = "8080\n";
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy" && argv[2] == "ignore-hosts") v = "['localhost', '*.corp']\n";
+            if (out) *out = v;
+            return v.empty() ? 1 : 0;
+        };
+        const auto eff = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body).at("proxy_effective").get<std::string>(); };
+        CHECK(eff() == "http proxy.corp:8080; skipped for localhost, *.corp");
+        mode = "'auto'\n";
+        CHECK(eff().rfind("No proxy. Your system uses an automatic proxy script", 0) == 0);
+        mode = "'none'\n";
+        CHECK(eff() == "No proxy");
+        ctx.gsettings = nullptr;
+    }
     {   // P3 M3 (M2 review): the Linux theme route. Theme and accent persist; "system" accent is GNOME's accent-color.
         std::string accent_color = "'purple'\n";
         int gs_rc = 0;
