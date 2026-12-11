@@ -1,7 +1,7 @@
 // P3 I2: one vm.toml reader with one set of defaults; the installer is chosen by macOS name (TD-39).
 #include "wsm/vm_toml.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -20,7 +20,7 @@
 int main() {
     namespace fs = std::filesystem;
     using namespace wsm::runtime;
-    const fs::path dir = fs::temp_directory_path() / ("wsmac-vm-toml-test-" + std::to_string(GetCurrentProcessId()));
+    const fs::path dir = fs::temp_directory_path() / ("wsmac-vm-toml-test-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);

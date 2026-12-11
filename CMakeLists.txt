@@ -21,7 +21,26 @@ endif()
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE "${PROJECT_SOURCE_DIR}/vendor")
 
+find_package(Threads REQUIRED)
+
 add_subdirectory(src/wsm-proto)
+add_subdirectory(src/wsm-core)
+
+# The asset tree asset_dir() finds beside bin/ (share/quince: guest/, manager/, icons/), staged at
+# build time; install and the AppImage (P8) use the same layout.
+set(_quince_assets "${CMAKE_BINARY_DIR}/share/quince")
+set(_quince_asset_cmds
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/src/wsm-guest" "${_quince_assets}/guest"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/src/wsm-manager" "${_quince_assets}/manager")
+install(DIRECTORY src/wsm-guest/ DESTINATION share/quince/guest USE_SOURCE_PERMISSIONS)
+install(DIRECTORY src/wsm-manager/ DESTINATION share/quince/manager USE_SOURCE_PERMISSIONS)
+if(EXISTS "${PROJECT_SOURCE_DIR}/assets/icons")   # P3 M2 creates it
+    list(APPEND _quince_asset_cmds
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${PROJECT_SOURCE_DIR}/assets/icons" "${_quince_assets}/icons")
+    install(DIRECTORY assets/icons/ DESTINATION share/quince/icons)
+endif()
+add_custom_target(quince-assets ALL ${_quince_asset_cmds} VERBATIM)
+
 add_subdirectory(src/wsm-runtime)
 
 enable_testing()

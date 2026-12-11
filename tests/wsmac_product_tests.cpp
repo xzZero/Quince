@@ -1,18 +1,20 @@
-// WSMac must install and run beside WSM: pins the product identifiers, the version, the
-// WSM-data isolation of the root resolver and the disabled updater.
+// Quince must install and run beside WSM and WSMac: pins the product identifiers, the version,
+// the XDG root resolver (no WSM/WSMac data picked up), the asset dir, the tool paths and the
+// dev/test port and lock overrides.
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
-#include "wsm/updater.hpp"
 #include "wsm/version.hpp"
+#include "wsm/wsmac_config.hpp"
 
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
-
-// The checks below compare compile-time constants on purpose.
-#pragma warning(disable : 4127)
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -21,42 +23,101 @@
     } \
 } while (0)
 
-int main() {
-    namespace fs = std::filesystem;
-    CHECK(wsm::product::kApiPort == 17521);
+namespace fs = std::filesystem;
+
+// First line of a command's stdout.
+static std::string run(const std::string& cmd) {
+    std::string out;
+    if (FILE* p = popen(cmd.c_str(), "r")) {
+        char buf[4096];
+        if (fgets(buf, sizeof buf, p)) out = buf;
+        pclose(p);
+    }
+    while (!out.empty() && out.back() == '\n') out.pop_back();
+    return out;
+}
+
+int main(int argc, char** argv) {
+    // The copies below run these to report what they find from their own location.
+    if (argc == 2 && std::string(argv[1]) == "--asset-dir") { std::cout << wsm::core::asset_dir().string() << "\n"; return 0; }
+    if (argc == 3 && std::string(argv[1]) == "--tool-path") {
+        std::cout << wsm::core::tool_path(argv[2], "/nonexistent-root").string() << "\n";
+        return 0;
+    }
+
+    CHECK(wsm::product::kApiPort == 17621);
     CHECK(std::string(wsm::kWsmVersion) == "0.1.0");
-    CHECK(!wsm::product::kUpdaterEnabled);
-    CHECK(std::wstring(wsm::product::kUserCliExe) == L"wsmac.exe");
+    CHECK(std::string(wsm::product::kUserCliExe) == "quince");
+    CHECK(std::string(wsm::product::kDaemonExe) == "quinced");
+    CHECK(std::string(wsm::product::kDaemonUnit) == "quinced.service");
+    CHECK(std::string(wsm::product::kShareName) == "Quince-share");
+    CHECK(std::string(wsm::product::kRootEnvVar) == "QUINCE_ROOT" && std::string(wsm::product::kDataDirName) == "quince");
+    CHECK(std::string(wsm::product::kVmName) == "quince-default" && std::string(wsm::product::kGuestHostKeyAlias) == "quince-guest");
     CHECK(std::string(wsm::product::kPathToolName) == "wsmacpath");
 
-    // The data folder of a WSM install on the same PC must not be picked up.
-    const fs::path temp = fs::temp_directory_path() / ("wsmac-product-test-" + std::to_string(GetCurrentProcessId()));
+    const fs::path temp = fs::temp_directory_path() / ("wsmac-product-test-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(temp, ec);
-    fs::create_directories(temp / "WSM");
-    std::ofstream(temp / "WSM" / "root.txt") << "Z:\\wsm-data\n";
-    _putenv_s("WSMAC_ROOT", "");
-    _putenv_s("LOCALAPPDATA", temp.string().c_str());
-    const std::string root = wsm::core::resolve_wsm_root();
+    fs::create_directories(temp);
+
+    // Dev/test overrides (ruling 17): only with QUINCE_ROOT set.
+    unsetenv("QUINCE_DEV_API_PORT"); unsetenv("QUINCE_ROOT");
+    CHECK(wsm::core::api_port() == 17621 && wsm::core::webdav_port() == 17622 && wsm::core::daemon_lock_name() == "quinced.lock");
+    setenv("QUINCE_DEV_API_PORT", "17631", 1);
+    CHECK(wsm::core::api_port() == 17621);                                   // ignored without QUINCE_ROOT
+    setenv("QUINCE_ROOT", (temp / "lane1").c_str(), 1);
+    CHECK(wsm::core::api_port() == 17631 && wsm::core::webdav_port() == 17632);
+    setenv("QUINCE_DEV_API_PORT", "65535", 1); CHECK(wsm::core::api_port() == 17621);   // no room for WebDAV
+    CHECK(wsm::core::daemon_lock_name().rfind("quinced-", 0) == 0 && wsm::core::daemon_lock_name().size() == 21);
+    setenv("QUINCE_DEV_API_PORT", "80", 1);  CHECK(wsm::core::api_port() == 17621);   // out of range
+    setenv("QUINCE_DEV_API_PORT", "x", 1);   CHECK(wsm::core::api_port() == 17621);
+    unsetenv("QUINCE_DEV_API_PORT"); unsetenv("QUINCE_ROOT");
+
+    // The root: XDG dirs only; the data folder of a WSM or WSMac install is never picked up.
+    setenv("XDG_DATA_HOME", (temp / "data").c_str(), 1);
+    setenv("XDG_CONFIG_HOME", (temp / "config").c_str(), 1);
+    CHECK(wsm::core::resolve_wsm_root() == (temp / "data" / "quince").string());
+    fs::create_directories(temp / "data" / "WSMac");                        // a WSMac/WSM data dir is never picked up
+    CHECK(wsm::core::resolve_wsm_root() == (temp / "data" / "quince").string());
+    CHECK(!wsm::core::save_wsm_root("rel/q"));                              // relative refused
+    CHECK(wsm::core::save_wsm_root((temp / "big disk" / "q").string()));
+    CHECK(wsm::core::resolve_wsm_root() == (temp / "big disk" / "q").string());
+    setenv("QUINCE_ROOT", "relative/root", 1);                              // skipped, next step wins
+    CHECK(wsm::core::resolve_wsm_root() == (temp / "big disk" / "q").string());
+    setenv("QUINCE_ROOT", (temp / "env").c_str(), 1);
+    CHECK(wsm::core::resolve_wsm_root() == (temp / "env").string());
+    unsetenv("QUINCE_ROOT");
+    CHECK(fs::exists(wsm::core::asset_dir() / "guest/agent/wsmac-boot.sh"));   // dev build finds the staged tree
+    CHECK(fs::equivalent(wsm::core::asset_dir(), wsm::core::exe_dir() / ".." / "share/quince"));
+    CHECK(wsm::core::tool_path("qemu-img", temp / "r") == temp / "r/runtime/reims-ctl/qemu/current/bin/qemu-img");   // dev path
+    CHECK(wsm::core::tool_path("reims-ctl", temp / "r") == temp / "r/cache/cargo/bin/reims-ctl");
+    CHECK(wsm::core::tool_path("reims-util", temp / "r") == temp / "r/cache/cargo/bin/reims-util");
+    CHECK(wsm::core::tool_path("sh", temp / "r").empty());
+    setenv("XDG_CONFIG_HOME", "relative/x", 1); setenv("HOME", temp.c_str(), 1);
+    CHECK(wsm::runtime::wsmac_config_path() == temp / ".config/quince/quince.conf");    // relative XDG ignored
+    setenv("HOME", "rel", 1);
+    CHECK(wsm::core::home_dir().is_absolute());                              // passwd fallback
+
+    // A binary with no staged tree beside it gets an empty asset dir (no parent or cwd search).
+    const fs::path self = wsm::core::exe_dir() / "wsmac_product_tests";
+    fs::create_directories(temp / "lonely");
+    fs::copy_file(self, temp / "lonely/wsmac_product_tests");
+    CHECK(run("'" + (temp / "lonely/wsmac_product_tests").string() + "' --asset-dir").empty());
+
+    // The AppImage layout (P8 A3): bundled tools and usr/share/quince beside usr/bin.
+    const fs::path app = temp / "app/usr";
+    fs::create_directories(app / "bin");
+    fs::create_directories(app / "lib/quince/runtime/bin");
+    fs::create_directories(app / "share/quince/guest/agent");
+    fs::copy_file(self, app / "bin/wsmac_product_tests");
+    std::ofstream(app / "lib/quince/runtime/bin/qemu-img") << "#!/bin/sh\n";
+    chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0755);
+    const std::string tool = run("'" + (app / "bin/wsmac_product_tests").string() + "' --tool-path qemu-img");
+    CHECK(!tool.empty() && fs::equivalent(tool, app / "lib/quince/runtime/bin/qemu-img"));
+    const std::string assets = run("'" + (app / "bin/wsmac_product_tests").string() + "' --asset-dir");
+    CHECK(!assets.empty() && fs::path(assets).lexically_normal() == fs::path(assets) && fs::equivalent(assets, app / "share/quince"));
+
     fs::remove_all(temp, ec);
-    CHECK(root.size() > 6 && root.compare(root.size() - 6, 6, "\\WSMac") == 0);
-    CHECK(root != "Z:\\wsm-data");
-
-    // A WSMAC_ROOT the ANSI code page cannot represent must not throw (it crashed wsmacd at
-    // startup); the resolver falls through to the next source.
-    _wputenv_s(L"WSMAC_ROOT", L"C:\\WSMac-\u0F00\U0001F600");
-    std::string fallback;
-    bool threw = false;
-    try { fallback = wsm::core::resolve_wsm_root(); } catch (...) { threw = true; }
-    _putenv_s("WSMAC_ROOT", "");
-    CHECK(!threw);
-    if (GetACP() != CP_UTF8) CHECK(fallback.size() > 6 && fallback.compare(fallback.size() - 6, 6, "\\WSMac") == 0);
-
-    // The disabled gate is the first statement of the check, so nothing touches the network.
-    wsm::runtime::Updater updater((fs::temp_directory_path() / "wsmac-product-test-updater").string());
-    updater.check_async();
-    CHECK(updater.state().error == "Updates are disabled in this build.");
-    CHECK(!updater.state().checking);
     std::cout << "wsmac_product_tests passed\n";
     return 0;
 }

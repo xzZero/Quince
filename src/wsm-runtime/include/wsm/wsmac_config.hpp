@@ -1,13 +1,12 @@
 #pragma once
-// Host user config %USERPROFILE%\.wsmacconfig (owned by wsmacd and the CLI). Guest-only keys
+// Host user config $XDG_CONFIG_HOME/quince/quince.conf (owned by quinced and the CLI). Guest-only keys
 // live in the guest's /etc/wsmac.conf, read by wsmac-boot.sh. Unknown keys and bad values give
 // a warning and keep the default; the caller logs the warnings.
 #include "wsm/host_proxy.hpp"
 #include "wsm/ini.hpp"
-#include "wsm/input_map.hpp"
+#include "wsm/keyboard_map.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/product.hpp"
-
-#include <windows.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -345,10 +344,10 @@ inline WsmacConfig load_wsmac_config(const std::filesystem::path& path) {
     return parse_wsmac_config(text);
 }
 
+// $XDG_CONFIG_HOME/quince/quince.conf (~/.config when unset or relative); empty with no home.
 inline std::filesystem::path wsmac_config_path() {
-    wchar_t profile[MAX_PATH] = {};
-    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
-    return std::filesystem::path(n > 0 && n < MAX_PATH ? profile : L"") / L".wsmacconfig";
+    const auto dir = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config");
+    return dir.empty() ? dir : dir / wsm::product::kDataDirName / "quince.conf";
 }
 
 } // namespace wsm::runtime

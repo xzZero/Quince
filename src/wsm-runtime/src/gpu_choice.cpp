@@ -73,7 +73,7 @@ std::string reims_failure_reason(const std::string& out) {
 
 bool start_with_gpu_fallback(const VmPaths& vm, const ReimsCall& reims, const std::function<void(const std::string&)>& log,
                              std::string& out, std::string& err) {
-    const fs::path qemu_log = qemu_log_path(vm.vm_dir().string());   // reims-ctl writes <vm>\logs\qemu.log (L-220)
+    const fs::path qemu_log = qemu_log_path(vm.vm_dir().string());   // reims-ctl writes <vm>/logs/qemu.log (L-220)
     auto start = [&] {
         std::error_code ec;
         const auto size = fs::file_size(qemu_log, ec);

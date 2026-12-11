@@ -1,0 +1,6 @@
+guest/agent/wsmac-boot.sh
+guest/agent/wsm-install.sh
+guest/agent/wsmac-guest-setup.sh
+guest/provision/wsm-offline-setup.sh
+manager/index.html
+manager/setup.html

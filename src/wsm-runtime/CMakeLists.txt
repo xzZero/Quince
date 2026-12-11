@@ -7,13 +7,16 @@ add_library(quince-core STATIC
     src/http_message.cpp
     src/job_runner.cpp
     src/macos_profile.cpp
+    src/reims_args.cpp
     src/resource_change.cpp
     src/setup_assistant.cpp
+    src/vm_paths.cpp
     src/vm_toml.cpp
 )
 target_include_directories(quince-core PUBLIC
-    "${PROJECT_SOURCE_DIR}/src/wsm-core/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
-target_link_libraries(quince-core PUBLIC nlohmann_json wsm-proto)
+target_link_libraries(quince-core PUBLIC wsm-core nlohmann_json wsm-proto Threads::Threads)
+# Every binary and test linking quince-core finds the staged asset tree (asset_dir()).
+add_dependencies(quince-core quince-assets)

@@ -24,8 +24,8 @@ namespace wsm::runtime {
 
 enum class RtState { NotInstalled, Off, Starting, Running, Paused, Stopping };
 
-// The QEMU log reims-ctl writes for a VM folder (L-220: not <vm>\qemu.log).
-inline std::string qemu_log_path(const std::string& vm_dir) { return vm_dir + "\\logs\\qemu.log"; }
+// The QEMU log reims-ctl writes for a VM folder (L-220: not <vm>/qemu.log).
+inline std::string qemu_log_path(const std::string& vm_dir) { return vm_dir + "/logs/qemu.log"; }
 
 struct RtStatus {
     RtState state = RtState::Off;

@@ -150,7 +150,7 @@ int main() {
         // unknown, never as Tahoe; the default without one is P0/P1's Tahoe.
         std::filesystem::remove(vm.config_dir() / "macos");
         CHECK(instance_macos(vm) == "unknown" && instance_macos_name(vm) == "macOS (version unknown)");
-        const VmPaths def = *vm_paths(root, "wsmac-default");
+        const VmPaths def = *vm_paths(root, "quince-default");
         CHECK(instance_macos(def) == "tahoe" && instance_macos_name(def) == "macOS Tahoe");
         std::filesystem::remove_all(root, ec);
     }

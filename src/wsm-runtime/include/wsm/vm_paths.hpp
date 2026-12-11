@@ -1,6 +1,6 @@
 #pragma once
 // Every per-instance file location (TD-16). The default instance keeps P0's places under
-// runtime\config; other instances use runtime\config\instances\<name>.
+// runtime/config; other instances use runtime/config/instances/<name>.
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -16,13 +16,13 @@ struct VmPaths {
     std::filesystem::path root;
     std::string name;
 
-    std::filesystem::path vm_dir() const;        // <root>\runtime\reims-ctl\vms\<name>
+    std::filesystem::path vm_dir() const;        // <root>/runtime/reims-ctl/vms/<name>
     std::filesystem::path vm_toml() const;
-    std::filesystem::path qmp_sock() const;
+    std::filesystem::path qmp_sock() const;      // wsm::core::qmp_socket_path(vm_dir(), name): reims-ctl's rule
     std::filesystem::path config_dir() const;
-    std::filesystem::path ready_marker() const;  // config_dir()\runtime-ready.json
+    std::filesystem::path ready_marker() const;  // config_dir()/runtime-ready.json
     std::filesystem::path setup_running() const;
-    std::filesystem::path maintenance_running() const;   // config_dir()\maintenance-running during a snapshot, restore or clone
+    std::filesystem::path maintenance_running() const;   // config_dir()/maintenance-running during a snapshot, restore or clone
     std::filesystem::path guest_dir() const;
     bool is_default() const;
 };
@@ -30,11 +30,11 @@ struct VmPaths {
 // nullopt for an invalid name.
 std::optional<VmPaths> vm_paths(const std::filesystem::path& root, std::string_view name);
 
-// runtime\config\default-instance (one line); missing, empty or invalid gives kVmName.
+// runtime/config/default-instance (one line); missing, empty or invalid gives kVmName.
 std::string default_instance(const std::filesystem::path& root);
 bool set_default_instance(const std::filesystem::path& root, std::string_view name, std::string& err);
 
-// The instance whose qemu.pid (runtime\reims-ctl\vms\*\qemu.pid) names a live process, if any.
+// The instance whose qemu.pid (runtime/reims-ctl/vms/*/qemu.pid) names a live process, if any.
 // shortcut: liveness only, not "is our QEMU"; a stale pid reused by another program reads as
 // running until its qemu.pid is removed (L-301). Upgrade if that is ever seen.
 std::optional<std::string> running_instance(const std::filesystem::path& root);

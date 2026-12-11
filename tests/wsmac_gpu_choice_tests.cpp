@@ -1,7 +1,7 @@
 // P3 R3 (TD-52): a GPU that QEMU refuses falls back to the next one reims-ctl lists.
 #include "wsm/gpu_choice.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -45,7 +45,7 @@ int main() {
     CHECK(!gpu_refused("the rt platform's device: NVIDIA GeForce GTX 1050 Ti (10de:1c82), driver NVIDIA 560.94\n"));
     CHECK(!gpu_refused("Unable to find a Vulkan driver"));
 
-    const auto root = fs::temp_directory_path() / ("wsmac-gpu-" + std::to_string(GetCurrentProcessId()));
+    const auto root = fs::temp_directory_path() / ("wsmac-gpu-" + std::to_string(getpid()));
     fs::create_directories(root);
     const VmPaths vm = *vm_paths(root, "sonoma");
     std::vector<std::string> calls, logs;
@@ -85,7 +85,7 @@ int main() {
         CHECK(!start_with_gpu_fallback(vm, reims, log, out, err));
         CHECK(err == "No GPU on this PC worked for macOS graphics: NVIDIA GeForce GTX 1050 Ti, Intel(R) UHD Graphics 630. Save a diagnostic report.");
     }
-    {   // the refusal only in the QEMU log reims-ctl writes, <vm>\logs\qemu.log (L-220)
+    {   // the refusal only in the QEMU log reims-ctl writes, <vm>/logs/qemu.log (L-220)
         calls.clear(); pinned.clear(); works = "1";
         fs::create_directories(vm.vm_dir() / "logs");
         std::ofstream(vm.vm_dir() / "logs" / "qemu.log") << "an earlier start\n";
@@ -113,8 +113,8 @@ int main() {
         CHECK(calls == std::vector<std::string>{"start sonoma"} && out.find("virtual processor") != std::string::npos);
     }
     // L-320: reims-ctl's own reason (its last "reims-ctl: " line) for the start job's message.
-    CHECK(reims_failure_reason("note\r\nreims-ctl: old\nreims-ctl: the firmware X:\\vm\\OVMF_CODE.fd is missing\r\n\nqemu log") ==
-          "the firmware X:\\vm\\OVMF_CODE.fd is missing");
+    CHECK(reims_failure_reason("note\r\nreims-ctl: old\nreims-ctl: the firmware /vm/OVMF_CODE.fd is missing\r\n\nqemu log") ==
+          "the firmware /vm/OVMF_CODE.fd is missing");
     CHECK(reims_failure_reason("QEMU exited:\nFailed to create a virtual processor\n").empty() && reims_failure_reason("reims-ctl: ").empty());
     CHECK(reims_failure_reason("reims-ctl: " + std::string(600, 'x')).size() == 300);   // bounded
     fs::remove_all(root);

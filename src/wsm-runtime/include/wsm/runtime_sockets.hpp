@@ -6,26 +6,15 @@
 #include "wsm/product.hpp"
 #include "wsm/qemu_extra_args.hpp"
 
-#include <windows.h>
-
 #include <cstdio>
 #include <filesystem>
 #include <string>
 
 namespace wsm::runtime {
 
-// %LOCALAPPDATA%\WSMac\s\<first 8 hex of root_id(root)>, created on call. Empty when
-// %LOCALAPPDATA% is unknown.
-inline std::string runtime_socket_dir(const std::string& root) {
-    char local[MAX_PATH]{};
-    if (!wsm::core::local_app_data(local)) return {};
-    char id[17]{};
-    std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(wsm::core::root_id(root)));
-    const std::filesystem::path dir = std::filesystem::path(local) / wsm::product::kDataDirName / "s" / std::string(id, 8);
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    return dir.string();
-}
+// shortcut: always empty (fails closed) until E4 ports it to a checked $XDG_RUNTIME_DIR/quince/<8 hex>;
+// K1 removed the %LOCALAPPDATA% lookup it used; a caller built before E4 gets "".
+inline std::string runtime_socket_dir(const std::string& /*root*/) { return {}; }
 
 // AF_UNIX's sun_path holds 108 bytes including the terminating NUL; path is UTF-8.
 inline bool unix_socket_path_fits(const std::string& path) { return path.size() <= 107; }

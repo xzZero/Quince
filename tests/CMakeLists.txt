@@ -11,16 +11,20 @@ add_test(NAME quince_test_sandbox_check COMMAND quince_test_sandbox_check)
 
 foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_port_forward_tests wsmac_app_quit_tests wsmac_bench_tests wsmac_sleep_ledger_tests
-        wsmac_stream_dirty_tests wsmac_window_pixels_tests)
+        wsmac_stream_dirty_tests wsmac_window_pixels_tests
+        wsmac_keyboard_map_tests wsmac_product_tests wsmac_config_tests wsmac_gpu_choice_tests wsmac_macos_profile_tests
+        wsmac_reims_args_tests wsmac_vm_paths_tests wsmac_vm_toml_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
 target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsmac-bench/include")
 target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
+target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")
 
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh)
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh)
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -41,6 +45,8 @@ foreach(_s IN ITEMS
 endforeach()
 add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/porting-map-check-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/porting-map-check.sh")
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
+add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
+    "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
 
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
@@ -74,11 +80,9 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_bundle_id_tests.cpp
     wsmac_cli_args_tests.cpp
     wsmac_cli_control_tests.cpp
-    wsmac_config_tests.cpp
     wsmac_desktop_probe_tests.cpp
     wsmac_env_tests.cpp
     wsmac_git_credential_tests.cpp
-    wsmac_gpu_choice_tests.cpp
     wsmac_guest_clock_tests.cpp
     wsmac_guest_setup_tests.cpp
     wsmac_http_server_tests.cpp
@@ -91,13 +95,10 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_keychain_tests.cpp
     wsmac_lifecycle_tests.cpp
     wsmac_log_rotation_tests.cpp
-    wsmac_macos_profile_tests.cpp
     wsmac_paths_tests.cpp
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
-    wsmac_product_tests.cpp
     wsmac_recovery_robust_tests.cpp
-    wsmac_reims_args_tests.cpp
     wsmac_reims_runner_tests.cpp
     wsmac_remote_command_tests.cpp
     wsmac_resource_change_tests.cpp
@@ -109,8 +110,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_ssh_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
-    wsmac_vm_paths_tests.cpp
-    wsmac_vm_toml_tests.cpp
     wsmac_webdav_tests.cpp
     wsmac_wsmd_routes_tests.cpp
     wsmacpath-tests.sh
