@@ -33,7 +33,7 @@ badge next to a setting comes from that answer.
 | Start Quince at login | Settings > General | Off | Turns the systemd user unit on or off (`systemctl --user enable` or `disable quinced.service`). The unit's enabled state is the setting; there is no other file. Now. |
 | Share the clipboard with Mac apps | Settings > General | On | Copy in Linux, paste in Mac apps, and back. Stored as the state file `clipboard-off`. Now. |
 | Free memory when idle | Settings > General | Off | Shuts macOS down 10 minutes after the last Mac app closes, instead of pausing it. This gives its memory back to Linux; the next app takes longer to open. Settings recommends it on a computer with 8 GB or less. Stored as the state file `idle-shutdown`. Now. |
-| Open .dmg and .pkg files with Quince | Coming with L1/L4: the switch is not in Settings yet | Off | The `xdg-mime default` lines that Quince owns. Now. |
+| Open .dmg and .pkg files with Quince | Settings > General | Off | The `xdg-mime default` lines that Quince owns, plus the state file `file-associations`. Now. If quinced cannot change them, the switch shows the error and goes back to the real state. |
 
 Quince keeps running in the background while Mac apps are open. Use Quit Quince in the library
 header (or `quince --quit`) to shut macOS down and stop `quinced`.

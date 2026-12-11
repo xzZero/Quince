@@ -394,7 +394,7 @@ function world(over = {}) {
     const page = (id) => { const a = html.indexOf(`id="page-${id}"`); return html.slice(a, html.indexOf("</section>", a)); };
     const badges = (id) => [...page(id).matchAll(/data-applies="([a-z-]+)"/g)].map((m) => m[1]);
     // The Settings map's "Applies" column: General now; Resources next start; Interop now / next start / now.
-    check(badges("general").length === 3 && badges("general").every((b) => b === "now"), "General badges: " + badges("general"));
+    check(badges("general").length === 4 && badges("general").every((b) => b === "now"), "General badges: " + badges("general"));
     check(badges("resources").length === 3 && badges("resources").every((b) => b === "next-start"), "Resources badges: " + badges("resources"));
     check(JSON.stringify(badges("interop")) === JSON.stringify(["now", "next-start", "now"]), "Interop badges: " + badges("interop"));
     check(!/data-applies="restart"/.test(html), "no badge says restart: next-start is the one word");
@@ -404,7 +404,7 @@ function world(over = {}) {
     check(!/drive letter|Share a whole drive/.test(html + fsx.readFileSync(file, "utf8")), "no whole-drive share offer on Linux");
 
     const g = world();
-    const st = { autoStart: true, idle: false, graphics: "reims-vgpu", shares: [{ path: "/home/u/Quince-share", mode: "rw", name: "Quince-share", drive: false, warn_write: false }],
+    const st = { assoc: false, assocFail: false, autoStart: true, idle: false, graphics: "reims-vgpu", shares: [{ path: "/home/u/Quince-share", mode: "rw", name: "Quince-share", drive: false, warn_write: false }],
       homeAsked: 0, picks: 0 };
     // As quinced answers (spec 9): a list that newly adds $HOME (/home/u) needs confirm_home, from either route.
     const sharesReply = (list, confirmed) => {
@@ -421,6 +421,7 @@ function world(over = {}) {
       if (post) g.posts.push({ path, body });
       if (path === "/api/settings/auto-start") { if (post) { st.autoStart = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.autoStart }); }
       if (path === "/api/settings/idle-shutdown") { if (post) { st.idle = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.idle, host_mib: 16384 }); }
+      if (path === "/api/settings/file-associations") { if (post) { if (st.assocFail) return reply({ ok: false, error: "Quince couldn't change the file associations." }, 500); st.assoc = body.enabled; return reply({ ok: true, applies: "now" }); } return reply({ enabled: st.assoc }); }
       if (path === "/api/settings/clipboard") return reply(post ? { ok: true, applies: "now" } : { enabled: true });
       if (path === "/api/health") return reply({ status: "ok", version: "0.3.0", service: "wsmd" });
       if (path === "/api/shares/add-folder") {   // a job; the portal picks the home folder
@@ -448,6 +449,14 @@ function world(over = {}) {
     check($g("auto-start-toggle").getAttribute("aria-checked") === "true" && $g("idle-shutdown-toggle").getAttribute("aria-checked") === "false", "General switches from the API");
     await $g("auto-start-toggle").click(); await settle();
     check(g.posts.some((p) => p.path === "/api/settings/auto-start" && p.body.enabled === false), "auto-start posts {enabled:false}");
+    // General: Open .dmg and .pkg with Quince loads, saves, and on a "not applied" answer shows the error and reads the real state back.
+    check($g("file-assoc-toggle").getAttribute("aria-checked") === "false", "file associations switch loads off");
+    await $g("file-assoc-toggle").click(); await settle();
+    check(g.posts.some((p) => p.path === "/api/settings/file-associations" && p.body.enabled === true) && $g("file-assoc-toggle").getAttribute("aria-checked") === "true", "file associations posts {enabled:true}");
+    st.assocFail = true; await $g("file-assoc-toggle").click(); await settle();
+    check($g("file-assoc-toggle").getAttribute("aria-checked") === "true" && !$g("file-assoc-toggle").disabled, "refused POST leaves the switch as the server has it");
+    check(/file associations/.test($g("toast").textContent) && $g("toast").dataset.tone === "bad", "refusal shown: " + $g("toast").textContent);
+    st.assocFail = false;
     // Resources: the graphics mode, its badge from applies, and the restart banner after a change.
     await open("resources");
     check($g("cfg-graphics").value === "reims-vgpu" && $g("cfg-graphics-badge").dataset.applies === "next-start" && $g("cfg-graphics-badge").textContent === "Next start", "graphics mode and badge");
