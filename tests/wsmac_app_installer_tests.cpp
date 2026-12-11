@@ -206,6 +206,7 @@ static int run(const fs::path& tmp) {
     }
     {   // A file swapped after its check is refused (TOCTOU); a FIFO in its place never hangs the worker.
         const auto checked = std::get<InstallSource>(check_install_source((S / "x.zip").string(), true, shares, prot));
+        fs::create_hard_link(S / "x.zip", S / "orig");   // keeps the checked inode alive: the swap below can never be handed its number
         fs::remove(S / "x.zip");
         CHECK(::mkfifo((S / "x.zip").c_str(), 0600) == 0);
         CHECK(installer.start(checked) != 0);
