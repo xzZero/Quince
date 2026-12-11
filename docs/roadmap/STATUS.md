@@ -76,10 +76,37 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | G3 | [T2 spike] iOS Simulator | blocked | Xcode (G1) | 2026-12-11 |
 | P2 | Z1 | [T2] P2 conformance (lane a 11P/0F/4S, lane b 11P/0F; B3 idle FAIL -> L-205), review, report, PR (#8) | done | c9fa11d | 2026-12-11 |
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 83ff0ae..952ee21 | 2026-12-11 |
+| P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | S0 commit | 2026-12-11 |
+| P3 | W0 | Wayland build, lazy display, headless children | todo | | 2026-12-11 |
+| P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | todo | | 2026-12-11 |
+| P3 | W2 | `WindowStreamer` on Linux | todo | | 2026-12-11 |
+| P3 | W3 | Keyboard, pointer and scroll input; Keyboard settings | todo | | 2026-12-11 |
+| P3 | W4 | Window behaviour: focus, resize, minimise, close, popups, menu bar, scale | todo | | 2026-12-11 |
+| P3 | W5 | Clipboard both ways | todo | | 2026-12-11 |
+| P3 | W6 | Files dropped on a Mac window | todo | | 2026-12-11 |
+| P3 | W7 | Desktop routes and `quinced` wiring; CLI-only and no-display behaviour | todo | | 2026-12-11 |
+| P3 | L1 | `.desktop` launchers in step with the app registry | todo | | 2026-12-11 |
+| P3 | L2 | App icons from the guest into hicolor | todo | | 2026-12-11 |
+| P3 | L3 | Document types for "Open With" | todo | | 2026-12-11 |
+| P3 | L4 | `quince-launch` | todo | | 2026-12-11 |
+| P3 | M1 | `quince-manager` host (C++, WebKitGTK 6, libadwaita); single instance and the L-326 quit race | todo | | 2026-12-11 |
+| P3 | M2 | Quince theme from Orchard, and the icon set | todo | | 2026-12-11 |
+| P3 | M3 | Manager wording and bridge for Linux; library pin | todo | | 2026-12-11 |
+| P3 | B1 | macOS version and GPU badge; macOS versions per instance in Settings | todo | | 2026-12-11 |
+| P3 | G1 | Settings: General, Resources, GPU, Sharing, Interop, Developer, About; `quince --config`; `docs/settings.md` | todo | | 2026-12-11 |
+| P3 | N1 | Network and Ports pages; forwarding rules | todo | | 2026-12-11 |
+| P3 | N2 | Proxy page and GNOME proxy settings | todo | | 2026-12-11 |
+| P3 | N3 | SSH page (WSL-style `ssh quince-guest`) | todo | | 2026-12-11 |
+| P3 | D1 | Storage page: location move, disk size, free up space | todo | | 2026-12-11 |
+| P3 | D2 | USB passthrough and the Devices page | todo | | 2026-12-11 |
+| P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
+| P3 | Z1 | Phase close | todo | | 2026-12-11 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 
 P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
+
+P3 start (S0, 2026-12-11): branch `phase/P3-desktop` at 37c6fee (the last reviewed P2 commit). P2 is NOT merged into main yet (PR xzZero/Quince#8 open), so the "P1 and P2 merged" prerequisite is waived by controller ruling. `git merge-base HEAD upstream/main` fails. Real names (J1-J25, K1-K8) were recorded from this branch's code; `origin/phase/P2-cli` already has one newer commit (947241f, online installer L-114) and may gain more (long-job idle fix), so re-check J/K names that touch setup or idle at the next sync. J22 (golden image and lane script) and J23 (api_port, per-root sockets) both exist, so V1, D1 and D2 keep their lane tags. Owner queue: HUMAN-QUEUE "P3 (a)-(e)".
 
 ## Phase assignments from the beta.1 import
 
@@ -87,8 +114,9 @@ Owner-accepted (PR #3 review, 2026-12-11); the porting map carries them:
 
 - P1: `keyboard_map.hpp` (pure `KeyboardMap`/`MacKey` types split out of `input_map.hpp`, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`), `guest_clock`.
 - P2: `keychain`, `devtools`, `git_credential`.
-- P3: `wsmac-bench`, `input_map` (VK/`KeyMapper` parts), `port_rules`, USB (`usb_passthrough`, usb filter test).
+- P3: `input_map` (VK/`KeyMapper` parts), `port_rules`, USB (`usb_passthrough`, usb filter test).
 - P4: `instance_snapshot`.
+- P5: `wsmac-bench` (rulings round 5: P5 H1).
 
 The P1 and P2 plans are amended for these in the next plan round.
 
