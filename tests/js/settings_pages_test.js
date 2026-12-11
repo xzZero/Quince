@@ -28,7 +28,7 @@ function world(over = {}) {
     if (path === "/api/forwards") return reply({ ports: s.forwards });
     if (path === "/api/settings/ports/add") {
       if ((body.guest_port === 22 || body.lan) && !body.confirm) return reply({ ok: false, needs_confirm: true, error: "Confirm this rule." }, 409);
-      if (body.host_port === 17521) return reply({ ok: false, error: "Port 17521 is WSMac's own API port. Choose another host port." }, 400);
+      if (body.host_port === 17621) return reply({ ok: false, error: "Port 17621 is reserved for Quince's API. Choose another host port." }, 400);
       s.rules.push({ protocol: body.protocol, host_port: body.host_port, guest_port: body.guest_port, lan: !!body.lan });
       return reply({ ok: true, applies: "now" });
     }
@@ -112,6 +112,8 @@ function world(over = {}) {
   {
     const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
     check(html.includes("Devices on your network can reach this macOS service"), "LAN warning text in the page");
+    check(/Check your firewall \(ufw\)/.test(html) && !/Windows Firewall|allow Quince.s runtime/.test(html), "LAN warning names ufw");
+    check(html.includes("NAT (QEMU user network)") && html.includes("Mirrored mode is not available"), "Network page mode line");
     const asked = [];
     let answer = true;
     const s3 = world();
@@ -152,9 +154,9 @@ function world(over = {}) {
     await submit();
     check(asked.length === 3 && asked[2].includes("SSH") && adds().at(-1).body.confirm === true, "guest 22 asks: " + asked[2]);
     // wsmacd's refusal is shown next to the form.
-    $3("rule-host").value = "17521"; $3("rule-guest").value = "80";
+    $3("rule-host").value = "17621"; $3("rule-guest").value = "80";
     await submit();
-    check($3("rule-error").textContent === "Port 17521 is WSMac's own API port. Choose another host port.", "server refusal shown: " + $3("rule-error").textContent);
+    check($3("rule-error").textContent === "Port 17621 is reserved for Quince's API. Choose another host port.", "server refusal shown: " + $3("rule-error").textContent);
     // Remove: sent, row gone, focus stays in the list or the form.
     await $3("rule-remove-tcp-8080").click(); await settle();
     check(s3.posts.some((p) => p.path === "/api/settings/ports/remove" && p.body.protocol === "tcp" && p.body.host_port === 8080), "remove sent");
@@ -168,7 +170,7 @@ function world(over = {}) {
   // L-320: an import whose export named no known version is not shown as Tahoe or as a bare slug.
   check($("instance-imp").textContent.includes("macOS (version unknown)"), "unknown instance row: " + $("instance-imp").textContent);
   check($("make-default-work").disabled === true && $("make-default-wsmac-default").disabled === true, "Make default disabled while running / for the default");
-  check($("versions-list").textContent === "macOS Tahoe, macOS Sonoma (not verified)", "versions: " + $("versions-list").textContent);
+  check($("versions-list").children.map((r) => r.textContent).join("|") === "macOS Tahoe Select|macOS Sonoma (not verified) Select", "versions: " + $("versions-list").textContent);
 
   // ---- L-322: the Graphics row shows at once, as loading, while reims-ctl lists the GPUs (over 1.5 s) ----
   $("gpu-row").hidden = true;   // as index.html has it
@@ -322,6 +324,54 @@ function world(over = {}) {
     const d = w2.document;
     check(d.getElementById("nav-instances").hidden === noInst && d.getElementById("page-instances").hidden === true, "Instances nav hidden=" + noInst);
     check(d.getElementById("nav-devices").hidden === noDev, "Devices nav hidden=" + noDev);
+  }
+
+  // ---- P3 D2: Devices lists the filtered USB devices, attaches by id, and refreshes every 2 s while shown ----
+  {
+    const u = world();
+    let usb = [{ id: "3-p2-4776", kind: "apple", vendor: 0x05ac, product: 0x12a8, attached: false }];
+    const base = u.fetch;
+    u.fetch = async (url, init = {}) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/usb/devices") return reply({ ok: true, devices: usb });
+      if (path === "/api/usb/attach" || path === "/api/usb/detach") {
+        const body = JSON.parse(init.body); u.posts.push({ path, body });
+        if (body.id === "chosen-046d:c31c" && path === "/api/usb/detach") { usb = []; return reply({ ok: true, applies: "next-start" }); }
+        if (body.id !== "3-p2-4776") return reply({ ok: false, error: "No such USB device. Refresh the list." }, 404);
+        usb[0].attached = path === "/api/usb/attach";
+        return reply({ ok: true, applies: "next-start" });
+      }
+      return base(url, init);
+    };
+    const ticks = [];
+    const wu = load(file, { fetch: u.fetch, extra: { setInterval: (fn, ms) => { ticks.push([fn, ms]); return 0; }, quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    const $u = (id) => wu.document.getElementById(id);
+    wu.ctx.location.hash = "#settings/devices"; fire(wu.ctx, "hashchange"); await settle();
+    const rows = () => $u("usb-devices").children;
+    check(rows().length === 1 && rows()[0].children[0].textContent.includes("Apple device") && rows()[0].children[0].textContent.includes("05ac:12a8"), "iPhone listed: " + $u("usb-devices").textContent);
+    const btn = rows()[0].children[1];
+    check(btn.textContent === "Connect" && btn.getAttribute("aria-label") === "Connect Apple device 05ac:12a8", "Connect button and its name");
+    await btn.click(); await settle();
+    check(u.posts.some((p) => p.path === "/api/usb/attach" && JSON.stringify(p.body) === '{"id":"3-p2-4776"}'), "attach posts only the id");
+    check(rows()[0].children[1].textContent === "Disconnect" && /next start/.test($u("toast").textContent), "attached, applies next start: " + $u("toast").textContent);
+    // Hot-plug: a 2 s poll while the page is shown; a new device appears without a click.
+    const poll = ticks.find(([, ms]) => ms === 2000);
+    check(!!poll, "a 2 s poll is set");
+    usb = [...usb, { id: "3-p1-60000", kind: "serial", vendor: 0x10c4, product: 0xea60, attached: false }];
+    await poll[0](); await settle();
+    check(rows().length === 2 && rows()[1].children[0].textContent.includes("10c4:ea60"), "poll refreshed the list");
+    wu.ctx.location.hash = "#settings/general"; fire(wu.ctx, "hashchange"); await settle();
+    usb = [];
+    await poll[0](); await settle();
+    check(rows().length === 2, "no refresh while another page is shown");
+    // Review I1: a saved choice Quince doesn't offer (here unplugged) is listed with its reason and can be disconnected.
+    usb = [{ id: "chosen-046d:c31c", kind: "", vendor: 0x046d, product: 0xc31c, attached: true, offered: false, reason: "not plugged in" }];
+    wu.ctx.location.hash = "#settings/devices"; fire(wu.ctx, "hashchange"); await settle();
+    check(rows().length === 1 && rows()[0].children[0].textContent === "USB device 046d:c31c · not plugged in", "saved choice row: " + $u("usb-devices").textContent);
+    check(rows()[0].children[1].textContent === "Disconnect", "a saved choice can be disconnected");
+    await rows()[0].children[1].click(); await settle();
+    check(u.posts.at(-1).path === "/api/usb/detach" && u.posts.at(-1).body.id === "chosen-046d:c31c", "detach posts the choice's id");
   }
 
   // ---- P3 M3: banners from /api/vm/status ----

@@ -13,6 +13,7 @@
 } while (0)
 
 int main() {
+    setenv("QUINCE_NO_GSETTINGS", "1", 1);   // N2: the default gsettings runner stays off in tests
     const std::string url = "http://10.0.2.2:17522/0123456789abcdef/";
     const auto on = wsm::runtime::share_mount_commands(true, url, "$HOME/Windows/WSMac-share/Desktop", "", "");
     CHECK(on.size() == 3 && on[0].find("mount_webdav") != std::string::npos && on[0].find(url) != std::string::npos);

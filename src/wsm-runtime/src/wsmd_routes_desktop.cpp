@@ -1,5 +1,6 @@
 // quinced's desktop route group (P3): app windows, the stream and the UI settings. Moved from
-// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives).
+// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives);
+// USB passthrough since P3 D2.
 // It registers none of the core routes (/api/apps, /api/apps/icon, /api/apps/install*,
 // /api/apps/add-builtin, /api/apps/remove, /api/diagnostics/show stay in wsmd_routes.cpp; round 6 I3).
 // /api/apps/import (host-side .app registration) is deleted (decision 15): a .app goes through
@@ -7,9 +8,14 @@
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/clipboard_bridge.hpp"
+#include "wsm/conf_file.hpp"
+#include "wsm/port_rules.hpp"
+#include "wsm/share_policy.hpp"
+#include "wsm/usb_passthrough.hpp"
 #include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +26,8 @@
 #include <cctype>
 #include <cmath>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <vector>
 
 // Every handler has the router's (request, body) signature; many use neither.
@@ -53,7 +61,112 @@ std::string activation_token(const json& j) {
 
 } // namespace
 
+// N1 (B-5): manual port rules, [ports] rules in quince.conf. Every change holds port_rules_mutex(), so it
+// never interleaves with quinced applying the rules to a new QEMU (the supervise loop's tick), and edits the
+// file through update_conf_file (conf_mutex), so it never loses a concurrent settings write. A new rule
+// goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running). The body is
+// untrusted: ports, protocol and lan are type-checked, port_rule_error refuses reserved, duplicate and busy
+// host ports, and a rule open to the LAN or to the guest's SSH needs the user's confirm.
+static void register_port_rules_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    const auto rule_json = [](const PortRule& pr) {
+        return json{{"protocol", pr.udp ? "udp" : "tcp"}, {"host_port", pr.host_port}, {"guest_port", pr.guest_port}, {"lan", pr.lan}};
+    };
+    // The saved rules in text, or why they can't be changed: a hand-edited [ports] rules with a bad
+    // entry is never rewritten (that would drop the entry).
+    const auto parse_rules = [](const std::string& text, WsmacConfig& cfg) -> std::string {
+        cfg = parse_wsmac_config(text);
+        for (const auto& w : cfg.warnings)
+            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in quince.conf first: " + w;
+        return {};
+    };
+    const auto io_error = [](ConfResult res) {
+        return res == ConfResult::CannotRead ? "Quince can't read " + wsmac_config_path().string() + "."
+                                             : "Quince can't write " + wsmac_config_path().string() + ".";
+    };
+    r.add({"GET", "/api/settings/ports", [rule_json](const HttpRequest& req, const json& j) {
+        json rules = json::array();
+        for (const auto& pr : load_wsmac_config(wsmac_config_path()).port_rules) rules.push_back(rule_json(pr));
+        return json_response(200, json{{"rules", rules}});
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/ports/add", [&ctx, parse_rules, io_error](const HttpRequest& req, const json& j) {
+        const auto port = [&](const char* k) -> uint16_t {
+            if (!j.contains(k) || !j[k].is_number_integer()) return 0;
+            const auto v = j[k].get<int64_t>();
+            return v >= 1 && v <= 65535 ? static_cast<uint16_t>(v) : 0;
+        };
+        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
+        if (proto != "tcp" && proto != "udp") return fail(400, "The protocol is tcp or udp.");
+        if (j.contains("lan") && !j["lan"].is_boolean()) return fail(400, "lan is true or false.");
+        const PortRule rule{proto == "udp", port("host_port"), port("guest_port"), j.value("lan", false)};
+        if (!rule.host_port || !rule.guest_port) return fail(400, "Ports are numbers from 1 to 65535.");
+        const bool confirmed = j.contains("confirm") && j["confirm"].is_boolean() && j["confirm"].get<bool>();
+        const Hmp hmp = ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime);
+        const PortProbe free = ctx.port_probe ? ctx.port_probe : PortProbe(port_rule_free);
+        std::lock_guard<std::mutex> lock(port_rules_mutex());
+        auto& in_qemu = applied_forwards().of(ctx.runtime.pid());
+        int status = 200;
+        std::string why;
+        json confirm_body;
+        std::optional<std::string> applied;
+        const auto saved = update_conf_file(wsmac_config_path(), [&](std::string& text) {
+            WsmacConfig cfg;
+            if (why = parse_rules(text, cfg); !why.empty()) { status = 400; return false; }
+            const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
+            if (why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty()) { status = 400; return false; }
+            if ((rule.guest_port == 22 || rule.lan) && !confirmed) {
+                status = 409;
+                why = rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
+                               : "This rule opens the macOS SSH server. Confirm to add the rule.";
+                return false;
+            }
+            applied = apply_port_rule(rule, hmp, free, in_qemu);
+            if (applied && !applied->empty()) { status = 500; why = "QEMU did not take the rule: " + *applied; return false; }
+            cfg.port_rules.push_back(rule);
+            text = set_wsmac_config_value(text, "ports", "rules", format_port_rules(cfg.port_rules));
+            return true;
+        });
+        if (saved == ConfResult::Refused)
+            return status == 409 ? json_response(409, json{{"ok", false}, {"needs_confirm", true}, {"error", why}}) : fail(status, why);
+        if (saved != ConfResult::Saved) {
+            if (applied) remove_port_rule(rule, hmp, in_qemu);   // not saved: not kept either
+            return fail(500, io_error(saved));
+        }
+        return json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/ports/remove", [&ctx, parse_rules, io_error](const HttpRequest& req, const json& j) {
+        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
+        if ((proto != "tcp" && proto != "udp") || !j.contains("host_port") || !j["host_port"].is_number_integer())
+            return fail(400, "Send the rule's protocol and host_port.");
+        const auto host = j["host_port"].get<int64_t>();
+        std::lock_guard<std::mutex> lock(port_rules_mutex());
+        int status = 200;
+        std::string why;
+        const auto saved = update_conf_file(wsmac_config_path(), [&](std::string& text) {
+            WsmacConfig cfg;
+            if (why = parse_rules(text, cfg); !why.empty()) { status = 400; return false; }
+            auto& rules = cfg.port_rules;
+            const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
+            if (it == rules.end()) { status = 404; why = "There is no such rule."; return false; }
+            // Close the forward first, so the list never says closed while it is open. Only a forward Quince
+            // added to this QEMU (GL1) is touched; macOS not running: nothing to close.
+            if (!remove_port_rule(*it, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()))) {
+                status = 503;
+                why = "Quince can't reach macOS to close the forward. The rule is kept; try again.";
+                return false;
+            }
+            rules.erase(it);
+            text = set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules));
+            return true;
+        });
+        if (saved == ConfResult::Refused) return fail(status, why);
+        if (saved != ConfResult::Saved) return fail(500, io_error(saved));
+        return json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+}
+
+
 void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    register_port_rules_routes(r, ctx);
     const std::filesystem::path config = std::filesystem::path(ctx.root) / "runtime" / "config";
 
     // Clipboard sharing with Mac apps (TD-35): on unless runtime/config/clipboard-off exists.
@@ -261,83 +374,113 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                 {"owner", w.owner}, {"bundle", w.bundle}, {"width", w.w}, {"height", w.h}});
         return HttpResponse{200, list.dump(-1, ' ', false, json::error_handler_t::replace), "application/json", {}};
     }, kDefault, true, false});
+
+    // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Rows are
+    // made at request time: the offered devices (usb_refusal, then usb_device_kind: never a hub,
+    // input device, Bluetooth adapter, disk or host network adapter), then every choice reims-ctl
+    // saved that no offered row matches (unplugged, or refused now), which can only be disconnected.
+    struct UsbRow { json j; std::string arg; bool offered; UsbDevice d{}; };
+    const auto usb_rows = [&ctx](std::vector<UsbRow>& rows) -> std::string {
+        const std::filesystem::path sys(ctx.usb_sysfs);
+        std::string listing;
+        if (ctx.runtime.reims_command("usb " + ctx.runtime.current().name, &listing) != 0 || !reims_usb_listing_known(listing))
+            return "Quince couldn't read the VM's USB devices from reims-ctl.";
+        const auto chosen = reims_usb_chosen(listing);
+        std::vector<UsbDeviceInfo> infos;
+        std::set<std::string> inputs;
+        std::set<uint32_t> net;
+        // USB devices, host adapters or input devices not read whole: offer nothing (fail closed, review N2).
+        bool usb_ok = false, input_ok = false, net_ok = false;
+        infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices", &usb_ok);
+        inputs = input_usb_devices_sysfs(sys / "class" / "input", &input_ok);
+        net = host_network_usb_ids_sysfs(sys / "class" / "net", &net_ok);
+        const bool known = usb_ok && input_ok && net_ok;
+        if (!known) infos.clear();
+        std::vector<UsbDevice> offered;
+        for (const auto& i : infos)
+            if (usb_refusal(i, inputs).empty())
+                if (const auto kind = usb_device_kind(i, net)) {
+                    const UsbDevice d{i.bus, i.address, i.product, i.vendor, *kind, i.port};
+                    offered.push_back(d);
+                    rows.push_back({{{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
+                                     {"attached", usb_chosen(chosen, d)}, {"offered", true}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}},
+                                    reims_usb_args("", true, d)[3], true, d});
+                }
+        for (const auto& c : chosen) {
+            if (std::any_of(offered.begin(), offered.end(), [&](const UsbDevice& d) { return usb_chosen({c}, d); })) continue;
+            char ids[10];
+            std::snprintf(ids, sizeof ids, "%04x:%04x", c.ids >> 16, c.ids & 0xFFFFu);
+            const auto plugged = std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& i) {
+                return usb_vid_pid(i.vendor, i.product) == c.ids && (c.port.empty() || c.port == i.name);
+            });
+            std::string reason = !known ? "Quince couldn't read all of this computer's USB and input devices, so it offers none"
+                               : plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
+            if (reason.empty()) reason = "Quince doesn't offer this kind of device";
+            rows.push_back({{{"id", "chosen-" + std::string(ids) + (c.port.empty() ? "" : "-" + c.port)}, {"kind", ""}, {"vendor", c.ids >> 16},
+                             {"product", c.ids & 0xFFFFu}, {"attached", true}, {"offered", false}, {"reason", reason}},
+                            std::to_string(c.row), false});   // reims-ctl's row number: its ids or port may name several rows
+        }
+        return {};
+    };
+    r.add({"GET", "/api/usb/devices", [usb_rows](const HttpRequest& req, const json& j) {
+        std::vector<UsbRow> rows;
+        if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
+        json list = json::array();
+        for (const auto& row : rows) list.push_back(row.j);
+        return json_response(200, {{"ok", true}, {"devices", list}});   // beta.1's envelope: quince -l --usb reads it
+    }, kDefault, false, false});   // polled every 2 s: not behind the exclusive routes
+    // shortcut: each poll is a reims-ctl run and a runtime-log entry (every 2 s while Devices shows); read vm.toml's [[usb]] if the log grows too fast.
+    for (const bool add : {true, false})
+        r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_rows, add](const HttpRequest& req, const json& j) {
+            const auto it = j.find("id");
+            if (it == j.end() || !it->is_string()) return fail(400, "Send the device's id.");
+            if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
+            std::vector<UsbRow> rows;
+            if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
+            const auto row = std::find_if(rows.begin(), rows.end(), [&](const UsbRow& r) { return r.j.at("id") == *it && (r.offered || !add); });
+            if (row == rows.end()) return fail(404, "No such USB device. Refresh the list.");
+            const std::string vm = ctx.runtime.current().name;
+            const bool running = ctx.runtime.pid() != 0;
+            std::string out;
+            const int rc = ctx.runtime.reims_command("usb " + vm + (add ? " --add " : " --remove ") + row->arg, &out);
+            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-310), or
+            // QMP failed now: then the attach is not done, and nothing may stay armed (review I1, I2).
+            std::string why;
+            for (const auto& [marker, say] : std::vector<std::pair<std::string, std::string>>{
+                     {"can't be the guest's: ", ""}, {"attaching it now failed: ", ""},
+                     {"stays the guest's until the VM stops: ", "it stays with macOS until macOS stops: "}})
+                if (const auto at = out.find(marker); at != std::string::npos && why.empty()) why = say + out.substr(at + marker.size());
+            if (rc != 0 && why.empty()) {   // reims-ctl's own error: its last line
+                why = out;
+                while (!why.empty() && (why.back() == '\n' || why.back() == ' ')) why.pop_back();
+                if (why.rfind('\n') != std::string::npos) why = why.substr(why.rfind('\n') + 1);
+                if (why.empty()) why = "reims-ctl failed";
+            }
+            if (why.empty()) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
+            why = why.substr(0, why.find('\n'));
+            if (add) {
+                // Roll back the saved choice: by port, else by the row number in the list --add printed (a twin
+                // shares the ids), else by the ids.
+                std::string back = row->arg;
+                if (row->d.port.empty())
+                    for (const auto& c : reims_usb_chosen(out))
+                        if (usb_chosen({c}, row->d)) { back = std::to_string(c.row); break; }
+                if (ctx.runtime.reims_command("usb " + vm + " --remove " + back) != 0)
+                    return fail(409, "macOS can't use the device: " + why + ". Quince couldn't take the choice back: it is still saved; "
+                                     "disconnect it in the list.");
+                return fail(409, "macOS can't use the device: " + why);
+            }
+            return fail(409, "Quince couldn't disconnect the device: " + why);
+        }, std::chrono::seconds(30), true, false});
 }
 
 
-// N1 (port rules, J5b) and D2 (USB) finish these beta.1 handlers, moved here verbatim by P1 A5a; they
-// are not built until then (port_rules.hpp and usb_passthrough.hpp are their beta.1 imports).
+// D2's USB routes are in register_desktop_routes (through reims-ctl usb), N1's port-rules routes are
+// register_port_rules_routes (above); the clipboard routes below are register_desktop_routes'.
 #if 0
 void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
-    const Handler usb = [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const std::string& method = req.method;
-        const std::string& path = req.path;
-        // These QMP devices last only for the current QEMU process.
-        static std::string usb_vm_pid;
-        static std::set<std::string> attached_usb;
-        std::string pid = read_file_text(ctx.runtime.vm_dir() + "/qemu.pid");
-        if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
-        std::vector<wsm::runtime::UsbDevice> devices;
-        if (!wsm::runtime::enumerate_usb(ctx.root, devices)) {
-            resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
-        } else if (method == "GET") {
-            json list = json::array();
-            for (const auto& d : devices)
-                list.push_back({{"bus", d.bus}, {"address", d.address}, {"product", d.product}, {"vendor", d.vendor},
-                                {"kind", d.kind}, {"port", d.port},
-                                {"attached", attached_usb.count(wsm::runtime::usb_device_id(d)) > 0}});
-            resp = http_response(200, "OK", json{{"ok", true}, {"devices", list}}.dump());
-        } else {
-            // Body: {"bus","address","product"[,"vendor"]}; a wrong type is a 400 from the router.
-            const long long bus_in = j.at("bus").get<long long>(), address_in = j.at("address").get<long long>(),
-                            product_in = j.at("product").get<long long>(), vendor_in = j.value("vendor", 0x05acLL);
-            const bool valid = bus_in >= 0 && bus_in <= 255 && address_in >= 0 && address_in <= 255 &&
-                               product_in >= 0 && product_in <= 65535 && vendor_in >= 0 && vendor_in <= 65535;
-            const unsigned bus = valid ? static_cast<unsigned>(bus_in) : 0, address = valid ? static_cast<unsigned>(address_in) : 0,
-                           product = valid ? static_cast<unsigned>(product_in) : 0, vendor = valid ? static_cast<unsigned>(vendor_in) : 0;
-            // Only a device the filter lists can be attached (usb_device_kind: never the host's
-            // network adapters, hubs, input devices or disks). Its port keys the id, so a device
-            // that re-enumerated (new address, same port) is still found attached.
-            unsigned found = 0;
-            wsm::runtime::UsbDevice target{bus, address, product, vendor, {}, {}};
-            for (const auto& d : devices)
-                if (d.bus == bus && d.address == address && d.product == product && d.vendor == vendor) { ++found; target = d; }
-            const std::string id = wsm::runtime::usb_device_id(target);
-            const std::string qid = wsm::runtime::usb_qom_id(target);
-            bool attach = path == "/api/usb/attach";
-            if (!valid || (found != 1 && attach) || pid.empty() ||
-                std::filesystem::exists(ctx.runtime.current().setup_running()) ||
-                (attach && attached_usb.count(id)) || (!attach && !attached_usb.count(id))) {
-                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Device unavailable. Refresh the list and start macOS.\"}");
-            } else {
-                const std::string command = attach ? wsm::runtime::usb_host_add_command(target) :
-                    "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
-                std::string result;
-                wsm::core::QmpUnixClient qmp(ctx.runtime.qmp_socket());
-                bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
-                if (!ok && attach) {
-                    // Bus/address as QEMU's libusb backend sees them may still differ (a
-                    // re-plugged phone): the one matching device by vendor and product id.
-                    unsigned same = 0;
-                    for (const auto& d : devices) if (d.vendor == vendor && d.product == product) ++same;
-                    if (same == 1) {
-                        const std::string by_id = "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid +
-                            "\",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}";
-                        result.clear();
-                        ok = qmp.execute(by_id, result, 10000) && result.find("\"return\"") != std::string::npos;
-                    }
-                }
-                if (!ok) std::cerr << "[wsmd] USB " << (attach ? "attach" : "detach") << " failed: " << result << "\n";
-                if (ok) { if (attach) attached_usb.insert(id); else attached_usb.erase(id); }
-                resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict", ok ? "{\"ok\":true}" :
-                    "{\"ok\":false,\"error\":\"Could not connect the device. It may need a compatible WinUSB driver or be in use by Windows.\"}");
-            }
-        }
-        return resp;
-    };
-    r.add({"GET", "/api/usb/devices", usb, kDefault, true, false});
-    r.add({"POST", "/api/usb/attach", usb, kUsb, true, false});
-    r.add({"POST", "/api/usb/detach", usb, kUsb, true, false});
+    // D2: the beta.1 USB handler (raw QMP device_add, libusb list) is replaced by /api/usb/* in
+    // register_desktop_routes, through reims-ctl usb.
 
     // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
     const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";
@@ -352,90 +495,6 @@ void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
     }, kDefault, true, false});
 
-    // B-5: manual port rules ([ports] rules). Every change holds port_rules_mutex(), so it never
-    // interleaves with wsmacd applying the rules to a new QEMU (wsmd's supervise loop). A new rule
-    // goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running).
-    const auto rule_json = [](const PortRule& pr) {
-        return json{{"protocol", pr.udp ? "udp" : "tcp"}, {"host_port", pr.host_port}, {"guest_port", pr.guest_port}, {"lan", pr.lan}};
-    };
-    // The rules as saved, or why they can't be changed: a hand-edited [ports] rules with a bad
-    // entry is never rewritten (that would drop the entry).
-    const auto load_rules = [path_utf8, read_wsmacconfig](std::string& text, WsmacConfig& cfg) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!read_wsmacconfig(path, text)) return "WSMac can't read " + path_utf8(path) + ".";
-        cfg = parse_wsmac_config(text);
-        for (const auto& w : cfg.warnings)
-            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in .wsmacconfig first: " + w;
-        return {};
-    };
-    const auto save_rules = [path_utf8, write_wsmacconfig](const std::string& text, const std::vector<PortRule>& rules) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!write_wsmacconfig(path, set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules))))
-            return "WSMac can't write " + path_utf8(path) + ".";
-        return {};
-    };
-    r.add({"GET", "/api/settings/ports", [rule_json](const HttpRequest& req, const json& j) {
-        json rules = json::array();
-        for (const auto& pr : load_wsmac_config(wsmac_config_path()).port_rules) rules.push_back(rule_json(pr));
-        return wsm::http::json_response(200, json{{"rules", rules}});
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/add", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
-        const auto port = [&](const char* k) -> uint16_t {
-            if (!j.contains(k) || !j[k].is_number_integer()) return 0;
-            const auto v = j[k].get<int64_t>();
-            return v >= 1 && v <= 65535 ? static_cast<uint16_t>(v) : 0;
-        };
-        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
-        if (proto != "tcp" && proto != "udp") return fail(400, "The protocol is tcp or udp.");
-        if (j.contains("lan") && !j["lan"].is_boolean()) return fail(400, "lan is true or false.");
-        const PortRule rule{proto == "udp", port("host_port"), port("guest_port"), j.value("lan", false)};
-        if (!rule.host_port || !rule.guest_port) return fail(400, "Ports are numbers from 1 to 65535.");
-        const bool confirmed = j.contains("confirm") && j["confirm"].is_boolean() && j["confirm"].get<bool>();
-        const Hmp hmp = ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime);
-        const PortProbe free = ctx.port_probe ? ctx.port_probe : PortProbe(port_rule_free);
-        std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
-        if (const auto why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty())
-            return fail(400, why);
-        if ((rule.guest_port == 22 || rule.lan) && !confirmed)
-            return wsm::http::json_response(409, json{{"ok", false}, {"needs_confirm", true},
-                {"error", rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
-                                   : "This rule opens the macOS SSH server. Confirm to add the rule."}});
-        auto& in_qemu = applied_forwards().of(ctx.runtime.pid());
-        const auto applied = apply_port_rule(rule, hmp, free, in_qemu);
-        if (applied && !applied->empty()) return fail(500, "QEMU did not take the rule: " + *applied);
-        auto rules = cfg.port_rules;
-        rules.push_back(rule);
-        if (const auto why = save_rules(text, rules); !why.empty()) {
-            if (applied) remove_port_rule(rule, hmp, in_qemu);   // not saved: not kept either
-            return fail(500, why);
-        }
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/remove", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
-        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
-        if ((proto != "tcp" && proto != "udp") || !j.contains("host_port") || !j["host_port"].is_number_integer())
-            return fail(400, "Send the rule's protocol and host_port.");
-        const auto host = j["host_port"].get<int64_t>();
-        std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        auto rules = cfg.port_rules;
-        const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
-        if (it == rules.end()) return fail(404, "There is no such rule.");
-        const PortRule rule = *it;
-        rules.erase(it);
-        if (const auto why = save_rules(text, rules); !why.empty()) return fail(500, why);
-        // Only a forward WSMac added to this QEMU (GL1); not running: nothing to close.
-        remove_port_rule(rule, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()));
-        return wsm::http::json_response(200, json{{"ok", true}});
-    }, kDefault, true, false});
 }
 #endif
 } // namespace wsm::runtime

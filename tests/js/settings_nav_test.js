@@ -37,7 +37,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   await settle();
   const $ = (id) => w.document.getElementById(id);
   const go = async (hash) => { w.ctx.location.hash = hash; fire(w.ctx, "hashchange"); await settle(); };
-  const PAGES = ["general", "appearance", "keyboard", "network", "ports", "storage", "resources", "interop", "devices", "instances", "developer", "about"];
+  const PAGES = ["general", "appearance", "keyboard", "network", "ports", "storage", "resources", "ssh", "interop", "devices", "instances", "developer", "about"];
 
   // L-322: Developer opened first shows the .wsmacconfig path at once.
   await go("#settings/developer");

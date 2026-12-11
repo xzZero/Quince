@@ -10,6 +10,7 @@
 #include "wsm/interop.hpp"
 #include "wsm/job_runner.hpp"
 #include "wsm/keyboard_map.hpp"
+#include "wsm/port_rules.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/runtime_idle.hpp"
@@ -71,6 +72,10 @@ struct WsmdContext {
     std::function<int(const char* verb, const std::string& input, std::string& output)> git_credential;
         // beta.1; default: run_git_credential(host_git_exe(shares), ...), -2 when there is no trusted git
     std::function<void(bool)> clipboard_changed;   // P3 W5: POST /api/settings/clipboard applied; default empty
+    // P3 N1: the port-rules routes. hmp: one HMP line on the running QEMU (default: over its QMP socket,
+    // runtime_hmp); port_probe: whether a rule's host port is free (default: port_rule_free). Tests inject both.
+    Hmp hmp;
+    PortProbe port_probe;
     // P3 W7 (J5): the desktop group (wsmd_routes_desktop.cpp, built in quince-wayland). quinced
     // creates the streamer at start and starts it on the first host connection.
     WindowStreamer* streamer = nullptr;            // null: the desktop routes answer 503
@@ -84,6 +89,7 @@ struct WsmdContext {
     // marker stays as it was. Empty (default): only the marker changes.
     std::function<bool(bool)> file_associations;
     std::function<std::string()> pick_app;         // POST /api/dialog/pick-app; default: "" (cancelled); quinced: portal_pick
+    std::string usb_sysfs = "/sys";                // P3 D2: where /api/usb/* read bus/usb/devices and class/net; tests use a fake tree
 };
 
 // The Display setting (runtime/config/ui-scale): "auto" or a percentage 100..300 in steps of 25.

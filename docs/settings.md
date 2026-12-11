@@ -73,19 +73,19 @@ reach the box.
 | `[network] localhostForwarding` | Settings > Network, `quince.conf` | `true` | A port that a program listens on in macOS opens at `localhost:<port>` on Linux. Next start. |
 | `[network] excludePorts` | Settings > Network, Settings > Ports (a switch per forwarded port), `quince.conf` | empty | Comma-separated ports (1-65535) that are never forwarded. Next start. |
 | `[ports] rules` | Settings > Ports ("Forwarding rules"), `quince.conf` | empty | Manual rules, TCP or UDP: `protocol:hostPort:macPort`, with `:lan` at the end for a rule that other devices may reach (`tcp:2222:22, udp:5000:5000:lan`). Without `:lan` the port opens on `127.0.0.1`; with it on `0.0.0.0`. Settings asks first for a `lan` rule and for macOS port 22. Applies at once while macOS runs, and again at every start. Not writable through `quince --config` or `POST /api/settings/wsmacconfig`: it has its own routes (below). |
-| `[proxy] mode` | Settings > Network ("Proxy"), `quince.conf` | `auto` | `auto`: follow the Linux proxy. `manual`: use `server` and `bypass`. `off`: no proxy. A proxy on this computer (`127.0.0.1`, `localhost`, `[::1]`) is reached from macOS as `10.0.2.2`. `quince` sessions get the proxy variables at once; macOS's system proxy is set at the next start. Settings also shows the proxy in effect. |
+| `[proxy] mode` | Settings > Network ("Proxy"), `quince.conf` | `auto` | `auto`: follow the Linux proxy. `manual`: use `server` and `bypass`. `off`: no proxy. A proxy on this computer (`127.0.0.1`, `localhost`, `[::1]`) is reached from macOS as `10.0.2.2`. `quince` sessions get the proxy variables at once; macOS's system proxy is set at the next start. Settings also shows the proxy in effect. Automatic reads the proxy variables of `quinced` first, then GNOME's proxy settings (Settings > Network in GNOME, manual mode); a GNOME proxy script (PAC) is not read (L-309). Credentials in a proxy URL are dropped. Only the HTTP and HTTPS proxies are read (HTTPS is a separate setting in GNOME); SOCKS and GNOME's proxy authentication are not. When the proxy comes from GNOME, `no_proxy` in the environment is ignored and GNOME's ignore-hosts list is used. |
 | `[proxy] server` | Settings > Network (Manual), `quince.conf` | empty | `host:port`, or per scheme: `http=host:port;https=host:port`. Manual mode only. |
 | `[proxy] bypass` | Settings > Network (Manual), `quince.conf` | empty | Hosts that skip the proxy, such as `*.corp; intranet`. `localhost`, `127.0.0.1` and `10.0.2.2` always skip it. Manual mode only. |
 
 Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a port off adds it to
 `excludePorts`, so it stops at the next start.
 
-### Port forwarding rules
-
-Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
-- at most 64 rules, and one rule per host port and protocol;
-- Quince's own ports and the instance's SSH port are refused;
-- a rule that can't be applied at start is skipped and logged, and the other rules still apply.
+A `lan` rule opens the port to your network; check your firewall (ufw). A rule is refused when its host
+port is outside 1-65535, is reserved (17621 and 17622, the instance's SSH port and 54222-54321), is held
+by localhost forwarding now, is already used by another program on this computer (a port below 1024
+needs the right to bind it), repeats a rule for the same protocol and port, or would be the 65th rule.
+A rule saved by hand on a reserved port is skipped at start, with a line in `logs/runtime.log`. Rules
+are put into macOS again within 5 seconds after QEMU answers at each start.
 
 ## SSH
 
@@ -94,6 +94,8 @@ Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
 | SSH from this computer | Settings > SSH; `quince --integrate [--remove]` | Off | The `Host quince-guest` entry in `~/.ssh/config` (an Include block that Quince owns), so `ssh quince-guest` works. Now. |
 | SSH port | Settings > SSH | Chosen at setup | The macOS SSH port on `127.0.0.1` (reims-ctl `--ssh-port`): 1024-65535, not one of Quince's own ports or a `ports.rules` host port, and free on `127.0.0.1` and `::1`. Next start. |
 | Key and host key | Settings > SSH (read only) | | The key path, the fingerprints, and the command `ssh quince-guest`. |
+
+The switch only controls access from this computer. Remote Login in macOS always stays on, because Quince itself runs over SSH. Key rotation is not offered in P3.
 
 ## Storage and shared folders
 
@@ -132,13 +134,13 @@ Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| USB devices | Settings > Devices; `quince -l --usb` lists them | None | Gives an iPhone, iPad, a USB Bluetooth adapter or a USB serial board to macOS (reims-ctl `usb --add` / `--remove`, kept for the next start). Only devices in the current filtered list can be attached. Now while macOS runs, else next start. |
+| USB devices | Settings > Devices (refreshed every 2 s while shown); `quince -l --usb` lists them | None | Gives an iPhone, iPad or a USB serial board to macOS (reims-ctl `usb <vm> --add` / `--remove`, by Linux port name such as `3-2`, else `vvvv:pppp`; kept for the next start, and a re-plug on the same port comes back). Quince reads the devices from `/sys/bus/usb/devices` and offers only what WSMac's filter and Quince's input rule allow: hubs, any device with a HID interface, any device behind a current `/sys/class/input` device, Bluetooth adapters (L-328), devices without a readable configuration, disks, network-interface devices and any USB device behind a host network adapter (`/sys/class/net/*/device`) are never listed, so they can't be attached. Every choice reims-ctl saved is listed too (also unplugged or no longer offered) and can be disconnected; a failed attach takes its choice back. Now while macOS runs, else next start. Needs reims-ctl's udev rule and the `kvm` group (L-310). |
 
 ## macOS instances
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| Version and graphics | Every page header, the library and About (read only) | | The running instance's macOS version and graphics mode, such as "macOS Tahoe 26 · reims Metal". |
+| Version and graphics | Every page header, the library and About (read only); each row in Settings > macOS instances and the version list | | The macOS version and its graphics mode: "macOS Tahoe 26 · reims Metal" (Tahoe, with reims Metal) or "macOS Sequoia 15 · fallback display, no Metal" (Sequoia and Sonoma). Picking a version without Metal for a new instance shows the no-Metal note (L-312) before setup starts. |
 | Default instance | Settings > macOS instances ("Make default"); `quince --set-default <name>` | `wsmac-default` | The instance that Quince runs. The page is hidden until Quince has the instances API. |
 
 ## Developer and About
@@ -218,6 +220,6 @@ translateShortcuts = true
 | `GET /api/settings/ports`, `POST .../add`, `POST .../remove` | `{"protocol", "host_port", "guest_port", "lan", "confirm"}`, `{"protocol", "host_port"}` | `port_rule_error` (400 with the reason); 409 `needs_confirm` for macOS port 22 or `lan`; 500 with QEMU's message when QEMU refuses (nothing is saved). |
 | `GET /api/settings/storage`, `POST .../move`, `/move/resume`, `/move/rollback`, `/cleanup`; `GET`/`POST /api/settings/disk` | `{"path"}`, `{"size_gib", "restart"}` | `check_move_destination`, `disk_grow_error`. |
 | `GET`/`POST /api/settings/ssh` | `{"enabled": bool}`, `{"port"}` | See SSH above. |
-| `GET /api/usb/devices`, `POST /api/usb/attach`, `/detach` | `{"id"}` | The id must be in the current filtered list. |
+| `GET /api/usb/devices`, `POST /api/usb/attach`, `/detach` | `{"id"}` | The id must be in the filtered list made at request time (else 404; a non-string id is 400). 409 with reims-ctl's reason when it fails, this user can't open the device or QEMU refused it now (an attach then removes the saved choice); 502 when reims-ctl's list can't be read. `{"ok", "devices": [{id, kind, vendor, product, attached, offered, bus, address, port}]}`; a saved choice not offered has `offered: false`, a `reason` and an id `chosen-vvvv:pppp[-port]`, for detach only. `applies` `now` or `next-start`. |
 | `POST /api/diagnostics/export`, `POST /api/diagnostics/show` | none | The report's folder only; never a path from the request. |
 | `GET /api/health` | | `version` for About. |

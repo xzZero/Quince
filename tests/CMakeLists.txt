@@ -168,6 +168,14 @@ target_link_libraries(wsmac_wsmd_routes_desktop_tests PRIVATE quince-wayland)
 add_dependencies(wsmac_wsmd_routes_desktop_tests fake_reims_ctl)
 add_test(NAME wsmac_wsmd_routes_desktop_tests COMMAND wsmac_wsmd_routes_desktop_tests $<TARGET_FILE:fake_reims_ctl>)
 
+# D2: the beta.1 USB filter, and the sysfs enumeration and reims-ctl usb arguments on a fake sysfs tree.
+add_executable(wsmac_usb_filter_tests wsmac_usb_filter_tests.cpp)
+target_link_libraries(wsmac_usb_filter_tests PRIVATE quince-core)
+add_test(NAME wsmac_usb_filter_tests COMMAND wsmac_usb_filter_tests)
+add_executable(quince_usb_sysfs_tests quince_usb_sysfs_tests.cpp)
+target_link_libraries(quince_usb_sysfs_tests PRIVATE quince-core)
+add_test(NAME quince_usb_sysfs_tests COMMAND quince_usb_sysfs_tests)
+
 # W5: clipboard pure parts, caps, echo, the guest paste through wsmac_fake_ssh.
 add_executable(quince_clipboard_tests quince_clipboard_tests.cpp)
 target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
@@ -190,7 +198,7 @@ find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
             settings_nav:app.js settings_sync:app.js settings_pages:app.js linux_wording:app.js contrast:styles.css
-            settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
+            settings_keyboard:app.js version_badge:app.js ssh_page:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)
@@ -264,6 +272,9 @@ add_test(NAME wsmac_git_credential_host_tests COMMAND wsmac_git_credential_tests
 add_executable(wsmac_port_forwarder_tests wsmac_port_forwarder_tests.cpp)
 target_link_libraries(wsmac_port_forwarder_tests PRIVATE quince-core)
 add_test(NAME wsmac_port_forwarder_tests COMMAND wsmac_port_forwarder_tests)
+add_executable(wsmac_port_rules_tests wsmac_port_rules_tests.cpp)
+target_link_libraries(wsmac_port_rules_tests PRIVATE quince-core)
+add_test(NAME wsmac_port_rules_tests COMMAND wsmac_port_rules_tests)
 # X2: the developer tools stdin, result parsing and the MacPorts pin (wsmac-devtools-tests.sh has the name wsmac_devtools_tests).
 add_executable(wsmac_devtools_tests wsmac_devtools_tests.cpp)
 target_link_libraries(wsmac_devtools_tests PRIVATE quince-core)
@@ -281,10 +292,8 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_instance_archive_tests.cpp
-    wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
-    wsmac_usb_filter_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )
 

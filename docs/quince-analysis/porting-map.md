@@ -112,7 +112,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/macos_profile.hpp` | builds | P0 | K5 adds `reims_metal` and `graphics_for` |
 | `src/wsm-runtime/include/wsm/port_forward.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | P2 done E2 |
-| `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp` (Winsock) |
+| `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp`; P3 done N1 |
+| `src/wsm-runtime/include/wsm/conf_file.hpp` | builds | P3 | new in N1: quince.conf read-modify-write under one mutex (settings and ports routes) |
 | `src/wsm-runtime/include/wsm/progress_watch.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a |
 | `src/wsm-runtime/include/wsm/qemu_extra_args.hpp` | builds | P0 | |
@@ -134,6 +135,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/setup_resume.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now; P1 done E1 |
 | `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2); app library API from P1 A6 |
+| `src/wsm-runtime/include/wsm/integrate.hpp` | port | P3 | declarations moved out of `wsmac/cli.hpp` (N3) |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
@@ -142,7 +144,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/tray_icon.hpp` | delete | P0 | no tray in v1 (non-goal) |
 | `src/wsm-runtime/include/wsm/updater.hpp` | delete | P0 | updater removed (non-goal) |
-| `src/wsm-runtime/include/wsm/usb_passthrough.hpp` | port | P3 | USB passthrough and its settings UI (beta.1); usbdk → QEMU usb-host, libusb on Linux |
+| `src/wsm-runtime/include/wsm/usb_passthrough.hpp` | port | P3 | USB passthrough and its settings UI (beta.1); usbdk → QEMU usb-host, libusb on Linux; P3 done D2 (Windows enumeration deleted; sysfs enumeration, attach through reims-ctl usb) |
 | `src/wsm-runtime/include/wsm/version.hpp.in` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/vm_guest_detect.hpp` | port | P1 | SMBIOS from `/sys/class/dmi/id`; P1 done K2 |
 | `src/wsm-runtime/include/wsm/vm_health.hpp` | builds | P0 | |
@@ -203,7 +205,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done W7 (WindowStreamer, LazyDesktop lazy Wayland connect, register_desktop_routes, clipboard and ui-scale wiring, portal pickers, shutdown order); P3 done M1 (L-326 quit marker) |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp); P2 done P2SYNC (L-603 capture_turned_on); P3 done W7 (`open_windows`, `display` in /api/vm/status; ui_scale_setting, portal_pick); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed) |
-| `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp`; P3 done W7 (built in quince-wayland; /api/apps/import deleted; port rules and USB kept unbuilt for N1, D2); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed) |
+| `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp`; P3 done W7 (built in quince-wayland; /api/apps/import deleted; port rules and USB kept unbuilt for N1, D2); P3 done D2 (/api/usb/* through reims-ctl usb); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed) |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 M1 done: `src/quince-manager` |
 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |
 | `src/wsm-runtime/src/wsmd_routes_internal.hpp` | builds | P2 | new in P2 D1 (R1): kDefault, busy_response, read_file_text shared by the route files; P3 W7: find_app, qcode_field, as_job, serial_job, fixed_kind moved here for the desktop group |
@@ -218,7 +220,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW |
 | `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | realpath of the folder and the share roots, then host_to_guest; P2 done C3; P2 done D3 (map_host_path shared) |
-| `src/wsmac-cli/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2 |
+| `src/wsm-runtime/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2; P3 N3 moved it into quince-core for the SSH page (header `wsm/integrate.hpp`) |
 | `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2; P2 done FW |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1; P2 done FW (quince: wrapper messages) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | system ssh via spawn_owned, self-pipe SIGINT/SIGTERM/SIGHUP, guest_exec stop and probe; P2 done B2 |
@@ -226,7 +228,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests; K1 registers its eight tests and `quince_asset_tree` |
 | `tests/fake_qemu_img.cpp` | port | P1 | P1 done C2 |
-| `tests/fake_reims_ctl.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120 |
+| `tests/fake_reims_ctl.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120; P3 done D2 (`usb`) |
 | `tests/fake_ssh.cpp` | port | P1 | P1 done C0 |
 | `tests/find-test-bash-tests.cmake` | delete | P0 | tests `find_test_bash.cmake` (delete) |
 | `tests/find_test_bash.cmake` | delete | P0 | Windows bash search (MSYS2, Git for Windows); Linux uses `find_program(bash)` |
@@ -254,6 +256,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/settings_keyboard_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_nav_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_pages_test.js` | builds | P0 | passes under node on Linux |
+| `tests/js/ssh_page_test.js` | port | P3 | the SSH settings page (N3) |
 | `tests/js/settings_sync_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
@@ -261,6 +264,7 @@ P7 iOS, P8 release and packaging.
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-icon-tests.sh` | builds | P3 | new in M2: every hicolor PNG is n x n |
 | `tests/js/theme_tokens_test.js` | builds | P3 | new in M2: resolved theme tokens equal the snapshot |
+| `tests/js/version_badge_test.js` | port | P3 | B1: the macOS version and GPU badge |
 | `tests/js/linux_wording_test.js` | builds | P3 | new in M3: no Windows or WSMac wording in the Manager pages outside the About credits |
 | `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
@@ -310,6 +314,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince_icon_png_tests.cpp` | builds | P3 | new in P3 L2: PNG validation and rebuild, hicolor install |
 | `tests/quince_doc_types_tests.cpp` | builds | P3 | new in P3 L3: UTI/extension/MIME mapping, registry round trip, MimeType= line |
 | `tests/quince_app_launcher_tests.cpp` | builds | P3 | new in P3 L4: launcher args, quoting, notify argv, run_launcher against a fake quinced and notifier |
+| `tests/quince_usb_sysfs_tests.cpp` | builds | P3 | new in P3 D2: sysfs USB enumeration, host network adapters, reims-ctl usb arguments and listing |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); replaced by `tests/quince_clipboard_tests.cpp` (P3 W5) |
@@ -340,7 +345,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_paths_tests.cpp` | port | P2 | with `guest_paths`; P2 done C1 |
 | `tests/wsmac_port_forward_tests.cpp` | builds | P0 | |
 | `tests/wsmac_port_forwarder_tests.cpp` | port | P2 | P2 done E2 |
-| `tests/wsmac_port_rules_tests.cpp` | port | P3 | |
+| `tests/wsmac_port_rules_tests.cpp` | port | P3 | P3 done N1 |
 | `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1; P2 done A1 |
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1; P1 done K5 |
@@ -358,7 +363,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | |
 | `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp` and its test left with the import; the Wayland shortcuts inhibitor, `zwp_keyboard_shortcuts_inhibit_manager_v1`, replaces the Windows hook, P3 W3) |
 | `tests/wsmac_updater_tests.cpp` | delete | P0 | updater removed |
-| `tests/wsmac_usb_filter_tests.cpp` | port | P3 | USB passthrough device filter |
+| `tests/wsmac_usb_filter_tests.cpp` | port | P3 | USB passthrough device filter; P3 done D2 (registered; the Windows network_adapter_ids block deleted) |
 | `tests/wsmac_utf8_paths_tests.cpp` | delete | P0 | tests the Windows UTF-8 code page and long paths (R4), removed (spec 5.2) |
 | `tests/wsmac_vm_paths_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_vm_toml_tests.cpp` | port | P1 | P1 done K1 |

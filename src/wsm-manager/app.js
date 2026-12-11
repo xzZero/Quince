@@ -472,6 +472,7 @@ const PAGES = [
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
+  { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
   { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
@@ -753,6 +754,34 @@ async function saveResources(restart) {
 $("res-save").onclick = () => saveResources(false);
 $("res-restart").onclick = () => saveResources(true);
 
+// ---------- SSH (P3 N3) ----------
+let sshPort = null;
+async function refreshSsh() {
+  let r; try { r = await api("/api/settings/ssh"); } catch { r = null; }
+  if (!r) { toast("Couldn't read the SSH settings.", "bad"); return; }
+  setSwitch($("ssh-toggle"), r.enabled);
+  $("ssh-command").textContent = r.command;
+  sshPort = r.port; $("ssh-port").value = String(r.port); fieldError("ssh-port", "");
+  $("ssh-key").textContent = r.key || "Not created yet: finish setup first.";
+  $("ssh-key-fp").textContent = r.key_fingerprint || "—";
+  $("ssh-host-fp").textContent = r.host_key_fingerprint || "Not known until macOS has started once.";
+}
+bindSwitch("ssh-toggle", refreshSsh, (on) => api("/api/settings/ssh", { method: "POST", json: { enabled: on } }), "Couldn't change the SSH setting.");
+$("ssh-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("ssh-command").textContent); toast("Copied.", "ok"); }
+  catch { toast("Couldn't copy. Select the command and copy it.", "bad"); }
+};
+$("ssh-port").addEventListener("blur", async () => {
+  const text = $("ssh-port").value.trim(), n = Number(text);
+  if (text === String(sshPort)) { fieldError("ssh-port", ""); return; }
+  if (!/^\d+$/.test(text) || n < 1024 || n > 65535) { fieldError("ssh-port", "Choose a whole number from 1024 to 65535."); return; }
+  fieldError("ssh-port", "");
+  let r; try { r = await api("/api/settings/ssh", { method: "POST", json: { port: n } }); } catch { r = null; }
+  if (!r || !r.ok) { await refreshSsh(); fieldError("ssh-port", (r && r.error) || "Couldn't save the port."); return; }
+  noteRestart();
+  await refreshSsh();
+});
+
 // ---------- GPU (P3 R3) ----------
 let gpuListed = false;
 async function refreshGpu() {
@@ -929,11 +958,22 @@ $("disk-apply").onclick = async () => {
   refreshRuntime();
 };
 
+// ---------- macOS version and GPU badge (P3 B1) ----------
+// The GPU part comes from reims-ctl's own `graphics` value, never from the version name; any other
+// value (or none) gives no GPU part. Version 0 drops the number.
+const GPU_TEXT = { "reims-vgpu": "reims Metal", "vmware-svga": "fallback display, no Metal" };
+function versionBadge(name, version, graphics) {
+  const base = (name || "macOS") + (version ? ` ${version}` : "");
+  return Object.hasOwn(GPU_TEXT, graphics) ? `${base} · ${GPU_TEXT[graphics]}` : base;
+}
+const NO_METAL = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
+
 // ---------- About ----------
 // Quince has no updater (spec 2 non-goal): the package manager updates it. The version is quinced's.
 async function refreshAbout() {
   let h; try { h = await api("/api/health"); } catch { return; }
   $("about").textContent = h && h.version ? `Quince ${h.version}` : "Quince";
+  try { const vm = await api("/api/vm/status"); if (vm.macos_name) $("about-macos").textContent = versionBadge(vm.macos_name, vm.macos_version, vm.graphics); } catch { /* no status: no line */ }
 }
 
 async function refreshUiScale() {
@@ -1061,6 +1101,7 @@ async function refreshWsmacConfig() {
   if (r.applies) setBadge("cfg-graphics-badge", r.applies["runtime.graphics"]);
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
+  $("cfg-proxy-effective").textContent = r.proxy_effective ? "In effect: " + r.proxy_effective : "";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
   $("cfg-path").textContent = r.path || "—";
   const warnings = r.warnings || [];
@@ -1215,7 +1256,7 @@ async function refreshPorts() {
 // ---------- port rules (B-5) ----------
 // Manual rules from [ports] rules: wsmacd checks each one, applies it to the running QEMU at once
 // and again at every start. A LAN rule or one to macOS port 22 is confirmed here first.
-const LAN_WARNING = "Devices on your network can reach this macOS service. Your firewall may ask you to allow Quince's runtime.";
+const LAN_WARNING = "Devices on your network can reach this macOS service. Check your firewall (ufw).";
 async function refreshRules(focusIndex) {
   let r; try { r = await api("/api/settings/ports"); } catch { r = null; }
   const rules = r && Array.isArray(r.rules) ? r.rules : [];
@@ -1283,7 +1324,18 @@ async function refreshInstances(focusName) {
   let r, v;
   try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
-  $("versions-list").textContent = versions.length ? versions.map((x) => x.name + (x.supported ? "" : " (not verified)")).join(", ") : "—";
+  // Each version is a row with its GPU text; "Select" shows the no-Metal note.
+  if (versions.length) {
+    $("versions-list").replaceChildren(...versions.filter((x) => x && typeof x.slug === "string").map((x) => {
+      const row = document.createElement("div");
+      row.append(versionBadge(x.name, 0, x.graphics) + (x.supported ? "" : " (not verified)") + " ");
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = `pick-version-${x.slug}`;
+      b.textContent = "Select"; b.setAttribute("aria-label", `Show details of ${x.name}`);
+      b.onclick = () => pickVersion(x);
+      row.append(b);
+      return row;
+    }));
+  } else $("versions-list").textContent = "—";
   const list = $("instances-list");
   if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
   // The default can change only while no macOS runs (wsmacd answers 409 otherwise).
@@ -1299,7 +1351,7 @@ async function refreshInstances(focusName) {
     const title = document.createElement("div"); title.className = "row-title"; title.textContent = i.name;
     if (i.name === r.default) { const b = document.createElement("span"); b.className = "badge"; b.textContent = "Default"; title.append(" ", b); }
     const sub = document.createElement("div"); sub.className = "row-sub";
-    const macos = (i.macos_name || "macOS") + (i.macos_version ? ` ${i.macos_version}` : "");
+    const macos = versionBadge(i.macos_name, i.macos_version, i.graphics);
     const inUse = state.instance && i.name === state.instance && i.name !== r.default ? " · In use" : "";
     sub.textContent = `${macos} · ${i.ready ? INSTANCE_STATE[i.state] || i.state : "Not set up"}${inUse}`;
     text.append(title, sub);
@@ -1321,6 +1373,12 @@ async function refreshInstances(focusName) {
   }));
   const el = keep && document.getElementById(keep);
   if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
+}
+
+// Picking a version shows its Metal note (L-312) before anything else; setting up a new instance is P4 V2.
+function pickVersion(x) {
+  $("version-note").hidden = x.graphics !== "vmware-svga";
+  $("version-note").textContent = NO_METAL;
 }
 
 // File access for wsmac (C0, L-314): Quince opens the pane in macOS and reads the result; the user
@@ -1357,37 +1415,40 @@ async function refreshClipboard() {
   catch { toast("Couldn't read the clipboard setting.", "bad"); }
 }
 bindSwitch("clipboard-toggle", refreshClipboard, (on) => api("/api/settings/clipboard", { method: "POST", json: { enabled: on } }), "Couldn't change the clipboard setting.");
-async function refreshUsbDevices() {
+// P3 D2: the filtered list from quinced (reims-ctl usb attaches); polled every 2 s while the page shows (hot-plug).
+async function refreshUsbDevices(quiet) {
   const list = $("usb-devices");
-  list.textContent = "Looking for USB devices…";
+  if (!quiet) list.textContent = "Looking for USB devices…";
   try {
     const r = await api("/api/usb/devices");
-    if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
+    if (!Array.isArray(r.devices)) { list.textContent = r.error || "USB support is unavailable."; return; }
     list.replaceChildren();
     if (!r.devices.length) { list.textContent = "No iPhone, iPad, USB Bluetooth adapter or USB serial device found."; return; }
     for (const d of r.devices) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
-      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
+      const hex = (n) => Number(n).toString(16).padStart(4, "0");
       const kinds = { bluetooth: "Bluetooth adapter", serial: "Serial device (USB-serial, ESP32)", apple: "Apple device" };
-      name.textContent = `${kinds[d.kind] || kinds.apple} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.port ? "port " + d.port : d.address}`;
+      const label = `${kinds[d.kind] || "USB device"} ${hex(d.vendor)}:${hex(d.product)}`;
+      name.textContent = d.offered === false ? `${label} · ${d.reason}` : label;   // a saved choice Quince no longer offers: Disconnect only
       const button = document.createElement("button"); button.className = "btn";
       button.textContent = d.attached ? "Disconnect" : "Connect";
+      button.setAttribute("aria-label", `${button.textContent} ${label}`);
       button.onclick = async () => {
         button.disabled = true;
         try {
-          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
-            method: "POST", json: { bus: d.bus, address: d.address, product: d.product, vendor: d.vendor ?? 1452 }
-          });
+          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", { method: "POST", json: { id: d.id } });
           if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
+          else if (result.applies === "next-start") toast(d.attached ? "Disconnected. macOS no longer gets it at its next start." : "Connected. macOS gets it at its next start.");
         } catch { toast("Couldn't change USB connection.", "bad"); }
-        await refreshUsbDevices();
+        await refreshUsbDevices(true);
       };
       row.append(name, button); list.appendChild(row);
     }
   } catch { list.textContent = "Couldn't list USB devices."; }
 }
-$("usb-refresh").onclick = refreshUsbDevices;
+$("usb-refresh").onclick = () => refreshUsbDevices();
+setInterval(() => { if (currentPage === "devices" && !document.hidden && !absent.has("devices")) refreshUsbDevices(true); }, 2000);
 $("open-shared").onclick = async () => {
   const r = await apiJob("/api/fs/open");
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
@@ -1450,7 +1511,7 @@ async function refreshRuntime() {
     // States and Make default follow a start or stop; "In use" follows a switch of wsmacd's instance.
     if (currentPage === "instances" && (state.runtime !== was || state.instance !== wasInstance)) refreshInstances();
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
-    if (vm.macos_name) $("rt-version").textContent = vm.macos_name;   // the instance's recorded macOS (L-313)
+    if (vm.macos_name) $("empty-version").textContent = $("rt-version").textContent = versionBadge(vm.macos_name, vm.macos_version, vm.graphics);   // the instance's recorded macOS (L-313) and GPU mode (B1)
     if (vm.ram_mb) {
       const used = vm.working_set_mb || 0;
       $("rt-mem").textContent = used

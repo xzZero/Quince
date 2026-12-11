@@ -1,4 +1,4 @@
-#include "wsmac/cli.hpp"
+#include "wsm/integrate.hpp"
 
 #include "wsm/shell_integration.hpp"
 #include "wsm/product.hpp"
@@ -20,6 +20,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <sstream>
 
 namespace wsmac {
 namespace {
@@ -289,6 +290,13 @@ bool integrate_remove(const IntegratePaths& p, std::ostream& err) {
     fs::remove(p.include_file, ec);
     fs::remove(p.desktop_file, ec);
     return ok;
+}
+
+bool integrated(const IntegratePaths& p) {
+    std::ostringstream ignored;
+    const auto f = read_file(p.ssh_config, ignored);
+    const size_t start = f ? find_line(f->bytes, kStart) : std::string::npos;
+    return start != std::string::npos && find_line(f->bytes, kEnd, start) != std::string::npos;
 }
 
 int relay_ssh(int in_fd, int out_fd, uint16_t port) {

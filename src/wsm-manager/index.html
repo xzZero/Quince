@@ -16,6 +16,7 @@
     <symbol id="g-ports" viewBox="0 0 16 16"><path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/></symbol>
     <symbol id="g-storage" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></symbol>
     <symbol id="g-resources" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/></symbol>
+    <symbol id="g-ssh" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7l2 1.5L5 10M8.5 10H11"/></symbol>
     <symbol id="g-interop" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="7" height="7" rx="1.5"/><rect x="6.5" y="6.5" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="g-devices" viewBox="0 0 16 16"><path d="M6 2v3M10 2v3M4 5h8v3a4 4 0 0 1-8 0zM8 12v2.5"/></symbol>
     <symbol id="g-instances" viewBox="0 0 16 16"><path d="M8 2.5l5.5 2.75L8 8 2.5 5.25zM2.5 8.25L8 11l5.5-2.75M2.5 11L8 13.75 13.5 11"/></symbol>
@@ -65,6 +66,7 @@
         <span></span>
       </div>
       <h2>Bring your first Mac app</h2>
+      <p class="row-sub" id="empty-version"></p>
       <p>Drop a <kbd>.dmg</kbd>, <kbd>.pkg</kbd>, <kbd>.zip</kbd> or <kbd>.app</kbd> here, or double-click one in Files. It lands in the app grid and opens in its own window.</p>
       <button class="btn primary" id="empty-add">Choose a file</button>
     </section>
@@ -103,6 +105,7 @@
           <li><a id="nav-ports" href="#settings/ports"><svg class="nav-ico" aria-hidden="true"><use href="#g-ports"/></svg>Ports</a></li>
           <li><a id="nav-storage" href="#settings/storage"><svg class="nav-ico" aria-hidden="true"><use href="#g-storage"/></svg>Storage</a></li>
           <li><a id="nav-resources" href="#settings/resources"><svg class="nav-ico" aria-hidden="true"><use href="#g-resources"/></svg>Resources</a></li>
+          <li><a id="nav-ssh" href="#settings/ssh"><svg class="nav-ico" aria-hidden="true"><use href="#g-ssh"/></svg>SSH</a></li>
           <li><a id="nav-interop" href="#settings/interop"><svg class="nav-ico" aria-hidden="true"><use href="#g-interop"/></svg>Interop</a></li>
           <li><a id="nav-devices" href="#settings/devices"><svg class="nav-ico" aria-hidden="true"><use href="#g-devices"/></svg>Devices</a></li>
           <li><a id="nav-instances" href="#settings/instances"><svg class="nav-ico" aria-hidden="true"><use href="#g-instances"/></svg>macOS instances</a></li>
@@ -303,6 +306,7 @@
         <!-- Network -->
         <section class="page" id="page-network" aria-labelledby="page-network-title" hidden>
           <h2 id="page-network-title" tabindex="-1">Network</h2>
+          <div class="row"><div><div class="row-title">Networking mode</div><div class="row-sub" id="d-net-mode">NAT (QEMU user network), like WSL's NAT mode. Mirrored mode is not available.</div></div></div>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-network" role="status" aria-live="polite"></p>
           <div class="row">
             <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Linux too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="next-start">Next start</span></div>
@@ -328,6 +332,7 @@
                   <option value="off">Off</option>
                 </select>
               </div>
+              <div class="row-sub" id="cfg-proxy-effective" role="status" aria-live="polite"></div>
               <div id="cfg-proxy-manual" hidden>
                 <label class="field-label" for="cfg-proxy-server">Proxy server</label>
                 <input id="cfg-proxy-server" class="field" type="text" maxlength="300" placeholder="proxy.example.com:8080" aria-describedby="cfg-proxy-server-error" />
@@ -359,7 +364,7 @@
                 <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this PC can use the port.</div></div>
                 <button class="switch" id="rule-lan" type="button" role="switch" aria-checked="false" aria-labelledby="t-rule-lan" aria-describedby="d-rule-lan rule-lan-warning">Off</button>
               </div>
-              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Your firewall may ask you to allow Quince's runtime.</p>
+              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Check your firewall (ufw).</p>
               <button class="btn primary" id="rule-add" type="submit">Add rule</button>
               <div class="field-error" id="rule-error" role="status" aria-live="polite"></div>
             </div>
@@ -445,6 +450,27 @@
           </div>
         </section>
 
+        <!-- SSH (P3 N3) -->
+        <section class="page" id="page-ssh" aria-labelledby="page-ssh-title" hidden>
+          <h2 id="page-ssh-title" tabindex="-1">SSH</h2>
+          <div class="row">
+            <div><div class="row-title" id="t-ssh">SSH from this computer</div><div class="row-sub" id="d-ssh">Adds a quince-guest entry to your SSH settings, so you can open a macOS shell from any terminal.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="ssh-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-ssh" aria-describedby="d-ssh">Off</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title">Command</div><code id="ssh-command">ssh quince-guest</code></div>
+            <div class="row-control"><button class="btn" id="ssh-copy" type="button">Copy</button></div>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="ssh-port">SSH port</label><div class="row-sub">The port macOS listens on at 127.0.0.1, from 1024 to 65535.</div><div class="field-error" id="ssh-port-error" role="status" aria-live="polite"></div><span class="badge" data-applies="next-start">Next start</span></div>
+            <input id="ssh-port" class="field" type="number" step="1" inputmode="numeric" aria-describedby="ssh-port-error" />
+          </div>
+          <div class="row"><div><div class="row-title">Key</div><div class="row-sub" id="ssh-key">—</div></div></div>
+          <div class="row"><div><div class="row-title">Key fingerprint</div><div class="row-sub" id="ssh-key-fp">—</div></div></div>
+          <div class="row"><div><div class="row-title">macOS host key fingerprint</div><div class="row-sub" id="ssh-host-fp">—</div></div></div>
+          <p class="row-sub" id="ssh-remote-login-note">The switch only controls access from this computer. Remote Login in macOS always stays on, because Quince itself runs over SSH.</p>
+        </section>
+
         <!-- Resources -->
         <section class="page" id="page-resources" aria-labelledby="page-resources-title" hidden>
           <h2 id="page-resources-title" tabindex="-1">Resources</h2>
@@ -516,7 +542,7 @@
         <section class="page" id="page-devices" aria-labelledby="page-devices-title" hidden>
           <h2 id="page-devices-title" tabindex="-1">Devices</h2>
           <div class="row"><div><div class="row-title">iPhone, iPad and Bluetooth (experimental)</div>
-            <div class="row-sub">Give an iPhone, iPad, a separate USB Bluetooth adapter or a USB serial device (USB-serial adapter, ESP32 board) to macOS. Linux can't use the device while it's connected. Network adapters, hubs, keyboards, mice and disks are never listed. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
+            <div class="row-sub">Give an iPhone, iPad or a USB serial device (USB-serial adapter, ESP32 board) to macOS. Linux can't use the device while it's connected. Network adapters, hubs, Bluetooth adapters, disks, keyboards, mice and any device this computer uses for input are never listed. Devices you connected before stay listed until you disconnect them. AirDrop and iPhone Mirroring aren't available.</div></div>
             <button class="btn" id="usb-refresh">Refresh</button></div>
           <div id="usb-devices" aria-live="polite" class="row-sub"></div>
         </section>
@@ -527,7 +553,7 @@
           <div id="instances-list"></div>
           <p class="row-sub" id="instances-note" hidden></p>
           <p class="row-sub">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
-          <div class="row"><div><div class="row-title">macOS versions</div><div class="row-sub" id="versions-list">—</div></div></div>
+          <div class="row stacked"><div class="row-title">macOS versions</div><div id="versions-list" class="row-sub">—</div><p class="row-sub" id="version-note" hidden></p></div>
           <div class="row stacked" id="macos-account-settings" hidden>
             <div class="password-settings">
               <div class="row-title">Runtime password</div>
@@ -572,6 +598,7 @@
         <section class="page" id="page-about" aria-labelledby="page-about-title" hidden>
           <h2 id="page-about-title" tabindex="-1">About</h2>
           <p class="about"><img src="/ui/quince.png" alt="" /><span id="about">Quince</span></p>
+          <p class="row-sub" id="about-macos"></p>
           <p class="row-sub" id="about-credits">Runs macOS apps on Linux. Based on WSMac. Quince is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
           <p class="row-sub" id="about-licences">Licences: Quince code, and the code it is built on, is under Apache-2.0. Third-party parts keep their own licences, such as QEMU (GPL-2.0) and reims; see THIRD_PARTY_NOTICES.md and LICENSES/ in Quince's source.</p>
           <p class="row-sub" id="about-update">Quince has no updater: update it with your package.</p>

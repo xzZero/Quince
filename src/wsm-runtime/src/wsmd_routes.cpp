@@ -1,6 +1,7 @@
 // quinced's API routes on the ApiRouter (P1 Task A5a): the core group. Bodies are JSON objects
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
 // instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
+#include "wsm/conf_file.hpp"
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
@@ -17,6 +18,8 @@
 #include "wsm/guest_app_path.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/guest_ssh.hpp"
+#include "wsm/integrate.hpp"
+#include "wsm/ssh_tools.hpp"
 #include "wsm/http_message.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
@@ -233,18 +236,16 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
     return spawn_detached({"/usr/bin/xdg-open", p.string()}) > 0;
 }
 
-// ctx.gsettings, else /usr/bin/gsettings <args> (no shell, 3 s); its exit code, -1 when it did not run.
+// argv without a shell (3 s); its exit code, -1 when it did not run.
 // Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
-int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out) {
-    if (ctx.gsettings) return ctx.gsettings(args, out);
-    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
-    argv.insert(argv.end(), args.begin(), args.end());
+int run_capture(const std::vector<std::string>& argv, std::string* out,
+                std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
     int fd = -1;
     SpawnOptions o;
     o.stdout_read = &fd;
     const pid_t pid = spawn_owned(argv, o);
     if (pid < 0) return -1;
-    const auto rc = wait_owned(pid, std::chrono::seconds(3));
+    const auto rc = wait_owned(pid, timeout);
     if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
     if (out) {
         out->clear();
@@ -256,6 +257,15 @@ int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::s
     }
     ::close(fd);
     return rc.value_or(-1);
+}
+
+// ctx.gsettings, else /usr/bin/gsettings <args>.
+int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out,
+                  std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+    if (ctx.gsettings) return ctx.gsettings(args, out);
+    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
+    argv.insert(argv.end(), args.begin(), args.end());
+    return run_capture(argv, out, timeout);
 }
 
 // Why the dash could not be read or changed. quinced started outside a desktop session (a plain systemd --user start) has no
@@ -277,6 +287,13 @@ std::string gnome_accent(WsmdContext& ctx) {
 }
 
 } // namespace
+
+HostProxy host_proxy_for(WsmdContext& ctx) {
+    return read_host_proxy([&ctx](const std::vector<std::string>& args) {
+        std::string out;
+        return run_gsettings(ctx, args, &out, std::chrono::seconds(2)) == 0 ? out : std::string();
+    });
+}
 
 bool auto_start_enabled(WsmdContext& ctx) {
     return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
@@ -747,15 +764,18 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         // L-230: QEMU runs on while macOS shuts down, so a stop in progress is reported as one.
         if (ctx.jobs.running("vm-stop") || ctx.jobs.running("vm-terminate")) state = "stopping";
         const auto vm = ctx.runtime.current();
+        const auto slug = instance_macos(vm);
+        const auto* prof = macos_profile(slug);
         const json body{{"state", state}, {"working_set_mb", rt.working_set_mb},
                         {"vm_exists", std::filesystem::exists(vm.vm_toml())}, {"instance", rt.instance},
-                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"pid", rt.pid},
+                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"macos", slug},
+                        {"macos_version", prof ? prof->major : 0}, {"pid", rt.pid},
                         {"ssh_port", runtime_ssh_port(ctx.root, rt.instance)}, {"qmp_reachable", rt.qmp_reachable},
                         {"guest_connected", connected}, {"vcpus", vcpus}, {"ram_mb", ram_mb},
                         // P3 W7: Mac windows on the desktop now, and whether a host display is connected (never connects).
                         {"open_windows", ctx.open_windows ? ctx.open_windows() : size_t{0}},
                         {"display", ctx.display_connected && ctx.display_connected()},
-                        {"graphics", graphics_for(macos_profile(instance_macos(vm)), load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
+                        {"graphics", graphics_for(prof, load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
         resp = wsm::http::json_response(200, body);
         return resp;
     }, kDefault, false, false});
@@ -839,8 +859,17 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"
                                                       : std::to_string(cfg.max_disk_bytes >> 30) + "G"}});
+        // N2: what the mode gives now (Automatic: the environment, then GNOME). Credentials never get here (host_proxy.cpp).
+        const auto eff = effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [&ctx] { return host_proxy_for(ctx); });
+        std::string proxy_effective;
+        if (!eff.http.empty()) proxy_effective += "http " + eff.http;
+        if (!eff.https.empty()) proxy_effective += (proxy_effective.empty() ? "" : ", ") + std::string("https ") + eff.https;
+        if (proxy_effective.empty()) proxy_effective = "No proxy";
+        else for (const auto& b : eff.bypass) proxy_effective += (&b == &eff.bypass.front() ? "; skipped for " : ", ") + b;
+        if (cfg.proxy_mode == "auto") for (const auto& w : eff.warnings) proxy_effective += ". " + w;   // a manual entry may hold credentials
         return wsm::http::json_response(200, json{
             {"path", path_utf8(path)},
+            {"proxy_effective", proxy_effective},
             {"values", values},
             {"keyboard_map", keyboard_map},
             {"interop_allow", cfg.interop_allow},
@@ -848,42 +877,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             {"applies", applies}});
     }, kDefault, true, false});
 
-    // The whole file ("" when missing); false when it exists but can't be read.
-    const auto read_wsmacconfig = [](const std::filesystem::path& path, std::string& text) {
-        text.clear();
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec)) return true;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return false;
-        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        return true;
-    };
-    const auto write_wsmacconfig = [](const std::filesystem::path& path, const std::string& text) {
-        // L3: a symlinked .wsmacconfig keeps its link; the file it points to is replaced.
-        auto write_to = path;
-        {
-            std::error_code ec;
-            if (std::filesystem::is_symlink(path, ec))
-                if (const auto target = wsm::runtime::share_final_path(path)) write_to = std::filesystem::path(*target);
-        }
-        // Temp file next to it, then one replace: a crash never leaves half a config.
-        const std::string tmp = write_to.string() + ".wsmac-tmp";
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(write_to.parent_path(), ec);
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            out << text;
-            if (!out.flush()) return false;
-        }
-        if (std::rename(tmp.c_str(), write_to.c_str()) != 0) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-        return true;
-    };
-
-    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8, read_wsmacconfig, write_wsmacconfig](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8](const HttpRequest& req, const json& j) {
         auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
         if (!j.contains("key") || !j["key"].is_string() || !j.contains("value")) return fail(400, "Send a key and a value.");
         const std::string key = j["key"].get<std::string>();
@@ -891,24 +885,34 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const std::string value = v.is_boolean() ? (v.get<bool>() ? "true" : "false") : v.is_string() ? v.get<std::string>() : std::string("\x01");
         if (const auto why = wsmac_config_value_error(key, value); !why.empty()) return fail(400, key + ": " + why);
         const auto path = wsmac_config_path();
-        std::string text;
-        if (!read_wsmacconfig(path, text)) return fail(500, "WSMac can't read " + path_utf8(path) + ".");
         const auto dot = key.find('.');
-        // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
-        // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
-        bool capture_turned_on = false;
-        if (key == "keyboard.preset" && value == "mac-style") {
-            const auto before = parse_wsmac_config(text).keyboard;
-            capture_turned_on = !before.mac_style && !before.capture_system_keys;
+        // Read, change and write under conf_mutex(), as the ports routes do.
+        bool capture_turned_on = false, keyboard = false;
+        std::string refusal;
+        WsmacConfig next;
+        switch (update_conf_file(path, [&](std::string& text) {
+            // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
+            // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
+            if (key == "keyboard.preset" && value == "mac-style") {
+                const auto before = parse_wsmac_config(text).keyboard;
+                capture_turned_on = !before.mac_style && !before.capture_system_keys;
+            }
+            text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
+            if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
+            // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
+            keyboard = key.rfind("keyboard.", 0) == 0;
+            next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
+            if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end()) {
+                refusal = key + ": this change leaves no Command key. Set another key to command first.";
+                return false;
+            }
+            return true;
+        })) {
+            case ConfResult::CannotRead: return fail(500, "WSMac can't read " + path_utf8(path) + ".");
+            case ConfResult::Refused: return fail(400, refusal);
+            case ConfResult::CannotWrite: return fail(500, "WSMac can't write " + path_utf8(path) + ".");
+            case ConfResult::Saved: break;
         }
-        text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
-        if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
-        // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
-        const bool keyboard = key.rfind("keyboard.", 0) == 0;
-        const auto next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
-        if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end())
-            return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
-        if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});
@@ -1068,6 +1072,67 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the GPU applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
         if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "WSMac couldn't save the GPU choice.");
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
+    }, kDefault, true, false});
+
+    // P3 N3: Settings > SSH. The switch is only access from this computer (P2's Include block);
+    // Remote Login in macOS stays on because Quince itself runs over SSH. Paths and fingerprints
+    // only: no key material is ever read into an answer.
+    const auto ssh_paths = [&ctx](std::ostream& err) {
+        const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
+        return wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), ctx.root,
+                                      wsm::core::exe_dir() / wsm::product::kUserCliExe, err);
+    };
+    // "SHA256:..." of the first key in a .pub or known_hosts file ("" when there is none).
+    const auto fingerprint = [](const std::filesystem::path& f) -> std::string {
+        std::string out;
+        std::error_code ec;
+        if (!std::filesystem::exists(f, ec) || run_capture({wsm::runtime::system_tool("ssh-keygen"), "-lf", f.string()}, &out) != 0) return {};
+        std::istringstream line(out.substr(0, out.find('\n')));
+        std::string bits, fp;
+        line >> bits >> fp;
+        return fp.rfind("SHA256:", 0) == 0 ? fp : std::string{};
+    };
+    r.add({"GET", "/api/settings/ssh", [&ctx, ssh_paths, fingerprint](const HttpRequest& req, const json& j) {
+        std::ostringstream err;
+        const auto p = ssh_paths(err);
+        const std::string key = wsm::runtime::ssh_private_key_path(ctx.root);
+        return wsm::http::json_response(200, json{{"enabled", p && wsmac::integrated(*p)}, {"port", runtime_ssh_port(ctx.root, ctx.runtime.current().name)},
+                                                  {"key", key}, {"key_fingerprint", key.empty() ? "" : fingerprint(key + ".pub")},
+                                                  {"host_key_fingerprint", fingerprint(wsm::runtime::guest_known_hosts(ctx.root))},
+                                                  {"command", std::string("ssh ") + wsm::product::kGuestHostKeyAlias}});
+    }, kDefault, true, false});
+
+    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths](const HttpRequest& req, const json& j) {
+        const auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+        if (!j.is_object() || j.size() != 1) return fail(400, "Send enabled (true or false) or port (a whole number).");
+        if (j.contains("enabled")) {
+            if (!j["enabled"].is_boolean()) return fail(400, "enabled must be true or false.");
+            std::ostringstream err;
+            const auto p = ssh_paths(err);
+            const bool ok = p && (j["enabled"].get<bool>() ? wsmac::integrate(*p, err) : wsmac::integrate_remove(*p, err));
+            if (!ok) {
+                std::string why = err.str();
+                while (!why.empty() && why.back() == '\n') why.pop_back();
+                return fail(500, why.empty() ? "Quince couldn't change ~/.ssh/config." : why);
+            }
+            return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
+        }
+        if (!j.contains("port") || !j["port"].is_number_integer()) return fail(400, "port must be a whole number.");
+        // Settings map: 1024..65535, not Quince's own ports or a ports.rules host port, free on 127.0.0.1 and ::1.
+        const long long port = j["port"].get<long long>();
+        const auto vm = ctx.runtime.current();
+        if (port < 1024 || port > 65535) return fail(400, "Choose a port between 1024 and 65535.");
+        if (port == wsm::core::api_port() || port == wsm::core::webdav_port()) return fail(400, "Port " + std::to_string(port) + " is one of Quince's own ports.");
+        for (const int rule : tcp_rule_ports())
+            if (rule == port) return fail(400, "Port " + std::to_string(port) + " is a host port in your port rules.");
+        if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the port applies at the next start.");
+        for (const int other : other_instances_ssh_ports(ctx.root, vm))
+            if (other == port) return fail(400, "Port " + std::to_string(port) + " is the SSH port of another macOS instance.");
+        if (port != runtime_ssh_port(ctx.root, vm.name) && !tcp_port_free(static_cast<int>(port)))
+            return fail(400, "Port " + std::to_string(port) + " is already in use on this computer.");
+        if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
+        if (ctx.runtime.reims_command(wsm::runtime::set_ssh_port_args(vm, static_cast<int>(port))) != 0) return fail(500, "Quince couldn't save the SSH port.");
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
     }, kDefault, true, false});
 

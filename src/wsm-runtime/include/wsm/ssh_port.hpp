@@ -44,7 +44,7 @@ inline bool port_free(int port, bool udp = false, bool any = false) {
         const int s = socket(a->sa_family, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_CLOEXEC, 0);
         if (s < 0) return errno;
         const int one = 1;
-        // TCP: a TIME_WAIT port counts as free. Never UDP: there it would let the bind share a held port.
+        // TCP: a TIME_WAIT port counts as free (QEMU's own listener sets SO_REUSEADDR too; a live listener still refuses the bind). Never UDP: there it would let the bind share a held port.
         if (!udp) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         if (a->sa_family == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
         const int e = bind(s, a, len) == 0 ? 0 : errno;
@@ -94,6 +94,16 @@ inline std::vector<int> tcp_rule_ports() {
     return ports;
 }
 
+// The [network] ssh_port of every instance except vm's (H1: two instances never share one).
+inline std::vector<int> other_instances_ssh_ports(const std::string& root, const VmPaths& vm) {
+    std::vector<int> ports;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(root) / "runtime" / "reims-ctl" / "vms", ec))
+        if (e.path().filename() != vm.name)
+            if (const auto t = read_vm_toml(e.path() / "vm.toml"); t && t->ssh_port > 0) ports.push_back(t->ssh_port);
+    return ports;
+}
+
 // The default instance keeps P0's choice (2322 first). Another instance (a new one or an import,
 // L-320) takes the first free port of WSMac's range that no other instance's vm.toml names, so two
 // instances never share one (H1). Neither takes a TCP rule's host port.
@@ -101,10 +111,7 @@ inline int instance_ssh_port(const std::string& root, const VmPaths& vm) {
     std::vector<int> used = tcp_rule_ports();
     if (vm.is_default() && std::find(used.begin(), used.end(), kDefaultSshPort) == used.end())
         return pick_free_ssh_port(kDefaultSshPort);
-    std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(root) / "runtime" / "reims-ctl" / "vms", ec))
-        if (e.path().filename() != vm.name)
-            if (const auto t = read_vm_toml(e.path() / "vm.toml"); t && t->ssh_port > 0) used.push_back(t->ssh_port);
+    for (const int p : other_instances_ssh_ports(root, vm)) used.push_back(p);
     for (int p = wsm::product::kSshRangeFirst; p <= wsm::product::kSshRangeLast; ++p)
         if (std::find(used.begin(), used.end(), p) == used.end() && tcp_port_free(p)) return p;
     return pick_free_ssh_port(0);
