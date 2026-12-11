@@ -40,36 +40,41 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P1 | A5b | `quinced` main and lifecycle | done | 760bdce..e004a7b | 2026-12-11 |
 | P1 | V1 | Phase verification, I21 evidence, report, PR | done (T2: online-installer route fails, L-114; offline route and all Step 5 checks pass) | part A: docs: P1 report; part B: docs: P1 T2 results | 2026-12-11 |
 | P1 | Q1 | reims QEMU build scripts for Linux | done | ae64876..553d4dc | 2026-12-11 |
-| P2 | S0 | Sync with P1, record its outputs | done (Step 6 T2 deferred: no VM started in S0) | S0 commit | 2026-12-11 |
-| P2 | A1 | `quince` builds on Linux; test doubles; service start | pending | | 2026-12-11 |
-| P2 | A2 | Control verbs | pending | | 2026-12-11 |
-| P2 | A3 | Headless guest link (not needed: I8 present, guest_link.hpp:39) | done (not needed) | | 2026-12-11 |
-| P2 | B1 | Guest command wrapper | pending | | 2026-12-11 |
-| P2 | B2 | Session runner over the system ssh | pending | | 2026-12-11 |
-| P2 | B3 | Keep-awake and idle | pending | | 2026-12-11 |
-| P2 | L120 | L-120 group wait + Stopping message (extra, controller ruling) | pending | | 2026-12-11 |
-| P2 | L114 | Online (recovery) installer route in the guest (extra) | pending | | 2026-12-11 |
-| P2 | B4 | [T2] M2.2 conformance | done: lane a (Tahoe 26.7.3, main VM) 11 PASS 0 FAIL 1 SKIP (case 15, C0 + graphical session); lane b (extra Tahoe 26.7.3 overlay, vmware-svga) 11 PASS 0 FAIL 1 SKIP; lane c and Sequoia/Sonoma not verified (no golden images, I24) | B4 commit | 2026-12-11 |
-| P2 | C0 | [T2, owner] File access for SSH sessions | blocked (owner) | | 2026-12-11 |
-| P2 | C1 | quincepath and host path mapping | pending | | 2026-12-11 |
-| P2 | C2 | Guest helpers and /Volumes links | pending | | 2026-12-11 |
-| P2 | C3 | Current folder mapped; --cd | pending | | 2026-12-11 |
-| P2 | D1 | Guest-to-Linux interop endpoint | pending | | 2026-12-11 |
-| P2 | D2 | Guest interop shim | pending | | 2026-12-11 |
-| P2 | D3 | QUINCEENV | pending | | 2026-12-11 |
-| P2 | E2 | Port forwarder in quinced | pending | | 2026-12-11 |
-| P2 | E3 | [T2] npm run dev reachable at localhost:3000 | pending | | 2026-12-11 |
-| P2 | F1 | Config keys for P2 | pending | | 2026-12-11 |
-| P2 | F2 | ssh config Include, .desktop launcher, --ssh-proxy | pending | | 2026-12-11 |
-| P2 | F3 | quince-debug | pending | | 2026-12-11 |
-| P2 | F4 | NVIDIA module and PRIME check in doctor | pending | | 2026-12-11 |
-| P2 | X1 | Keychain verbs and routes | pending | | 2026-12-11 |
-| P2 | X2 | --devtools: CLT and Homebrew | pending | | 2026-12-11 |
-| P2 | X3 | Guest Git credentials | pending | | 2026-12-11 |
-| P2 | G1 | Xcode in the guest (owner) | blocked (owner installs Xcode) | | 2026-12-11 |
-| P2 | G2 | [T2] xcodebuild sample app | pending | | 2026-12-11 |
-| P2 | G3 | [T2 spike] iOS Simulator | pending | | 2026-12-11 |
-| P2 | Z1 | [T2] P2 conformance, review, report, PR | pending | | 2026-12-11 |
+| P2 | S0 | Sync with P1, record its outputs (Step 6 T2 guest facts re-checked in B4) | done | dff559e..db146de | 2026-12-11 |
+| P2 | A1 | `quince` builds on Linux; test doubles; service start | done | 54f9d5e..8140077 | 2026-12-11 |
+| P2 | A2 | Control verbs | done | 8140077..10383ae | 2026-12-11 |
+| P2 | A3 | Headless guest link (not needed: I8 present, guest_link.hpp:39) | done | none (not needed) | 2026-12-11 |
+| P2 | B1 | Guest command wrapper | done | 10383ae..76fee21 | 2026-12-11 |
+| P2 | B2 | Session runner over the system ssh | done | 76fee21..9791588 | 2026-12-11 |
+| P2 | B3 | Keep-awake and idle | done | 9791588..b74ab34 | 2026-12-11 |
+| P2 | L120 | L-120 group wait + Stopping message (extra, controller ruling) | done | 223f18f | 2026-12-11 |
+| P2 | L114 | Online (recovery) installer route in the guest (extra; a T2 spike, running) | in_progress | | 2026-12-11 |
+| P2 | B4 | [T2] M2.2 conformance: lane a (Tahoe 26.7.3) and lane b (Tahoe overlay) 11 PASS 0 FAIL 1 SKIP each (case 15: C0 + graphical session); lane c, Sequoia and Sonoma not verified (no golden images, I24) | done | ab00dcf..cecd366 | 2026-12-11 |
+| P2 | C0 | [T2, owner] File access for SSH sessions (L-201) | blocked | owner grants Full Disk Access | 2026-12-11 |
+| P2 | C1 | quincepath and host path mapping | done | db146de..54f9d5e (guest side in C2 0c0d002) | 2026-12-11 |
+| P2 | C2 | Guest helpers and /Volumes links | done | 223f18f..94dd4f3 | 2026-12-11 |
+| P2 | C3 | Current folder mapped; --cd | done | 94dd4f3..eb0dad8 | 2026-12-11 |
+| P2 | D1 | Guest-to-Linux interop endpoint | done | 94dd4f3..dd66e3e | 2026-12-11 |
+| P2 | D2 | Guest interop shim | done | dd66e3e..5ac424b | 2026-12-11 |
+| P2 | D3 | QUINCEENV | done | 5ac424b..28c435b | 2026-12-11 |
+| P2 | E2 | Port forwarder in quinced | done | 28c435b..9bf3cd6 | 2026-12-11 |
+| P2 | E3 | [T2] npm run dev reachable at localhost:3000 | blocked | owner approval of the Node pkg download | 2026-12-11 |
+| P2 | F1 | Config keys for P2 | done | 9bf3cd6..7f4d5b0 | 2026-12-11 |
+| P2 | F2 | ssh config Include, .desktop launcher, --ssh-proxy | done | 7f4d5b0..f516bd2 | 2026-12-11 |
+| P2 | F3 | quince-debug | done | f516bd2..907f6f3 | 2026-12-11 |
+| P2 | F4 | NVIDIA module and PRIME check in doctor | done | ab99750..c60162d | 2026-12-11 |
+| P2 | X1 | Keychain verbs and routes | done | 907f6f3..9ffb5f6 | 2026-12-11 |
+| P2 | X2 | --devtools: CLT and MacPorts | done | 9ffb5f6..46759a4 | 2026-12-11 |
+| P2 | X3 | Guest Git credentials | done | 46759a4..38dd38e | 2026-12-11 |
+| P2 | P2-PROC | Faster `/proc` socket-owner scan | done | 38dd38e..c2cc0f6 | 2026-12-11 |
+| P2 | S1 | Sweep S1: security minors | done | c2cc0f6..2623b62 | 2026-12-11 |
+| P2 | S2 | Sweep S2: remaining minors and its fix round | done | 2623b62..ab00dcf | 2026-12-11 |
+| P2 | P2-SYNC | Merge the WSMac 0.2.0 import; L-405 (3 h devtools limit, exit 258) | done | f74c6f7..a3dec4e | 2026-12-11 |
+| P2 | FW | Final whole-branch review fix wave | in_progress | e15b511 onward | 2026-12-11 |
+| P2 | G1 | Xcode in the guest (owner) | blocked | owner installs Xcode | 2026-12-11 |
+| P2 | G2 | [T2] xcodebuild sample app | blocked | Xcode (G1) | 2026-12-11 |
+| P2 | G3 | [T2 spike] iOS Simulator | blocked | Xcode (G1) | 2026-12-11 |
+| P2 | Z1 | [T2] P2 conformance, review, report, PR (whole-branch review done; fix wave open) | in_progress | | 2026-12-11 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 
