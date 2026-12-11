@@ -41,9 +41,35 @@ target_link_libraries(quince-core PUBLIC wsm-core nlohmann_json wsm-proto Thread
 # Every binary and test linking quince-core finds the staged asset tree (asset_dir()).
 add_dependencies(quince-core quince-assets)
 
+# P3 W0: the Wayland client pieces. Protocol code is generated from the installed wayland-protocols XML (no download).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WAYLAND REQUIRED wayland-client wayland-cursor)
+pkg_check_modules(WL_PROTOCOLS_PKG REQUIRED "wayland-protocols>=1.32")
+pkg_get_variable(WL_PROTOCOLS wayland-protocols pkgdatadir)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+set(_wl_gen "${CMAKE_CURRENT_BINARY_DIR}/generated/wayland")
+file(MAKE_DIRECTORY "${_wl_gen}")
+set(_wl_c)
+foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activation-v1 stable/viewporter/viewporter
+        unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1)
+    get_filename_component(_n "${_x}" NAME)
+    if(NOT EXISTS "${WL_PROTOCOLS}/${_x}.xml")
+        message(FATAL_ERROR "wayland-protocols is missing ${WL_PROTOCOLS}/${_x}.xml (install wayland-protocols >= 1.32)")
+    endif()
+    add_custom_command(OUTPUT "${_wl_gen}/${_n}-client-protocol.h" "${_wl_gen}/${_n}-protocol.c"
+        COMMAND "${WAYLAND_SCANNER}" client-header "${WL_PROTOCOLS}/${_x}.xml" "${_wl_gen}/${_n}-client-protocol.h"
+        COMMAND "${WAYLAND_SCANNER}" private-code "${WL_PROTOCOLS}/${_x}.xml" "${_wl_gen}/${_n}-protocol.c"
+        DEPENDS "${WL_PROTOCOLS}/${_x}.xml" VERBATIM)
+    list(APPEND _wl_c "${_wl_gen}/${_n}-protocol.c" "${_wl_gen}/${_n}-client-protocol.h")
+endforeach()
+add_library(quince-wayland STATIC src/wayland_display.cpp ${_wl_c})
+target_include_directories(quince-wayland PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_wl_gen}" ${WAYLAND_INCLUDE_DIRS})
+# --no-as-needed: nothing calls libwayland yet (W1 does); the daemon still links it so a missing library fails at install.
+target_link_libraries(quince-wayland PUBLIC "-Wl,--push-state,--no-as-needed" ${WAYLAND_LIBRARIES} "-Wl,--pop-state")
+
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)
-target_link_libraries(quinced PRIVATE quince-core)
+target_link_libraries(quinced PRIVATE quince-core quince-wayland)
 install(TARGETS quinced)
 
 # C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.

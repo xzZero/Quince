@@ -12,6 +12,7 @@ for f in "$unit" "$dev"; do
     need "$f" '^TimeoutStopSec=240$'
     need "$f" '^UMask=0077$'
     need "$f" '^NoNewPrivileges=yes$'
+    if grep -q "^UnsetEnvironment" "$f"; then echo "FAIL: $f unsets the display (quinced connects to Wayland, P3)"; fail=1; fi
     need "$f" '^ExecStart=/.*/quinced$'
     need "$f" '^WantedBy=default.target$'
     if grep -Eq 'QUINCE_DEV_|QUINCE_ROOT' <(grep -v '^#' "$f"); then echo "FAIL: $f sets a dev/root variable"; fail=1; fi

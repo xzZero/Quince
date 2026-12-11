@@ -95,7 +95,7 @@ target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
 set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh
-    wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-no-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
+    wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
         "wsmac-grow-disk-tests.sh|src/wsm-guest/agent/wsm-grow-disk.sh"
@@ -128,7 +128,14 @@ add_test(NAME quinced_smoke_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT
 # F3: the debug CLI (usage, doctor line format).
 add_test(NAME quince_debug_usage COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-debug-tests.sh" $<TARGET_FILE:quince-debug>)
 add_test(NAME qemu_scripts_syntax COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-scripts-tests.sh" "${PROJECT_SOURCE_DIR}")
-add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
+add_test(NAME quinced_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-display-libs.sh" $<TARGET_FILE:quinced>)
+# W0 (X-I5): lane a gets the session display, lanes b and c stay headless (stub systemd-run).
+list(APPEND _sh_registered quince-t2-env-tests.sh)
+add_test(NAME quince_t2_env_lanes COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-env-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
+# W0: lazy Wayland display lookup.
+add_executable(quince_wayland_display_tests quince_wayland_display_tests.cpp)
+target_link_libraries(quince_wayland_display_tests PRIVATE quince-wayland)
+add_test(NAME quince_wayland_display_tests COMMAND quince_wayland_display_tests)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)

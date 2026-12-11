@@ -28,5 +28,8 @@ inline constexpr const char* kCliExe = "quince-debug";
 inline constexpr const char* kUserCliExe = "quince";
 inline constexpr const char* kPathToolName = "quincepath";
 inline constexpr const char* kShareName = "Quince-share";
+inline constexpr const char* kAppIdPrefix = "quince.";
+inline constexpr const char* kManagerAppId = "io.github.xzzero.Quince";
+inline constexpr const char* kQuitMarker = "quinced.quitting";
 
 } // namespace wsm::product

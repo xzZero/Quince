@@ -19,14 +19,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      QUINCE_MIN_TESTS: 91
+      QUINCE_MIN_TESTS: 93
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libwayland-dev wayland-protocols
       - name: Configure
         run: cmake -S . -B build -G Ninja -DQUINCE_DEV_ROOT=${{ github.workspace }}/.quince-dev
       - name: Build
