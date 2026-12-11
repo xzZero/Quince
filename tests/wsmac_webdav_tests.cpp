@@ -429,6 +429,17 @@ int main() {
           has(home / ".config" / "systemd" / "user") && has(home / ".config" / "environment.d") &&
           has(home / ".local" / "share" / "applications") && has(home / ".bashrc") && has(home / ".zshenv") &&
           has(home / ".xsessionrc") && has(home / ".pam_environment"));
+    CHECK(has(home / ".bash_logout") && has(home / ".zlogout") && has(home / ".xinitrc") && has(home / ".xsession") &&
+          has(home / ".config" / "plasma-workspace" / "env") && has(home / ".config" / "autostart-scripts") &&
+          has(home / ".config" / "fish") && has(home / ".local" / "bin") &&
+          has(home / ".local" / "share" / "flatpak" / "exports"));
+    {   // $ZDOTDIR moves zsh's rc files.
+        setenv("ZDOTDIR", (tmp / "zdot").c_str(), 1);
+        const auto z = share_protected_paths(root, tmp / "bin", tmp / "ui");
+        unsetenv("ZDOTDIR");
+        for (const char* f : {".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout"})
+            CHECK(std::find(z.begin(), z.end(), tmp / "zdot" / f) != z.end());
+    }
     if (const char* x = std::getenv("XDG_CONFIG_HOME")) CHECK(has(fs::weakly_canonical(fs::path(x) / "quince")));
     {   // $XDG_CONFIG_HOME and $XDG_DATA_HOME are honoured: Git reads $XDG_CONFIG_HOME/git/config.
         const std::string cfg = std::getenv("XDG_CONFIG_HOME") ? std::getenv("XDG_CONFIG_HOME") : "";
@@ -441,6 +452,8 @@ int main() {
         auto in = [&](const fs::path& p) { return std::find(with_xdg.begin(), with_xdg.end(), p) != with_xdg.end(); };
         CHECK(in(tmp / "xdg" / "git") && in(tmp / "xdg" / "autostart") && in(tmp / "xdg" / "systemd" / "user") &&
               in(tmp / "xdg" / "environment.d") && in(tmp / "xdgdata" / "applications") && in(home / ".config" / "git"));
+        CHECK(in(tmp / "xdg" / "plasma-workspace" / "env") && in(tmp / "xdg" / "autostart-scripts") && in(tmp / "xdg" / "fish") &&
+              in(tmp / "xdgdata" / "flatpak" / "exports"));
         CHECK(!share_path_allowed((tmp / "xdg" / "git" / "config").string(), tmp, ShareUse::Entry, with_xdg));
         CHECK(share_path_allowed((tmp / "xdg" / "notes.txt").string(), tmp, ShareUse::Entry, with_xdg));
     }

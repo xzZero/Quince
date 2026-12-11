@@ -756,7 +756,7 @@ void WebDavServer::serve(int s) {
                 struct stat again{};
                 Fd data;
                 if (fstat(file.fd, &st) != 0) code = 403;
-                else if (S_ISREG(st.st_mode) && ((code = open_target(pl, O_RDONLY | O_NOCTTY, ShareUse::Entry, guarded, data)) != 0 ||
+                else if (S_ISREG(st.st_mode) && ((code = open_target(pl, O_RDONLY | O_NOCTTY | O_NONBLOCK, ShareUse::Entry, guarded, data)) != 0 ||
                                                  fstat(data.fd, &again) != 0 || again.st_dev != st.st_dev || again.st_ino != st.st_ino))
                     code = code ? code : 403;
                 else if (S_ISREG(st.st_mode)) { file = std::move(data); st = again; }

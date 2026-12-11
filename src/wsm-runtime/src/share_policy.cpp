@@ -247,17 +247,26 @@ std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path
         // Autostart and exec vectors, as WSMac protected Startup, Start menu and profiles: what a
         // login, a session or a shell runs.
         for (const char* d : {".config/git", ".config/autostart", ".config/systemd/user", ".config/environment.d",
-                              ".local/share/applications"})
+                              ".config/plasma-workspace/env", ".config/autostart-scripts", ".config/fish",
+                              ".local/share/applications", ".local/share/flatpak/exports", ".local/bin"})
             add(home / d);
-        for (const char* f : {".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv", ".zlogin",
-                              ".pam_environment", ".xprofile", ".xsessionrc"})
+        for (const char* f : {".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".pam_environment",
+                              ".xprofile", ".xsessionrc", ".xinitrc", ".xsession"})
             add(home / f);
     }
+    // zsh's rc files: in $HOME (where ~/.zshenv often sets ZDOTDIR) and in $ZDOTDIR.
+    for (const fs::path& zdot : {wsm::core::home_dir(), fs::path(std::getenv("ZDOTDIR") ? std::getenv("ZDOTDIR") : "")})
+        for (const char* f : {".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout"}) add(zdot / f);
     if (const fs::path cfg = wsm::core::xdg_dir("XDG_CONFIG_HOME", ".config"); !cfg.empty()) {
         add(cfg / wsm::product::kDataDirName);
-        for (const char* d : {"git", "autostart", "systemd/user", "environment.d"}) add(cfg / d);
+        for (const char* d : {"git", "autostart", "systemd/user", "environment.d",
+                              "plasma-workspace/env", "autostart-scripts", "fish"})
+            add(cfg / d);
     }
-    if (const fs::path data = wsm::core::xdg_dir("XDG_DATA_HOME", ".local/share"); !data.empty()) add(data / "applications");
+    if (const fs::path data = wsm::core::xdg_dir("XDG_DATA_HOME", ".local/share"); !data.empty()) {
+        add(data / "applications");
+        add(data / "flatpak" / "exports");   // its share/applications is on XDG_DATA_DIRS
+    }
     if (const char* run = std::getenv("XDG_RUNTIME_DIR")) add(fs::path(run) / wsm::product::kDataDirName);
     // A path not made yet stays protected (weakly_canonical): the guest must not create ~/.ssh.
     std::vector<fs::path> out;
