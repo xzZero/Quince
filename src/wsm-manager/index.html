@@ -303,6 +303,7 @@
         <!-- Network -->
         <section class="page" id="page-network" aria-labelledby="page-network-title" hidden>
           <h2 id="page-network-title" tabindex="-1">Network</h2>
+          <div class="row"><div><div class="row-title">Networking mode</div><div class="row-sub" id="d-net-mode">NAT (QEMU user network), like WSL's NAT mode. Mirrored mode is not available.</div></div></div>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-network" role="status" aria-live="polite"></p>
           <div class="row">
             <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Linux too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="next-start">Next start</span></div>
@@ -359,7 +360,7 @@
                 <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this PC can use the port.</div></div>
                 <button class="switch" id="rule-lan" type="button" role="switch" aria-checked="false" aria-labelledby="t-rule-lan" aria-describedby="d-rule-lan rule-lan-warning">Off</button>
               </div>
-              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Your firewall may ask you to allow Quince's runtime.</p>
+              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Check your firewall (ufw).</p>
               <button class="btn primary" id="rule-add" type="submit">Add rule</button>
               <div class="field-error" id="rule-error" role="status" aria-live="polite"></div>
             </div>

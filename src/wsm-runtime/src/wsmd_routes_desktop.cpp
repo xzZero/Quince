@@ -7,9 +7,12 @@
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/clipboard_bridge.hpp"
+#include "wsm/port_rules.hpp"
+#include "wsm/share_policy.hpp"
 #include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +23,7 @@
 #include <cctype>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 // Every handler has the router's (request, body) signature; many use neither.
@@ -51,9 +55,130 @@ std::string activation_token(const json& j) {
     return t;
 }
 
+// quince.conf as text ("" when missing); false when it exists but can't be read.
+bool read_conf(const std::filesystem::path& path, std::string& text) {
+    text.clear();
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return true;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// A symlinked quince.conf keeps its link (the file it points to is replaced). Temp file next to it,
+// then one rename: a crash never leaves half a config.
+bool write_conf(const std::filesystem::path& path, const std::string& text) {
+    auto write_to = path;
+    std::error_code ec;
+    if (std::filesystem::is_symlink(path, ec))
+        if (const auto target = share_final_path(path)) write_to = std::filesystem::path(*target);
+    const std::string tmp = write_to.string() + ".quince-tmp";
+    std::filesystem::create_directories(write_to.parent_path(), ec);
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << text;
+        if (!out.flush()) return false;
+    }
+    if (std::rename(tmp.c_str(), write_to.c_str()) != 0) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
+// N1 (B-5): manual port rules, [ports] rules in quince.conf. Every change holds port_rules_mutex(), so it
+// never interleaves with quinced applying the rules to a new QEMU (the supervise loop's tick). A new rule
+// goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running). The body is
+// untrusted: ports, protocol and lan are type-checked, port_rule_error refuses reserved, duplicate and busy
+// host ports, and a rule open to the LAN or to the guest's SSH needs the user's confirm.
+void register_port_rules_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    const auto rule_json = [](const PortRule& pr) {
+        return json{{"protocol", pr.udp ? "udp" : "tcp"}, {"host_port", pr.host_port}, {"guest_port", pr.guest_port}, {"lan", pr.lan}};
+    };
+    // The rules as saved, or why they can't be changed: a hand-edited [ports] rules with a bad
+    // entry is never rewritten (that would drop the entry).
+    const auto load_rules = [](std::string& text, WsmacConfig& cfg) -> std::string {
+        const auto path = wsmac_config_path();
+        if (!read_conf(path, text)) return "Quince can't read " + path.string() + ".";
+        cfg = parse_wsmac_config(text);
+        for (const auto& w : cfg.warnings)
+            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in quince.conf first: " + w;
+        return {};
+    };
+    const auto save_rules = [](const std::string& text, const std::vector<PortRule>& rules) -> std::string {
+        const auto path = wsmac_config_path();
+        if (!write_conf(path, set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules))))
+            return "Quince can't write " + path.string() + ".";
+        return {};
+    };
+    r.add({"GET", "/api/settings/ports", [rule_json](const HttpRequest& req, const json& j) {
+        json rules = json::array();
+        for (const auto& pr : load_wsmac_config(wsmac_config_path()).port_rules) rules.push_back(rule_json(pr));
+        return json_response(200, json{{"rules", rules}});
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/ports/add", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
+        const auto port = [&](const char* k) -> uint16_t {
+            if (!j.contains(k) || !j[k].is_number_integer()) return 0;
+            const auto v = j[k].get<int64_t>();
+            return v >= 1 && v <= 65535 ? static_cast<uint16_t>(v) : 0;
+        };
+        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
+        if (proto != "tcp" && proto != "udp") return fail(400, "The protocol is tcp or udp.");
+        if (j.contains("lan") && !j["lan"].is_boolean()) return fail(400, "lan is true or false.");
+        const PortRule rule{proto == "udp", port("host_port"), port("guest_port"), j.value("lan", false)};
+        if (!rule.host_port || !rule.guest_port) return fail(400, "Ports are numbers from 1 to 65535.");
+        const bool confirmed = j.contains("confirm") && j["confirm"].is_boolean() && j["confirm"].get<bool>();
+        const Hmp hmp = ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime);
+        const PortProbe free = ctx.port_probe ? ctx.port_probe : PortProbe(port_rule_free);
+        std::lock_guard<std::mutex> lock(port_rules_mutex());
+        std::string text;
+        WsmacConfig cfg;
+        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
+        const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
+        if (const auto why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty())
+            return fail(400, why);
+        if ((rule.guest_port == 22 || rule.lan) && !confirmed)
+            return json_response(409, json{{"ok", false}, {"needs_confirm", true},
+                {"error", rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
+                                   : "This rule opens the macOS SSH server. Confirm to add the rule."}});
+        auto& in_qemu = applied_forwards().of(ctx.runtime.pid());
+        const auto applied = apply_port_rule(rule, hmp, free, in_qemu);
+        if (applied && !applied->empty()) return fail(500, "QEMU did not take the rule: " + *applied);
+        auto rules = cfg.port_rules;
+        rules.push_back(rule);
+        if (const auto why = save_rules(text, rules); !why.empty()) {
+            if (applied) remove_port_rule(rule, hmp, in_qemu);   // not saved: not kept either
+            return fail(500, why);
+        }
+        return json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/ports/remove", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
+        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
+        if ((proto != "tcp" && proto != "udp") || !j.contains("host_port") || !j["host_port"].is_number_integer())
+            return fail(400, "Send the rule's protocol and host_port.");
+        const auto host = j["host_port"].get<int64_t>();
+        std::lock_guard<std::mutex> lock(port_rules_mutex());
+        std::string text;
+        WsmacConfig cfg;
+        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
+        auto rules = cfg.port_rules;
+        const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
+        if (it == rules.end()) return fail(404, "There is no such rule.");
+        const PortRule rule = *it;
+        rules.erase(it);
+        if (const auto why = save_rules(text, rules); !why.empty()) return fail(500, why);
+        // Only a forward Quince added to this QEMU (GL1); not running: nothing to close.
+        remove_port_rule(rule, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()));
+        return json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+}
+
+
 void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    register_port_rules_routes(r, ctx);
     const std::filesystem::path config = std::filesystem::path(ctx.root) / "runtime" / "config";
 
     // Clipboard sharing with Mac apps (TD-35): on unless runtime/config/clipboard-off exists.
@@ -264,8 +389,9 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 }
 
 
-// N1 (port rules, J5b) and D2 (USB) finish these beta.1 handlers, moved here verbatim by P1 A5a; they
-// are not built until then (port_rules.hpp and usb_passthrough.hpp are their beta.1 imports).
+// D2 (USB) finishes this beta.1 handler, moved here verbatim by P1 A5a; it is not built until then
+// (usb_passthrough.hpp is its beta.1 import). The clipboard routes below are register_desktop_routes'.
+// N1's port-rules routes are register_port_rules_routes (above).
 #if 0
 void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const Handler usb = [&ctx](const HttpRequest& req, const json& j) {
@@ -352,90 +478,6 @@ void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
     }, kDefault, true, false});
 
-    // B-5: manual port rules ([ports] rules). Every change holds port_rules_mutex(), so it never
-    // interleaves with wsmacd applying the rules to a new QEMU (wsmd's supervise loop). A new rule
-    // goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running).
-    const auto rule_json = [](const PortRule& pr) {
-        return json{{"protocol", pr.udp ? "udp" : "tcp"}, {"host_port", pr.host_port}, {"guest_port", pr.guest_port}, {"lan", pr.lan}};
-    };
-    // The rules as saved, or why they can't be changed: a hand-edited [ports] rules with a bad
-    // entry is never rewritten (that would drop the entry).
-    const auto load_rules = [path_utf8, read_wsmacconfig](std::string& text, WsmacConfig& cfg) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!read_wsmacconfig(path, text)) return "WSMac can't read " + path_utf8(path) + ".";
-        cfg = parse_wsmac_config(text);
-        for (const auto& w : cfg.warnings)
-            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in .wsmacconfig first: " + w;
-        return {};
-    };
-    const auto save_rules = [path_utf8, write_wsmacconfig](const std::string& text, const std::vector<PortRule>& rules) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!write_wsmacconfig(path, set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules))))
-            return "WSMac can't write " + path_utf8(path) + ".";
-        return {};
-    };
-    r.add({"GET", "/api/settings/ports", [rule_json](const HttpRequest& req, const json& j) {
-        json rules = json::array();
-        for (const auto& pr : load_wsmac_config(wsmac_config_path()).port_rules) rules.push_back(rule_json(pr));
-        return wsm::http::json_response(200, json{{"rules", rules}});
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/add", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
-        const auto port = [&](const char* k) -> uint16_t {
-            if (!j.contains(k) || !j[k].is_number_integer()) return 0;
-            const auto v = j[k].get<int64_t>();
-            return v >= 1 && v <= 65535 ? static_cast<uint16_t>(v) : 0;
-        };
-        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
-        if (proto != "tcp" && proto != "udp") return fail(400, "The protocol is tcp or udp.");
-        if (j.contains("lan") && !j["lan"].is_boolean()) return fail(400, "lan is true or false.");
-        const PortRule rule{proto == "udp", port("host_port"), port("guest_port"), j.value("lan", false)};
-        if (!rule.host_port || !rule.guest_port) return fail(400, "Ports are numbers from 1 to 65535.");
-        const bool confirmed = j.contains("confirm") && j["confirm"].is_boolean() && j["confirm"].get<bool>();
-        const Hmp hmp = ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime);
-        const PortProbe free = ctx.port_probe ? ctx.port_probe : PortProbe(port_rule_free);
-        std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
-        if (const auto why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty())
-            return fail(400, why);
-        if ((rule.guest_port == 22 || rule.lan) && !confirmed)
-            return wsm::http::json_response(409, json{{"ok", false}, {"needs_confirm", true},
-                {"error", rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
-                                   : "This rule opens the macOS SSH server. Confirm to add the rule."}});
-        auto& in_qemu = applied_forwards().of(ctx.runtime.pid());
-        const auto applied = apply_port_rule(rule, hmp, free, in_qemu);
-        if (applied && !applied->empty()) return fail(500, "QEMU did not take the rule: " + *applied);
-        auto rules = cfg.port_rules;
-        rules.push_back(rule);
-        if (const auto why = save_rules(text, rules); !why.empty()) {
-            if (applied) remove_port_rule(rule, hmp, in_qemu);   // not saved: not kept either
-            return fail(500, why);
-        }
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/remove", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
-        const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
-        if ((proto != "tcp" && proto != "udp") || !j.contains("host_port") || !j["host_port"].is_number_integer())
-            return fail(400, "Send the rule's protocol and host_port.");
-        const auto host = j["host_port"].get<int64_t>();
-        std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        auto rules = cfg.port_rules;
-        const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
-        if (it == rules.end()) return fail(404, "There is no such rule.");
-        const PortRule rule = *it;
-        rules.erase(it);
-        if (const auto why = save_rules(text, rules); !why.empty()) return fail(500, why);
-        // Only a forward WSMac added to this QEMU (GL1); not running: nothing to close.
-        remove_port_rule(rule, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()));
-        return wsm::http::json_response(200, json{{"ok", true}});
-    }, kDefault, true, false});
 }
 #endif
 } // namespace wsm::runtime

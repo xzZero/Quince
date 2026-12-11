@@ -250,6 +250,9 @@ add_test(NAME wsmac_git_credential_host_tests COMMAND wsmac_git_credential_tests
 add_executable(wsmac_port_forwarder_tests wsmac_port_forwarder_tests.cpp)
 target_link_libraries(wsmac_port_forwarder_tests PRIVATE quince-core)
 add_test(NAME wsmac_port_forwarder_tests COMMAND wsmac_port_forwarder_tests)
+add_executable(wsmac_port_rules_tests wsmac_port_rules_tests.cpp)
+target_link_libraries(wsmac_port_rules_tests PRIVATE quince-core)
+add_test(NAME wsmac_port_rules_tests COMMAND wsmac_port_rules_tests)
 # X2: the developer tools stdin, result parsing and the MacPorts pin (wsmac-devtools-tests.sh has the name wsmac_devtools_tests).
 add_executable(wsmac_devtools_tests wsmac_devtools_tests.cpp)
 target_link_libraries(wsmac_devtools_tests PRIVATE quince-core)
@@ -268,7 +271,6 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
-    wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
