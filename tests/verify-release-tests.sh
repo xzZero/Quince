@@ -3,6 +3,7 @@
 # it lives in), an extracted AppImage-like tree (QUINCE_VERIFY_EXTRACTED=1 skips extraction) and a fake bundle.
 set -u
 root=$(cd "${1:-.}" && pwd)
+shift; RB=("$@")   # built quince, quinced, quince-debug (CTest passes them)
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 t=${TMPDIR:-$HOME/Working_2/.quince-dev/tmp}/verify-release.$$; rm -rf "$t"; mkdir -p "$t"
@@ -21,7 +22,6 @@ mkcase() {
   cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$c/root/packaging/"
   echo 'project(Quince VERSION 0.1.0 LANGUAGES C CXX)' >"$c/root/CMakeLists.txt"
   printf 'REIMS_REV=3731afd9b13416a24f74ec27a90b3913aef2dcc0\nQEMU_REV=4571bc5fecb039e8cfd6837e077810fbe074e11b\nM2V_REV=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699\nUTIL_REV=7867384c0ab703b4c6aae36cbbb1a35fcffc8321\n' >"$c/root/scripts/reims-pins.env"
-  echo 'libfoo.so.1 libfoo1 foo 1:1.2-3 https://example.invalid/foo.dsc aaaa' >"$c/root/packaging/ubuntu-sources.lock"
   echo "fake type2-runtime" >"$c/dir/$APP"
   echo "RUNTIME_SHA256=$(h "$c/dir/$APP")" >"$c/root/packaging/build-appimage.sh"
   # QEMU pin
@@ -43,7 +43,10 @@ mkcase() {
   # the bundle
   for r in "${revs[@]}"; do echo "$r" >"$c/b/archives/src-$r.tar.gz"; done
   echo sub >"$c/b/qemu-subprojects.tar.xz"; echo vend >"$c/b/cargo-vendor.tar.xz"
-  echo dsc >"$c/b/ubuntu-sources/foo_1.2-3.dsc"
+  U=$c/b/ubuntu-sources
+  echo orig >"$U/foo_1.2.orig.tar.xz"; echo deb >"$U/foo_1.2-3.debian.tar.xz"
+  printf 'Source: foo\nChecksums-Sha256:\n %s 5 foo_1.2.orig.tar.xz\n %s 4 foo_1.2-3.debian.tar.xz\nFiles:\n x 1 y\n' "$(h "$U/foo_1.2.orig.tar.xz")" "$(h "$U/foo_1.2-3.debian.tar.xz")" >"$U/foo_1.2-3.dsc"
+  echo "libfoo.so.1 libfoo1 foo 1:1.2-3 https://example.invalid/foo.dsc $(h "$U/foo_1.2-3.dsc")" >"$c/root/packaging/ubuntu-sources.lock"
   echo map >"$c/b/source-map.txt"; echo src >"$c/b/SOURCES.txt"; echo sums >"$c/b/SHA256SUMS"
   eval "${2:-:}"
   tar --sort=name --owner=0 --group=0 -C "$c/b" -cJf "$c/dir/$BUN" .
@@ -52,7 +55,7 @@ mkcase() {
   eval "${3:-:}"
 }
 # expect NAME EXIT [TEXT...]: run the script on the case; each TEXT must appear in the output.
-run() { ( cd "$c/root" && QUINCE_VERIFY_EXTRACTED=1 packaging/verify-release.sh --dir "$c/dir" --tag "${TAG:-v$V}" 2>&1 ); }
+run() { mkdir -p "$t/tmp"; ( cd "$c/root" && env TMPDIR=$t/tmp ${XPATH:+PATH=$XPATH} QUINCE_VERIFY_EXTRACTED=1 packaging/verify-release.sh --dir "$c/dir" --tag "${TAG:-v$V}" 2>&1 ); }
 expect() {
   local n=$1 want=$2 out code; shift 2
   out=$(run); code=$?
@@ -64,7 +67,7 @@ expect() {
 mkcase good : :
 expect good 0 "PASS checksums" "PASS package" "PASS runtime" "PASS GPL source bundle" "PASS secrets" "PASS version" "PASS notices" "PASS glibc" "PASS no updater"
 ! grep -q '^FAIL' <<<"$last" || fail "good: a FAIL line"
-[[ -z $(find "$t" -maxdepth 1 -name 'verify.*') ]] || fail "good: temp dir left behind"
+[[ -d $t/tmp && -z $(ls -A "$t/tmp") ]] || fail "good: temp dir left behind: $(ls -A "$t/tmp")"
 ! grep -qE '^(PASS|FAIL).*(/home/|\.quince-dev)' <<<"$last" || fail "good: output leaks a path"
 
 mkcase wrong_sum : 'sed -i "s/^./0/" "$c/dir/$SUMS"';       expect wrong_sum 1 "FAIL checksums"
@@ -97,6 +100,38 @@ mkcase bad_runtime : 'echo other >"$c/dir/$APP"; ( cd "$c/dir" && sha256sum "$AP
 mkcase version_mismatch 'sed -i "s/alpha.1/alpha.2/" "$c/tree/usr/bin/quince"'; expect version_mismatch 1 "FAIL version"
 mkcase cmake_mismatch 'echo "project(Quince VERSION 0.2.0 LANGUAGES C)" >"$c/root/CMakeLists.txt"'; expect cmake_mismatch 1 "FAIL version"
 mkcase gate_fail 'echo changed >"$c/tree/usr/lib/quince/runtime/bin/qemu-img"'; expect gate_fail 1 "FAIL package"
+# fail closed on missing inputs and tools
+mkcase no_lock 'rm "$c/root/packaging/ubuntu-sources.lock"'; expect no_lock 1 "FAIL notices" "ubuntu-sources.lock"
+mkcase empty_lock ': >"$c/root/packaging/ubuntu-sources.lock"'; expect empty_lock 1 "FAIL notices" "no entries"
+mkcase bad_lock 'echo "libfoo.so.1 libfoo1 foo 1:1.2-3 u zz" >"$c/root/packaging/ubuntu-sources.lock"'; expect bad_lock 1 "FAIL notices" "malformed"
+mkcase empty_pins ': >"$c/root/scripts/reims-pins.env"'; expect empty_pins 1 "FAIL GPL source bundle" "reims-pins.env"
+# a PATH without readelf (or jq): the script says so and fails instead of passing the checks that need them
+mkdir -p "$t/nobin"; for x in /usr/bin/*; do [[ ${x##*/} == readelf ]] || ln -sf "$x" "$t/nobin/"; done
+mkcase no_readelf; XPATH=$t/nobin expect no_readelf 1 "FAIL tools" "readelf"
+rm -f "$t/nobin/jq"; XPATH=$t/nobin expect no_jq 1 "FAIL tools" "jq"
+# Ubuntu sources: exact version, every file the .dsc lists, hashes
+mkcase ubuntu_prefix_version 'mv "$c/b/ubuntu-sources/foo_1.2-3.dsc" "$c/b/ubuntu-sources/foo_1.2-3.1.dsc"'; expect ubuntu_prefix_version 1 "FAIL GPL source bundle" "foo_1.2-3.dsc"
+mkcase ubuntu_no_orig 'rm "$c/b/ubuntu-sources/foo_1.2.orig.tar.xz"'; expect ubuntu_no_orig 1 "FAIL GPL source bundle" "orig"
+mkcase ubuntu_no_debian 'rm "$c/b/ubuntu-sources/foo_1.2-3.debian.tar.xz"'; expect ubuntu_no_debian 1 "FAIL GPL source bundle" "debian"
+mkcase ubuntu_bad_orig 'echo x >>"$c/b/ubuntu-sources/foo_1.2.orig.tar.xz"'; expect ubuntu_bad_orig 1 "FAIL GPL source bundle" "orig"
+mkcase ubuntu_bad_dsc 'echo "# x" >>"$c/b/ubuntu-sources/foo_1.2-3.dsc"'; expect ubuntu_bad_dsc 1 "FAIL GPL source bundle" "differs from ubuntu-sources.lock"
+# the runtime pin line: A1 may indent, quote or export it, or comment it
+pinfile() { printf '%s\n' "$1" >"$c/root/packaging/build-appimage.sh"; }
+for form in '  RUNTIME_SHA256="@"' "export RUNTIME_SHA256='@' # pin" 'RUNTIME_SHA256=@   ' '	RUNTIME_SHA256=@'; do
+  mkcase pin_form ':'; pinfile "${form//@/$(h "$c/dir/$APP")}"; expect pin_form 0 "PASS runtime"
+done
+mkcase pin_two ':'; echo "RUNTIME_SHA256=$(printf '1%.0s' {1..64})" >>"$c/root/packaging/build-appimage.sh"; expect pin_two 1 "FAIL runtime" "exactly one"
+mkcase pin_none ':'; pinfile "# nothing"; expect pin_none 1 "FAIL runtime" "exactly one"
+mkcase pin_short ':'; pinfile "RUNTIME_SHA256=abc"; expect pin_short 1 "FAIL runtime" "exactly one"
+# secrets: real material fails, the literal names in Quince's own binaries do not
+mkcase literal_names 'printf "\177ELF\0api-token\0[api-token]\0known_hosts\0UserKnownHostsFile\0" >"$c/tree/usr/bin/lit"'; expect literal_names 0 "PASS secrets"
+mkcase api_token_value 'echo "api-token=0123456789abcdef0123456789abcdef0123" >"$c/tree/usr/share/quince/a.cfg"'; expect api_token_value 1 "FAIL secrets" "a.cfg"
+mkcase host_key_line 'echo "host.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >"$c/tree/usr/share/quince/kh"'; expect host_key_line 1 "FAIL secrets" "kh"
+# the real built binaries pass the secrets check: no compiled-in literal names, no build paths
+if (( ${#RB[@]} == 3 )); then
+  mkcase real_bins 'mkdir -p "$c/tree/usr/lib/quince/real"; cp "${RB[@]}" "$c/tree/usr/lib/quince/real/"'
+  out=$(run); grep -q "^PASS secrets" <<<"$out" || fail "real_bins: $out"
+else fail "real_bins: pass the built quince, quinced and quince-debug as arguments 2-4"; fi
 mkcase tag_bad : ':'; TAG=v0.1.0-alpha.2 expect tag_bad 1 "FAIL"
 mkcase tag_syntax : ':'; TAG='../x' expect tag_syntax 2
 exit $rc

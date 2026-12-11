@@ -7,6 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Werror=return-type -Wno-missing-field-initializers -pipe)
+    # Source and build paths must not reach the binaries (assert and __FILE__ strings): verify-release.sh rejects /home/ in them.
+    add_compile_options(-ffile-prefix-map=${PROJECT_SOURCE_DIR}=/quince-src -ffile-prefix-map=${CMAKE_BINARY_DIR}=/quince-build)
 endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

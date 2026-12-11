@@ -9,29 +9,46 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 dir= tag=
+usage() { echo "usage: verify-release.sh --dir <asset folder> --tag v<version>" >&2; exit 2; }
 while (( $# )); do
   case $1 in
-    --dir) dir=${2:?}; shift 2 ;;
-    --tag) tag=${2:?}; shift 2 ;;
+    --dir) [[ $# -ge 2 ]] || usage; dir=$2; shift 2 ;;
+    --tag) [[ $# -ge 2 ]] || usage; tag=$2; shift 2 ;;
     *) dir= ; break ;;
   esac
 done
-usage() { echo "usage: verify-release.sh --dir <asset folder> --tag v<version>" >&2; exit 2; }
 [[ -n $dir && -d $dir && $tag =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || usage
 dir=${dir%/}
 v=${tag#v}
 app=Quince-$v-x86_64.AppImage bun=Quince-$v-gpl-sources.tar.xz sums=SHA256SUMS-$v.txt
-base=${TMPDIR:-$HOME/Working_2/.quince-dev/tmp}
-mkdir -p "$base" && work=$(mktemp -d "$base/verify.XXXXXX") || { echo "verify-release: no temp dir" >&2; exit 2; }
+work=$(mktemp -d -t verify.XXXXXX) || { echo "verify-release: no temp dir" >&2; exit 2; }
 trap 'rm -rf "$work"' EXIT
 rc=0
 reasons=()
 no() { reasons+=("$*"); }
 done_check() { # NAME: print the verdict for the reasons collected, then reset them
-  if (( ${#reasons[@]} )); then echo "FAIL $1"; printf '  %s\n' "${reasons[@]}"; rc=1; else echo "PASS $1"; fi
+  if (( ${#reasons[@]} )); then echo "FAIL $1"; printf "  %s\n" "${reasons[@]}" | tr -d "\000-\010\013-\037\177"; rc=1; else echo "PASS $1"; fi
   reasons=()
 }
 h() { sha256sum -- "$1" | cut -d' ' -f1; }
+missing=()
+for x in readelf jq tar xz sha256sum od find grep sort; do command -v "$x" >/dev/null || missing+=("$x"); done
+if (( ${#missing[@]} )); then echo "FAIL tools"; echo "  missing: ${missing[*]}"; exit 1; fi
+# ubuntu-sources.lock lines: "soname binpkg srcpkg version url sha256" (sha256 = of the .dsc). Missing, empty or malformed fails closed.
+lk_so=() lk_bin=() lk_src=() lk_ver=() lk_sha=() lock_err=
+load_lock() {
+  local f=$root/packaging/ubuntu-sources.lock so bin src ver url sha extra
+  [[ -f $f ]] || { lock_err="packaging/ubuntu-sources.lock is missing"; return; }
+  while read -r so bin src ver url sha extra || [[ -n ${so:-} ]]; do
+    [[ -n ${so:-} && $so != \#* ]] || continue
+    if [[ -z ${sha:-} || -n ${extra:-} || ! $sha =~ ^[0-9a-f]{64}$ || ! $so =~ ^[A-Za-z0-9+._-]+$ || ! $bin =~ ^[a-z0-9][a-z0-9+.-]*$ ||
+          ! $src =~ ^[a-z0-9][a-z0-9+.-]*$ || ! $ver =~ ^([0-9]+:)?[0-9][A-Za-z0-9.+~-]*$ ]]; then lock_err="ubuntu-sources.lock has a malformed line for ${so:-?}"; return; fi
+    lk_so+=("$so"); lk_bin+=("$bin"); lk_src+=("$src"); lk_ver+=("${ver#*:}"); lk_sha+=("$sha")
+  done <"$f"
+  (( ${#lk_so[@]} )) || lock_err="ubuntu-sources.lock has no entries"
+}
+load_lock
+
 have_tree=1 tree=
 # ELF files of the tree (magic bytes), NUL-separated reading into an array.
 elfs=()
@@ -96,8 +113,12 @@ upd_info() { # FILE: reasons if it has update information
 # --- runtime
 check_runtime() {
   local pin
-  pin=$(sed -n 's/^RUNTIME_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$root/packaging/build-appimage.sh" 2>/dev/null | head -1)
-  [[ -n $pin ]] || { no "no pinned runtime SHA-256 (RUNTIME_SHA256 in packaging/build-appimage.sh)"; return; }
+  # Contract with A1: packaging/build-appimage.sh holds exactly one line  RUNTIME_SHA256=<64 lowercase hex>
+  # (leading blanks, `export `, single or double quotes and a trailing # comment are tolerated).
+  local pins
+  mapfile -t pins < <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?RUNTIME_SHA256=["'"'"']?([0-9a-f]{64})["'"'"']?[[:space:]]*(#.*)?$/\2/p' "$root/packaging/build-appimage.sh" 2>/dev/null | sort -u)
+  (( ${#pins[@]} == 1 )) || { no "packaging/build-appimage.sh must hold exactly one RUNTIME_SHA256=<64 hex> line (found ${#pins[@]} distinct)"; return; }
+  pin=${pins[0]}
   (( have_tree )) || { no "no runtime to check"; return; }
   [[ ${rtlen:-0} =~ ^[0-9]+$ && $rtlen -gt 0 ]] || { no "runtime size unknown"; return; }
   [[ $(head -c "$rtlen" -- "$dir/$app" | sha256sum | cut -d' ' -f1) == "$pin" ]] || no "the runtime of $app is not the pinned type2-runtime"
@@ -108,17 +129,21 @@ check_runtime; done_check runtime
 
 # --- GPL source bundle
 check_bundle() {
-  local b=$work/bundle p n r s srcpkg sver lib soname found e m
+  local b=$work/bundle n r s lib found e line
   [[ -f $dir/$bun ]] || { no "$bun is missing"; return; }
   while IFS= read -r e; do
     [[ $e == /* || $e == ../* || $e == */../* || $e == .. ]] && { no "bundle entry '$e' escapes its directory"; return; }
   done < <(tar -tJf "$dir/$bun" 2>/dev/null)
+  # links and special files are refused before anything is unpacked
+  [[ -z $(tar -tvJf "$dir/$bun" 2>/dev/null | grep -v '^[-d]' | head -1) ]] || { no "bundle holds a link or special file"; return; }
   mkdir "$b" && tar -xJf "$dir/$bun" -C "$b" --no-same-owner 2>/dev/null || { no "$bun does not unpack"; return; }
   [[ -z $(find "$b" ! -type f ! -type d -print -quit) ]] || no "bundle holds a link or special file"
   for n in qemu-subprojects.tar.xz cargo-vendor.tar.xz source-map.txt SOURCES.txt SHA256SUMS; do [[ -f $b/$n ]] || no "bundle lacks $n"; done
   # pinned archives: the four repo revisions and WSMac's firmware submodules
-  for r in $(sed -n 's/^[A-Z0-9_]*_REV=\([0-9a-f]\{7\}\)[0-9a-f]*$/\1/p' "$root/scripts/reims-pins.env") \
-           b52ca86 4bd064d 8ca302e 2970e56; do # shortcut: ROM pins are copied from the plan, move to reims-pins.env when G1 pins them
+  local revs
+  mapfile -t revs < <(sed -n 's/^[A-Z0-9_]*_REV=\([0-9a-f]\{7\}\)[0-9a-f]*$/\1/p' "$root/scripts/reims-pins.env" 2>/dev/null)
+  (( ${#revs[@]} == 4 )) || no "scripts/reims-pins.env: read ${#revs[@]} revisions, want 4"
+  for r in "${revs[@]}" b52ca86 4bd064d 8ca302e 2970e56; do # shortcut: ROM pins are copied from the plan, move to reims-pins.env when G1 pins them
     compgen -G "$b/archives/*$r*" >/dev/null || no "bundle has no archive for pinned revision $r"
   done
   # exactly the manifest's patches, byte for byte
@@ -129,18 +154,36 @@ check_bundle() {
   while IFS=' ' read -r n s; do
     [[ -f $b/patches/$n && $(h "$b/patches/$n") == "$s" ]] || no "bundle patch $n differs from the manifest"
   done < <(jq -r '.patches[]? | "\(.name) \(.sha256)"' "$root/packaging/qemu-manifest.json")
-  # Ubuntu sources of every bundled library
+  # Ubuntu sources of every bundled library: the exact <src>_<ver>.dsc (sha256 from the lock), and every
+  # file its Checksums-Sha256 lists (orig and debian tarballs), each present with the listed hash.
   (( have_tree )) || { no "no tree to list the bundled libraries"; return; }
+  [[ -z $lock_err ]] || { no "$lock_err"; return; }
+  local nlibs=0 i dsc u hh sz fn inblk nfiles
+  declare -A done_src=()
   while IFS= read -r -d '' lib; do
-    n=${lib##*/}; found=
-    while read -r soname _ srcpkg sver _; do
-      [[ -n ${soname:-} && $soname != \#* ]] || continue
-      [[ $n == "$soname" || $n == "$soname".* ]] || continue
-      found=1; sver=${sver#*:}
-      compgen -G "$b/ubuntu-sources/${srcpkg}_${sver}*.dsc" >/dev/null || no "bundle lacks the Ubuntu source ${srcpkg}_$sver for $n"
-    done <"$root/packaging/ubuntu-sources.lock"
+    n=${lib##*/}; found=; nlibs=$((nlibs + 1))
+    for i in "${!lk_so[@]}"; do
+      [[ $n == "${lk_so[i]}" || $n == "${lk_so[i]}".* ]] || continue
+      found=1; u=${lk_src[i]}_${lk_ver[i]}
+      [[ -z ${done_src[$u]:-} ]] || continue
+      done_src[$u]=1; dsc=$b/ubuntu-sources/$u.dsc
+      if [[ ! -f $dsc ]]; then no "bundle lacks the Ubuntu source $u.dsc (for $n)"; continue; fi
+      [[ $(h "$dsc") == "${lk_sha[i]}" ]] || { no "$u.dsc: SHA-256 differs from ubuntu-sources.lock"; continue; }
+      inblk= nfiles=0
+      while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == Checksums-Sha256:* ]]; then inblk=1; continue; fi
+        [[ -n $inblk ]] || continue
+        [[ $line == " "* ]] || { inblk=; continue; }
+        read -r hh sz fn <<<"$line"
+        if [[ ! $hh =~ ^[0-9a-f]{64}$ || ! $fn =~ ^[A-Za-z0-9+._~-]+$ ]]; then no "$u.dsc: malformed Checksums-Sha256 entry"; continue; fi
+        nfiles=$((nfiles + 1))
+        [[ -f $b/ubuntu-sources/$fn && $(h "$b/ubuntu-sources/$fn") == "$hh" ]] || no "$u: $fn is missing from the bundle or its SHA-256 differs from the .dsc"
+      done <"$dsc"
+      (( nfiles )) || no "$u.dsc lists no Checksums-Sha256 files"
+    done
     [[ -n $found ]] || no "no ubuntu-sources.lock entry for the bundled library $n"
   done < <(find "$tree/usr/lib/quince/runtime/lib" \( -type f -o -type l \) -name '*.so*' -print0 2>/dev/null)
+  (( nlibs )) || no "no bundled libraries under usr/lib/quince/runtime/lib"
 }
 check_bundle; done_check "GPL source bundle"
 
@@ -148,6 +191,7 @@ check_bundle; done_check "GPL source bundle"
 check_secrets() {
   local f label pat
   (( have_tree )) || { no "no tree to scan"; return; }
+  # Real secret material only. Never literal names such as api-token or known_hosts: Quince's own binaries contain those strings.
   while IFS= read -r -d '' f; do no "${f#"$tree"/}: file name is a credential store"; done \
     < <(find "$tree" \( -name api-token -o -name known_hosts -o -name .quince-dev \) -print0)
   while IFS='|' read -r label pat; do
@@ -155,8 +199,8 @@ check_secrets() {
   done <<'PATTERNS'
 private key|-----BEGIN [A-Z ]*PRIVATE KEY-----
 token|(ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[0-9A-Za-z-]{10,}
-api-token|api-token
-known_hosts|known_hosts
+api-token value|api-token[]"' ]*[=:][ "']*[A-Za-z0-9+/_=-]{32,}
+known_hosts line|(^|[[:space:]])(ssh-(rsa|ed25519)|ecdsa-sha2-nistp[0-9]+) AAAA[A-Za-z0-9+/=]{40,}
 .quince-dev path|[.]quince-dev
 /home/ path|/home/
 PATTERNS
@@ -180,10 +224,10 @@ check_notices() {
   local l=$tree/usr/share/quince/licenses n bin
   (( have_tree )) || { no "no tree"; return; }
   for n in LICENSE NOTICE THIRD_PARTY_NOTICES.md GPL-SOURCES.txt rust-crates.txt; do [[ -s $l/$n ]] || no "licenses/$n is missing"; done
-  while read -r _ bin _; do
-    [[ -n ${bin:-} && $bin != \#* ]] || continue
+  [[ -z $lock_err ]] || { no "$lock_err"; return; }
+  for bin in "${lk_bin[@]}"; do
     [[ -s $l/ubuntu/$bin/copyright ]] || no "no copyright file for the bundled package $bin"
-  done <"$root/packaging/ubuntu-sources.lock"
+  done
 }
 check_notices; done_check notices
 

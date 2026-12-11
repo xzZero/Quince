@@ -133,7 +133,8 @@ add_test(NAME quince_packaging_patches COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CU
 add_test(NAME quince_packaging_notices COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/notices-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quince_packaging_qemu_gate COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-gate-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quince_packaging_apprun COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/appimage-apprun-tests.sh" "${PROJECT_SOURCE_DIR}")
-add_test(NAME quince_packaging_verify_release COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/verify-release-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_verify_release COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/verify-release-tests.sh" "${PROJECT_SOURCE_DIR}"
+    $<TARGET_FILE:wsmac> $<TARGET_FILE:quinced> $<TARGET_FILE:quince-debug>)
 add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
