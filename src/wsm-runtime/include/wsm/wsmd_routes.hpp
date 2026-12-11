@@ -89,6 +89,7 @@ struct WsmdContext {
     // marker stays as it was. Empty (default): only the marker changes.
     std::function<bool(bool)> file_associations;
     std::function<std::string()> pick_app;         // POST /api/dialog/pick-app; default: "" (cancelled); quinced: portal_pick
+    std::string usb_sysfs = "/sys";                // P3 D2: where /api/usb/* read bus/usb/devices and class/net; tests use a fake tree
 };
 
 // The Display setting (runtime/config/ui-scale): "auto" or a percentage 100..300 in steps of 25.

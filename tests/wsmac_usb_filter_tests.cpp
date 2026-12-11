@@ -1,4 +1,4 @@
-// H11-2: which USB devices WSMac offers to macOS, and the QMP filter that follows a re-enumeration.
+// H11-2 (beta.1 import, P3 D2): which USB devices WSMac offers to macOS, and the QMP filter that follows a re-enumeration.
 #include "wsm/usb_passthrough.hpp"
 
 #include <iostream>
@@ -63,17 +63,8 @@ int main() {
         CHECK(kind(dev(0x0403, 0x0002, {{0x03, 0x01, 0x02}}), none) == "refused");   // a boot mouse
         CHECK(kind(dev(0x1A86, 0x0003, {{0x08, 0x06, 0x50}}), none) == "refused");   // a disk
     }
-    {   // network_adapter_ids: the Wi-Fi interface node of the RTL8851BU; a Bluetooth PAN adapter
-        // (child of every Bluetooth radio) does not count.
-        CHECK(usb_id_of_network_adapter({L"USB\\VID_0BDA&PID_B851&MI_02\\6&14814B67&0&0002",
-                                         L"USB\\VID_0BDA&PID_B851\\00E04C000001", L"USB\\ROOT_HUB30\\5&1"}) ==
-              usb_vid_pid(0x0BDA, 0xB851));
-        CHECK(!usb_id_of_network_adapter({L"BTH\\MS_BTHPAN\\7&1", L"USB\\VID_0BDA&PID_B851&MI_00\\6&1"}));
-        CHECK(!usb_id_of_network_adapter({L"PCI\\VEN_8086&DEV_15BC\\3&1", L"ACPI\\PNP0A08\\0"}));
-        CHECK(usb_id_of_network_adapter({L"{5D624F94-8850-40C3-A3FA-A4FD2080BAF3}\\VWIFIMP_WFD\\5&1",
-                                         L"USB\\VID_0BDA&PID_B851&MI_02\\6&1"}) == usb_vid_pid(0x0BDA, 0xB851));
-        CHECK(!usb_id_of_network_adapter({}));
-    }
+    // network_adapter_ids (beta.1) deleted with usb_id_of_network_adapter: it parsed Windows device
+    // instance IDs. Linux finds the host network adapters in sysfs (quince_usb_sysfs_tests).
     {   // port_path: QEMU's hostport format.
         const uint8_t p[] = {1, 4, 2};
         CHECK(usb_port_path(p, 3) == "1.4.2");

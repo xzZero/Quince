@@ -1415,37 +1415,40 @@ async function refreshClipboard() {
   catch { toast("Couldn't read the clipboard setting.", "bad"); }
 }
 bindSwitch("clipboard-toggle", refreshClipboard, (on) => api("/api/settings/clipboard", { method: "POST", json: { enabled: on } }), "Couldn't change the clipboard setting.");
-async function refreshUsbDevices() {
+// P3 D2: the filtered list from quinced (reims-ctl usb attaches); polled every 2 s while the page shows (hot-plug).
+async function refreshUsbDevices(quiet) {
   const list = $("usb-devices");
-  list.textContent = "Looking for USB devices…";
+  if (!quiet) list.textContent = "Looking for USB devices…";
   try {
     const r = await api("/api/usb/devices");
-    if (!r.ok) { list.textContent = r.error || "USB support is unavailable."; return; }
+    if (!Array.isArray(r.devices)) { list.textContent = r.error || "USB support is unavailable."; return; }
     list.replaceChildren();
     if (!r.devices.length) { list.textContent = "No iPhone, iPad, USB Bluetooth adapter or USB serial device found."; return; }
     for (const d of r.devices) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
-      const hex = (n) => (n ?? 0x05ac).toString(16).padStart(4, "0");
+      const hex = (n) => Number(n).toString(16).padStart(4, "0");
       const kinds = { bluetooth: "Bluetooth adapter", serial: "Serial device (USB-serial, ESP32)", apple: "Apple device" };
-      name.textContent = `${kinds[d.kind] || kinds.apple} · ${hex(d.vendor)}:${hex(d.product)} · ${d.bus}:${d.port ? "port " + d.port : d.address}`;
+      const label = `${kinds[d.kind] || "USB device"} ${hex(d.vendor)}:${hex(d.product)}`;
+      name.textContent = d.offered === false ? `${label} · ${d.reason}` : label;   // a saved choice Quince no longer offers: Disconnect only
       const button = document.createElement("button"); button.className = "btn";
       button.textContent = d.attached ? "Disconnect" : "Connect";
+      button.setAttribute("aria-label", `${button.textContent} ${label}`);
       button.onclick = async () => {
         button.disabled = true;
         try {
-          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", {
-            method: "POST", json: { bus: d.bus, address: d.address, product: d.product, vendor: d.vendor ?? 1452 }
-          });
+          const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", { method: "POST", json: { id: d.id } });
           if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
+          else if (result.applies === "next-start") toast(d.attached ? "Disconnected. macOS no longer gets it at its next start." : "Connected. macOS gets it at its next start.");
         } catch { toast("Couldn't change USB connection.", "bad"); }
-        await refreshUsbDevices();
+        await refreshUsbDevices(true);
       };
       row.append(name, button); list.appendChild(row);
     }
   } catch { list.textContent = "Couldn't list USB devices."; }
 }
-$("usb-refresh").onclick = refreshUsbDevices;
+$("usb-refresh").onclick = () => refreshUsbDevices();
+setInterval(() => { if (currentPage === "devices" && !document.hidden && !absent.has("devices")) refreshUsbDevices(true); }, 2000);
 $("open-shared").onclick = async () => {
   const r = await apiJob("/api/fs/open");
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
