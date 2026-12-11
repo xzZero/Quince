@@ -29,6 +29,15 @@ target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DI
 target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")
 
+add_executable(wsmac_fake_ssh fake_ssh.cpp)
+add_executable(wsm_child_process_tests wsm_child_process_tests.cpp)
+target_link_libraries(wsm_child_process_tests PRIVATE quince-core)
+target_compile_definitions(wsm_child_process_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(wsm_child_process_tests wsmac_fake_ssh)
+# GCC 13 warns on designated initializers that omit members with default initializers (GCC 14 does not).
+target_compile_options(wsm_child_process_tests PRIVATE -Wno-missing-field-initializers)
+add_test(NAME wsm_child_process_tests COMMAND wsm_child_process_tests)
+
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh)
 foreach(_s IN ITEMS
@@ -71,7 +80,6 @@ endif()
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsm_app_sync_tests.cpp
-    wsm_child_process_tests.cpp
     wsm_qmp_inheritance_tests.cpp
     wsm_qmp_input_tests.cpp
     wsm_recovery_script_tests.cpp

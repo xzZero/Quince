@@ -1,54 +1,47 @@
-// Stand-in for ssh.exe in wsmac_session_tests. Never connects anywhere.
-//   WSMAC_FAKE_SSH_LOG        file to append to: "pid:<pid>", "arg:<argv[i]>" lines (UTF-8), then, unless -n is
+// Stand-in for ssh in the session, port forwarder and child process tests. Never connects anywhere.
+//   WSMAC_FAKE_SSH_LOG        file to append to: "pid:<pid>", "arg:<argv[i]>" lines, then, unless -n is
 //                             given, "--stdin--" and every stdin byte, then "--end--"
 //   WSMAC_FAKE_SSH_STDOUT     text written to stdout
 //   WSMAC_FAKE_SSH_SLEEP_MS   sleep before exiting; skipped with -n (the stop and probe calls)
 //   WSMAC_FAKE_SSH_RC         exit code (default 0)
 //   WSMAC_FAKE_SSH_PROBE_RC   exit code with -n (stop and probe calls) instead of WSMAC_FAKE_SSH_RC
-#include <windows.h>
-#include <io.h>
+//   WSMAC_FAKE_SSH_PROBE_FD   an fd number of the parent's; logs "probe:open" if it was inherited, else "probe:closed"
 #include <fcntl.h>
+#include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
-static std::string utf8(const wchar_t* w) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
-    std::string s(n > 0 ? n - 1 : 0, '\0');
-    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-int wmain(int argc, wchar_t** argv) {
+int main(int argc, char** argv) {
     bool no_stdin = false;
-    std::string log = "pid:" + std::to_string(GetCurrentProcessId()) + "\n";
+    std::string log = "pid:" + std::to_string(getpid()) + "\n";
     for (int i = 0; i < argc; ++i) {
-        if (std::wstring(argv[i]) == L"-n") no_stdin = true;
-        log += "arg:" + utf8(argv[i]) + "\n";
+        if (std::string(argv[i]) == "-n") no_stdin = true;
+        log += "arg:" + std::string(argv[i]) + "\n";
     }
     if (!no_stdin) {
         log += "--stdin--\n";
-        _setmode(_fileno(stdin), _O_BINARY);
         char buf[4096];
         size_t n;
         while ((n = std::fread(buf, 1, sizeof(buf), stdin)) > 0) log.append(buf, n);
     }
     log += "--end--\n";
-    // WSMAC_FAKE_SSH_PROBE_HANDLE: a handle value of the parent's; logs whether it was inherited.
-    if (const char* probe = std::getenv("WSMAC_FAKE_SSH_PROBE_HANDLE")) {
-        DWORD flags = 0;
-        const auto h = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::strtoull(probe, nullptr, 10)));
-        log += GetHandleInformation(h, &flags) ? "probe:open\n" : "probe:closed\n";
+    if (const char* probe = std::getenv("WSMAC_FAKE_SSH_PROBE_FD")) {
+        const int fd = static_cast<int>(std::strtol(probe, nullptr, 10));
+        log += fcntl(fd, F_GETFD) != -1 ? "probe:open\n" : "probe:closed\n";
     }
-    if (const wchar_t* path = _wgetenv(L"WSMAC_FAKE_SSH_LOG")) {
-        if (FILE* f = _wfopen(path, L"ab")) {
+    if (const char* path = std::getenv("WSMAC_FAKE_SSH_LOG")) {
+        if (FILE* f = std::fopen(path, "ab")) {
             std::fwrite(log.data(), 1, log.size(), f);
             std::fclose(f);
         }
     }
     if (const char* out = std::getenv("WSMAC_FAKE_SSH_STDOUT")) { std::fputs(out, stdout); std::fflush(stdout); }
-    if (const char* ms = std::getenv("WSMAC_FAKE_SSH_SLEEP_MS"); ms && !no_stdin) Sleep(static_cast<DWORD>(std::strtoul(ms, nullptr, 10)));
+    if (const char* ms = std::getenv("WSMAC_FAKE_SSH_SLEEP_MS"); ms && !no_stdin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::strtoul(ms, nullptr, 10)));
     const char* probe_rc = std::getenv("WSMAC_FAKE_SSH_PROBE_RC");
     const char* rc = no_stdin && probe_rc && *probe_rc ? probe_rc : std::getenv("WSMAC_FAKE_SSH_RC");
     return rc ? std::atoi(rc) : 0;

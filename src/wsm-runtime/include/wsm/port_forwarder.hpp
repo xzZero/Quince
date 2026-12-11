@@ -65,11 +65,7 @@ private:
     std::thread thread_;
 };
 
-// The wsmacd Spawn: the child joins wsmacd's job (child_processes.hpp), so Quit kills it, and it
-// inherits only its own std handles (NUL, or a pipe for stdout_read).
-HANDLE spawn_owned_ssh(const std::vector<std::wstring>& argv, HANDLE* stdout_read);
-// The same, with stdout and stderr on NUL and stdin from a pipe: *stdin_write is its write end.
-HANDLE spawn_owned_ssh_stdin(const std::vector<std::wstring>& argv, HANDLE* stdin_write);
+// spawn_owned_ssh and spawn_owned_ssh_stdin moved to child_processes.hpp (P1 C0).
 // Both: stdin from a pipe (*stdin_write) and stdout to a pipe (*stdout_read); stderr on NUL.
 HANDLE spawn_owned_ssh_io(const std::vector<std::wstring>& argv, HANDLE* stdout_read, HANDLE* stdin_write);
 // The same, also in job (assigned while suspended, so nothing it starts escapes the job), and

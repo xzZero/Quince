@@ -77,7 +77,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait |
-| `src/wsm-runtime/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups |
+| `src/wsm-runtime/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0 |
 | `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/drive_kind.hpp` | port | P1 | volume kind from `/sys/block` |
@@ -202,7 +202,7 @@ P7 iOS, P8 release and packaging.
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests; K1 registers its eight tests and `quince_asset_tree` |
 | `tests/fake_qemu_img.cpp` | port | P1 | |
 | `tests/fake_reims_ctl.cpp` | port | P1 | |
-| `tests/fake_ssh.cpp` | port | P1 | |
+| `tests/fake_ssh.cpp` | port | P1 | P1 done C0 |
 | `tests/find-test-bash-tests.cmake` | delete | P0 | tests `find_test_bash.cmake` (delete) |
 | `tests/find_test_bash.cmake` | delete | P0 | Windows bash search (MSYS2, Git for Windows); Linux uses `find_program(bash)` |
 | `tests/fixtures/hygiene-docs/` | delete | P0 | fixture of `tests/fork_hygiene_check.ps1` (delete) |
@@ -245,7 +245,7 @@ P7 iOS, P8 release and packaging.
 | `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run |
 | `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test |
 | `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use |
-| `tests/wsm_child_process_tests.cpp` | port | P1 | |
+| `tests/wsm_child_process_tests.cpp` | port | P1 | P1 done C0 |
 | `tests/wsm_core_tests.cpp` | port | P1 | drop its `compositor.hpp` and `shell_integration` parts |
 | `tests/wsm_fullscreen_tests.cpp` | delete | P0 | tests `wsm-compositor` |
 | `tests/wsm_qmp_inheritance_tests.cpp` | port | P1 | handle inheritance → `O_CLOEXEC` |

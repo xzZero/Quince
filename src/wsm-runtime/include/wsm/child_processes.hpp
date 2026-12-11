@@ -1,77 +1,335 @@
 #pragma once
-#include <windows.h>
+// Owned child processes: POSIX process groups in place of WSMac's job object.
+//
+// Before fork, spawn_owned builds everything the child needs: argv, envp (environ, then the `env`
+// overrides, then every `unset_env` name removed; the child's whole environment is that envp), the
+// cwd string and the fd numbers. Between fork and execve the child calls only async-signal-safe
+// functions (quinced is multi-threaded). In the child, in order:
+//   1. setpgid(0, 0) when own_process_group;
+//   2. prctl(PR_SET_PDEATHSIG, SIGKILL) plus the getppid() check when die_with_parent;
+//   3. SIG_DFL for signals 1 to NSIG-1, SIG_IGN for SIGINT when ignore_sigint, then an empty signal
+//      mask (dispositions first: the parent blocks every signal across fork, so no parent handler
+//      ever runs in the child);
+//   4. dup2 the pipes and every stdio[i] >= 0 onto fd i. stdin is /dev/null unless stdin_write or
+//      stdio[0] is set; stdout/stderr are the stdout_read pipe, stdio[1]/stdio[2], or inherited.
+//      The caller keeps ownership of the stdio fds;
+//   5. close_range(3, ~0U, 0) (except the CLOEXEC pipe that reports an exec failure);
+//   6. chdir when cwd is set;
+//   7. execve(argv[0]): absolute paths only; a relative argv[0] returns -1 (EINVAL) before any fork.
+// Conflicts are errors: stdio[0] with stdin_write, or stdio[1]/stdio[2] with stdout_read, return -1
+// with errno = EINVAL before any fork. A failed chdir or execve returns -1 with the child's errno.
+//
+// Thread rule: PDEATHSIG fires when the *thread* that forked exits. A child that must outlive a
+// short-lived thread is spawned with die_with_parent = false; it stays tracked, so
+// stop_child_processes still ends it. Children waited on by the forking thread are unaffected.
+//
+// One reaper: a pid is reaped only by wait_owned, called by the thread that owns the child (or by
+// kill_owned, which calls it). stop_child_processes only signals. A pid leaves the tracked set in
+// the same locked step that reaps it, and is signalled only while tracked, so a recycled id is
+// never signalled.
+//
+// A QEMU started by `reims-ctl start` is not in quinced's groups after reims-ctl exits: it survives
+// a quinced crash, and a KillMode=mixed stop reaches it through the cgroup.
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <climits>
+#include <filesystem>
+#include <map>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
+extern char** environ;
+
 namespace wsm::runtime {
-// Explicitly enabled by wsmd. Children survive a daemon hot-swap; only the user's
-// Quit WSM action terminates the job. Other WSM installations never join it.
-inline std::mutex children_mutex;
-inline HANDLE children_job = nullptr;
-inline bool children_closing = false;
-inline bool initialize_child_processes() {
-    std::lock_guard<std::mutex> lock(children_mutex);
-    if (!children_job) children_job = CreateJobObjectW(nullptr, nullptr);
-    return children_job != nullptr;
-}
+
+struct SpawnOptions {
+    int* stdout_read = nullptr;   // out: read end, stdout+stderr of the child
+    int* stdin_write = nullptr;   // out: write end; else stdin is /dev/null
+    std::vector<std::pair<std::string, std::string>> env;   // overrides on top of environ
+    std::filesystem::path cwd;    // empty: inherit
+    bool own_process_group = true;  // false: stay in the caller's group (P2 interactive sessions)
+    bool die_with_parent = true;    // PR_SET_PDEATHSIG(SIGKILL); see the thread rule above
+    bool ignore_sigint = false;     // child starts with SIGINT ignored (P2: ssh in pipe mode)
+    std::array<int, 3> stdio = {-1, -1, -1};   // fd >= 0: dup2 onto 0, 1 or 2 in the child
+    std::vector<std::string> unset_env;        // names removed after the env overrides apply (round 6, I4)
+};
+// The names P1's reims-ctl and ssh spawns remove (C1 run_reims, E3 guest_exec and the ssh helpers),
+// so QEMU and ssh never see a display even when quinced has one (P3 W0, lane a).
+inline const std::vector<std::string> kHeadlessUnsetEnv = {"WAYLAND_DISPLAY", "DISPLAY"};
+
 namespace detail {
-// children_mutex must be held.
-inline BOOL create_owned_locked(LPCSTR app, LPSTR line, LPSECURITY_ATTRIBUTES process_security,
-    LPSECURITY_ATTRIBUTES thread_security, BOOL inherit, DWORD flags, LPVOID environment,
-    LPCSTR directory, LPSTARTUPINFOA startup, LPPROCESS_INFORMATION process) {
-    if (children_closing) { SetLastError(ERROR_SHUTDOWN_IN_PROGRESS); return FALSE; }
-    if (!children_job) return CreateProcessA(app, line, process_security, thread_security, inherit,
-                                             flags, environment, directory, startup, process);
-    if (!CreateProcessA(app, line, process_security, thread_security, inherit, flags | CREATE_SUSPENDED,
-                        environment, directory, startup, process)) return FALSE;
-    if (!AssignProcessToJobObject(children_job, process->hProcess)) {
-        const auto error = GetLastError();
-        TerminateProcess(process->hProcess, 1);
-        CloseHandle(process->hThread); CloseHandle(process->hProcess);
-        *process = {}; SetLastError(error); return FALSE;
+inline std::mutex children_mutex;
+inline std::map<pid_t, bool> children;   // tracked pid -> own process group; guarded by children_mutex
+inline bool children_closing = false;    // set by stop_child_processes: no new owned children
+
+struct ExecPlan {   // everything the child touches, built before fork
+    std::vector<std::string> argv_s, env_s;
+    std::vector<char*> argv, envp;
+    std::string cwd;
+    std::array<int, 3> fds = {-1, -1, -1};
+    int err_fd = -1;   // CLOEXEC write end: the child writes errno here if chdir or execve fails
+    pid_t parent = 0;
+    bool new_group = false, die_with_parent = false, ignore_sigint = false;
+};
+
+inline bool plan(ExecPlan& p, const std::vector<std::string>& argv,
+                 const std::vector<std::pair<std::string, std::string>>& env, const std::vector<std::string>& unset) {
+    if (argv.empty() || argv[0].empty() || argv[0][0] != '/') { errno = EINVAL; return false; }
+    p.argv_s = argv;
+    for (char** e = environ; e && *e; ++e) p.env_s.emplace_back(*e);
+    const auto drop = [&](const std::string& name) {
+        std::erase_if(p.env_s, [&](const std::string& s) {
+            return s.size() > name.size() && s[name.size()] == '=' && s.compare(0, name.size(), name) == 0;
+        });
+    };
+    for (const auto& [k, v] : env) { drop(k); p.env_s.push_back(k + "=" + v); }
+    for (const auto& n : unset) drop(n);
+    for (auto& s : p.argv_s) p.argv.push_back(s.data());
+    p.argv.push_back(nullptr);
+    for (auto& s : p.env_s) p.envp.push_back(s.data());
+    p.envp.push_back(nullptr);
+    return true;
+}
+
+// Runs in the forked child: async-signal-safe calls only.
+[[noreturn]] inline void exec_child(const ExecPlan& p) noexcept {
+    const int err = fcntl(p.err_fd, F_DUPFD_CLOEXEC, 3);   // above 0-2, so step 4 cannot overwrite it
+    if (err < 0) _exit(127);
+    if (p.new_group) setpgid(0, 0);
+    if (p.die_with_parent) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != p.parent) _exit(127);   // the parent died before prctl
     }
-    if (!(flags & CREATE_SUSPENDED)) ResumeThread(process->hThread);
-    return TRUE;
+    struct sigaction sa {};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = SIG_DFL;
+    for (int s = 1; s < NSIG; ++s) sigaction(s, &sa, nullptr);   // SIGKILL, SIGSTOP: EINVAL, harmless
+    if (p.ignore_sigint) { sa.sa_handler = SIG_IGN; sigaction(SIGINT, &sa, nullptr); }
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigprocmask(SIG_SETMASK, &empty, nullptr);
+    int tmp[3] = {-1, -1, -1};   // via fds >= 3 first, so a source fd in 0-2 is not clobbered by another dup2
+    for (int i = 0; i < 3; ++i)
+        if (p.fds[i] >= 0 && (tmp[i] = fcntl(p.fds[i], F_DUPFD, 3)) < 0) goto fail;
+    for (int i = 0; i < 3; ++i)
+        if (tmp[i] >= 0 && dup2(tmp[i], i) < 0) goto fail;
+    if (err > 3) close_range(3, static_cast<unsigned>(err) - 1, 0);
+    close_range(static_cast<unsigned>(err) + 1, ~0U, 0);
+    if (!p.cwd.empty() && chdir(p.cwd.c_str()) != 0) goto fail;
+    execve(p.argv[0], p.argv.data(), p.envp.data());
+fail:
+    const int e = errno;
+    if (write(err, &e, sizeof e) < 0) {}
+    _exit(127);
+}
+
+// Reads the child's errno from the error pipe: 0 once execve closed it.
+inline int read_exec_errno(int fd) {
+    int e = 0;
+    ssize_t n;
+    while ((n = read(fd, &e, sizeof e)) < 0 && errno == EINTR) {}
+    return n == static_cast<ssize_t>(sizeof e) ? e : 0;
+}
+
+inline void close_fds(std::initializer_list<int> fds) {
+    for (int fd : fds)
+        if (fd >= 0) close(fd);
 }
 } // namespace detail
-inline BOOL create_owned_process_a(LPCSTR app, LPSTR line, LPSECURITY_ATTRIBUTES process_security,
-    LPSECURITY_ATTRIBUTES thread_security, BOOL inherit, DWORD flags, LPVOID environment,
-    LPCSTR directory, LPSTARTUPINFOA startup, LPPROCESS_INFORMATION process) {
-    std::lock_guard<std::mutex> lock(children_mutex);
-    return detail::create_owned_locked(app, line, process_security, thread_security, inherit, flags, environment,
-                                       directory, startup, process);
-}
-// Like create_owned_process_a, but the child inherits only `handles` (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
-// They are made inheritable only for this call, under the lock every owned spawn takes, so no
-// other owned child can inherit them either. They are left non-inheritable afterwards.
-inline BOOL create_owned_process_inheriting_a(LPSTR line, DWORD flags, LPCSTR directory, const STARTUPINFOA& startup,
-                                              std::vector<HANDLE> handles, LPPROCESS_INFORMATION process) {
-    SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-    std::vector<unsigned char> buffer(size);
-    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());
-    if (handles.empty() || !InitializeProcThreadAttributeList(list, 1, 0, &size)) return FALSE;
-    BOOL ok = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(),
-                                        handles.size() * sizeof(HANDLE), nullptr, nullptr);
-    if (ok) {
-        STARTUPINFOEXA ex{};
-        ex.StartupInfo = startup;
-        ex.StartupInfo.cb = sizeof(ex);
-        ex.lpAttributeList = list;
-        std::lock_guard<std::mutex> lock(children_mutex);
-        for (HANDLE h : handles) SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-        ok = detail::create_owned_locked(nullptr, line, nullptr, nullptr, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT,
-                                         nullptr, directory, &ex.StartupInfo, process);
-        const DWORD error = GetLastError();
-        for (HANDLE h : handles) SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
-        SetLastError(error);
+
+inline std::optional<int> wait_owned(pid_t pid, std::chrono::milliseconds timeout);
+
+inline pid_t spawn_owned(const std::vector<std::string>& argv, const SpawnOptions& o = {}) {
+    if ((o.stdio[0] >= 0 && o.stdin_write) || ((o.stdio[1] >= 0 || o.stdio[2] >= 0) && o.stdout_read)) {
+        errno = EINVAL;
+        return -1;
     }
-    DeleteProcThreadAttributeList(list);
-    return ok;
+    detail::ExecPlan p;
+    if (!detail::plan(p, argv, o.env, o.unset_env)) return -1;
+    p.cwd = o.cwd.string();
+    p.new_group = o.own_process_group;
+    p.die_with_parent = o.die_with_parent;
+    p.ignore_sigint = o.ignore_sigint;
+    int null_fd = -1, out[2] = {-1, -1}, in[2] = {-1, -1}, err[2] = {-1, -1};
+    if ((o.stdio[0] < 0 && !o.stdin_write && (null_fd = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0) ||
+        (o.stdout_read && pipe2(out, O_CLOEXEC) != 0) || (o.stdin_write && pipe2(in, O_CLOEXEC) != 0) ||
+        pipe2(err, O_CLOEXEC) != 0) {
+        const int e = errno;
+        detail::close_fds({null_fd, out[0], out[1], in[0], in[1], err[0], err[1]});
+        errno = e;
+        return -1;
+    }
+    p.fds = o.stdio;
+    if (p.fds[0] < 0) p.fds[0] = o.stdin_write ? in[0] : null_fd;
+    if (o.stdout_read) p.fds[1] = p.fds[2] = out[1];
+    p.err_fd = err[1];
+    pid_t pid = -1;
+    int fork_errno = 0;
+    {
+        // Under the lock, so stop_child_processes never misses a child that exists.
+        std::lock_guard<std::mutex> lock(detail::children_mutex);
+        if (detail::children_closing) {
+            fork_errno = ECANCELED;
+        } else {
+            sigset_t all, old;
+            sigfillset(&all);
+            pthread_sigmask(SIG_SETMASK, &all, &old);
+            p.parent = getpid();
+            pid = fork();
+            if (pid == 0) detail::exec_child(p);
+            fork_errno = errno;
+            pthread_sigmask(SIG_SETMASK, &old, nullptr);
+            if (pid > 0) {
+                if (o.own_process_group) setpgid(pid, pid);   // also here: no window where kill(-pid) misses it
+                detail::children[pid] = o.own_process_group;
+            }
+        }
+    }
+    detail::close_fds({null_fd, out[1], in[0], err[1]});
+    const int child_errno = pid > 0 ? detail::read_exec_errno(err[0]) : fork_errno;
+    close(err[0]);
+    if (pid > 0 && child_errno) wait_owned(pid, std::chrono::milliseconds::max());
+    if (pid <= 0 || child_errno) {
+        detail::close_fds({out[0], in[1]});
+        errno = child_errno;
+        return -1;
+    }
+    if (o.stdout_read) *o.stdout_read = out[0];
+    if (o.stdin_write) *o.stdin_write = in[1];
+    return pid;
 }
+
+// Double fork + setsid, stdio /dev/null, no PDEATHSIG, not tracked (xdg-open, ensure_service).
+// Returns the grandchild's pid, or -1 with errno.
+inline pid_t spawn_detached(const std::vector<std::string>& argv) {
+    detail::ExecPlan p;
+    if (!detail::plan(p, argv, {}, {})) return -1;
+    const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    int pp[2] = {-1, -1};
+    if (null_fd < 0 || pipe2(pp, O_CLOEXEC) != 0) {
+        const int e = errno;
+        detail::close_fds({null_fd, pp[0], pp[1]});
+        errno = e;
+        return -1;
+    }
+    p.fds = {null_fd, null_fd, null_fd};
+    p.err_fd = pp[1];
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    const pid_t mid = fork();
+    if (mid == 0) {
+        setsid();
+        const pid_t grandchild = fork();
+        if (grandchild == 0) detail::exec_child(p);
+        if (write(pp[1], &grandchild, sizeof grandchild) < 0) {}
+        _exit(0);
+    }
+    const int fork_errno = errno;
+    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    detail::close_fds({null_fd, pp[1]});
+    if (mid < 0) { close(pp[0]); errno = fork_errno; return -1; }
+    pid_t grandchild = -1;
+    ssize_t n;
+    while ((n = read(pp[0], &grandchild, sizeof grandchild)) < 0 && errno == EINTR) {}
+    const int child_errno = n == static_cast<ssize_t>(sizeof grandchild) && grandchild > 0
+                                ? detail::read_exec_errno(pp[0]) : EAGAIN;
+    close(pp[0]);
+    while (waitpid(mid, nullptr, 0) < 0 && errno == EINTR) {}
+    if (child_errno) { errno = child_errno; return -1; }
+    return grandchild;
+}
+
+// Exit code, 128+signal for a signal; nullopt on timeout (child left running) or for a pid that is
+// not an unreaped child.
+inline std::optional<int> wait_owned(pid_t pid, std::chrono::milliseconds timeout) {
+    using namespace std::chrono;
+    const int pidfd = static_cast<int>(syscall(SYS_pidfd_open, pid, 0));
+    if (pidfd < 0) return std::nullopt;
+    timeout = std::clamp(timeout, milliseconds(0), duration_cast<milliseconds>(hours(24 * 365)));
+    const auto deadline = steady_clock::now() + timeout;
+    for (;;) {
+        const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+        pollfd pfd{pidfd, POLLIN, 0};
+        const int r = poll(&pfd, 1, static_cast<int>(std::clamp<long long>(left, 0, INT_MAX)));
+        if (r > 0) break;
+        if (r == 0 || errno != EINTR) { close(pidfd); return std::nullopt; }
+    }
+    close(pidfd);
+    int status = 0;
+    pid_t r;
+    {
+        std::lock_guard<std::mutex> lock(detail::children_mutex);
+        while ((r = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {}   // exited: returns at once
+        detail::children.erase(pid);
+    }
+    if (r != pid) return std::nullopt;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// SIGTERM to the group (or the pid when !own_process_group), SIGKILL after grace, then reaps.
+inline void kill_owned(pid_t pid, std::chrono::milliseconds grace = std::chrono::seconds(5)) {
+    const auto signal = [pid](int sig) {
+        std::lock_guard<std::mutex> lock(detail::children_mutex);
+        const auto it = detail::children.find(pid);
+        if (it == detail::children.end()) return false;   // reaped already: the id may be recycled
+        kill(it->second ? -pid : pid, sig);
+        return true;
+    };
+    if (!signal(SIGTERM)) return;
+    if (wait_owned(pid, grace)) return;
+    if (signal(SIGKILL)) wait_owned(pid, std::chrono::milliseconds::max());
+}
+
+// Signal every tracked group: SIGTERM, a 5 s grace, SIGKILL. Never reaps. No owned spawn succeeds
+// afterwards (ECANCELED).
 inline void stop_child_processes() {
-    std::lock_guard<std::mutex> lock(children_mutex);
-    children_closing = true;
-    if (children_job) TerminateJobObject(children_job, 0);
+    const auto signal_all = [](int sig) {
+        std::lock_guard<std::mutex> lock(detail::children_mutex);
+        detail::children_closing = true;
+        for (const auto& [pid, group] : detail::children) kill(group ? -pid : pid, sig);
+    };
+    const auto any_running = [] {
+        std::lock_guard<std::mutex> lock(detail::children_mutex);
+        for (const auto& [pid, group] : detail::children) {
+            siginfo_t si{};
+            if (waitid(P_PID, static_cast<id_t>(pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == 0) return true;
+        }
+        return false;
+    };
+    signal_all(SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (any_running() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    signal_all(SIGKILL);
 }
+
+inline pid_t spawn_owned_ssh(const std::vector<std::string>& argv, int* stdout_read) {
+    SpawnOptions o;
+    o.stdout_read = stdout_read;
+    o.unset_env = kHeadlessUnsetEnv;
+    return spawn_owned(argv, o);
 }
+// stdin from a pipe (*stdin_write); stdout and stderr inherited.
+inline pid_t spawn_owned_ssh_stdin(const std::vector<std::string>& argv, int* stdin_write) {
+    SpawnOptions o;
+    o.stdin_write = stdin_write;
+    o.unset_env = kHeadlessUnsetEnv;
+    return spawn_owned(argv, o);
+}
+
+} // namespace wsm::runtime

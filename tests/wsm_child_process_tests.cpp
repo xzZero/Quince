@@ -1,39 +1,212 @@
 #include "wsm/child_processes.hpp"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
-int main(int argc, char**) {
-    if (argc > 1) { Sleep(INFINITE); return 0; }
-    wchar_t path[32768]{}; GetModuleFileNameW(nullptr, path, 32768);
-    const std::wstring child_line = L"\"" + std::wstring(path) + L"\" --child";
-    STARTUPINFOW outside_start{}; outside_start.cb = sizeof(outside_start);
-    PROCESS_INFORMATION outside{};
-    std::wstring outside_line = child_line;
-    if (!CreateProcessW(nullptr, outside_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, nullptr, &outside_start, &outside)) return 1;
-    const auto cleanup_outside = [&] {
-        TerminateProcess(outside.hProcess, 0); WaitForSingleObject(outside.hProcess, 3000);
-        CloseHandle(outside.hProcess); CloseHandle(outside.hThread);
-    };
-    if (!wsm::runtime::initialize_child_processes()) { cleanup_outside(); return 2; }
-    const auto bytes = WideCharToMultiByte(CP_ACP, 0, child_line.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string owned_line(static_cast<size_t>(bytes), '\0');
-    WideCharToMultiByte(CP_ACP, 0, child_line.c_str(), -1, owned_line.data(), bytes, nullptr, nullptr);
-    STARTUPINFOA startup{}; startup.cb = sizeof(startup);
-    PROCESS_INFORMATION owned{};
-    if (!wsm::runtime::create_owned_process_a(nullptr, owned_line.data(), nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &owned)) { cleanup_outside(); return 3; }
-    BOOL in_job = FALSE;
-    const bool supervised = IsProcessInJob(owned.hProcess, wsm::runtime::children_job, &in_job) && in_job;
-    wsm::runtime::stop_child_processes();
-    const bool stopped = WaitForSingleObject(owned.hProcess, 5000) == WAIT_OBJECT_0;
-    const bool unrelated_alive = WaitForSingleObject(outside.hProcess, 0) == WAIT_TIMEOUT;
-    PROCESS_INFORMATION rejected{};
-    const bool relaunch_blocked = !wsm::runtime::create_owned_process_a(nullptr, owned_line.data(), nullptr,
-        nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &rejected);
-    if (!relaunch_blocked) { TerminateProcess(rejected.hProcess, 1); CloseHandle(rejected.hProcess); CloseHandle(rejected.hThread); }
-    CloseHandle(owned.hProcess); CloseHandle(owned.hThread); cleanup_outside();
-    if (!supervised || !stopped || !unrelated_alive || !relaunch_blocked) return 4;
-    std::cout << "Owned children stop, unrelated processes survive, relaunch is blocked.\n";
+using namespace std::chrono;
+using namespace std::chrono_literals;
+using namespace wsm::runtime;
+using std::string;
+constexpr auto npos = string::npos;
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::cerr << "FAIL line " << __LINE__ << ": " #c "\n"; ++failures; } } while (0)
+
+static string read_all(int fd) {
+    string s;
+    char buf[4096];
+    for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0;) {
+        if (n < 0) { if (errno == EINTR) continue; break; }
+        s.append(buf, static_cast<size_t>(n));
+    }
+    close(fd);
+    return s;
+}
+static string read_line(int fd) {
+    string s;
+    for (char c; read(fd, &c, 1) == 1 && c != '\n';) s += c;
+    return s;
+}
+static unsigned long long sigign_mask(const string& status) {
+    const auto at = status.find("SigIgn:\t");
+    return at == npos ? ~0ull : std::stoull(status.substr(at + 8, 16), nullptr, 16);
+}
+static bool gone(pid_t pid) {   // no such process, or a zombie waiting for init
+    std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+    string line;
+    if (!std::getline(stat, line)) return true;
+    const auto close_paren = line.rfind(')');
+    return close_paren != npos && line.size() > close_paren + 2 && line[close_paren + 2] == 'Z';
+}
+static string self_exe() { return std::filesystem::read_symlink("/proc/self/exe").string(); }
+
+int main(int argc, char** argv) {
+    if (argc > 1 && string(argv[1]) == "--spawn-and-die") {   // helper for the PDEATHSIG case
+        const pid_t s = spawn_owned({"/bin/sleep", "60"});
+        std::printf("%d\n", static_cast<int>(s));
+        std::fflush(stdout);
+        pause();
+        return 0;
+    }
+
+    int out = -1;
+    {   // stdout pipe and exit code
+        pid_t p = spawn_owned({"/bin/sh", "-c", "echo hi; exit 3"}, {.stdout_read = &out});
+        CHECK(p > 0 && read_all(out) == "hi\n" && wait_owned(p, 5s) == 3);
+    }
+    {   // stderr goes to the same pipe; signal death is 128+signal
+        pid_t p = spawn_owned({"/bin/sh", "-c", "echo err >&2; kill -KILL $$"}, {.stdout_read = &out});
+        CHECK(p > 0 && read_all(out) == "err\n" && wait_owned(p, 5s) == 128 + SIGKILL);
+    }
+    CHECK(spawn_owned({"sh", "-c", "true"}) == -1);   // relative argv[0] refused
+    errno = 0;
+    CHECK(spawn_owned({"/nonexistent/binary"}) == -1 && errno == ENOENT);   // exec failure is reported
+    {   // stdin pipe, cwd, env override
+        int in = -1;
+        pid_t p = spawn_owned({"/bin/sh", "-c", "read x; echo \"$x $FOO $(pwd)\""},
+                              {.stdout_read = &out, .stdin_write = &in, .env = {{"FOO", "bar"}}, .cwd = "/"});
+        CHECK(p > 0 && write(in, "line\n", 5) == 5);
+        close(in);
+        CHECK(read_all(out) == "line bar /\n" && wait_owned(p, 5s) == 0);
+    }
+    {   // stdin defaults to /dev/null
+        pid_t p = spawn_owned({"/bin/sh", "-c", "cat; echo end"}, {.stdout_read = &out});
+        CHECK(read_all(out) == "end\n" && wait_owned(p, 5s) == 0);
+    }
+    {   // spawn_unset_env
+        setenv("WAYLAND_DISPLAY", "wayland-0", 1); setenv("DISPLAY", ":0", 1);
+        pid_t ue = spawn_owned({"/bin/sh", "-c", "tr '\\0' '\\n' < /proc/self/environ"},
+                               {.stdout_read = &out, .env = {{"KEEP", "1"}}, .unset_env = kHeadlessUnsetEnv});
+        auto envs = read_all(out); wait_owned(ue, 5s);
+        CHECK(envs.find("WAYLAND_DISPLAY=") == npos && ("\n" + envs).find("\nDISPLAY=") == npos && envs.find("KEEP=1") != npos);
+        unsetenv("WAYLAND_DISPLAY"); unsetenv("DISPLAY");
+    }
+    {   // child_signal_state_reset
+        sigset_t stop; sigemptyset(&stop); for (int s : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&stop, s);
+        pthread_sigmask(SIG_BLOCK, &stop, nullptr); signal(SIGPIPE, SIG_IGN);   // as quinced runs
+        pid_t st = spawn_owned({"/bin/sh", "-c", "grep -E '^Sig(Blk|Ign):' /proc/self/status"}, {.stdout_read = &out});
+        auto status = read_all(out); wait_owned(st, 5s);
+        CHECK(status.find("SigBlk:\t0000000000000000") != npos);
+        CHECK((sigign_mask(status) & ((1ull << (SIGPIPE-1)) | (1ull << (SIGINT-1)) | (1ull << (SIGTERM-1)) | (1ull << (SIGHUP-1)))) == 0);
+    }
+    {   // ignore_sigint
+        pid_t ig = spawn_owned({"/bin/sh", "-c", "grep ^SigIgn: /proc/self/status"}, {.stdout_read = &out, .ignore_sigint = true});
+        CHECK(sigign_mask(read_all(out)) & (1ull << (SIGINT-1)));
+        wait_owned(ig, 5s);
+    }
+    {   // own process group by default; the caller's group with own_process_group = false
+        pid_t g = spawn_owned({"/bin/sleep", "60"});
+        CHECK(g > 0 && getpgid(g) == g);
+        kill_owned(g);
+        pid_t same = spawn_owned({"/bin/sleep", "60"}, {.own_process_group = false});
+        CHECK(same > 0 && getpgid(same) == getpgrp());
+        kill_owned(same);
+        CHECK(kill(same, 0) == -1);
+    }
+    {   // timeout leaves it running; kill_owned_sigterm_fast
+        pid_t s = spawn_owned({"/bin/sleep", "60"});
+        CHECK(!wait_owned(s, 100ms));
+        CHECK(kill(s, 0) == 0);
+        auto t0 = steady_clock::now(); kill_owned(s, 5s);
+        CHECK(steady_clock::now() - t0 < 1s && kill(s, 0) == -1);
+    }
+    {   // kill_owned escalates to SIGKILL after the grace when SIGTERM is ignored
+        pid_t s = spawn_owned({"/bin/sh", "-c", "trap '' TERM; echo ready; while :; do sleep 1; done"}, {.stdout_read = &out});
+        CHECK(read_line(out) == "ready");
+        auto t0 = steady_clock::now(); kill_owned(s, 300ms);
+        CHECK(steady_clock::now() - t0 < 3s && kill(s, 0) == -1);
+        close(out);
+    }
+    {   // fds without O_CLOEXEC are not inherited
+        // no O_CLOEXEC on purpose; fd 200, since ls itself opens the lowest free fd for the directory
+        const int keep = 200, opened = open("/dev/null", O_RDONLY);
+        CHECK(dup2(opened, keep) == keep); close(opened);
+        pid_t l = spawn_owned({"/bin/sh", "-c", "ls /proc/self/fd"}, {.stdout_read = &out});
+        CHECK(("\n" + read_all(out)).find("\n" + std::to_string(keep) + "\n") == npos);
+        wait_owned(l, 5s);
+        close(keep);
+    }
+    {   // stdio: a caller pipe as stdout; the caller keeps its fd
+        int pp[2]; CHECK(pipe2(pp, O_CLOEXEC) == 0);
+        pid_t sp = spawn_owned({"/bin/sh", "-c", "echo via-stdio"}, {.stdio = {-1, pp[1], -1}});
+        CHECK(fcntl(pp[1], F_GETFD) != -1);
+        close(pp[1]); CHECK(read_all(pp[0]) == "via-stdio\n" && wait_owned(sp, 5s) == 0);
+    }
+    {   // stdio conflicts are EINVAL, before any fork
+        int w = -1, rd[2]; CHECK(pipe2(rd, O_CLOEXEC) == 0);
+        errno = 0; CHECK(spawn_owned({"/bin/true"}, {.stdin_write = &w, .stdio = {rd[0], -1, -1}}) == -1 && errno == EINVAL);
+        errno = 0; CHECK(spawn_owned({"/bin/true"}, {.stdout_read = &out, .stdio = {-1, -1, rd[1]}}) == -1 && errno == EINVAL);
+        CHECK(w == -1);
+        close(rd[0]); close(rd[1]);
+    }
+    {   // spawn_owned_ssh and spawn_owned_ssh_stdin, with the fake ssh
+        const string log = std::filesystem::path(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : ".") /
+                           ("fake-ssh-" + std::to_string(getpid()) + ".log");
+        std::filesystem::remove(log);
+        setenv("WSMAC_FAKE_SSH_LOG", log.c_str(), 1);
+        setenv("WSMAC_FAKE_SSH_STDOUT", "out\n", 1);
+        setenv("WSMAC_FAKE_SSH_RC", "4", 1);
+        setenv("WSMAC_FAKE_SSH_PROBE_RC", "5", 1);
+        setenv("DISPLAY", ":0", 1);
+        int probe = open("/dev/null", O_RDONLY);
+        setenv("WSMAC_FAKE_SSH_PROBE_FD", std::to_string(probe).c_str(), 1);
+        pid_t a = spawn_owned_ssh({WSMAC_FAKE_SSH, "-n", "host", "env"}, &out);
+        CHECK(a > 0 && read_all(out) == "out\n" && wait_owned(a, 5s) == 5);   // -n: PROBE_RC
+        int in = -1;
+        pid_t b = spawn_owned_ssh_stdin({WSMAC_FAKE_SSH, "host"}, &in);
+        CHECK(b > 0 && write(in, "payload", 7) == 7);
+        close(in);
+        CHECK(wait_owned(b, 5s) == 4);
+        std::ifstream f(log);
+        const string logged((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(logged.find("arg:-n\narg:host\narg:env\n--end--\nprobe:closed\n") != npos);
+        CHECK(logged.find("arg:host\n--stdin--\npayload--end--\nprobe:closed\n") != npos);
+        pid_t e = spawn_owned_ssh({"/bin/sh", "-c", "echo ${DISPLAY-none}"}, &out);   // ssh spawns drop DISPLAY
+        CHECK(read_all(out) == "none\n" && wait_owned(e, 5s) == 0);
+        for (const char* n : {"WSMAC_FAKE_SSH_LOG", "WSMAC_FAKE_SSH_STDOUT", "WSMAC_FAKE_SSH_RC", "WSMAC_FAKE_SSH_PROBE_RC",
+                              "WSMAC_FAKE_SSH_PROBE_FD", "DISPLAY"}) unsetenv(n);
+        close(probe);
+        std::filesystem::remove(log);
+    }
+    {   // orphan check: the helper spawns /bin/sleep 60 owned and is SIGKILLed; PDEATHSIG ends the sleep
+        pid_t helper = spawn_owned({self_exe(), "--spawn-and-die"}, {.stdout_read = &out});
+        const pid_t orphan = static_cast<pid_t>(std::atoi(read_line(out).c_str()));
+        close(out);
+        CHECK(orphan > 0 && kill(orphan, 0) == 0);
+        kill(helper, SIGKILL);
+        CHECK(wait_owned(helper, 5s) == 128 + SIGKILL);
+        const auto deadline = steady_clock::now() + 2s;
+        while (!gone(orphan) && steady_clock::now() < deadline) std::this_thread::sleep_for(20ms);
+        CHECK(gone(orphan));
+    }
+    {   // spawn_detached: a new session, not tracked, survives stop_child_processes
+        pid_t d = spawn_detached({"/bin/sleep", "60"});
+        CHECK(d > 0 && getsid(d) != getsid(0));
+        CHECK(spawn_detached({"bin/sleep", "60"}) == -1);
+        // the thread rule: die_with_parent = false outlives the short thread; it stays tracked
+        pid_t kept = 0;
+        std::thread([&] { kept = spawn_owned({"/bin/sleep", "60"}, {.die_with_parent = false}); }).join();
+        std::this_thread::sleep_for(200ms); CHECK(kept > 0 && kill(kept, 0) == 0);
+        pid_t owned = spawn_owned({"/bin/sleep", "60"});
+        stop_child_processes();
+        CHECK(wait_owned(kept, 6s).has_value() && kill(kept, 0) == -1);
+        CHECK(wait_owned(owned, 6s).has_value() && kill(owned, 0) == -1);
+        CHECK(kill(d, 0) == 0);   // the unrelated process survives
+        errno = 0;
+        CHECK(spawn_owned({"/bin/sleep", "60"}) == -1 && errno == ECANCELED);   // relaunch is blocked
+        kill(d, SIGKILL);
+    }
+    if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
+    std::cout << "Owned children: groups, PDEATHSIG, signal reset, stdio, stop; unrelated processes survive.\n";
     return 0;
 }
