@@ -21,7 +21,6 @@ WSMac history: see upstream.
 - P1-1 (ruling 1): `curl` instead of `quince --install` for P1's done-when. The spec says `quince --install` sets up Tahoe from nothing, but WSMac ported no CLI verb until its P3 H2; P1 ports no `src/wsmac-cli` file. Options: accept `curl -X POST /api/setup/begin` run by the owner in V1 (P2 A2 ports the verb and runs the literal `quince --install`), or move the CLI verb into P1. Recommendation: accept the `curl` route. V1 marks its step `blocked (L-00x)` while this is open. Date: 2026-12-11.
 - P1-2 (L-002): SDL3 XTEST dev package for the reims QEMU build (Q1/G1). Options: owner installs the X11 XTEST dev package (apt, owner-approved), or skip the QEMU build. Recommendation: install it. V1 marks its step `blocked (L-002)` while open. Date: 2026-12-11.
 - V1-3 (Q1 Step 4): a real reims QEMU build through `scripts/build-qemu-reims.sh` (SDL3 XTEST dev package, L-002) if the owner wants Quince's own build instead of the P0 local QEMU. Recommendation: skip for now; the P0 QEMU passes `test-qemu-reims.sh`. Date: 2026-12-11.
-- V1-4 (L-114, P1 T2): the online (recovery) installer route fails at "Copying the installer": the guest stage script needs an offline `InstallAssistant.pkg`. T2 passed on the offline route instead, which downloads 19.7 GB from Apple. Options: add a guest-side online install (Recovery's own installer, network on) in P2, or drop the online route and keep the offline download. Recommendation: fix in P2 (C2/K5 follow-up), keep the offline route as the fallback. Date: 2026-12-11.
 
 
 P2 entries (S0, 2026-12-11; each is blocked until the owner acts):
@@ -37,6 +36,7 @@ P2 entries (S0, 2026-12-11; each is blocked until the owner acts):
 
 ## Resolved
 
+- V1-4 (L-114): closed by P2-L114 (2026-12-11). Setup now runs Recovery's own `startosinstall` for an online installer; T2 lane c installed Sequoia from `macOS-Sequoia-online-installer.dmg` alone to "macOS is ready". The offline route stays.
 - G4 (2026-12-11): NVIDIA 580.196.07 loaded after the reboot into 7.0.0-44; Quadro M2200 is reims GPU 1. G4 PASS (L-003 resolved).
 - G3 (2026-12-11): ran on the HD 630 and FAILED (Setup Assistant restarts after Data & Privacy; first login freezes, L-110). The NVIDIA host passed G4; Quince's own install creates the account offline, so no Setup Assistant click-through is needed on the M2200.
 - P1-3 (L-004): the owner joined `kvm` and logged in again; `/dev/udmabuf` opens (`reims-ctl doctor`: usable). 2026-12-11.
