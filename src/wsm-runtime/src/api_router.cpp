@@ -122,15 +122,22 @@ bool is_qemu_image(std::string_view image_path) {
     return name.size() > prefix.size() && name.starts_with(prefix);   // case-sensitive: Linux names
 }
 
-bool peer_is_guest(const HttpRequest& req) {
+bool peer_is_guest_at(const HttpRequest& req, const std::filesystem::path& proc) {
     if (req.peer_port == 0) return false;
-    const auto owner = wsm::core::loopback_tcp_owner(req.peer_port, req.local_port);
-    if (!owner) return true;   // another user's process, or a socket we cannot see: fail closed
-    if (*owner == getpid()) return false;
-    std::error_code ec;
-    const std::filesystem::path image = std::filesystem::read_symlink("/proc/" + std::to_string(*owner) + "/exe", ec);
-    return ec || is_qemu_image(image.string());
+    // A shared socket is the host's only if every owner is readable and none is QEMU. No owner
+    // at all is another user's process, or QEMU's slirp socket we cannot see: fail closed.
+    const auto owners = wsm::core::loopback_tcp_owners(req.peer_port, req.local_port, proc);
+    if (owners.empty()) return true;
+    for (const pid_t owner : owners) {
+        if (owner == getpid()) continue;
+        std::error_code ec;
+        const std::filesystem::path image = std::filesystem::read_symlink(proc / std::to_string(owner) / "exe", ec);
+        if (ec || is_qemu_image(image.string())) return true;
+    }
+    return false;
 }
+
+bool peer_is_guest(const HttpRequest& req) { return peer_is_guest_at(req, "/proc"); }
 
 HttpResponse ApiRouter::dispatch(const HttpRequest& req) const {
     const std::string port = std::to_string(port_);

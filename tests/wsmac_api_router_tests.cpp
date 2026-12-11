@@ -5,6 +5,9 @@
 #include "wsm/process_identity.hpp"
 #include "wsm/tcp_owner.hpp"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -187,10 +190,31 @@ int main() {
     in_process.peer_port = 1; in_process.local_port = 1;                          // no such connection
     CHECK(wsm::http::peer_is_guest(in_process));                                  // peer_is_guest_unknown_owner: fail closed
 
+    // peer_is_guest_real_owner: a loopback connection this process owns is the host.
+    {
+        const int l = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), c = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{}, me{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t n = sizeof a;
+        CHECK(l >= 0 && c >= 0 && bind(l, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(l, 1) == 0);
+        CHECK(getsockname(l, reinterpret_cast<sockaddr*>(&a), &n) == 0);
+        CHECK(connect(c, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0);
+        n = sizeof me;
+        CHECK(getsockname(c, reinterpret_cast<sockaddr*>(&me), &n) == 0);
+        const int s = accept(l, nullptr, nullptr);
+        HttpRequest real;
+        real.peer_port = ntohs(me.sin_port);
+        real.local_port = ntohs(a.sin_port);
+        CHECK(s >= 0 && !wsm::http::peer_is_guest(real));
+        close(s); close(c); close(l);
+    }
+
     // peer_is_guest_qemu_owner: socket ownership from a fake /proc.
     namespace fs = std::filesystem;
     const fs::path fake = fs::temp_directory_path() / ("api-router-proc-" + std::to_string(getpid()));
     fs::remove_all(fake);
+    struct RemoveTree { fs::path p; ~RemoveTree() { std::error_code ec; fs::remove_all(p, ec); } } cleanup{fake};
     fs::create_directories(fake / "net");
     fs::create_directories(fake / "1234" / "fd");
     fs::create_directories(fake / "77");
@@ -219,7 +243,23 @@ int main() {
     CHECK(pids.size() == 1 && pids[0] == 77);
     CHECK(wsm::runtime::processes_running_executable(fake / "nope", fake).empty());
     CHECK(wsm::runtime::runtime_qemu_executable("/r") == "/r/runtime/reims-ctl/qemu/current/bin/qemu-system-x86_64");
-    fs::remove_all(fake);
+
+    // A socket held by several pids: the host only when every owner is readable and none is QEMU.
+    HttpRequest shared;
+    shared.peer_port = 0xD431;
+    shared.local_port = 0x44D5;
+    CHECK(!wsm::http::peer_is_guest_at(shared, fake));                              // 1234 alone, not QEMU
+    fs::create_directories(fake / "1235" / "fd");
+    fs::create_symlink("socket:[4242]", fake / "1235" / "fd" / "5");
+    CHECK(wsm::http::peer_is_guest_at(shared, fake));                               // 1235 has no readable exe
+    CHECK(wsm::core::loopback_tcp_owners(0xD431, 0x44D5, fake).size() == 2);
+    fs::create_symlink(exe, fake / "1235" / "exe");
+    CHECK(wsm::http::peer_is_guest_at(shared, fake));                               // QEMU scanned after the other owner
+    fs::remove(fake / "1234" / "exe");
+    fs::remove(fake / "1235" / "exe");
+    fs::create_symlink(exe, fake / "1234" / "exe");
+    fs::create_symlink(fake / "other", fake / "1235" / "exe");
+    CHECK(wsm::http::peer_is_guest_at(shared, fake));                               // QEMU scanned first
     std::cout << "wsmac_api_router_tests passed\n";
     return 0;
 }
