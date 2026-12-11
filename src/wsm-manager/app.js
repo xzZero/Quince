@@ -1226,7 +1226,7 @@ async function refreshPorts() {
 // ---------- port rules (B-5) ----------
 // Manual rules from [ports] rules: wsmacd checks each one, applies it to the running QEMU at once
 // and again at every start. A LAN rule or one to macOS port 22 is confirmed here first.
-const LAN_WARNING = "Devices on your network can reach this macOS service. Your firewall may ask you to allow Quince's runtime.";
+const LAN_WARNING = "Devices on your network can reach this macOS service. Check your firewall (ufw).";
 async function refreshRules(focusIndex) {
   let r; try { r = await api("/api/settings/ports"); } catch { r = null; }
   const rules = r && Array.isArray(r.rules) ? r.rules : [];

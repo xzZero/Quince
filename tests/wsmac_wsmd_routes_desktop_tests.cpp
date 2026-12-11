@@ -13,10 +13,18 @@
 #include "wsm/wsmd_routes.hpp"
 #include "support/fake_sink.hpp"
 
+#include <arpa/inet.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -91,6 +99,266 @@ static int pure_checks(const fs::path& root) {
     CHECK(!portal_response_path("/org/freedesktop/portal/desktop/request/1_43/t: org.freedesktop.portal.Request.Response (uint32 0, {'uris': <['file:///x']>})", h));
     CHECK(!portal_response_path("Monitoring signals from all objects owned by org.freedesktop.portal.Desktop", h));
     CHECK(!portal_response_path(resp + "0, {'uris': <['file:///x']>})", ""));
+    return 0;
+}
+
+// A QMP peer on a unix socket, as QEMU's: the greeting, qmp_capabilities and query-status answered, every
+// human-monitor-command line recorded. Serves one connection at a time (the client opens one per command).
+struct FakeQmp {
+    int lis = -1;
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::mutex m;
+    std::vector<std::string> hmp;
+    bool start(const std::string& path) {
+        std::error_code ec;
+        fs::create_directories(fs::path(path).parent_path(), ec);
+        ::unlink(path.c_str());
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        if (path.size() >= sizeof a.sun_path) return false;
+        std::memcpy(a.sun_path, path.c_str(), path.size());
+        lis = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (lis < 0 || bind(lis, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(lis, 4) != 0) return false;
+        th = std::thread([this] {
+            while (!stop) {
+                pollfd p{lis, POLLIN, 0};
+                if (poll(&p, 1, 50) <= 0) continue;
+                const int c = accept(lis, nullptr, nullptr);
+                if (c < 0) continue;
+                timeval tv{2, 0};
+                setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                const std::string greeting = "{\"QMP\": {\"version\": {}, \"capabilities\": []}}\r\n";
+                if (write(c, greeting.data(), greeting.size()) < 0) { close(c); continue; }
+                std::string buf;
+                char ch;
+                while (read(c, &ch, 1) == 1) {
+                    if (ch != '\n') { buf.push_back(ch); continue; }
+                    const auto cmd = json::parse(buf, nullptr, false);
+                    buf.clear();
+                    std::string reply = "{\"return\": {}}\r\n";
+                    const std::string exec = cmd.is_object() ? cmd.value("execute", "") : "";
+                    if (exec == "query-status") reply = "{\"return\": {\"status\": \"running\", \"running\": true}}\r\n";
+                    if (exec == "human-monitor-command") {
+                        std::lock_guard<std::mutex> l(m);
+                        hmp.push_back(cmd["arguments"]["command-line"].get<std::string>());
+                        reply = "{\"return\": \"\"}\r\n";
+                    }
+                    if (write(c, reply.data(), reply.size()) < 0) break;
+                }
+                close(c);
+            }
+        });
+        return true;
+    }
+    std::vector<std::string> lines() { std::lock_guard<std::mutex> l(m); return hmp; }
+    ~FakeQmp() {
+        stop = true;
+        if (th.joinable()) th.join();
+        if (lis >= 0) close(lis);
+    }
+};
+
+// N1: the port-rules routes (beta.1's checks with Linux values: quince.conf, 17621, 127.0.0.1) and the
+// re-apply at each start. QEMU is a fake HMP.
+static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_path, wsm::runtime::WsmdContext& ctx, wsm::runtime::RuntimeHost& runtime,
+                            wsm::http::ApiRouter& router, const Headers& H, const std::string& token) {
+    const std::string root = root_path.string();
+    const Headers json_ct = {{"content-type", "application/json"}};
+    {   // B-5: manual port rules from Settings > Ports. QEMU is a fake HMP; the probe says 8080 is busy.
+        const auto conf = wsm::runtime::wsmac_config_path();
+        fs::create_directories(conf.parent_path());
+        std::ofstream(conf, std::ios::binary) << "# mine\n[network]\nexcludePorts = 5432\n";
+        std::vector<std::string> sent;
+        bool running = true;
+        std::string add_output;
+        ctx.hmp = [&](const std::string& line, std::string& out) {
+            if (!running) return false;
+            sent.push_back(line);
+            out = line.rfind("hostfwd_add", 0) == 0 ? add_output : "";
+            return true;
+        };
+        ctx.port_probe = [](const wsm::runtime::PortRule& r) { return r.host_port != 8080; };
+        ctx.forwarded_ports = [] { return std::vector<uint16_t>{3000}; };
+        const auto file = [&] {
+            std::ifstream in(conf, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto add = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/add", with(H, json_ct), body)); };
+        auto remove = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/remove", with(H, json_ct), body)); };
+        auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).value("error", ""); };
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules").empty());
+
+        // Guest 22 and LAN rules need confirm; nothing is saved or sent without it.
+        auto r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22})");
+        CHECK(r.status == 409 && nlohmann::json::parse(r.body).at("needs_confirm") == true);
+        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5000,"lan":true})").status == 409);
+        CHECK(sent.empty() && file().find("[ports]") == std::string::npos);
+        // Applied to the running QEMU at once, then saved; the other lines stay.
+        r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22,"confirm":true})");
+        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "now");
+        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22"}));   // nothing to remove first (GL1)
+        CHECK(file() == "# mine\n[network]\nexcludePorts = 5432\n[ports]\nrules = tcp:2222:22\n");
+        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5001,"lan":true,"confirm":true})").status == 200);
+        CHECK(sent.back() == "hostfwd_add net0 udp:0.0.0.0:5000-:5001");
+        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan\n") != std::string::npos);
+        const auto listed = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules");
+        CHECK(listed == nlohmann::json::array({{{"protocol", "tcp"}, {"host_port", 2222}, {"guest_port", 22}, {"lan", false}},
+                                               {{"protocol", "udp"}, {"host_port", 5000}, {"guest_port", 5001}, {"lan", true}}}));
+
+        // Refusals, each with its message; the file is not touched.
+        const std::string before = file();
+        sent.clear();
+        CHECK(error_of(add(R"({"protocol":"sctp","host_port":9000,"guest_port":90})")) == "The protocol is tcp or udp.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":0,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":70000,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":"9000","guest_port":90})")) == "Ports are numbers from 1 to 65535.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":9000,"guest_port":90,"lan":"yes"})")) == "lan is true or false.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17621,"guest_port":90})")).find("reserved for Quince's API") != std::string::npos);
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17622,"guest_port":90})")).find("reserved for Quince's file share") != std::string::npos);
+        const std::string ssh_rule = R"({"protocol":"tcp","guest_port":90,"host_port":)" + std::to_string(wsm::runtime::runtime_ssh_port(root)) + "}";
+        CHECK(error_of(add(ssh_rule)).find("reserved for macOS's SSH") != std::string::npos);
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":2222,"guest_port":23})")) == "There is already a TCP rule for host port 2222.");
+        CHECK(error_of(add(R"({"protocol":"tcp","host_port":3000,"guest_port":3000})")).find("automatically") != std::string::npos);
+        auto in_use = add(R"({"protocol":"tcp","host_port":8080,"guest_port":80})");
+        CHECK(in_use.status == 400 && error_of(in_use).find("already in use on this computer") != std::string::npos);
+        add_output = "Could not set up host forwarding rule 'tcp:127.0.0.1:9000-:90'\r\n";   // QEMU refuses
+        auto refused = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
+        CHECK(refused.status == 500 && error_of(refused).find("Could not set up host forwarding rule") != std::string::npos);
+        add_output.clear();
+        CHECK(file() == before);
+        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:9000-:90"}));   // only the refused rule reached QEMU
+
+        // macOS not running: saved, applied at the next start.
+        running = false;
+        r = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
+        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "next-start");
+        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan, tcp:9000:90\n") != std::string::npos);
+        running = true;
+
+        // Remove: out of QEMU and the file; an unknown rule is 404.
+        sent.clear();
+        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 200);
+        CHECK((sent == std::vector<std::string>{"hostfwd_remove net0 udp:0.0.0.0:5000"}));
+        CHECK(file().find("rules = tcp:2222:22, tcp:9000:90\n") != std::string::npos);
+        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 404);
+        CHECK(remove(R"({"protocol":"tcp"})").status == 400);
+        CHECK(remove(R"({"protocol":"tcp","host_port":2222})").status == 200);
+        CHECK(remove(R"({"protocol":"tcp","host_port":9000})").status == 200);
+        CHECK(file().find("rules = \n") != std::string::npos);
+        // GL1: a hand-written rule on the instance's SSH port was never applied by WSMac. Removing it
+        // must not take the instance's own SSH forward out of QEMU.
+        const int ssh_port = wsm::runtime::runtime_ssh_port(root);
+        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:" << ssh_port << ":80\n";
+        sent.clear();
+        CHECK(remove(R"({"protocol":"tcp","host_port":)" + std::to_string(ssh_port) + "}").status == 200);
+        CHECK(sent.empty());
+
+        // Not settable through the generic route, and not guest-reachable.
+        CHECK(router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), R"({"key":"ports.rules","value":"tcp:1:1"})")).status == 400);
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
+                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        CHECK(router.dispatch(req("GET", "/api/settings/ports", guest)).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/settings/ports/add", guest, "{}")).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/settings/ports/remove", guest, "{}")).status == 403);
+
+        // Reserved host ports: the API and share ports, and P1's SSH range, whatever the probe says.
+        ctx.port_probe = [](const wsm::runtime::PortRule&) { return true; };
+        sent.clear();
+        for (const char* p : {"17621", "17622", "54222", "54321"}) {
+            auto res = add(std::string(R"({"protocol":"udp","guest_port":90,"host_port":)") + p + "}");
+            CHECK(res.status == 400 && error_of(res).find("reserved") != std::string::npos);
+        }
+        CHECK(sent.empty());
+
+        // A real listener on 127.0.0.1 makes the port busy (the default probe), and nothing is saved or sent.
+        ctx.port_probe = nullptr;
+        const std::string saved = file();
+        {
+            const int held = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            CHECK(held >= 0 && bind(held, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0);
+            socklen_t len = sizeof a;
+            getsockname(held, reinterpret_cast<sockaddr*>(&a), &len);
+            const std::string body = R"({"protocol":"tcp","guest_port":80,"host_port":)" + std::to_string(ntohs(a.sin_port)) + "}";
+            const auto busy = add(body);
+            CHECK(busy.status == 400 && error_of(busy).find("in use") != std::string::npos);
+            CHECK(sent.empty() && file() == saved);
+            close(held);
+        }
+        ctx.port_probe = [](const wsm::runtime::PortRule&) { return true; };
+
+        // The 65th rule is refused.
+        {
+            std::string rules;
+            for (int i = 0; i < 64; ++i) rules += (i ? ", tcp:" : "tcp:") + std::to_string(20000 + i) + ":80";
+            std::ofstream(conf, std::ios::binary) << "[ports]\nrules = " << rules << "\n";
+            const auto full = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
+            CHECK(full.status == 400 && error_of(full).find("at most 64") != std::string::npos);
+        }
+
+        // remove while QMP is unreachable: refused with 503, the rule stays listed and saved, nothing is
+        // claimed closed; once QMP answers again the same remove works.
+        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:2222:22\n";
+        running = true;
+        CHECK(add(R"({"protocol":"tcp","host_port":9100,"guest_port":91})").status == 200);   // applied to this QEMU
+        running = false;
+        const std::string kept = file();
+        const auto stuck = remove(R"({"protocol":"tcp","host_port":9100})");
+        CHECK(stuck.status == 503 && error_of(stuck).find("can't reach macOS") != std::string::npos);
+        CHECK(file() == kept && file().find("tcp:9100:91") != std::string::npos);
+        running = true;
+        CHECK(remove(R"({"protocol":"tcp","host_port":9100})").status == 200 && file().find("9100") == std::string::npos);
+
+        // A UDP rule on the instance's SSH port is not refused (the SSH forward is TCP): add and start agree.
+        const int ssh = wsm::runtime::runtime_ssh_port(root);
+        CHECK(add(R"({"protocol":"udp","guest_port":53,"host_port":)" + std::to_string(ssh) + "}").status == 200);
+        CHECK(remove(R"({"protocol":"udp","host_port":)" + std::to_string(ssh) + "}").status == 200);
+        ctx.hmp = nullptr;
+        ctx.port_probe = nullptr;
+        ctx.forwarded_ports = nullptr;
+    }
+
+    // A real start re-applies the saved rules. fake reims-ctl starts macOS; a process that is the install's
+    // qemu binary then appears (no QMP yet: Starting); when a QMP peer answers, one pass of the loop quinced
+    // runs every 5 s (port_rule_pass) puts both saved rules into it. The peer records the hostfwd_add lines.
+    {
+        const auto conf = wsm::runtime::wsmac_config_path();
+        std::ofstream(conf, std::ios::binary) << "[ports]\nrules = tcp:2222:22, udp:5000:5001:lan\n";
+        std::string why;
+        CHECK(runtime.ensure_running(why));
+        const fs::path qemu = wsm::runtime::runtime_qemu_executable(root_path);
+        fs::create_directories(qemu.parent_path());
+        fs::copy_file(fake_reims, qemu, fs::copy_options::overwrite_existing);
+        const pid_t qpid = fork();
+        if (qpid == 0) { execl(qemu.c_str(), qemu.c_str(), "sleep", "60000", nullptr); _exit(127); }
+        CHECK(qpid > 0);
+        std::ofstream(fs::path(runtime.current().vm_dir()) / "qemu.pid") << qpid << "\n";
+        for (int i = 0; i < 200 && runtime.pid() != static_cast<uint32_t>(qpid); ++i) std::this_thread::sleep_for(10ms);
+        CHECK(runtime.pid() == static_cast<uint32_t>(qpid));
+        const wsm::runtime::PortProbe all_free = [](const wsm::runtime::PortRule&) { return true; };
+        std::vector<std::string> log;
+        wsm::runtime::PortRuleSync sync;
+        const auto pass = [&] { return wsm::runtime::port_rule_pass(sync, runtime, root, all_free, [&](const std::string& s) { log.push_back(s); }); };
+        FakeQmp qmp;
+        CHECK(pass().state == wsm::runtime::RtState::Starting && qmp.lines().empty());   // QMP not answering yet
+        CHECK(qmp.start(runtime.qmp_socket()));                                           // the edge: QMP answers
+        const auto up = pass();
+        CHECK(up.state == wsm::runtime::RtState::Running);
+        CHECK((qmp.lines() == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22", "hostfwd_add net0 udp:0.0.0.0:5000-:5001"}));
+        pass();
+        CHECK(qmp.lines().size() == 2);   // the same QEMU: nothing again
+        CHECK((log == std::vector<std::string>{"rule tcp:2222:22 applied", "rule udp:5000:5001:lan applied"}));
+        kill(qpid, SIGKILL);
+        waitpid(qpid, nullptr, 0);
+        fs::remove(fs::path(runtime.current().vm_dir()) / "qemu.pid");
+        // The supervise loop must call it: quinced's wiring is port_rule_pass, not a copy of the tick.
+        std::ifstream wsmd(fs::path(__FILE__).parent_path().parent_path() / "src" / "wsm-runtime" / "src" / "wsmd.cpp");
+        const std::string wsmd_src((std::istreambuf_iterator<char>(wsmd)), {});
+        CHECK(wsmd_src.find("wsm::runtime::port_rule_pass(port_rule_sync, runtime, wsm_root,") != std::string::npos);
+    }
     return 0;
 }
 
@@ -170,7 +438,8 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
             {"GET", "/api/settings/clipboard"}, {"POST", "/api/settings/clipboard"}, {"GET", "/api/settings/ui-scale"},
             {"POST", "/api/settings/ui-scale"},
             {"GET", "/api/settings/file-associations"}, {"POST", "/api/settings/file-associations"},
-            {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"}};
+            {"POST", "/api/fs/open"}, {"POST", "/api/dialog/pick-app"},
+            {"GET", "/api/settings/ports"}, {"POST", "/api/settings/ports/add"}, {"POST", "/api/settings/ports/remove"}};
         const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
                                {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
         for (const auto& [m, p] : routes) {
@@ -340,116 +609,10 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         CHECK(sw.is_array() && sw.size() == 2);
         CHECK(json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("open_windows") == 2);
     }
+    if (const int rc = port_rule_checks(fake_reims, root_path, ctx, runtime, router, H, token)) return rc;
     streamer.stop();
     return 0;
 }
-
-// N1 ports them (with register_port_usb_routes, J5b): beta.1's port-rules route checks, moved here by
-// P1 A5a with their Windows values (USERPROFILE, 17521). Not built until then.
-#if 0
-static int port_rule_checks(/* run()'s fixture, plus ctx.hmp and ctx.port_probe */) {
-    {   // B-5: manual port rules from Settings > Ports. QEMU is a fake HMP; the probe says 8080 is busy.
-        const auto profile = root_path / "b5profile";
-        fs::create_directories(profile);
-        _putenv_s("USERPROFILE", profile.string().c_str());
-        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "# mine\n[network]\nexcludePorts = 5432\n";
-        std::vector<std::string> sent;
-        bool running = true;
-        std::string add_output;
-        ctx.hmp = [&](const std::string& line, std::string& out) {
-            if (!running) return false;
-            sent.push_back(line);
-            out = line.rfind("hostfwd_add", 0) == 0 ? add_output : "";
-            return true;
-        };
-        ctx.port_probe = [](const wsm::runtime::PortRule& r) { return r.host_port != 8080; };
-        const auto file = [&] {
-            std::ifstream in(profile / ".wsmacconfig", std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(in), {});
-        };
-        auto add = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/add", with(H, json_ct), body)); };
-        auto remove = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ports/remove", with(H, json_ct), body)); };
-        auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).value("error", ""); };
-        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules").empty());
-
-        // Guest 22 and LAN rules need confirm; nothing is saved or sent without it.
-        auto r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22})");
-        CHECK(r.status == 409 && nlohmann::json::parse(r.body).at("needs_confirm") == true);
-        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5000,"lan":true})").status == 409);
-        CHECK(sent.empty() && file().find("[ports]") == std::string::npos);
-        // Applied to the running QEMU at once, then saved; the other lines stay.
-        r = add(R"({"protocol":"tcp","host_port":2222,"guest_port":22,"confirm":true})");
-        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "now");
-        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:2222-:22"}));   // nothing to remove first (GL1)
-        CHECK(file() == "# mine\n[network]\nexcludePorts = 5432\n[ports]\nrules = tcp:2222:22\n");
-        CHECK(add(R"({"protocol":"udp","host_port":5000,"guest_port":5001,"lan":true,"confirm":true})").status == 200);
-        CHECK(sent.back() == "hostfwd_add net0 udp:0.0.0.0:5000-:5001");
-        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan\n") != std::string::npos);
-        const auto listed = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/ports", H)).body).at("rules");
-        CHECK(listed == nlohmann::json::array({{{"protocol", "tcp"}, {"host_port", 2222}, {"guest_port", 22}, {"lan", false}},
-                                               {{"protocol", "udp"}, {"host_port", 5000}, {"guest_port", 5001}, {"lan", true}}}));
-
-        // Refusals, each with its message; the file is not touched.
-        const std::string before = file();
-        sent.clear();
-        CHECK(error_of(add(R"({"protocol":"sctp","host_port":9000,"guest_port":90})")) == "The protocol is tcp or udp.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":0,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":70000,"guest_port":90})")) == "Ports are numbers from 1 to 65535.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":"9000","guest_port":90})")) == "Ports are numbers from 1 to 65535.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":9000,"guest_port":90,"lan":"yes"})")) == "lan is true or false.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17521,"guest_port":90})")).find("WSMac's own API port") != std::string::npos);
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":17522,"guest_port":90})")).find("file share port") != std::string::npos);
-        const std::string ssh_rule = R"({"protocol":"tcp","guest_port":90,"host_port":)" + std::to_string(wsm::runtime::runtime_ssh_port(root)) + "}";
-        CHECK(error_of(add(ssh_rule)).find("SSH port") != std::string::npos);
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":2222,"guest_port":23})")) == "There is already a TCP rule for host port 2222.");
-        CHECK(error_of(add(R"({"protocol":"tcp","host_port":3000,"guest_port":3000})")).find("automatically") != std::string::npos);
-        auto in_use = add(R"({"protocol":"tcp","host_port":8080,"guest_port":80})");
-        CHECK(in_use.status == 400 && error_of(in_use).find("already in use on Windows") != std::string::npos);
-        add_output = "Could not set up host forwarding rule 'tcp:127.0.0.1:9000-:90'\r\n";   // QEMU refuses
-        auto refused = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
-        CHECK(refused.status == 500 && error_of(refused).find("Could not set up host forwarding rule") != std::string::npos);
-        add_output.clear();
-        CHECK(file() == before);
-        CHECK((sent == std::vector<std::string>{"hostfwd_add net0 tcp:127.0.0.1:9000-:90"}));   // only the refused rule reached QEMU
-
-        // macOS not running: saved, applied at the next start.
-        running = false;
-        r = add(R"({"protocol":"tcp","host_port":9000,"guest_port":90})");
-        CHECK(r.status == 200 && nlohmann::json::parse(r.body).at("applies") == "next-start");
-        CHECK(file().find("rules = tcp:2222:22, udp:5000:5001:lan, tcp:9000:90\n") != std::string::npos);
-        running = true;
-
-        // Remove: out of QEMU and the file; an unknown rule is 404.
-        sent.clear();
-        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 200);
-        CHECK((sent == std::vector<std::string>{"hostfwd_remove net0 udp:0.0.0.0:5000"}));
-        CHECK(file().find("rules = tcp:2222:22, tcp:9000:90\n") != std::string::npos);
-        CHECK(remove(R"({"protocol":"udp","host_port":5000})").status == 404);
-        CHECK(remove(R"({"protocol":"tcp"})").status == 400);
-        CHECK(remove(R"({"protocol":"tcp","host_port":2222})").status == 200);
-        CHECK(remove(R"({"protocol":"tcp","host_port":9000})").status == 200);
-        CHECK(file().find("rules = \n") != std::string::npos);
-        // GL1: a hand-written rule on the instance's SSH port was never applied by WSMac. Removing it
-        // must not take the instance's own SSH forward out of QEMU.
-        const int ssh_port = wsm::runtime::runtime_ssh_port(root);
-        std::ofstream(profile / ".wsmacconfig", std::ios::binary) << "[ports]\nrules = tcp:" << ssh_port << ":80\n";
-        sent.clear();
-        CHECK(remove(R"({"protocol":"tcp","host_port":)" + std::to_string(ssh_port) + "}").status == 200);
-        CHECK(sent.empty());
-
-        // Not settable through the generic route, and not guest-reachable.
-        CHECK(router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), R"({"key":"ports.rules","value":"tcp:1:1"})")).status == 400);
-        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
-                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
-        CHECK(router.dispatch(req("GET", "/api/settings/ports", guest)).status == 403);
-        CHECK(router.dispatch(req("POST", "/api/settings/ports/add", guest, "{}")).status == 403);
-        CHECK(router.dispatch(req("POST", "/api/settings/ports/remove", guest, "{}")).status == 403);
-        ctx.hmp = nullptr;
-        ctx.port_probe = nullptr;
-    }
-    return 0;
-}
-#endif
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::cerr << "usage: wsmac_wsmd_routes_desktop_tests <fake_reims_ctl>\n"; return 2; }

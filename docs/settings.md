@@ -80,12 +80,12 @@ reach the box.
 Settings > Ports lists the ports forwarded now (`GET /api/forwards`). Turning a port off adds it to
 `excludePorts`, so it stops at the next start.
 
-### Port forwarding rules
-
-Task N1 fills this section in for Linux. Until then, beta.1's rules apply:
-- at most 64 rules, and one rule per host port and protocol;
-- Quince's own ports and the instance's SSH port are refused;
-- a rule that can't be applied at start is skipped and logged, and the other rules still apply.
+A `lan` rule opens the port to your network; check your firewall (ufw). A rule is refused when its host
+port is outside 1-65535, is reserved (17621 and 17622, the instance's SSH port and 54222-54321), is held
+by localhost forwarding now, is already used by another program on this computer (a port below 1024
+needs the right to bind it), repeats a rule for the same protocol and port, or would be the 65th rule.
+A rule saved by hand on a reserved port is skipped at start, with a line in `logs/runtime.log`. Rules
+are put into macOS again within 5 seconds after QEMU answers at each start.
 
 ## SSH
 

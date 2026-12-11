@@ -28,7 +28,7 @@ function world(over = {}) {
     if (path === "/api/forwards") return reply({ ports: s.forwards });
     if (path === "/api/settings/ports/add") {
       if ((body.guest_port === 22 || body.lan) && !body.confirm) return reply({ ok: false, needs_confirm: true, error: "Confirm this rule." }, 409);
-      if (body.host_port === 17521) return reply({ ok: false, error: "Port 17521 is WSMac's own API port. Choose another host port." }, 400);
+      if (body.host_port === 17621) return reply({ ok: false, error: "Port 17621 is reserved for Quince's API. Choose another host port." }, 400);
       s.rules.push({ protocol: body.protocol, host_port: body.host_port, guest_port: body.guest_port, lan: !!body.lan });
       return reply({ ok: true, applies: "now" });
     }
@@ -112,6 +112,8 @@ function world(over = {}) {
   {
     const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
     check(html.includes("Devices on your network can reach this macOS service"), "LAN warning text in the page");
+    check(/Check your firewall \(ufw\)/.test(html) && !/Windows Firewall|allow Quince.s runtime/.test(html), "LAN warning names ufw");
+    check(html.includes("NAT (QEMU user network)") && html.includes("Mirrored mode is not available"), "Network page mode line");
     const asked = [];
     let answer = true;
     const s3 = world();
@@ -152,9 +154,9 @@ function world(over = {}) {
     await submit();
     check(asked.length === 3 && asked[2].includes("SSH") && adds().at(-1).body.confirm === true, "guest 22 asks: " + asked[2]);
     // wsmacd's refusal is shown next to the form.
-    $3("rule-host").value = "17521"; $3("rule-guest").value = "80";
+    $3("rule-host").value = "17621"; $3("rule-guest").value = "80";
     await submit();
-    check($3("rule-error").textContent === "Port 17521 is WSMac's own API port. Choose another host port.", "server refusal shown: " + $3("rule-error").textContent);
+    check($3("rule-error").textContent === "Port 17621 is reserved for Quince's API. Choose another host port.", "server refusal shown: " + $3("rule-error").textContent);
     // Remove: sent, row gone, focus stays in the list or the form.
     await $3("rule-remove-tcp-8080").click(); await settle();
     check(s3.posts.some((p) => p.path === "/api/settings/ports/remove" && p.body.protocol === "tcp" && p.body.host_port === 8080), "remove sent");
