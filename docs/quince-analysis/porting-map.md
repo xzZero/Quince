@@ -249,6 +249,7 @@ P7 iOS, P8 release and packaging.
 | `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |
 | `tests/appimage-apprun-tests.sh` | builds | P8 | tests `packaging/appimage/AppRun` on a fake APPDIR; added by P8 A2 |
 | `tests/verify-release-tests.sh` | builds | P8 | tests `packaging/verify-release.sh` on fake drafts; added by P8 V1 |
+| `tests/packaging-checklist-tests.sh` | builds | P8 | greps the release checklist (gates 1-9) and the notes template; added by P8 D1 |
 | `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
