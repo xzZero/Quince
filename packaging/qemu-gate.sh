@@ -44,10 +44,11 @@ done < <(jq -r '.patches[]? | "\(.name) \(.sha256)"' "$manifest")
 
 # Provenance: two independent builds agree.
 case $(jq -r '.provenance' "$manifest") in
-  runner) [[ $(jq '.source_runs | length' "$manifest" 2>/dev/null) -ge 2 ]] || bad "provenance runner needs at least 2 source_runs" ;;
+  runner) jq -e '.source_runs as $r | ($r | length >= 2) and ($r | all(type == "string" and test("^[0-9]+$"))) and ($r | unique | length == ($r | length))' "$manifest" >/dev/null 2>&1 \
+      || bad "provenance runner needs at least 2 distinct source_runs, each a numeric run id" ;;
   local)
     [[ $(jq '.local_pin.builds | length' "$manifest" 2>/dev/null) -ge 2 ]] || bad "provenance local needs at least 2 local_pin.builds"
-    jq -e --arg s "$(jq -r .stripped_sha256 "$manifest")" '.local_pin.builds | all(.name and (.stripped_sha256 == $s) and .files_sha256) and (map(.files_sha256) | unique | length == 1)' "$manifest" >/dev/null 2>&1 \
+    jq -e --arg s "$(jq -r .stripped_sha256 "$manifest")" '.local_pin.builds | all((.name | type == "string" and length > 0) and (.stripped_sha256 == $s) and (.files_sha256 | type == "string" and test("^[0-9a-f]{64}$"))) and (map(.files_sha256) | unique | length == 1)' "$manifest" >/dev/null 2>&1 \
       || bad "local_pin.builds must each have a name, the manifest stripped_sha256 and one common files_sha256" ;;
   *) bad "provenance must be runner or local" ;;
 esac

@@ -15,7 +15,7 @@ echo ignored >"$t/tree/SHA256SUMS"
 h() { sha256sum "$1" | cut -d' ' -f1; }
 qs=$(h "$t/tree/bin/qemu-system-x86_64")
 files=$(jq -n --arg a "$(h "$t/tree/bin/qemu-img")" --arg b "$(h "$t/tree/share/qemu/bios.bin")" '{"bin/qemu-img":$a,"share/qemu/bios.bin":$b}')
-fh=$(jq -cS . <<<"$files" | sha256sum | cut -d' ' -f1)
+fh=$(h "$t/tree/SHA256SUMS")   # files_sha256 = SHA-256 of the build's SHA256SUMS file
 # mk NAME JQ_EXPR: a manifest = the good runner one, edited by the jq expression.
 mk() {
   jq -n --arg qs "$qs" --argjson f "$files" --arg pa "$pa" --arg pb "$pb" --arg fh "$fh" '{
@@ -36,6 +36,9 @@ mk good .;                                                        expect good 0
 mk other_hash '.stripped_sha256="1"+.stripped_sha256[1:]';        expect other_hash 1 "stripped SHA-256"
 mk placeholder '.stripped_sha256=("0"*64)';                       DIR=$t/tree expect placeholder 1 "placeholder"
 mk one_run '.source_runs=["1"]';                                  expect one_run 1 "source_runs"
+mk empty_run '.source_runs=["1",""]';                             expect empty_run 1 "source_runs"
+mk dup_run '.source_runs=["1","1"]';                              expect dup_run 1 "source_runs"
+mk local_empty_name '.provenance="local"|del(.source_runs)|.local_pin={builds:[{name:"",stripped_sha256:.stripped_sha256,files_sha256:._fh},{name:"b",stripped_sha256:.stripped_sha256,files_sha256:._fh}]}'; expect local_empty_name 1 "local_pin"
 mk bad_patch '.patches[0].sha256=("f"*64)';                       expect bad_patch 1 "qemu-a.patch"
 mk extra_patch '.patches+=[{name:"x.patch",sha256:("f"*64)}]';    expect extra_patch 1 "x.patch"
 mk missing_patch '.patches=.patches[:1]';                         expect missing_patch 1 "metal2vulkan-b.patch"
@@ -66,5 +69,11 @@ grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
 grep -q '^  workflow_dispatch:' "$w" || fail "workflow: workflow_dispatch"
 grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"
 ! grep -qE '^  (push|pull_request|pull_request_target|release|schedule):|concurrency:' "$w" || fail "workflow: extra trigger or concurrency"
+grep -qE '^ +Snapshot: enable' "$w" || fail "workflow: no Snapshot: enable source"
+grep -q 'apt-get update --snapshot "$UBUNTU_SNAPSHOT"' "$w" || fail "workflow: apt-get update without --snapshot"
+grep -q 'apt-get install --snapshot "$UBUNTU_SNAPSHOT"' "$w" || fail "workflow: apt-get install without --snapshot"
+grep -qF 'snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}' "$w" || fail "workflow: no check that apt used the snapshot"
+grep -q 'set -o pipefail' "$w" || fail "workflow: curl | sh without pipefail"
+grep -q 'tar .*qemu-reims' "$w" || fail "workflow: artifact is not tarred (modes and symlinks)"
 ! grep -E 'uses:' "$w" | grep -vqE '@[0-9a-f]{40}( |$)' || fail "workflow: action not pinned by SHA"
 exit $rc

@@ -1,8 +1,9 @@
 name: Quince QEMU build
 
 # Owner-dispatched only. Builds the patched reims QEMU with scripts/build-qemu-reims.sh at the fixed
-# CI_WORK path and uploads build/qemu-reims. Two runs of the same commit must give the same
-# SHA256SUMS; the owner then pins that in packaging/qemu-manifest.json (.superpowers/sdd/2026-12-10-P8-release/task-B3-report.md).
+# CI_WORK path and uploads build/qemu-reims as one tar (modes and symlinks survive the artifact zip).
+# Two runs of the same commit must give the same SHA256SUMS; the owner then pins that in
+# packaging/qemu-manifest.json (steps in .superpowers/sdd/2026-12-10-P8-release/task-B3-report.md).
 # No release, no tag, no publishing.
 on:
   workflow_dispatch:
@@ -24,30 +25,63 @@ jobs:
         with:
           persist-credentials: false
 
+      # scripts/reims-pins.env must stay a trusted, owner-reviewed file: only two keys with plain
+      # values reach the environment.
       - name: Read the pins
         run: |
-          grep -E '^(RUST_TOOLCHAIN|UBUNTU_SNAPSHOT)=' scripts/reims-pins.env >>"$GITHUB_ENV"
+          for k in RUST_TOOLCHAIN UBUNTU_SNAPSHOT; do
+            line=$(grep -E "^$k=" scripts/reims-pins.env)
+            [[ $line =~ ^$k=[A-Za-z0-9._-]+$ ]] || { echo "bad $k in scripts/reims-pins.env"; exit 1; }
+            echo "$line" >>"$GITHUB_ENV"
+          done
+          [[ $(grep -E '^UBUNTU_SNAPSHOT=' scripts/reims-pins.env) =~ ^UBUNTU_SNAPSHOT=[0-9]{8}T[0-9]{6}Z$ ]] || { echo "UBUNTU_SNAPSHOT is not YYYYMMDDTHHMMSSZ"; exit 1; }
 
-      - name: Install build dependencies
+      # The runner's default source is an Azure mirror that has no snapshots: replace it with
+      # archive.ubuntu.com and Snapshot: enable, so that --snapshot reads snapshot.ubuntu.com/ubuntu/<id>.
+      - name: Install build dependencies from the Ubuntu snapshot
         run: |
-          sudo apt-get update
-          sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" $(cat scripts/build-deps-apt.txt)
+          sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<'SRC'
+          Types: deb
+          URIs: http://archive.ubuntu.com/ubuntu/
+          Suites: noble noble-updates noble-backports noble-security
+          Components: main universe restricted multiverse
+          Snapshot: enable
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SRC
+          sudo truncate -s 0 /etc/apt/sources.list
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo apt-get update --snapshot "$UBUNTU_SNAPSHOT"
+          # Fail unless the snapshot's indexes were fetched and no other Ubuntu archive's were.
+          ls /var/lib/apt/lists | grep -q "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_dists_noble_InRelease$" \
+            || { echo "no index for snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT"; ls /var/lib/apt/lists; exit 1; }
+          if ls /var/lib/apt/lists | grep -E '(archive|security|azure\.archive)\.ubuntu\.com_|^snapshot\.ubuntu\.com_' \
+              | grep -v "^snapshot.ubuntu.com_ubuntu_${UBUNTU_SNAPSHOT}_"; then
+            echo "apt lists from an archive that is not snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT"; exit 1
+          fi
+          sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
+          # Every package of the list is installed, and its version is one the snapshot offers.
+          for p in $(cat scripts/build-deps-apt.txt); do dpkg -s "$p" >/dev/null || { echo "$p not installed"; exit 1; }; done
+          apt-get --snapshot "$UBUNTU_SNAPSHOT" -s install $(cat scripts/build-deps-apt.txt) | grep -q ' 0 upgraded, 0 newly installed' \
+            || { echo "installed packages differ from snapshot $UBUNTU_SNAPSHOT"; exit 1; }
 
       - name: Install Rust
         run: |
+          set -o pipefail
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" --profile minimal
 
       - name: Build
         run: scripts/build-qemu-reims.sh --jobs 4
 
-      - name: Show hashes
-        run: cat build/qemu-reims/SHA256SUMS
+      - name: Show hashes and pack
+        run: |
+          cat build/qemu-reims/SHA256SUMS
+          tar -C build -cf qemu-reims.tar qemu-reims
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qemu-reims-${{ github.sha }}
-          path: build/qemu-reims
+          path: qemu-reims.tar
           if-no-files-found: error
           retention-days: 90
