@@ -2,7 +2,7 @@ add_library(wsmac-cli-lib STATIC
     src/remote_command.cpp
     src/cli_args.cpp
     src/cli_control.cpp
-    # shortcut: added in B2: src/session.cpp
+    src/session.cpp
     # shortcut: added in C3: src/cwd.cpp
     # shortcut: added in D3: src/wsmacenv.cpp
     # shortcut: added in F2: src/integrate.cpp

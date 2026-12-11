@@ -190,20 +190,22 @@ private:
 };
 
 enum class Mode { Pty, Pipe };
-Mode choose_mode(bool stdin_is_console, bool stdout_is_console);   // Pty only when both are consoles
+Mode choose_mode(bool stdin_is_tty, bool stdout_is_tty);   // Pty only when isatty(0) && isatty(1)
 
-// Handles the ssh child gets as stdin, stdout and stderr (they are made inheritable).
-struct StdHandles { void* in; void* out; void* err; };
-StdHandles process_std_handles();
+// The fds the session ssh gets as its stdin, stdout and stderr (the caller keeps them).
+struct StdFds { int in = 0, out = 1, err = 2; };
 
-// ssh.exe argv: path, -T or -tt, the guest options, "--", the destination, the remote command.
-std::vector<std::wstring> session_argv(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command);
+// ssh argv: path, "-tt" | "-T", guest_ssh_options(g, strict) (starts "-F", "/dev/null"), "--",
+// "wsm@127.0.0.1", the remote command.
+std::vector<std::string> session_argv(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command);
 
-// Runs the remote command and returns the exit code to use. 255 with an unreachable guest prints
-// why to std::cerr. Ctrl+C is handled while it runs. guest_running (when set)
-// is asked after a 255 or 127 that the ssh probe could not explain: false means macOS is going
-// down (L-230), so the session was cut.
+// Runs the remote command from the calling (main) thread and returns the exit code to use. Installs
+// SIGINT, SIGTERM and SIGHUP handlers (even over an inherited SIG_IGN, L-227): SIGINT stops the
+// guest command with kill -2, then -15, then SIGKILLs ssh; SIGTERM/SIGHUP send kill -15, give ssh
+// 5 s, and return 128 + sig. 255 with an unreachable guest prints why to std::cerr. guest_running
+// (when set) is asked after a 255 or 127 that the ssh probe could not explain: false means macOS is
+// going down (L-230), so the session was cut.
 int run_session(const wsm::runtime::GuestSsh&, Mode, const std::string& remote_command, const std::string& run_id,
-                StdHandles handles = process_std_handles(), const std::function<bool()>& guest_running = {});
+                StdFds fds = {}, const std::function<bool()>& guest_running = {});
 
 } // namespace wsmac

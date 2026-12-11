@@ -158,6 +158,12 @@ endforeach()
 add_executable(wsmac_remote_command_tests wsmac_remote_command_tests.cpp)
 target_link_libraries(wsmac_remote_command_tests PRIVATE wsmac-cli-lib quince-core)
 add_test(NAME wsmac_remote_command_tests COMMAND wsmac_remote_command_tests "${QUINCE_TEST_BASH}")
+# B2: the session runner over the fake ssh (signals, exit codes, hard kill).
+add_executable(wsmac_session_tests wsmac_session_tests.cpp)
+target_link_libraries(wsmac_session_tests PRIVATE wsmac-cli-lib quince-core)
+target_compile_definitions(wsmac_session_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
+add_dependencies(wsmac_session_tests wsmac_fake_ssh)
+add_test(NAME wsmac_session_tests COMMAND wsmac_session_tests)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
@@ -176,7 +182,6 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_port_forwarder_tests.cpp
     wsmac_port_rules_tests.cpp
     wsmac_resource_change_tests.cpp
-    wsmac_session_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
     wsmac_wsmd_routes_desktop_tests.cpp
