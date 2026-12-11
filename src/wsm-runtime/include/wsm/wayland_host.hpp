@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace wsm::desktop {
@@ -36,11 +37,19 @@ private:
 
 class ShmRing {                  // two memfd-backed buffers per surface
 public:
-    struct Buf { int id = -1, fd = -1; uint8_t* data = nullptr; size_t size = 0; int w = 0, h = 0; bool busy = false, retired = false; };
-    ShmRing() = default;
-    ShmRing(const ShmRing&) = delete;
-    ShmRing& operator=(const ShmRing&) = delete;
-    ~ShmRing();
+    struct Buf {                         // owns its memfd and mapping (move-only)
+        int id = -1, fd = -1;
+        uint8_t* data = nullptr;
+        size_t size = 0;
+        int w = 0, h = 0;
+        bool busy = false, retired = false;
+        Buf() = default;
+        Buf(Buf&& o) noexcept { *this = std::move(o); }
+        Buf& operator=(Buf&& o) noexcept;
+        Buf(const Buf&) = delete;
+        Buf& operator=(const Buf&) = delete;
+        ~Buf();
+    };
     uint8_t* acquire(int w_px, int h_px);   // nullptr when both are busy; re-creates on size change
     void released(int index);               // index: a Buf id (unique for the ring's life)
     int last() const { return last_; }      // the id acquire returned last
@@ -66,7 +75,10 @@ private:
 class WaylandHost final : public WindowSink {
 public:
     static std::unique_ptr<WaylandHost> connect(const std::string& display, HostEvents ev);   // nullptr on failure
-    ~WaylandHost() override;     // destroys every surface, joins the thread
+    // Destroys every surface and joins the thread. Destroy the host off the Wayland thread (never from a
+    // HostEvents callback such as display_lost: it would join itself), after every producer has stopped
+    // calling it.
+    ~WaylandHost() override;
 
     void upsert(const WinDesc&) override;
     void destroy(uint64_t id) override;

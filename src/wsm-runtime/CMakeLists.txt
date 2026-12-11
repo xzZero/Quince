@@ -68,9 +68,8 @@ target_link_libraries(quince-wayland PUBLIC quince-core ${WAYLAND_LIBRARIES})
 
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)
-target_link_libraries(quinced PRIVATE quince-core quince-wayland)
-# shortcut: --no-as-needed until W7 calls WaylandHost::connect from quinced; drop it then.
-target_link_options(quinced PRIVATE "LINKER:--no-as-needed")
+# shortcut: --no-as-needed (libwayland only) until W7 calls WaylandHost::connect from quinced; drop it then.
+target_link_libraries(quinced PRIVATE quince-core quince-wayland "-Wl,--push-state,--no-as-needed" ${WAYLAND_LIBRARIES} "-Wl,--pop-state")
 install(TARGETS quinced)
 
 # C4: the systemd user unit. The dev copy points at the build tree's quinced for verification only.
