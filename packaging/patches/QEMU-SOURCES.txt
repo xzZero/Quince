@@ -50,3 +50,5 @@ Build path: scripts/build-qemu-reims.sh must build at one fixed WORK path to giv
 on CI the script accepts only CI_WORK from scripts/reims-pins.env. Its QEMU features are fixed
 (--without-default-features plus the listed --enable-* options), and reims-ctl is built without the
 arm64 Ambrosia module, so the result does not depend on the build host's other packages.
+Display: this QEMU has no SDL or GTK window. A reims-ctl run on its own with vmware-svga on a desktop
+therefore shows no window of its own; Quince streams the guest over VNC and is not affected.

@@ -16,6 +16,8 @@
 # Features are pinned: QEMU is configured --without-default-features plus the explicit list below, and
 #   reims-ctl is built without its arm64 Ambrosia module (clang is hidden from its build.rs), so the
 #   output does not depend on what else the host has installed.
+# Rerun: OUT must be empty, absent or made by this script (marker .build-qemu-reims-out); an older output
+#   dir without the marker is refused until the owner removes it.
 # Prints the LEDGER.tsv line for the caller to append.
 set -euo pipefail
 
@@ -93,8 +95,9 @@ CMAKE="$REPO/scripts/cmake-sdl-wrapper.sh"
 RUSTFLAGS="--remap-path-prefix=$WORK=/quince-src --remap-path-prefix=$CARGO_HOME_V=/cargo"
 # QEMU's features: exactly what Quince runs (q35 + KVM, usb-host passthrough, user networking, VNC and
 # qemu-img), nothing the host happens to have. reims-vgpu's own Makefile adds the target list and
-# --enable-reims-vgpu. No audio backend (the guest gets -audiodev none), no GUI toolkit.
-QEMU_FEATURES="--without-default-features --enable-kvm --enable-tcg --enable-slirp --enable-libusb --enable-vnc --enable-pixman --enable-tools --disable-guest-agent"
+# --enable-reims-vgpu. vvfat (setup's payload stick) and PulseAudio (-audiodev pa; PipeWire hosts run
+# pipewire-pulse); no GUI toolkit.
+QEMU_FEATURES="--without-default-features --enable-kvm --enable-tcg --enable-slirp --enable-libusb --enable-vnc --enable-vvfat --enable-pa --enable-pixman --enable-tools --disable-guest-agent"
 QEMU_CONFIGURE="$QEMU_FEATURES --extra-cflags=-ffile-prefix-map=$WORK=/quince-src --extra-ldflags=-Wl,-rpath,\$ORIGIN/../lib"
 # The same value as make takes it: its $ is doubled and the word quoted for the recipe's shell.
 QEMU_CONFIGURE_MAKE=${QEMU_CONFIGURE//'$ORIGIN'/"'\$\$ORIGIN'"}
@@ -126,7 +129,7 @@ for tool in git cargo rustc cc c++ ninja meson make pkg-config sha256sum strip c
   command -v "$tool" >/dev/null || die "missing $tool (this script installs nothing)"
 done
 # The features above need their -dev packages: fail now, not after the Rust build.
-for lib in libusb-1.0 slirp pixman-1 glib-2.0; do
+for lib in libusb-1.0 libpulse slirp pixman-1 glib-2.0; do
   pkg-config --exists $lib || die "missing $lib development files (scripts/build-deps-apt.txt)"
 done
 # OUT is replaced at the end: only an empty folder, a folder this script made, or nothing, and never the repo.

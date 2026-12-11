@@ -34,7 +34,8 @@ for s in 'CMAKE=' '--remap-path-prefix=' '-ffile-prefix-map' '$ORIGIN/../lib' 'S
 [[ ! -e $root/build/dry-should-not-exist ]] || fail "dry run created WORK"
 [[ -s $root/scripts/build-deps-apt.txt ]] || fail "build-deps-apt.txt missing"
 grep -qx libusb-1.0-0-dev "$root/scripts/build-deps-apt.txt" || fail "libusb-1.0-0-dev not in build-deps-apt.txt"
-for s in --without-default-features --enable-slirp --enable-libusb --disable-guest-agent --enable-kvm --enable-vnc; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks QEMU flag $s"; done
+grep -qx libpulse-dev "$root/scripts/build-deps-apt.txt" || fail "libpulse-dev not in build-deps-apt.txt"
+for s in --without-default-features --enable-slirp --enable-libusb --enable-vvfat --enable-pa --disable-guest-agent --enable-kvm --enable-vnc; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks QEMU flag $s"; done
 # the flags the build passes to make are the printed ones (only $ORIGIN is escaped for make)
 mk=$(sed -n "s/^make QEMU_CONFIGURE=//p" <<<"$dry"); pr=$(sed -n "s/^QEMU_CONFIGURE=//p" <<<"$dry")
 q="'"; [[ $mk == "${pr//'$ORIGIN'/${q}\$\$ORIGIN${q}}" ]] || fail "make flags differ from QEMU_CONFIGURE"

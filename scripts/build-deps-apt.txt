@@ -6,6 +6,7 @@ git
 libepoxy-dev
 libglib2.0-dev
 libpixman-1-dev
+libpulse-dev
 libslirp-dev
 libudev-dev
 libusb-1.0-0-dev
