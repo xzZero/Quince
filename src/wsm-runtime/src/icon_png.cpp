@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -137,20 +138,24 @@ fs::path icon_file(const fs::path& dir, int size, const std::string& id) {
 }
 void touch_dir(const fs::path& dir) { std::error_code ec; fs::last_write_time(dir, fs::file_time_type::clock::now(), ec); }
 
+// <data>/quince/icons/<id>.png (and <id>.fallback, the marker) for icons hicolor cannot show; icons_dir is <data>/icons/hicolor.
+fs::path custom_dir(const fs::path& icons_dir) { return icons_dir.parent_path().parent_path() / "quince" / "icons"; }
+bool unlink_regular(const fs::path& f) {
+    struct stat st{};
+    return ::lstat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::unlink(f.c_str()) == 0;
+}
 bool write_part_rename(const fs::path& dest, const std::string& bytes) {
-    const fs::path part = dest.string() + ".part";
-    ::unlink(part.c_str());
-    const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    std::string tmpl = (dest.parent_path() / ("." + dest.filename().string() + ".XXXXXX")).string();   // unique per write
+    const int fd = ::mkstemp(tmpl.data());
     if (fd < 0) return false;
+    ::fchmod(fd, 0644);
     bool ok = true;
     for (size_t done = 0; ok && done < bytes.size();) {
         const ssize_t n = ::write(fd, bytes.data() + done, bytes.size() - done);
         if (n <= 0) ok = false; else done += static_cast<size_t>(n);
     }
     ::close(fd);
-    std::error_code ec;
-    if (ok) fs::rename(part, dest, ec);
-    if (!ok || ec) { ::unlink(part.c_str()); return false; }
+    if (!ok || ::rename(tmpl.c_str(), dest.c_str()) != 0) { ::unlink(tmpl.c_str()); return false; }
     return true;
 }
 }
@@ -209,10 +214,11 @@ std::map<int, std::string> parse_icon_lines(std::string_view out) {
 
 void install_app_icons(const fs::path& icons_dir, const std::string& bundle_id, const std::map<int, std::string>& pngs) {
     if (!valid_desktop_bundle_id(bundle_id) || icons_dir.empty()) return;
-    bool changed = false;
+    bool changed = false, any = false;
     for (const auto& [size, png] : pngs) {
         const auto clean = clean_icon_png(png, size);
         if (!clean) continue;
+        any = true;
         const fs::path dest = icon_file(icons_dir, size, bundle_id);
         struct stat st{};
         if (::lstat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) && static_cast<size_t>(st.st_size) == clean->size() &&
@@ -222,7 +228,35 @@ void install_app_icons(const fs::path& icons_dir, const std::string& bundle_id, 
         fs::create_directories(dest.parent_path(), ec);
         changed = write_part_rename(dest, *clean) || changed;
     }
+    if (any) { unlink_regular(custom_icon_file(icons_dir, bundle_id)); unlink_regular(custom_dir(icons_dir) / (bundle_id + ".fallback")); }   // a real icon replaces a fallback
     if (changed) touch_dir(icons_dir);
+}
+
+fs::path custom_icon_file(const fs::path& icons_dir, const std::string& bundle_id) {
+    if (!valid_desktop_bundle_id(bundle_id) || icons_dir.empty()) return {};
+    return custom_dir(icons_dir) / (bundle_id + ".png");
+}
+
+bool app_icon_is_fallback(const fs::path& icons_dir, const std::string& bundle_id) {
+    if (!valid_desktop_bundle_id(bundle_id) || icons_dir.empty()) return false;
+    struct stat st{};
+    return ::lstat((custom_dir(icons_dir) / (bundle_id + ".fallback")).c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+void install_fallback_icon(const fs::path& icons_dir, const std::string& bundle_id, const std::map<int, std::string>& pngs) {
+    if (!valid_desktop_bundle_id(bundle_id) || icons_dir.empty() || pngs.size() != 1) return;
+    const auto& [size, png] = *pngs.begin();
+    const auto clean = clean_icon_png(png, size);
+    if (!clean) return;
+    std::error_code ec;
+    fs::create_directories(custom_dir(icons_dir), ec);
+    if (std::find(std::begin(kIconSizes), std::end(kIconSizes), size) != std::end(kIconSizes)) {
+        install_app_icons(icons_dir, bundle_id, pngs);
+        unlink_regular(custom_icon_file(icons_dir, bundle_id));
+    } else if (!write_part_rename(custom_icon_file(icons_dir, bundle_id), *clean)) {
+        return;
+    }
+    write_part_rename(custom_dir(icons_dir) / (bundle_id + ".fallback"), "");
 }
 
 void remove_app_icons(const fs::path& icons_dir, const std::string& bundle_id) {
@@ -234,11 +268,14 @@ void remove_app_icons(const fs::path& icons_dir, const std::string& bundle_id) {
         struct stat st{};
         if (::lstat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::unlink(f.c_str()) == 0) changed = true;
     }
+    unlink_regular(custom_icon_file(icons_dir, bundle_id)); unlink_regular(custom_dir(icons_dir) / (bundle_id + ".fallback"));
     if (changed) touch_dir(icons_dir);
 }
 
 bool app_icons_installed(const fs::path& icons_dir, const std::string& bundle_id) {
     if (!valid_desktop_bundle_id(bundle_id) || icons_dir.empty()) return false;
+    struct stat cst{};
+    if (::lstat(custom_icon_file(icons_dir, bundle_id).c_str(), &cst) == 0 && S_ISREG(cst.st_mode)) return true;
     std::error_code ec;
     for (fs::directory_iterator it(icons_dir, ec), end; !ec && it != end; it.increment(ec)) {
         struct stat st{};

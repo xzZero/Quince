@@ -168,27 +168,37 @@ int main() {
     wsm::runtime::WsmdContext ctx{wsm_root, ui_dir, provisioner, runtime, share, guest_link, share_off_file,
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
     // P3 L1: the .desktop launchers follow the registry: at start, after an install, and when an app is removed.
+    std::mutex icons_mu;   // guest icons fetched by LauncherSync::prefetch, written by the install hook
+    std::map<std::string, std::map<int, std::string>> fetched_icons;
     wsm::runtime::LauncherSync launchers{wsm::runtime::launcher_paths(),
         [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); },
-        [&](const std::string& id) {   // idempotent: an app that already has hicolor files is not asked of the guest again
-            wsm::runtime::AppBundleInfo a;
-            { std::lock_guard<std::mutex> lk(apps_mu); if (!apps.find(id, a)) return; }
-            const auto icons_dir = launchers.paths.icons_dir;
-            if (wsm::runtime::app_icons_installed(icons_dir, id)) return;
+        [&](const std::string& id) {   // under LauncherSync::mu: writes only; the guest was asked in prefetch
             std::map<int, std::string> pngs;
-            if (a.bundle_path.ends_with(".app") && guest_link.connected()) {
-                const auto g = guest_ssh();
-                std::string out;
-                if (g && wsm::runtime::guest_exec(*g, wsm::runtime::guest_icon_command(a.bundle_path), 20000, &out) == 0)
-                    pngs = wsm::runtime::parse_icon_lines(out);
-            }
-            if (pngs.empty()) pngs = wsm::runtime::fallback_app_icon(wsm_root, id);
-            wsm::runtime::install_app_icons(icons_dir, id, pngs);
+            { std::lock_guard<std::mutex> lk(icons_mu); pngs = std::move(fetched_icons[id]); fetched_icons.erase(id); }
+            const auto icons_dir = launchers.paths.icons_dir;
+            if (!pngs.empty()) { wsm::runtime::install_app_icons(icons_dir, id, pngs); return; }
+            if (wsm::runtime::app_icons_installed(icons_dir, id)) return;
+            wsm::runtime::install_fallback_icon(icons_dir, id, wsm::runtime::fallback_app_icon(wsm_root, id));
         },
         [&](const std::string& id) { wsm::runtime::remove_app_icons(launchers.paths.icons_dir, id); }, {},
         [&](const std::string& id) { wsm::api::request("POST", "/api/apps/launch", *api_token, nlohmann::json{{"id", id}}.dump(), 10000, port); }};
+    launchers.prefetch = [&] {   // the guest is asked here, outside LauncherSync::mu
+        if (!guest_link.connected()) return;
+        for (const auto& a : [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); }()) {
+            const auto icons_dir = launchers.paths.icons_dir;
+            if (!wsm::runtime::valid_desktop_bundle_id(a.id) || !a.bundle_path.ends_with(".app")) continue;
+            if (wsm::runtime::app_icons_installed(icons_dir, a.id) && !wsm::runtime::app_icon_is_fallback(icons_dir, a.id)) continue;
+            const auto g = guest_ssh();
+            std::string out;
+            if (!g || wsm::runtime::guest_exec(*g, wsm::runtime::guest_icon_command(a.bundle_path), 20000, &out) != 0) continue;
+            auto pngs = wsm::runtime::parse_icon_lines(out);
+            if (!pngs.empty()) { std::lock_guard<std::mutex> lk(icons_mu); fetched_icons[a.id] = std::move(pngs); }
+        }
+    };
     launchers.sync();
-    installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) { launchers.on_installed(ids, open_after); };
+    installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) {
+        launchers.on_installed(ids, open_after);
+    };
     ctx.on_app_removed = [&](const wsm::runtime::AppBundleInfo& gone) { launchers.on_app_removed(gone); };
     ctx.remount_share = [&] { mounter.request(guest_link.connected()); };
     // P3 M1 (J24): write <runtime_socket_dir(root)>/quinced.quitting here before the signal.

@@ -157,6 +157,31 @@ int main() {
         CHECK(fb.size() == 1 && fb.at(32) == *clean);
         CHECK(fallback_app_icon(root.string(), "com.none").empty() && fallback_app_icon(root.string(), "../x").empty());
     }
+    // L2 review: a fallback of a size hicolor does not list goes to <data>/quince/icons and Icon= names that file.
+    {
+        const fs::path data = base / "data";
+        const fs::path hi = data / "icons/hicolor";
+        fs::create_directories(hi);
+        const std::string odd = make_png(100, pixels(100));
+        install_fallback_icon(hi, "com.odd", {{100, odd}});
+        const fs::path own = custom_icon_file(hi, "com.odd");
+        CHECK(own == data / "quince/icons/com.odd.png" && fs::is_regular_file(own));
+        CHECK(!fs::exists(hi / "100x100") && app_icons_installed(hi, "com.odd") && app_icon_is_fallback(hi, "com.odd"));
+        CHECK(slurp(own) == *clean_icon_png(odd, 100));
+        // a standard size stays in hicolor, with the marker
+        install_fallback_icon(hi, "com.std", {{32, good}});
+        CHECK(fs::is_regular_file(hi / "32x32/apps/quince.com.std.png") && !fs::exists(custom_icon_file(hi, "com.std")));
+        CHECK(app_icon_is_fallback(hi, "com.std"));
+        // the guest's real icon replaces a fallback and clears its marker and file
+        install_app_icons(hi, "com.odd", {{32, good}});
+        CHECK(!app_icon_is_fallback(hi, "com.odd") && !fs::exists(own) && fs::is_regular_file(hi / "32x32/apps/quince.com.odd.png"));
+        install_fallback_icon(hi, "com.odd", {{100, odd}});
+        remove_app_icons(hi, "com.odd");
+        remove_app_icons(hi, "com.std");
+        CHECK(!app_icons_installed(hi, "com.odd") && !fs::exists(own) && !app_icon_is_fallback(hi, "com.std"));
+        // no temp files are left behind
+        for (const auto& e : fs::recursive_directory_iterator(data)) CHECK(e.path().filename().string().find(".XXXXXX") == std::string::npos && e.path().extension() != ".part");
+    }
     fs::remove_all(base);
     return 0;
 }

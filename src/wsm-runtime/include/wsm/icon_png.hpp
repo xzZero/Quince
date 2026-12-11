@@ -33,6 +33,14 @@ void remove_app_icons(const std::filesystem::path& icons_dir, const std::string&
 // True when any size of the app's icon is already installed.
 bool app_icons_installed(const std::filesystem::path& icons_dir, const std::string& bundle_id);
 
+// Icons hicolor cannot show (a size outside kIconSizes) live at <data>/quince/icons/<id>.png; the .desktop Icon= is then
+// that absolute path. icons_dir is <data>/icons/hicolor.
+std::filesystem::path custom_icon_file(const std::filesystem::path& icons_dir, const std::string& bundle_id);
+// The one-entry fallback map: a standard size goes to hicolor, any other to custom_icon_file; both get a .fallback marker,
+// which a later install_app_icons (the guest's sips icon) clears.
+void install_fallback_icon(const std::filesystem::path& icons_dir, const std::string& bundle_id, const std::map<int, std::string>& pngs);
+bool app_icon_is_fallback(const std::filesystem::path& icons_dir, const std::string& bundle_id);
+
 // When sips gave nothing: P1's app_icon_file(root, id, ".png") cleaned at its own IHDR size
 // (<= 1024, file <= 8 MiB), as a one-entry map; empty when absent or invalid.
 std::map<int, std::string> fallback_app_icon(const std::string& root, const std::string& bundle_id);

@@ -20,7 +20,7 @@ std::string desktop_string(std::string_view s, std::string_view fallback);
 // "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
 std::string desktop_exec_quote(const std::string& path);
 
-struct DesktopEntry { std::string bundle_id, name; std::vector<std::string> mime_types; };
+struct DesktopEntry { std::string bundle_id, name; std::vector<std::string> mime_types; std::string icon_path; };   // icon_path: absolute, else Icon= is the themed name
 // "" when the bundle id is not a valid_desktop_bundle_id or the launcher path holds a control character.
 std::string desktop_entry_text(const DesktopEntry&, const std::filesystem::path& launcher_exe);
 
@@ -45,6 +45,7 @@ struct LauncherSync {
     std::function<void(const std::string&)> install_icons, remove_icons;   // L2
     RunFn run;
     std::function<void(const std::string& bundle_id)> launch;   // POST /api/apps/launch
+    std::function<void()> prefetch;   // slow guest work (icons), run by sync() before it takes mu; hooks then only write
     mutable std::mutex mu;   // serializes sync: it runs from start-up, install jobs and HTTP threads
     void sync(const std::string& except = {}) const;
     void on_installed(const std::vector<std::string>& ids, bool open_after) const;   // sync, then open the first app

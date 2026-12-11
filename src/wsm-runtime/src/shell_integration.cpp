@@ -1,5 +1,6 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/icon_png.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 
@@ -155,9 +156,10 @@ std::string desktop_entry_text(const DesktopEntry& e, const fs::path& launcher_e
     std::string types;
     for (const auto& t : e.mime_types) if (mime_ok(t)) types += t + ";";
     const std::string id = product::kAppIdPrefix + e.bundle_id;
+    const bool own_icon = !e.icon_path.empty() && e.icon_path[0] == '/' && !has_control(e.icon_path);
     return "[Desktop Entry]\nType=Application\nVersion=1.5\nName=" + desktop_string(e.name, e.bundle_id) +
            "\nComment=macOS app in Quince\nExec=" + desktop_exec_quote(launcher_exe.string()) + " " + e.bundle_id +
-           " %U\nTryExec=" + launcher_exe.string() + "\nIcon=" + id + "\nStartupWMClass=" + id + "\nStartupNotify=true\n" +
+           " %U\nTryExec=" + launcher_exe.string() + "\nIcon=" + (own_icon ? e.icon_path : id) + "\nStartupWMClass=" + id + "\nStartupNotify=true\n" +
            (types.empty() ? "" : "MimeType=" + types + "\n") + kMarker + e.bundle_id + "\n";
 }
 
@@ -179,12 +181,13 @@ void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo
     std::error_code ec;
     fs::create_directories(lp.apps_dir, ec);
     std::map<std::string, std::string> wanted;   // file name -> text
-    std::vector<std::string> ids;
     for (const auto& a : apps) {
-        const std::string text = desktop_entry_text({a.id, a.name, {}}, lp.launcher_exe);
+        if (install_icons && valid_desktop_bundle_id(a.id)) install_icons(a.id);   // before the entry: Icon= may point at the fallback file
+        const fs::path own = custom_icon_file(lp.icons_dir, a.id);
+        std::error_code iec;
+        const std::string text = desktop_entry_text({a.id, a.name, {}, !own.empty() && fs::is_regular_file(own, iec) ? own.string() : std::string()}, lp.launcher_exe);
         if (text.empty()) continue;
         wanted[desktop_file_id(a.id)] = text;
-        ids.push_back(a.id);
     }
     const std::string q = desktop_exec_quote(lp.launcher_exe.string());
     wanted[kInstallFile] = "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Install with Quince\nNoDisplay=true\nExec=" + q +
@@ -215,13 +218,13 @@ void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo
         if (n.rfind(".quince", 0) == 0 && d != std::string::npos && n.size() - d == 15) ::unlink(it->path().c_str());
     }
     for (const auto& [name, text] : wanted) write_atomic(lp.apps_dir, name, text);
-    if (install_icons) for (const auto& id : ids) install_icons(id);
 
     if (run || fs::exists("/usr/bin/update-desktop-database", ec))   // an injected run is always called
         (run ? run : RunFn(run_default))({"/usr/bin/update-desktop-database", "-q", lp.apps_dir.string()});
 }
 
 void LauncherSync::sync(const std::string& except) const {
+    if (prefetch && except.empty()) prefetch();   // never while holding mu: a slow guest must not block removals
     std::lock_guard<std::mutex> lk(mu);   // list and writes together: no sync recreates what another removed
     auto apps = list ? list() : std::vector<AppBundleInfo>{};
     std::erase_if(apps, [&](const AppBundleInfo& a) { return a.id == except; });
