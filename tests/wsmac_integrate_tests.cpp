@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -176,6 +177,21 @@ static int integrate_tests(const fs::path& base) {
     auto dq = p;
     dq.known_hosts = base / "a\"b";
     CHECK(!wsmac::integrate(dq, nl_err) && slurp(p.ssh_config) == quoted);
+    // S1 (F2 minor): ssh expands ${VAR} and reads a backslash in these values, and globs the
+    // Include path: refused, nothing written.
+    std::vector<wsmac::IntegratePaths> bads(6, p);
+    bads[0].key = base / "${HOME}" / "id";
+    bads[1].known_hosts = base / "a\\b";
+    bads[2].include_file = base / "conf*" / "ssh_config";
+    bads[3].include_file = base / "c?nf" / "ssh_config";
+    bads[4].include_file = base / "[c]onf" / "ssh_config";
+    bads[5].exe = base / "${x}" / "quince";
+    for (const auto& bad : bads) {
+        std::ostringstream bad_err;
+        CHECK(!wsmac::integrate(bad, bad_err) && !bad_err.str().empty());
+        CHECK(slurp(p.ssh_config) == quoted && !fs::exists(bad.include_file) && !fs::exists(p.include_file) && !fs::exists(backup));
+    }
+    CHECK(!wsmac::ssh_config_quote("/a\\b") && !wsmac::ssh_config_quote("/a${b}"));
 
     // L4: no key, nothing written.
     auto nokey = p;
@@ -201,6 +217,38 @@ static int integrate_tests(const fs::path& base) {
     fs::create_symlink(base / "dotfiles", p.ssh_config);
     CHECK(!wsmac::integrate(p, link_err) && fs::is_symlink(p.ssh_config));
     fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): a start marker without an end marker: a warning, and one managed block on top.
+    const std::string orphan = "# >>> quince >>>\nHost a\n";
+    spit(p.ssh_config, orphan);
+    std::ostringstream warn;
+    CHECK(wsmac::integrate(p, warn) && warn.str().find("without") != std::string::npos);
+    CHECK(slurp(p.ssh_config) == "# >>> quince >>>\n" + inc_line + "\n# <<< quince <<<\n" + orphan);
+    CHECK(wsmac::integrate_remove(p, err) && slurp(p.ssh_config) == orphan);
+    fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): no config at first (.quince-none), then ~/.ssh/config turned into a link:
+    // --remove empties the link's target, it never deletes it.
+    CHECK(wsmac::integrate(p, err) && fs::exists(p.ssh_config.string() + ".quince-none"));
+    const fs::path linked = base / "dotfiles" / "linked";
+    spit(linked, slurp(p.ssh_config));
+    fs::remove(p.ssh_config);
+    fs::create_symlink(linked, p.ssh_config);
+    CHECK(wsmac::integrate_remove(p, err) && fs::is_symlink(p.ssh_config) && fs::exists(linked) && slurp(linked).empty());
+    CHECK(!fs::exists(p.ssh_config.string() + ".quince-none"));
+    fs::remove(p.ssh_config);
+
+    // S1 (F2 minor): ~/.ssh cannot be made: nothing is written, Quince's own ssh config neither.
+    if (::geteuid() != 0) {   // root writes anywhere
+        auto ro = p;
+        ro.ssh_config = base / "ro-home" / ".ssh" / "config";
+        fs::create_directories(ro.ssh_config.parent_path().parent_path());
+        ::chmod(ro.ssh_config.parent_path().parent_path().c_str(), 0555);
+        std::ostringstream ro_err;
+        const bool ro_ok = wsmac::integrate(ro, ro_err);
+        ::chmod(ro.ssh_config.parent_path().parent_path().c_str(), 0755);
+        CHECK(!ro_ok && !ro_err.str().empty() && !fs::exists(p.include_file) && !fs::exists(p.desktop_file));
+    }
     return 0;
 }
 

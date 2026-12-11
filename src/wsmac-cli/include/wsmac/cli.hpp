@@ -80,14 +80,16 @@ struct IntegratePaths {
 std::optional<IntegratePaths> integrate_paths(const std::string& home, const std::string& xdg_config_home,
                                               const std::string& xdg_data_home, const std::string& root,
                                               const std::filesystem::path& exe, std::ostream& err);
-// Single-quoted for sh (' -> '\''), % -> %%; nullopt if it holds a newline or '"'.
+// Single-quoted for sh (' -> '\''), % -> %%; nullopt if it holds a newline, '"', '\' or '${'.
 std::optional<std::string> ssh_config_quote(const std::string& path);
 // "..." with " ` $ backslash-escaped, \ as \\\\ and % -> %% (Desktop Entry spec, Exec key).
 std::string desktop_exec_quote(const std::string& path);
 // Backs the config up once (or notes that there was none), then writes exactly one block, in the
-// file's own line ends, at the very top. remove takes the block out and
-// gives back the original bytes when the file was not edited since; otherwise it keeps the edits.
-// Both are safe to repeat.
+// file's own line ends, at the very top. The block (managed by quince: rewritten or removed
+// whole) is the lines from "# >>> quince >>>" through "# <<< quince <<<", each at the start of a
+// line; a start line with no end line after it is left alone, with a warning on err. remove
+// takes the block out and gives back the original bytes when the file was not edited since;
+// otherwise it keeps the edits. Both are safe to repeat.
 bool integrate(const IntegratePaths& p, std::ostream& err);
 bool integrate_remove(const IntegratePaths& p, std::ostream& err);
 // --ssh-proxy: copies in_fd -> 127.0.0.1:port and back to out_fd until the guest closes; EOF on

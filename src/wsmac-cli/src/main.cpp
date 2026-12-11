@@ -122,9 +122,15 @@ int main(int argc, char** argv) {
     if (verb == Verb::Integrate) {   // host files only: no service needed
         const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
         std::error_code ec;
+        // The resolved path is pinned in the ssh config and launcher: a versioned install or a
+        // replaced binary needs --integrate again (P3).
         const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (ec) {
+            std::cerr << "quince: cannot find this program's own path (/proc/self/exe: " << ec.message() << "); nothing was changed\n";
+            return 1;
+        }
         const auto paths = wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), root, exe, std::cerr);
-        if (!paths || ec) return 1;
+        if (!paths) return 1;
         const bool ok = parsed.opt.remove ? wsmac::integrate_remove(*paths, std::cerr) : wsmac::integrate(*paths, std::cerr);
         if (ok) std::cout << (parsed.opt.remove ? "Removed" : "Added") << " the ssh entry \"" << wsm::product::kGuestHostKeyAlias << "\" and the Quince shell launcher.\n";
         return ok ? 0 : 1;

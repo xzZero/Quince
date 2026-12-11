@@ -34,7 +34,12 @@ std::string ssh_escape(const std::string& s) {
     for (char c : s) out += c == '%' ? std::string("%%") : std::string(1, c);
     return out;
 }
-bool ssh_quotable(const std::string& s) { return s.find_first_of("\"\n\r") == std::string::npos; }
+// ssh ends a quoted value at '"' or a newline, reads '\' as an escape and expands ${VAR}.
+bool ssh_quotable(const std::string& s) {
+    return s.find_first_of("\"\n\r\\") == std::string::npos && s.find("${") == std::string::npos;
+}
+// The Include path is a glob(7) pattern too.
+bool include_quotable(const std::string& s) { return ssh_quotable(s) && s.find_first_of("*?[") == std::string::npos; }
 
 // Offset of the first line, at or after from, that starts with marker; npos if none.
 size_t find_line(const std::string& text, const std::string& marker, size_t from = 0) {
@@ -112,7 +117,10 @@ bool replace_file(const fs::path& p, const std::string& s, mode_t mode, uid_t ui
     std::string tmp = p.string() + ".quince-tmp-XXXXXX";
     const int fd = ::mkostemp(tmp.data(), O_CLOEXEC);
     if (fd < 0) { err << "quince: cannot write " << p.string() << "\n"; return false; }
-    bool ok = ::fchmod(fd, mode) == 0 && ::fchown(fd, uid, gid) == 0;
+    // fchown only for a change: an unchanged owner must not fail on a group the user left.
+    struct stat st{};
+    bool ok = ::fchmod(fd, mode) == 0 && ::fstat(fd, &st) == 0 &&
+              ((st.st_uid == uid && st.st_gid == gid) || ::fchown(fd, uid, gid) == 0);
     for (size_t done = 0; ok && done < s.size();) {
         const ssize_t n = ::write(fd, s.data() + done, s.size() - done);
         if (n < 0 && errno == EINTR) continue;
@@ -126,6 +134,7 @@ bool replace_file(const fs::path& p, const std::string& s, mode_t mode, uid_t ui
         err << "quince: cannot replace " << p.string() << "\n";
         return false;
     }
+    wsm::core::secret_detail::fsync_dir(p.parent_path());   // the rename itself survives a crash
     return true;
 }
 bool write_private(const fs::path& p, const std::string& s, std::ostream& err) {
@@ -207,14 +216,20 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
     }
     // Everything is checked before anything is written.
     const auto proxy = ssh_config_quote(p.exe.string());
-    bool quotable = proxy && ssh_quotable(p.include_file.string());
+    bool quotable = proxy && include_quotable(p.include_file.string());
     for (const auto& h : p.hosts) quotable = quotable && ssh_quotable(h.key.string()) && ssh_quotable(h.known_hosts.string());
     if (!quotable || !ssh_quotable(p.key.string()) || !ssh_quotable(p.known_hosts.string())) {
-        err << "quince: a path holds a newline or a '\"', which an ssh config cannot hold; nothing was changed\n";
+        err << "quince: a path holds a newline, '\"', '\\' or '${' (or '*', '?', '[' in " << p.include_file.string()
+            << "), which an ssh config cannot hold as is; nothing was changed\n";
         return false;
     }
     const auto current = read_file(p.ssh_config, err);
     if (!current) return false;
+    // The managed block: the lines from kStart through kEnd, both at the start of a line.
+    if (const size_t start = find_line(current->bytes, kStart);
+        start != std::string::npos && find_line(current->bytes, kEnd, start) == std::string::npos)
+        err << "quince: warning: " << p.ssh_config.string() << " has a '" << kStart << "' line without '" << kEnd
+            << "'; that line is left as is and a new block goes on top\n";
 
     // Quince's own ssh config. StrictHostKeyChecking yes: --ssh-proxy returns from wait_for_guest
     // only after quinced pinned the key (I12). The agent-off options are explicit because the
@@ -228,12 +243,9 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
     };
     std::string inc = host(wsm::product::kGuestHostKeyAlias, "", p.key, p.known_hosts);
     for (const auto& h : p.hosts) inc += host(std::string(wsm::product::kGuestHostKeyAlias) + "-" + h.instance, h.instance, h.key, h.known_hosts);
-    if (!wsm::core::write_secret_file(p.include_file, inc)) {
-        err << "quince: cannot write " << p.include_file.string() << "\n";
-        return false;
-    }
 
-    // ~/.ssh/config: back up the original once, then exactly one block at the very top.
+    // ~/.ssh/config: back up the original once, then exactly one block at the very top. Quince's
+    // own ssh config is written only once ~/.ssh and the backup are in place.
     const fs::path ssh_dir = p.ssh_config.parent_path();
     std::error_code ec;
     if (!current->exists && !fs::exists(fs::symlink_status(ssh_dir, ec)) && !wsm::core::ensure_private_dir(ssh_dir)) {
@@ -244,6 +256,10 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
     if (find_line(text, kStart) == std::string::npos && !fs::exists(backup_of(p.ssh_config), ec) &&
         !fs::exists(absent_of(p.ssh_config), ec)) {
         if (!write_private(current->exists ? backup_of(p.ssh_config) : absent_of(p.ssh_config), text, err)) return false;
+    }
+    if (!wsm::core::write_secret_file(p.include_file, inc)) {
+        err << "quince: cannot write " << p.include_file.string() << "\n";
+        return false;
     }
     const size_t first_nl = text.find('\n');
     const std::string eol = first_nl != std::string::npos && first_nl > 0 && text[first_nl - 1] == '\r' ? "\r\n" : "\n";
@@ -270,7 +286,8 @@ bool integrate_remove(const IntegratePaths& p, std::ostream& err) {
     bool ok = true;
     // The block sits at the top, so the file without it is the original unless the user edited it since.
     if (was_absent) {
-        if (stripped.empty()) fs::remove(file->path, ec);
+        // Removed only when it is still ~/.ssh/config itself, never a link's target.
+        if (stripped.empty() && file->path == p.ssh_config) fs::remove(file->path, ec);
         else ok = put(stripped);
     } else if (file->exists && stripped != file->bytes) {
         ok = put(stripped);
