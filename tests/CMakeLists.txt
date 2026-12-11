@@ -75,6 +75,11 @@ add_executable(wsmac_setup_payload_tests wsmac_setup_payload_tests.cpp)
 target_link_libraries(wsmac_setup_payload_tests PRIVATE quince-core)
 add_dependencies(wsmac_setup_payload_tests fake_reims_ctl)
 add_test(NAME wsmac_setup_payload_tests COMMAND wsmac_setup_payload_tests $<TARGET_FILE:fake_reims_ctl>)
+# A5a: the core route table on a temp root, with the fake reims-ctl.
+add_executable(wsmac_wsmd_routes_tests wsmac_wsmd_routes_tests.cpp)
+target_link_libraries(wsmac_wsmd_routes_tests PRIVATE quince-core)
+add_dependencies(wsmac_wsmd_routes_tests fake_reims_ctl)
+add_test(NAME wsmac_wsmd_routes_tests COMMAND wsmac_wsmd_routes_tests $<TARGET_FILE:fake_reims_ctl>)
 target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
 add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
 target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
@@ -149,7 +154,9 @@ set(QUINCE_TESTS_NOT_PORTED
     wsmac_session_tests.cpp
     wsmac_storage_move_tests.cpp
     wsmac_usb_filter_tests.cpp
-    wsmac_wsmd_routes_tests.cpp
+    wsmac_wsmd_routes_desktop_tests.cpp
+    wsmac_wsmd_routes_instances_tests.cpp
+    wsmac_wsmd_routes_interop_tests.cpp
     wsmacpath-tests.sh
 )
 

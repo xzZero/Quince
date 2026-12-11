@@ -108,7 +108,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/port_forwarder.hpp` | port | P2 | |
 | `src/wsm-runtime/include/wsm/port_rules.hpp` | port | P3 | manual port rules (QMP hostfwd); includes `ssh_port.hpp` (Winsock) |
 | `src/wsm-runtime/include/wsm/progress_watch.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | P1 done C2; P1 done K5 |
+| `src/wsm-runtime/include/wsm/provisioner.hpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a |
 | `src/wsm-runtime/include/wsm/qemu_extra_args.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/recovery_script.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/reims_args.hpp` | builds | P0 | `reims_args.cpp` is the port; K5: `create_args` takes graphics and network |
@@ -147,7 +147,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/window_streamer.hpp` | port | P3 | keeps JXA watcher protocol; Win32 input → Wayland. Includes `wsm/compositor.hpp` (delete): B3 must cut it |
 | `src/wsm-runtime/include/wsm/wsmac_config.hpp` | port | P1 | `%USERPROFILE%\.wsmacconfig` → `$XDG_CONFIG_HOME/quince`; P1 done K1 |
-| `src/wsm-runtime/include/wsm/wsmd_routes.hpp` | port | P1 | |
+| `src/wsm-runtime/include/wsm/wsmd_routes.hpp` | port | P1 | P1 done A5a |
 | `src/wsm-runtime/src/api_router.cpp` | port | P1 | P1 done A2 |
 | `src/wsm-runtime/src/app_installer.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
 | `src/wsm-runtime/src/app_registry.cpp` | port | P1 | moved to P1 by owner ruling 2026-12-10; P1 done A6 |
@@ -164,7 +164,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/keychain.cpp` | port | P2 | |
 | `src/wsm-runtime/src/macos_profile.cpp` | builds | P0 | K1: every table row sets every field (-Wmissing-field-initializers); K5: `reims_metal` (Tahoe only) |
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | |
-| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5 |
+| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1; P1 done K5 |
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
@@ -185,7 +185,10 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI; drop its `wsm/compositor.hpp` use |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 adds a WebKitGTK `quince-manager` |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9) |
-| `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | |
+| `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a |
+| `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp` |
+| `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp` |
+| `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp` |
 | `src/wsm-runtime/wsm.rc` | delete | P0 | Windows resource file |
 | `src/wsm-runtime/wsmac.manifest` | delete | P0 | Windows manifest (UTF-8 code page, R4) |
 | `src/wsmac-bench/CMakeLists.txt` | port | P3 | development tool, never packaged; links DXGI/psapi |
@@ -326,7 +329,10 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_vm_toml_tests.cpp` | port | P1 | P1 done K1 |
 | `tests/wsmac_webdav_tests.cpp` | port | P1 | P1 done E1 |
 | `tests/wsmac_window_pixels_tests.cpp` | builds | P0 | |
-| `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a |
+| `tests/wsmac_wsmd_routes_desktop_tests.cpp` | port | P3 | new in P1 A5a: the desktop group's checks moved from `wsmac_wsmd_routes_tests.cpp` |
+| `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks) |
+| `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp` |
+| `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh` |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
 | `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script |

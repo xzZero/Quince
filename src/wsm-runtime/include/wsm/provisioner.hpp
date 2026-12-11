@@ -61,6 +61,7 @@ struct ProvPlan {
     int minutes = 45;
     bool socket_path_ok = true;              // reims-ctl's qmp.sock and WSMac's own sockets fit AF_UNIX
     std::string socket_problem;              // what to tell the user when !socket_path_ok
+    std::string graphics;                    // K5: graphics_for(the chosen macOS, [runtime] graphics)
 };
 
 class Provisioner {

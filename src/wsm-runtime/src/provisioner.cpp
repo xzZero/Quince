@@ -327,6 +327,7 @@ ProvPlan Provisioner::plan() const {
         }
     }
     const MacosProfile& profile = *macos_profile(setup_macos());   // sizes per macOS version (TD-29)
+    p.graphics = graphics_for(&profile, load_wsmac_config(wsmac_config_path()).runtime_graphics);
     if (!p.reuse_installer || p.installer_online) p.macos_name = profile.name;
     // An online installer is Apple's recovery image: macOS itself still downloads during the install.
     p.download_bytes = p.reuse_installer && !p.installer_online ? 0 : profile.download_bytes;

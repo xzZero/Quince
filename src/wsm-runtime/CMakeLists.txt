@@ -26,6 +26,7 @@ add_library(quince-core STATIC
     src/vm_paths.cpp
     src/vm_toml.cpp
     src/webdav_server.cpp
+    src/wsmd_routes.cpp
 )
 target_include_directories(quince-core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
