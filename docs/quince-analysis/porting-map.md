@@ -29,8 +29,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-compositor/` | delete | P0 | DirectComposition/DXGI `RootlessCompositor`; P3 Wayland client takes its role. `window_streamer.hpp` and `wsm_cli.cpp` include `wsm/compositor.hpp`: B3 must cut that include |
 | `src/wsm-services/` | delete | P0 | Win32 services, `ClipboardBridge`; P3 uses `wl-copy`/`wl-paste` |
 | `src/wsm-core/CMakeLists.txt` | port | P1 | Linux CMake build; P1 done K1 |
-| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock) |
-| `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc` |
+| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4 |
+| `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc`; P1 done A4 |
 | `src/wsm-core/include/wsm/api_token.hpp` | port | P1 | token stored through `secret_file` (0600 file) instead of DPAPI |
 | `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name |
 | `src/wsm-core/include/wsm/ini.hpp` | builds | P0 | |
@@ -91,7 +91,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh` |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets |
+| `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/input_map.hpp` | port | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 ports the VK/`KeyMapper` parts; K1 moved the pure part to `keyboard_map.hpp` |
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
@@ -154,7 +154,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/guest_setup.cpp` | port | P1 | |
 | `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings |
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/http_server.cpp` | port | P1 | |
+| `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
 | `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | |
 | `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | |
 | `src/wsm-runtime/src/job_runner.cpp` | builds | P0 | |
@@ -263,7 +263,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac-offline-setup-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-pick-disk-tests.sh` | builds | P0 | guest script test |
 | `tests/wsmac-sim-tests.sh` | builds | P0 | guest script test |
-| `tests/wsmac_api_client_tests.cpp` | port | P1 | |
+| `tests/wsmac_api_client_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_api_router_tests.cpp` | port | P1 | P1 done A2 |
 | `tests/wsmac_app_quit_tests.cpp` | builds | P0 | needs `window_streamer.hpp`, which includes `wsm/compositor.hpp` (delete): B3 must cut that include |
 | `tests/wsmac_app_registry_json_tests.cpp` | port | P3 | |
@@ -281,7 +281,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_guest_setup_tests.cpp` | port | P1 | |
 | `tests/wsmac_host_proxy_tests.cpp` | builds | P0 | |
 | `tests/wsmac_http_message_tests.cpp` | builds | P0 | |
-| `tests/wsmac_http_server_tests.cpp` | port | P1 | |
+| `tests/wsmac_http_server_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_input_map_tests.cpp` | port | P3 | K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
 | `tests/wsmac_instance_archive_tests.cpp` | port | P4 | |
 | `tests/wsmac_instance_snapshot_tests.cpp` | port | P4 | |

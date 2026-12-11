@@ -84,11 +84,16 @@ inline std::optional<pid_t> loopback_tcp_owner(uint16_t local_port, uint16_t rem
     return detail::first(loopback_tcp_owners(local_port, remote_port, proc));
 }
 
-// Owner pid of the socket listening on 127.0.0.1:port, where the API listens; a listener on
-// another address (0.0.0.0, a LAN address) is never taken for it. nullopt if none.
-inline std::optional<pid_t> tcp_listener_owner(uint16_t port, const std::filesystem::path& proc = "/proc") {
+// Owner pids of the socket listening on 127.0.0.1:port, where the API listens; a listener on
+// another address (0.0.0.0, a LAN address) is never taken for it. Empty if none is readable.
+inline std::vector<pid_t> tcp_listener_owners(uint16_t port, const std::filesystem::path& proc = "/proc") {
     const auto inode = detail::tcp_inode(proc, detail::loopback_endpoint(port), "", "0A");
-    return inode ? detail::first(detail::socket_owners(proc, *inode)) : std::nullopt;
+    return inode ? detail::socket_owners(proc, *inode) : std::vector<pid_t>{};
+}
+
+// One owner pid of that listener (the first scanned); see tcp_listener_owners for a shared socket.
+inline std::optional<pid_t> tcp_listener_owner(uint16_t port, const std::filesystem::path& proc = "/proc") {
+    return detail::first(tcp_listener_owners(port, proc));
 }
 
 } // namespace wsm::core
