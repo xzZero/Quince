@@ -261,6 +261,7 @@ P7 iOS, P8 release and packaging.
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-icon-tests.sh` | builds | P3 | new in M2: every hicolor PNG is n x n |
 | `tests/js/theme_tokens_test.js` | builds | P3 | new in M2: resolved theme tokens equal the snapshot |
+| `tests/js/version_badge_test.js` | port | P3 | B1: the macOS version and GPU badge |
 | `tests/js/linux_wording_test.js` | builds | P3 | new in M3: no Windows or WSMac wording in the Manager pages outside the About credits |
 | `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
