@@ -1120,6 +1120,36 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
+    // P3 M3: Pin to dash. Adds or removes quince.<id>.desktop in GNOME Shell's favorite-apps; nothing else in the list changes.
+    r.add({"POST", "/api/apps/pin", [&ctx](const HttpRequest& req, const json& j) {
+        const auto id = j.find("id"), pinned = j.find("pinned");
+        if (id == j.end() || !id->is_string() || pinned == j.end() || !pinned->is_boolean())
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "id and pinned are required."}});
+        AppBundleInfo app;
+        if (!wsm::runtime::valid_desktop_bundle_id(id->get<std::string>()) || !find_app(ctx, id->get<std::string>(), app))
+            return wsm::http::json_response(404, {{"ok", false}, {"error", "That app isn't in the library."}});
+        const std::string entry = std::string(wsm::product::kAppIdPrefix) + app.id + ".desktop";
+        std::string cur;
+        if (run_gsettings(ctx, {"get", "org.gnome.shell", "favorite-apps"}, &cur) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", "Couldn't read the dash. GNOME Shell's settings aren't available."}});
+        std::vector<std::string> favs;   // the quoted names of the GVariant list "['a.desktop', 'b.desktop']"
+        for (size_t at = 0; (at = cur.find('\'', at)) != std::string::npos;) {
+            const size_t end = cur.find('\'', at + 1);
+            if (end == std::string::npos) break;
+            favs.push_back(cur.substr(at + 1, end - at - 1));
+            at = end + 1;
+        }
+        const auto have = std::find(favs.begin(), favs.end(), entry);
+        if (pinned->get<bool>() == (have != favs.end())) return wsm::http::json_response(200, {{"ok", true}});   // nothing to change
+        if (pinned->get<bool>()) favs.push_back(entry); else favs.erase(have);
+        std::string value = "[";
+        for (size_t i = 0; i < favs.size(); ++i) value += (i ? ", '" : "'") + favs[i] + "'";
+        value += "]";
+        if (run_gsettings(ctx, {"set", "org.gnome.shell", "favorite-apps", value}, nullptr) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", "Couldn't change the dash."}});
+        return wsm::http::json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
     r.add({"POST", "/api/apps/install", [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         const std::string file = j.at("path").get<std::string>();

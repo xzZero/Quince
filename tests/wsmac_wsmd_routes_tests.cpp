@@ -887,6 +887,34 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         const std::string real = theme().at("accent_system").get<std::string>();
         CHECK(real.size() == 7 && real[0] == '#');
     }
+    {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.
+        wsm::runtime::AppBundleInfo a;
+        a.id = "com.apple.Safari";
+        a.name = "Safari";
+        a.bundle_path = "/Applications/Safari.app";
+        { std::lock_guard<std::mutex> l(apps_mu); apps.upsert(a); }
+        std::string favorites = "['org.gnome.Nautilus.desktop']";
+        std::vector<std::vector<std::string>> sets;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            if (argv.size() == 3 && argv[0] == "get") { if (out) *out = favorites + "\n"; return 0; }
+            sets.push_back(argv);
+            if (argv.size() == 4 && argv[0] == "set") favorites = argv[3];
+            return 0;
+        };
+        auto pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);
+        CHECK(sets.size() == 1 && sets[0] == std::vector<std::string>({"set", "org.gnome.shell", "favorite-apps",
+            "['org.gnome.Nautilus.desktop', 'quince.com.apple.Safari.desktop']"}));
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);   // already pinned: nothing written
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":false})"));
+        CHECK(pin.status == 200 && sets.size() == 2 && favorites == "['org.gnome.Nautilus.desktop']");
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.example.Nope","pinned":true})"));
+        CHECK(pin.status == 404 && sets.size() == 2);
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari"})"));
+        CHECK(pin.status == 400 && sets.size() == 2);
+        ctx.gsettings = nullptr;
+    }
     return 0;
 }
 

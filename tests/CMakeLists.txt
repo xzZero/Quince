@@ -170,7 +170,7 @@ add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOU
 find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
-            settings_nav:app.js settings_sync:app.js settings_pages:app.js contrast:styles.css
+            settings_nav:app.js settings_sync:app.js settings_pages:app.js linux_wording:app.js contrast:styles.css
             settings_keyboard:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)

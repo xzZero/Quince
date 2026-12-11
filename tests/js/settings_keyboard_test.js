@@ -67,7 +67,7 @@ function world() {
   check($("kb-leftCtrl-now").textContent === "Sends Control" && $("kb-leftSuper-now").textContent === "Sends Command", "mac-style shown: " + $("kb-leftCtrl-now").textContent);
   check($("restart-banner").hidden === true, "no restart banner: it applies at once");
   // L-603: the switch to mac-style turned Capture on; the page says so and shows the switch on.
-  check($("toast").textContent === "Send Windows shortcuts to macOS was turned on for the Mac layout." && $("toast").dataset.tone !== "bad",
+  check($("toast").textContent === "Send desktop shortcuts to macOS was turned on for the Mac layout." && $("toast").dataset.tone !== "bad",
     "capture note: " + $("toast").textContent);
   check($("cfg-kb-capture").getAttribute("aria-checked") === "true", "capture shown on after mac-style");
 
@@ -141,6 +141,6 @@ function world() {
   check(/<input id="kb-test"[^>]*aria-describedby="d-kb-test kb-test-result"/.test(html), "test field described by its result");
   check(/id="kb-test-result"[^>]*role="status"[^>]*aria-live="polite"/.test(html), "result read by Narrator");
   check(/id="cfg-kb-translate"[^>]*role="switch"/.test(html) && /id="cfg-kb-capture"[^>]*role="switch"/.test(html), "switches");
-  check(/Win\+L/.test(html), "the page says Win+L stays with Windows");
+  check(/may keep some keys/.test(html), "the page says the desktop may keep some keys");
   done("settings_keyboard_test");
 })();
