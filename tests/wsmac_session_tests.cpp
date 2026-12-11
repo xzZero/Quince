@@ -269,19 +269,19 @@ static int run() {
         CHECK(wait_child(q, 5000) == 137);   // the fake would have exited 0 or 130, not 137, without the SIGKILL
         CHECK(gone(fake));
     }
-    {   // SIGTERM (as `timeout` sends it): one kill -15 helper, then 143 within 6 s. The stop call
-        // takes 3 s and ssh would run 20 s: the 5 s grace counts from the signal, not from after the call.
+    {   // SIGTERM (as `timeout` sends it): one kill -15 helper, then 143 within 7.5 s. The stop call
+        // takes 4 s and ssh would run 20 s: the 5 s grace counts from the signal, not from after the call (9 s).
         const std::string id = "00000000000000cc";
         clear_log();
         setenv("WSMAC_FAKE_SSH_SLEEP_MS", "20000", 1);
-        setenv("WSMAC_FAKE_SSH_PROBE_SLEEP_MS", "3000", 1);
+        setenv("WSMAC_FAKE_SSH_PROBE_SLEEP_MS", "4000", 1);
         const pid_t q = fork_session(g, "sleep 100", id);
         CHECK(q > 0);
         CHECK(wait_for("arg:sleep 100\n", 5000));
         const auto t0 = std::chrono::steady_clock::now();
         kill(q, SIGTERM);
-        CHECK(wait_child(q, 6000) == 143);
-        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(6));
+        CHECK(wait_child(q, 7500) == 143);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(7500));
         unsetenv("WSMAC_FAKE_SSH_PROBE_SLEEP_MS");
         setenv("WSMAC_FAKE_SSH_SLEEP_MS", "5000", 1);
         CHECK(helpers_with("kill -15 ") == 1 && helpers_with("kill -2 ") == 0);
