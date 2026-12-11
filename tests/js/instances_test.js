@@ -60,23 +60,13 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   check(!rowOf(w, "work").textContent.includes("Metal"), "no graphics from wsmacd: no GPU part");
   const pickers = $("versions-list").children;
   check(pickers.length === 2 && pickers[0].textContent.includes("macOS Tahoe · reims Metal") && pickers[1].textContent.includes("macOS Sonoma · fallback display, no Metal"), "picker rows: " + $("versions-list").textContent);
-  s.posts.length = 0;
   await $("pick-version-tahoe").click(); await settle();
-  check($("new-instance-note").hidden === true, "reims entry: no Metal warning");
+  check($("version-note").hidden === true, "reims entry: no Metal warning");
   await $("pick-version-sonoma").click(); await settle();
   const L312 = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
-  check($("new-instance-note").hidden === false && $("new-instance-note").textContent === L312, "L-312 text: " + $("new-instance-note").textContent);
-  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "nothing sent before Start");
-  $("new-instance-name").value = "Bad Name!"; $("new-instance-licence").checked = true;
-  await $("new-instance-start").click(); await settle();
-  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "invalid name refused in the page");
-  $("new-instance-name").value = "work2"; $("new-instance-licence").checked = false;
-  await $("new-instance-start").click(); await settle();
-  check(!s.posts.some((p) => p.path === "/api/setup/begin"), "licence must be accepted");
-  $("new-instance-licence").checked = true;
-  await $("new-instance-start").click(); await settle();
-  const begin = s.posts.find((p) => p.path === "/api/setup/begin");
-  check(begin && begin.body.instance === "work2" && begin.body.macos === "sonoma" && begin.body.license_accepted === true, "begin body: " + JSON.stringify(begin));
+  check($("version-note").hidden === false && $("version-note").textContent === L312, "L-312 text: " + $("version-note").textContent);
+  check(!s.posts.length, "picking sends nothing");
+
   // ---- Narrator: one name per button; the row can take focus ----
   check($("make-default-work").getAttribute("aria-label") === "Make work the default instance", "button name: " + $("make-default-work").getAttribute("aria-label"));
   check(rowOf(w, "work").getAttribute("tabindex") === "-1", "row focusable from script only (keyboard order unchanged)");

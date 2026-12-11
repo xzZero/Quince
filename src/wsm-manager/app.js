@@ -1291,13 +1291,13 @@ async function refreshInstances(focusName) {
   let r, v;
   try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
-  // Each version is a row with its GPU text; "Set up" opens the new-instance form (B1).
+  // Each version is a row with its GPU text; "Select" shows the no-Metal note.
   if (versions.length) {
     $("versions-list").replaceChildren(...versions.filter((x) => x && typeof x.slug === "string").map((x) => {
       const row = document.createElement("div");
       row.append(versionBadge(x.name, 0, x.graphics) + (x.supported ? "" : " (not verified)") + " ");
       const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.id = `pick-version-${x.slug}`;
-      b.textContent = "Set up"; b.setAttribute("aria-label", `Set up a new ${x.name} instance`);
+      b.textContent = "Select"; b.setAttribute("aria-label", `Show details of ${x.name}`);
       b.onclick = () => pickVersion(x);
       row.append(b);
       return row;
@@ -1342,27 +1342,11 @@ async function refreshInstances(focusName) {
   if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
 }
 
-// New instance: pick a version, read the no-Metal note (L-312), then start setup (POST /api/setup/begin).
-let pickedVersion = null;
+// Picking a version shows its Metal note (L-312) before anything else; setting up a new instance is P4 V2.
 function pickVersion(x) {
-  pickedVersion = x.slug;
-  $("new-instance").hidden = false;
-  $("new-instance-note").hidden = x.graphics !== "vmware-svga";
-  $("new-instance-note").textContent = NO_METAL;
-  $("new-instance-name").focus();
+  $("version-note").hidden = x.graphics !== "vmware-svga";
+  $("version-note").textContent = NO_METAL;
 }
-$("new-instance-start").onclick = async () => {
-  const name = $("new-instance-name").value;
-  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) { toast("Name the instance with up to 32 lowercase letters, digits or hyphens.", "bad"); return; }
-  if (!$("new-instance-licence").checked) { toast("Accept the macOS licence to set up macOS.", "bad"); return; }
-  if (!pickedVersion) return;
-  const b = $("new-instance-start"); b.disabled = true;
-  let r; try { r = await api("/api/setup/begin", { method: "POST", json: { instance: name, macos: pickedVersion, license_accepted: true, via: "setup wizard" } }); } catch { r = null; }
-  b.disabled = false;
-  const ok = r && r.ok !== false;
-  toast(ok ? `Setting up ${name}.` : (r && r.error) || "Couldn't start the setup.", ok ? "" : "bad");
-  if (ok) $("new-instance").hidden = true;
-};
 
 // File access for wsmac (C0, L-314): Quince opens the pane in macOS and reads the result; the user
 // turns Full Disk Access for sshd-keygen-wrapper on or off there.
