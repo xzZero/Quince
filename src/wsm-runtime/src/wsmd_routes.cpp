@@ -693,7 +693,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         json applies = json::object();
         for (const auto& k : kWsmacSettableKeys) applies[k.key] = k.now ? "now" : "restart";
         json keyboard_map = json::object();   // KB-2: what each key sends now, for the Manager's key test
-        json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "windows-style"},
+        json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "pc-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
                     {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys}};
         for (int i = 0; i < 7; ++i) {

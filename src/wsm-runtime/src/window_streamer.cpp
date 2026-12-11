@@ -2025,9 +2025,30 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
 }
 
 
-// P3 W3: Wayland scroll (value120, wheel_steps) and evdev keys come with input_map.hpp's port;
-// until then neither is forwarded.
-bool WindowStreamer::on_scroll(const proto::InputScrollEvent&) { return false; }
+// Scroll in wheel notches, Wayland's sign (positive = down, right); the Wayland host already turned
+// axis_value120 / axis_discrete into notches and continuous touchpad axes into dy / 15.
+bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
+    GuestWin g;
+    if (!lookup(ev.window_id, g)) return false;
+    if (!focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) return true;
+    queue_abs(g.x + ev.x, g.y + ev.y);
+    // wheel_steps counts up as positive, as the QEMU wheel buttons do: Wayland's vertical axis is reversed.
+    const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, -ev.delta_y);
+    // One queued item per wheel message and direction; the input thread merges notches into few HID reports.
+    const bool natural = natural_scroll_.load();
+    for (const auto [n, b] : {std::pair{steps.y, wheel_button(true, steps.y, natural)},
+                              std::pair{steps.x, wheel_button(false, steps.x, natural)}}) {
+        if (n == 0) continue;
+        std::string events = "W";
+        for (int i = 0; i < std::abs(n); ++i) {
+            if (i) events += ',';
+            events += std::string("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"") + b +
+                      "\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"" + b + "\"}}";
+        }
+        queue_events(events);
+    }
+    return true;
+}
 
 // Releases in the runtime what it holds but the host no longer does (all = everything held).
 // Wayland gives no global key or button state: only the keyboard leave (on_focus_lost, all) and
@@ -2037,6 +2058,7 @@ void WindowStreamer::release_held_input(bool all, const std::string& except_key,
     std::vector<const char*> buttons;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
+        if (all) { keys_.reset(); down_codes_.clear(); }
         for (auto it = held_keys_.begin(); it != held_keys_.end();) {
             if (it->first != except_key && all) {
                 keys.push_back(it->first);
@@ -2068,8 +2090,72 @@ void WindowStreamer::on_focus_lost() {
 }
 
 
-// P3 W3: on_key maps evdev codes through KeyMapper (keys_) and restores set_keyboard.
-bool WindowStreamer::on_key(const proto::InputKeyEvent&) { return false; }
+void WindowStreamer::set_keyboard(const KeyboardMap& map) {
+    {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        keys_.map = map;
+    }
+    sink_.inhibit_shortcuts(map.capture_system_keys);   // outside held_mu_: sink calls never wait on us
+}
+
+bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
+    if ((ev.window_id & kIdBase) == 0) return false;
+    std::vector<QKey> events;   // one key, or a translated shortcut (translateShortcuts)
+    std::string q;
+    {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        q = map_evdev_to_qcode(keys_.map, ev.evdev_code);
+        if (q.empty()) return true;
+        if (ev.pressed) down_codes_.insert(ev.evdev_code);
+        else down_codes_.erase(ev.evdev_code);
+        events = keys_.key(ev.evdev_code, ev.pressed != 0, [this](uint32_t c) { return down_codes_.count(c) > 0; });
+        for (const auto& e : events) {
+            if (e.down) held_keys_[e.qcode] = e.code;
+            else held_keys_.erase(e.qcode);
+        }
+    }
+    for (const auto& e : events)
+        if (e.qcode == "meta_l" || e.qcode == "meta_r") command_down_.store(e.down);
+    if (ev.pressed && command_down_.load() && (q == "w" || q == "q")) {
+        // Command+W / Command+Q: the frontmost app (top normal window) is being closed.
+        std::lock_guard<std::mutex> lk(mu_);
+        const GuestWin* top = nullptr;
+        for (const auto& [wid, w] : wins_) if (app_layer(w.layer) && (!top || w.z > top->z)) top = &w;
+        if (top) user_close_ms_[top->pid] = now_ms();
+    }
+    for (const auto& e : events)
+        queue_events(std::string("E{\"type\":\"key\",\"data\":{\"down\":") + (e.down ? "true" : "false") +
+                     ",\"key\":{\"type\":\"qcode\",\"data\":\"" + e.qcode + "\"}}}");
+    return true;
+}
+
+void WindowStreamer::bind_input(desktop::HostEvents& h) {
+    h.pointer = [this](uint64_t id, double x, double y) {
+        ptr_x_.store(static_cast<int>(std::lround(x))); ptr_y_.store(static_cast<int>(std::lround(y)));
+        proto::InputMouseMoveEvent e{}; e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load();
+        on_mouse_move(e);
+    };
+    h.button = [this](uint64_t id, const char* name, bool down) {
+        const std::string n = name;
+        proto::InputMouseButtonEvent e{};
+        e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load(); e.pressed = down;
+        e.button = n == "left" ? 0 : n == "right" ? 1 : n == "middle" ? 2 : 3;   // side, extra: ignored by on_mouse_button
+        on_mouse_button(e);
+    };
+    h.scroll = [this](uint64_t id, double dx, double dy) {
+        proto::InputScrollEvent e{};
+        e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load();
+        e.delta_x = static_cast<float>(dx); e.delta_y = static_cast<float>(dy);
+        on_scroll(e);
+    };
+    h.key = [this](uint64_t id, uint32_t code, bool down) {
+        proto::InputKeyEvent e{};
+        e.window_id = id; e.evdev_code = code; e.pressed = down;
+        on_key(e);
+    };
+    // The keyboard left every Mac window: nothing may stay held in macOS (beta.1 release_held_input).
+    h.focus = [this](uint64_t, bool focused) { if (!focused) on_focus_lost(); };
+}
 
 void WindowStreamer::debug_key(const std::string& q) {
     for (char c : q) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return;

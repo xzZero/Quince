@@ -11,13 +11,14 @@
 //     coordinates and injected over QMP (input-send-event), so the app receives them as HID input.
 // Limits (honest): windows that overlap inside the runtime show whatever is on top there; titles
 // are app names (L-303); the macOS menu bar is not mirrored yet (W4, L-306).
-// P3: #include "wsm/input_map.hpp" (Win32 virtual keys) is cut on Linux; P3 ports keyboard mapping to Wayland and restores set_keyboard and keys_.
+#include "wsm/input_map.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/wayland_host.hpp"
 #include "wsm/window_sink.hpp"
 
 #include <sys/types.h>
@@ -169,7 +170,13 @@ public:
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
-    // P3: void set_keyboard(const KeyboardMap& map);
+    // Also turns the sink's shortcuts inhibitor on or off (keyboard.captureSystemKeys).
+    void set_keyboard(const KeyboardMap& map);
+    // [input] scrollDirection = natural (true) or traditional (false, the default) from now on.
+    void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
+    // The input half of the host's events (pointer, button, scroll, key, focus) calls the on_* members
+    // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread.
+    void bind_input(desktop::HostEvents& ev);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -379,13 +386,15 @@ private:
     // in that gap.
     std::map<uint32_t, int64_t> user_close_ms_;
     std::atomic<bool> command_down_{false};
-    // Keys (qcode -> Windows VK) and mouse buttons (bit 0 left, 1 right, 2 middle) the runtime
-    // has seen pressed and not released. A release that never arrives (focus moved to the Start
-    // menu with the Windows key down) left Control held in macOS: left clicks became right
+    // Keys (qcode -> evdev code) and mouse buttons (bit 0 left, 1 right, 2 middle) the runtime
+    // has seen pressed and not released. A release that never arrives (keyboard focus left the
+    // window with Super held) left Control held in macOS: left clicks became right
     // clicks and typing turned into Control shortcuts.
     std::mutex held_mu_;
     std::map<std::string, uint32_t> held_keys_;
-    // P3: KeyMapper keys_;   // (held_mu_) [keyboard]: Windows keys to the Mac keys (KB-1)
+    std::set<uint32_t> down_codes_;   // (held_mu_) evdev keys down now: Wayland has no global key state
+    KeyMapper keys_;   // (held_mu_) [keyboard]: evdev keys to the Mac keys (KB-1)
+    std::atomic<int> ptr_x_{0}, ptr_y_{0};   // the last pointer position (window points) for scroll and button events
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
@@ -424,6 +433,7 @@ private:
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    std::atomic<bool> natural_scroll_{false};   // [input] scrollDirection; Settings sets it on another thread
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 

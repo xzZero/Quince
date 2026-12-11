@@ -1127,9 +1127,9 @@ $("cfg-proxy-mode").onchange = async () => {
 // [keyboard] in .wsmacconfig: a preset, one override per key and two switches (in CFG_TOGGLES).
 // wsmacd applies each change at once and sends keyboard_map, what every key sends now; the test
 // box shows a key press as macOS gets it from that map.
-const KB_KEYS = ["leftCtrl", "rightCtrl", "leftWin", "rightWin", "leftAlt", "rightAlt", "capsLock"];
-const KB_CODES = { ControlLeft: "leftCtrl", ControlRight: "rightCtrl", MetaLeft: "leftWin", MetaRight: "rightWin", OSLeft: "leftWin",
-  OSRight: "rightWin", AltLeft: "leftAlt", AltRight: "rightAlt", CapsLock: "capsLock" };
+const KB_KEYS = ["leftCtrl", "rightCtrl", "leftSuper", "rightSuper", "leftAlt", "rightAlt", "capsLock"];
+const KB_CODES = { ControlLeft: "leftCtrl", ControlRight: "rightCtrl", MetaLeft: "leftSuper", MetaRight: "rightSuper", OSLeft: "leftSuper",
+  OSRight: "rightSuper", AltLeft: "leftAlt", AltRight: "rightAlt", CapsLock: "capsLock" };
 const KB_NAMES = { command: "Command", control: "Control", option: "Option", capsLock: "Caps Lock", escape: "Escape", none: "" };
 const KB_SHORTCUTS = "CVXZASFWTNQ";   // translateShortcuts: Ctrl plus one of these sends Command
 let kbMap = null, kbTranslate = false;

@@ -23,7 +23,7 @@ static int presets() {
 static int overrides() {
     // Names in .wsmacconfig: the keys and what they send.
     CHECK(keyboard_key_index("leftCtrl") == 0 && keyboard_key_index("rightCtrl") == 1);
-    CHECK(keyboard_key_index("leftWin") == 2 && keyboard_key_index("rightWin") == 3);
+    CHECK(keyboard_key_index("leftSuper") == 2 && keyboard_key_index("rightSuper") == 3);
     CHECK(keyboard_key_index("leftAlt") == 4 && keyboard_key_index("rightAlt") == 5 && keyboard_key_index("capsLock") == 6);
     CHECK(keyboard_key_index("LeftCtrl") == -1 && keyboard_key_index("shift") == -1 && keyboard_key_index("") == -1);
     CHECK(mac_key_from_name("command") == MacKey::Command && mac_key_from_name("control") == MacKey::Control);

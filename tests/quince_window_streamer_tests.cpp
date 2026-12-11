@@ -6,6 +6,7 @@
 
 #include "support/fake_sink.hpp"
 
+#include <linux/input-event-codes.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -364,6 +365,64 @@ void test_vnc_frames_and_qmp_input() {
             return s.find("input-send-event") != std::string::npos && s.find("\"button\":\"left\"") != std::string::npos;
         });
     }, 5000));
+
+    // P3 W3: evdev keys through the KeyMapper (pc-style: Ctrl sends Command) and Wayland scroll.
+    {
+        const auto qmp_has = [&](const std::string& a, const std::string& b = {}) {
+            return wait_until([&] {
+                std::lock_guard<std::mutex> l(qmu);
+                return std::any_of(qmp_lines.begin(), qmp_lines.end(), [&](const std::string& s) {
+                    return s.find(a) != std::string::npos && s.find(b) != std::string::npos;
+                });
+            }, 5000);
+        };
+        KeyboardMap kb;   // captureSystemKeys: the sink's shortcuts inhibitor follows the setting
+        kb.capture_system_keys = true;
+        ws.set_keyboard(kb);
+        CHECK(has(sink.calls(), "inhibit on"));
+        kb.capture_system_keys = false;
+        ws.set_keyboard(kb);
+        CHECK(has(sink.calls(), "inhibit off"));
+        wsm::proto::InputMouseButtonEvent rel = press;
+        rel.pressed = 0;
+        CHECK(ws.on_mouse_button(rel));
+        wsm::proto::InputKeyEvent k{};
+        k.window_id = WindowStreamer::kIdBase | 7;
+        k.evdev_code = KEY_LEFTCTRL; k.pressed = 1;
+        CHECK(ws.on_key(k));
+        CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\""));
+        k.evdev_code = KEY_BACK; CHECK(ws.on_key(k));                      // unmapped: swallowed
+        k.window_id = 7; k.evdev_code = KEY_C; CHECK(!ws.on_key(k));       // not a Mac window
+        k.window_id = WindowStreamer::kIdBase | 7;
+        ws.on_focus_lost();                                                 // keyboard leave: Command goes up
+        CHECK(qmp_has("\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\""));
+        {   // the same through the host's events: a key down, then the keyboard leaves the window
+            wsm::desktop::HostEvents he;
+            ws.bind_input(he);
+            he.key(WindowStreamer::kIdBase | 7, KEY_RIGHTCTRL, true);
+            CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_r\""));
+            he.focus(WindowStreamer::kIdBase | 7, false);
+            CHECK(qmp_has("\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"meta_r\""));
+        }
+        // Wayland positive y = down; the default (traditional) direction sends wheel-up for it.
+        wsm::proto::InputScrollEvent sc{};
+        sc.window_id = WindowStreamer::kIdBase | 7; sc.x = 5; sc.y = 6;
+        const auto scroll = [&](float dx, float dy) {
+            { std::lock_guard<std::mutex> l(qmu); qmp_lines.clear(); }
+            sc.delta_x = dx; sc.delta_y = dy;
+            return ws.on_scroll(sc);
+        };
+        CHECK(scroll(0, 2.0f));
+        CHECK(qmp_has("\"button\":\"wheel-up\""));
+        CHECK(scroll(0, -1.0f));
+        CHECK(qmp_has("\"button\":\"wheel-down\""));
+        CHECK(scroll(1.0f, 0));
+        CHECK(qmp_has("\"button\":\"wheel-right\""));
+        ws.set_natural_scroll(true);
+        CHECK(scroll(0, -1.0f));
+        CHECK(qmp_has("\"button\":\"wheel-up\""));   // natural: the Wayland sign as it comes
+        ws.set_natural_scroll(false);
+    }
     vnc_done = true;
     const auto t0 = std::chrono::steady_clock::now();
     ws.stop();

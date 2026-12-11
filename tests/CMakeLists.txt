@@ -27,7 +27,8 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsm_qmp_inheritance_tests wsm_qmp_input_tests wsmac_api_router_tests wsmac_secret_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
-        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests)
+        wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests
+        wsmac_input_map_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -37,6 +38,7 @@ target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DI
 target_compile_definitions(wsm_app_sync_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
 target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")
+target_compile_definitions(wsmac_input_map_tests PRIVATE WSM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 add_executable(fake_reims_ctl fake_reims_ctl.cpp)
 add_executable(wsmac_reims_runner_tests wsmac_reims_runner_tests.cpp)
@@ -229,7 +231,6 @@ list(APPEND _sh_registered wsmac-keychain-tests.sh)
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
     wsmac_bundle_id_tests.cpp
-    wsmac_input_map_tests.cpp
     wsmac_instance_archive_tests.cpp
     wsmac_instance_snapshot_tests.cpp
     wsmac_port_rules_tests.cpp

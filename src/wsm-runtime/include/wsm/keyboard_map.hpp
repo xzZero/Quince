@@ -1,6 +1,6 @@
 #pragma once
-// KB-1 [keyboard]: the pure KeyboardMap part of input_map.hpp (no <windows.h>), which
-// wsmac_config.hpp and wsmd_routes.hpp need; input_map.hpp keeps the VK and KeyMapper parts (P3).
+// KB-1 [keyboard]: the pure KeyboardMap part of input_map.hpp (no <linux/input-event-codes.h>), which
+// wsmac_config.hpp and wsmd_routes.hpp need; input_map.hpp keeps the evdev and KeyMapper parts (P3 W3).
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -8,18 +8,18 @@
 
 namespace wsm::runtime {
 
-// KB-1 [keyboard] in .wsmacconfig: what the Ctrl, Windows, Alt and Caps Lock keys send to macOS.
-// windows-style (the default) is vk_to_qcode above; mac-style is a Mac keyboard's layout.
+// KB-1 [keyboard] in .wsmacconfig: what the Ctrl, Super, Alt and Caps Lock keys send to macOS.
+// pc-style (the default): Ctrl sends Command, Super sends Control, Alt sends Option; mac-style is a Mac keyboard's layout.
 enum class MacKey : uint8_t { Preset, Command, Control, Option, CapsLock, Escape, None };
 
 // The keys with a setting, in this order: KeyboardMap::keys and keyboard_target use the index.
-inline constexpr const char* kKeyboardKeys[7] = {"leftCtrl", "rightCtrl", "leftWin", "rightWin", "leftAlt", "rightAlt", "capsLock"};
+inline constexpr const char* kKeyboardKeys[7] = {"leftCtrl", "rightCtrl", "leftSuper", "rightSuper", "leftAlt", "rightAlt", "capsLock"};
 
 struct KeyboardMap {
-    bool mac_style = false;                // preset: false = windows-style, true = mac-style
+    bool mac_style = false;                // preset: false = pc-style, true = mac-style
     std::array<MacKey, 7> keys{};          // per-key overrides; Preset = the preset's choice
     bool translate_shortcuts = false;      // Ctrl (sending Control) plus C V X Z A S F W T N Q sends Command
-    bool capture_system_keys = false;      // the compositor's hook takes Alt+Tab, Win+... from Windows
+    bool capture_system_keys = false;      // the Wayland shortcuts inhibitor takes Alt+Tab, Super+... from the compositor
 };
 
 // Index of a key name in kKeyboardKeys (case as written there); -1 for any other name.

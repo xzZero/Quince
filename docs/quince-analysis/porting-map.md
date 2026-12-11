@@ -94,7 +94,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
-| `src/wsm-runtime/include/wsm/input_map.hpp` | port | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 ports the VK/`KeyMapper` parts; K1 moved the pure part to `keyboard_map.hpp` |
+| `src/wsm-runtime/include/wsm/input_map.hpp` | builds | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 W3 ported the evdev table (`evdev_to_qcode`), `KeyMapper`, `wheel_button` and the Wayland wheel path; no `<windows.h>` |
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar` |
 | `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9); P2 done D1 (plan_interop with realpath containment, trusted_binary, ShowFolders/systemd-run launch) |
@@ -307,7 +307,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_host_proxy_tests.cpp` | builds | P0 | P1 done G1 |
 | `tests/wsmac_http_message_tests.cpp` | builds | P0 | |
 | `tests/wsmac_http_server_tests.cpp` | port | P1 | P1 done A4 |
-| `tests/wsmac_input_map_tests.cpp` | port | P3 | K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
+| `tests/wsmac_input_map_tests.cpp` | builds | P3 | P3 W3: registered, evdev and axis_value120 checks; K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
 | `tests/wsmac_instance_archive_tests.cpp` | port | P4 | |
 | `tests/wsmac_instance_snapshot_tests.cpp` | port | P4 | |
 | `tests/wsmac_integrate_tests.cpp` | port | P2 | P2 done F2 |
@@ -337,7 +337,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
 | `tests/wsmac_storage_move_tests.cpp` | port | P4 | |
 | `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | |
-| `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp`, deleted with it) |
+| `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp` and its test left with the import; the Wayland shortcuts inhibitor, `zwp_keyboard_shortcuts_inhibit_manager_v1`, replaces the Windows hook, P3 W3) |
 | `tests/wsmac_updater_tests.cpp` | delete | P0 | updater removed |
 | `tests/wsmac_usb_filter_tests.cpp` | port | P3 | USB passthrough device filter |
 | `tests/wsmac_utf8_paths_tests.cpp` | delete | P0 | tests the Windows UTF-8 code page and long paths (R4), removed (spec 5.2) |

@@ -636,12 +636,12 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), body)); };
         auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body); };
         auto g = get();
-        CHECK(g.at("values").at("keyboard.preset") == "windows-style" && g.at("values").at("keyboard.leftCtrl") == "default");
+        CHECK(g.at("values").at("keyboard.preset") == "pc-style" && g.at("values").at("keyboard.leftCtrl") == "default");
         CHECK(g.at("values").at("keyboard.translateShortcuts") == false && g.at("values").at("keyboard.captureSystemKeys") == false);
         CHECK(g.at("applies").at("keyboard.preset") == "now" && g.at("applies").at("keyboard.captureSystemKeys") == "now");
         // keyboard_map: what each key sends after the preset and overrides (the Manager's key test).
-        CHECK(g.at("keyboard_map") == nlohmann::json({{"leftCtrl", "command"}, {"rightCtrl", "command"}, {"leftWin", "control"},
-                                                       {"rightWin", "control"}, {"leftAlt", "option"}, {"rightAlt", "option"},
+        CHECK(g.at("keyboard_map") == nlohmann::json({{"leftCtrl", "command"}, {"rightCtrl", "command"}, {"leftSuper", "control"},
+                                                       {"rightSuper", "control"}, {"leftAlt", "option"}, {"rightAlt", "option"},
                                                        {"capsLock", "capsLock"}}));
         auto ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");
         CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
@@ -661,24 +661,24 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"key":"keyboard.capsLock","value":"escape"})").status == 200);
         g = get();
         CHECK(g.at("values").at("keyboard.preset") == "mac-style" && g.at("values").at("keyboard.capsLock") == "escape");
-        CHECK(g.at("keyboard_map").at("leftCtrl") == "control" && g.at("keyboard_map").at("leftWin") == "command");
+        CHECK(g.at("keyboard_map").at("leftCtrl") == "control" && g.at("keyboard_map").at("leftSuper") == "command");
         CHECK(g.at("keyboard_map").at("capsLock") == "escape");
         // Refused: unknown keys and values, and a change that would leave no Command key.
         CHECK(post(R"({"key":"keyboard.leftShift","value":"command"})").status == 400);
-        CHECK(post(R"({"key":"keyboard.leftWin","value":"cmd"})").status == 400);
+        CHECK(post(R"({"key":"keyboard.leftSuper","value":"cmd"})").status == 400);
         CHECK(post(R"({"key":"keyboard.preset","value":"linux"})").status == 400);
-        CHECK(post(R"({"key":"keyboard.leftWin","value":"option"})").status == 200);   // right Win is still Command
+        CHECK(post(R"({"key":"keyboard.leftSuper","value":"option"})").status == 200);   // right Win is still Command
         const auto applied_before = applied.size();
-        auto refused = post(R"({"key":"keyboard.rightWin","value":"none"})");
+        auto refused = post(R"({"key":"keyboard.rightSuper","value":"none"})");
         CHECK(refused.status == 400 &&
               nlohmann::json::parse(refused.body).at("error").get<std::string>().find("no Command key") != std::string::npos);
         CHECK(applied.size() == applied_before);   // nothing applied
-        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
+        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftSuper = option\n");
         // Other keys do not touch the keyboard.
         CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
-        // Back to windows-style: Capture stays as it is (L-603, kept simple).
+        // Back to pc-style: Capture stays as it is (L-603, kept simple).
         CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":true})").status == 200);
-        CHECK(post(R"({"key":"keyboard.preset","value":"windows-style"})").status == 200);
+        CHECK(post(R"({"key":"keyboard.preset","value":"pc-style"})").status == 200);
         CHECK(get().at("values").at("keyboard.captureSystemKeys") == true && applied.back().capture_system_keys);
         ctx.apply_keyboard = nullptr;
     }
