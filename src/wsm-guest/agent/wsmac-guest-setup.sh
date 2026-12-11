@@ -4,7 +4,7 @@
 # any command line. Idempotent: running it again only updates what changed.
 #
 # From the host (guest_setup.hpp):
-#   WSMAC_SHARES         the share table, "name<TAB>Windows root" per line; empty removes every link
+#   WSMAC_SHARES         the share table, "name<TAB>host root" per line; empty removes every link
 #   WSMAC_APPEND_PATH    "false" leaves the interop shims off PATH ([interop] appendWindowsPath)
 #   WSMAC_TOKEN          the interop token (32 hex), stored in ~/.wsmac/interop-token, mode 600
 #   WSMAC_API_PORT       wsmacd's API port, for the interop shim
@@ -42,12 +42,13 @@ install_payload() {
 
 $sudo mkdir -p "$bin" "$shims" "$libexec" "$root/etc/paths.d" "$root/Library/WSM" "$root/Library/LaunchDaemons" || exit 1
 
-install_payload wsmac_payload_wsmacpath "$bin/wsmacpath" 755 || exit 1
+install_payload wsmac_payload_wsmacpath "$bin/quincepath" 755 || exit 1
+$sudo rm -f "$bin/wsmacpath" "$shims/code.exe" "$shims/explorer.exe"   # names of the Windows-era install
 
-# The interop shim: one file, called through links named after the Windows programs.
+# The interop shim: one file, called through links named after the programs it stands for (xdg-open, code).
 wsmac_payload_interop_port() { wsmac_payload_interop | sed "s/@WSMAC_API_PORT@/$WSMAC_API_PORT/g"; }
 install_payload wsmac_payload_interop_port "$shims/wsmac-interop" 755 || exit 1
-for name in code code.exe explorer.exe; do
+for name in code xdg-open; do
     $sudo ln -sfn wsmac-interop "$shims/$name" || exit 1
 done
 
@@ -61,7 +62,7 @@ install_payload wsmac_payload_paths "$root/etc/paths.d/wsmac" 644 || exit 1
 install_payload wsmac_payload_boot "$libexec/wsmac-boot.sh" 755 || exit 1
 install_payload wsmac_payload_plist "$root/Library/LaunchDaemons/com.wsmac.boot.plist" 644 || exit 1
 
-# The share table for wsmacpath ("name<TAB>Windows root" per line).
+# The share table for wsmacpath ("name<TAB>host root" per line).
 wsmac_payload_shares() { printf '%s' "${WSMAC_SHARES-}"; }
 install_payload wsmac_payload_shares "$root/usr/local/wsmac/shares" 644 || exit 1
 

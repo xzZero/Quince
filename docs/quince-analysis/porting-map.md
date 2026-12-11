@@ -56,7 +56,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/agent/wsm-trim.sh` | builds | P0 | guest script |
 | `src/wsm-guest/agent/wsmac-boot.sh` | builds | P0 | guest script |
 | `src/wsm-guest/agent/wsmac-devtools.sh` | builds | P0 | guest script |
-| `src/wsm-guest/agent/wsmac-guest-setup.sh` | builds | P0 | guest script |
+| `src/wsm-guest/agent/wsmac-guest-setup.sh` | port | P2 | guest script; names for Linux interop; P2 done C2 |
 | `src/wsm-guest/agent/wsmac-interop.sh` | port | P2 | `.exe` allowlist → Linux programs (spec 9) |
 | `src/wsm-guest/agent/wsmac-keychain.sh` | builds | P0 | guest script; host side `keychain.cpp` is P2 |
 | `src/wsm-guest/agent/wsmac-sim.sh` | builds | P0 | guest script (used in P7) |

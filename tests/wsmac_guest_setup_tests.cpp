@@ -30,8 +30,8 @@ namespace {
 const std::string kToken = "0123456789abcdef0123456789abcdef";
 using Shares = std::vector<wsm::runtime::Share>;
 const auto RW = wsm::runtime::DriveAccess::ReadWrite;
-const Shares kFirst = {{"C", "/srv/c", RW}, {"D", "/srv/d", RW}, {"proj b", "/home/u/Code/proj b", RW}, {".dot", "/srv/.dot", RW}};
-const Shares kSecond = {{"C", "/srv/c", RW}};
+const Shares kFirst = {{"Quince-share", "/home/u/Quince-share", RW}, {"data", "/home/u/data", RW}, {"proj b", "/home/u/Code/proj b", RW}, {".dot", "/srv/.dot", RW}};
+const Shares kSecond = {{"Quince-share", "/home/u/Quince-share", RW}};
 
 bool rejected(const wsm::runtime::GuestSetupFiles& f, const Shares& shares, const std::string& token) {
     try { guest_setup_stdin(f, shares, true, token, 17521, "v"); } catch (const std::invalid_argument&) { return true; }
@@ -56,7 +56,7 @@ int main() {
     // P4 E3: Git credential sharing on (the first run) and off by default (the second).
     CHECK(in.find("WSMAC_GIT_CREDENTIALS='true'\n") != std::string::npos && in.find("wsmac_payload_git_credential() {") != std::string::npos);
     CHECK(guest_setup_stdin(*files, kSecond, true, kToken, 17521, "v").find("WSMAC_GIT_CREDENTIALS='false'\n") != std::string::npos);
-    CHECK(in.rfind("WSMAC_SHARES='C\t/srv/c\nD\t/srv/d\nproj b\t/home/u/Code/proj b\n.dot\t/srv/.dot\n'\n", 0) == 0);
+    CHECK(in.rfind("WSMAC_SHARES='Quince-share\t/home/u/Quince-share\ndata\t/home/u/data\nproj b\t/home/u/Code/proj b\n.dot\t/srv/.dot\n'\n", 0) == 0);
     // The host proxy (loopback as 10.0.2.2); with none, every proxy variable is empty.
     // The bypass list always starts with 10.0.2.2, so the share URL and its token skip the proxy (A2-7 M1).
     CHECK(in.find("WSMAC_PROXY_HTTP='10.0.2.2:3128'\nWSMAC_PROXY_HTTPS='10.0.2.2:3128'\nWSMAC_PROXY_BYPASS='10.0.2.2,*.corp,10.*'\n"
@@ -143,7 +143,7 @@ int main() {
     }
     unsetenv("WSMAC_FAKE_SSH_LOG");
 
-    // The script itself, twice (C D, then C without the shims on PATH), under bash.
+    // The script itself, twice (Quince-share data, then Quince-share without the shims on PATH), under bash.
     std::ofstream(base / "first", std::ios::binary) << in;
     std::ofstream(base / "second", std::ios::binary) << guest_setup_stdin(*files, kSecond, false, kToken, 17521, "v-test");
     // Paths from the build and the test's own temp dir: no quote in them.

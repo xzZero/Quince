@@ -1,6 +1,6 @@
 #!/bin/sh
 # Guest interop shim, installed as /usr/local/wsmac/bin/wsmac-interop with links named after the
-# allowlisted Windows programs (code, code.exe, explorer.exe). It asks wsmacd on the host to start
+# allowlisted Windows programs (xdg-open, code). It asks wsmacd on the host to start
 # the program named by $0 with these arguments; the host decides what is allowed (P2 D1).
 # Only $PWD and the arguments are sent, never file contents. The token travels in a header file,
 # never in argv. WSMAC_TEST_ROOT and WSMAC_CURL exist for host tests only.

@@ -36,7 +36,7 @@ chmod +x "$base/bin/git"
 printf '[user]\n\tname = Someone\n[credential]\n\thelper = osxkeychain\n' > "$base/home/.gitconfig"
 cp "$base/home/.gitconfig" "$base/gitconfig.orig"
 
-# First run: shares C, D and the folder share "proj b"; Git credential sharing on.
+# First run: shares Quince-share, data and the folder share "proj b"; Git credential sharing on.
 sh -s < "$first" > "$base/out1" 2>&1 || { echo "FAIL first run:"; cat "$base/out1"; fail=1; }
 check test -x "$base/usr/local/wsmac/bin/git-credential-wsmac"
 check grep -qx 'port=17521' "$base/usr/local/wsmac/bin/git-credential-wsmac"
@@ -45,16 +45,18 @@ check test "$(cat "$base/home/.gitconfig")" = "$(cat "$base/gitconfig.orig"; pri
 sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run again"; fail=1; }
 check test "$(grep -c '^# >>> wsmac >>>$' "$base/home/.gitconfig")" = 1
 check test "$(grep -c 'git-credential-wsmac' "$base/home/.gitconfig")" = 1
-check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
-check test "$(readlink "$base/Volumes/D")" = /Users/wsm/Windows/D
+check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Windows/Quince-share
+check test "$(readlink "$base/Volumes/data")" = /Users/wsm/Windows/data
 check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
 check test "$(readlink "$base/Volumes/.dot")" = /Users/wsm/Windows/.dot
 check grep -qxF "proj b	/home/u/Code/proj b" "$base/usr/local/wsmac/shares"
-check test -x "$base/usr/local/wsmac/bin/wsmacpath"
 check test -x "$base/usr/local/wsmac/interop/wsmac-interop"
 check grep -qx 'port=17521' "$base/usr/local/wsmac/interop/wsmac-interop"
 check test "$(readlink "$base/usr/local/wsmac/interop/code")" = wsmac-interop
-check test "$(readlink "$base/usr/local/wsmac/interop/explorer.exe")" = wsmac-interop
+check test -x "$base/usr/local/wsmac/bin/quincepath" -a ! -e "$base/usr/local/wsmac/bin/wsmacpath"
+check test "$(readlink "$base/usr/local/wsmac/interop/xdg-open")" = wsmac-interop
+check test ! -e "$base/usr/local/wsmac/interop/code.exe" -a ! -L "$base/usr/local/wsmac/interop/code.exe"
+check test ! -e "$base/usr/local/wsmac/interop/explorer.exe" -a ! -L "$base/usr/local/wsmac/interop/explorer.exe"
 check test "$(cat "$base/etc/paths.d/wsmac")" = "$(printf '/usr/local/wsmac/bin\n/usr/local/wsmac/interop')"
 check test -x "$base/usr/local/wsmac/libexec/wsmac-boot.sh"
 check grep -q com.wsmac.boot "$base/Library/LaunchDaemons/com.wsmac.boot.plist"
@@ -81,7 +83,7 @@ check grep -qF -- '-setproxybypassdomains|USB LAN|' "$base/ns.log"
 check test "$(grep -c -e '^-setwebproxy|' -e '^-setsecurewebproxy|' -e '^-setautoproxyurl|' "$base/ns.log")" = 0
 check grep -qF 'bypass list not set for USB LAN' "$base/out1b"
 
-# Second run: share C only, interop shims off PATH. D and "proj b" go; nothing else in /Volumes changes.
+# Second run: share Quince-share only, interop shims off PATH. data and "proj b" go; nothing else in /Volumes changes.
 # No proxy now: only what WSMac set is turned off, macOS's default bypass list is back, and the marker goes.
 : > "$base/ns.log"
 sh -s < "$second" > "$base/out2" 2>&1 || { echo "FAIL second run:"; cat "$base/out2"; fail=1; }
@@ -97,11 +99,11 @@ check test ! -e "$base/usr/local/wsmac/proxy"
 : > "$base/ns.log"
 sh -s < "$second" > /dev/null 2>&1 || { echo "FAIL third run"; fail=1; }
 check test ! -s "$base/ns.log"
-check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
-check test ! -e "$base/Volumes/D" -a ! -L "$base/Volumes/D"
+check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Windows/Quince-share
+check test ! -e "$base/Volumes/data" -a ! -L "$base/Volumes/data"
 check test ! -e "$base/Volumes/proj b" -a ! -L "$base/Volumes/proj b"
 check test ! -e "$base/Volumes/.dot" -a ! -L "$base/Volumes/.dot"                  # L3: dot names too
-check test "$(cat "$base/usr/local/wsmac/shares")" = "$(printf 'C\t/srv/c')"
+check test "$(cat "$base/usr/local/wsmac/shares")" = "$(printf 'Quince-share\t/home/u/Quince-share')"
 check test -d "$base/Volumes/Installer"
 check test "$(readlink "$base/Volumes/X")" = /elsewhere
 check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Windows/Q
