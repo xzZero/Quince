@@ -212,6 +212,7 @@ P7 iOS, P8 release and packaging.
 | `tests/fixtures/ios-sample/` | port | P7 | sample Xcode project for the iOS Simulator acceptance run |
 | `tests/fixtures/qemu-img-snapshot-l.txt` | port | P4 | `qemu-img snapshot -l` output for `instance_snapshot` |
 | `tests/fixtures/reims-gpus.txt` | builds | P0 | |
+| `tests/fixtures/reims-gpus-linux.txt` | builds | P1 | new in P1 K4 (NVIDIA plan N1 capture or synthesized); P1 done K4 |
 | `tests/fixtures/reims-pins/` | delete | P0 | fixture of `tests/reims_pins_check.ps1` (delete) |
 | `tests/fixtures/setup_assistant/` | builds | P0 | screen captures for `setup_assistant` |
 | `tests/fixtures/vm.toml` | builds | P0 | |

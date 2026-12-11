@@ -101,6 +101,55 @@ int main() {
         std::string out, err;
         CHECK(start_with_gpu_fallback(vm, log_only, log, out, err) && pinned == "1");
     }
+    {   // Linux PRIME laptop (fixture synthesized until NVIDIA N1 captures the real one): discrete NVIDIA
+        // first, Intel second, llvmpipe never a candidate.
+        const std::string lin = read_file(fs::path(WSM_TEST_FIXTURE_DIR) / "reims-gpus-linux.txt");
+        const auto lg = parse_reims_gpus(lin);
+        CHECK(lg.size() == 2);
+        CHECK(lg[0].index == 1 && lg[0].ids == "10de:1436" && lg[0].name.find("M2200") != std::string::npos);
+        CHECK(lg[1].index == 2 && lg[1].ids == "8086:591b");
+        CHECK(next_gpu(lg, std::nullopt) == 1);
+        CHECK(next_gpu(lg, 1) == 2);
+        CHECK(!next_gpu(lg, 2));
+        CHECK(selected_gpu(lg, "10de:1436") == 1);
+        // NVIDIA module missing (kernel drift, L-003): reims-ctl lists only the HD 630.
+        const auto intel_only = parse_reims_gpus(
+            " 1. Intel(R) HD Graphics 630 (KBL GT2)  [8086:591b]  /usr/share/vulkan/icd.d/intel_icd.json\n");
+        CHECK(next_gpu(intel_only, std::nullopt) == 1);
+        CHECK(!selected_gpu(intel_only, "10de:1436"));
+        std::vector<std::string> lcalls, llogs;
+        std::string lpin;
+        auto lreims = [&](const std::string& args, std::string* out) {
+            lcalls.push_back(args);
+            if (args == "gpus") { if (out) *out = lin; return 0; }
+            if (args.rfind("set sonoma --gpu ", 0) == 0) { lpin = args.substr(17); return 0; }
+            if (args == "start sonoma") {
+                if (lpin == "2") return 0;
+                if (out) *out = "qemu-system-x86_64: -device reims-graphics-pci: rvg_graphics_device_create: the host refused ...\n";
+                return 1;
+            }
+            return 2;
+        };
+        auto llog = [&](const std::string& l) { llogs.push_back(l); };
+        std::string out, err;
+        CHECK(start_with_gpu_fallback(vm, lreims, llog, out, err) && err.empty());
+        bool saw2 = false, saw3 = false;
+        for (const auto& c : lcalls) { saw2 |= c.find("--gpu 2") != std::string::npos; saw3 |= c.find("--gpu 3") != std::string::npos; }
+        CHECK(saw2 && !saw3);
+        bool refused_line = false;
+        for (const auto& l : llogs) refused_line |= l.find("refused; using Intel(R) HD Graphics 630") != std::string::npos;
+        CHECK(refused_line);
+        auto never = [&](const std::string& args, std::string* o) {
+            if (args == "gpus") { if (o) *o = lin; return 0; }
+            if (args.rfind("set ", 0) == 0) return 0;
+            if (o) *o = "rvg_graphics_device_create: the host refused ...\n";
+            return 1;
+        };
+        out.clear(); err.clear();
+        CHECK(!start_with_gpu_fallback(vm, never, llog, out, err));
+        CHECK(err.rfind("No GPU on this PC worked for macOS graphics: ", 0) == 0);
+        CHECK(err.find("M2200") != std::string::npos && err.find("HD Graphics 630") != std::string::npos);
+    }
     {   // another failure: no GPU change, the caller's own message (err stays empty)
         calls.clear();
         auto other = [&](const std::string& args, std::string* out) {
