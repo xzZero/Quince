@@ -131,6 +131,19 @@ static int run() {
         CHECK(bare_reply.status == 200 && bare_reply.body == "ok" && bare_reply.content_type.empty());
     }
 
+    // A server that accepts and closes at once (like a 503 at the connection cap): the token
+    // check gives up soon, not at the 10 s timeout (A4 hardening).
+    {
+        uint16_t shut_port = 0;
+        const int shut = silent_listener(shut_port);
+        std::thread closer([shut] { close(accept4(shut, nullptr, nullptr, SOCK_CLOEXEC)); });
+        const auto t1 = steady_clock::now();
+        CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, 10000, shut_port).status == 0);
+        CHECK(steady_clock::now() - t1 < 2s);
+        closer.join();
+        close(shut);
+    }
+
     // A server that never answers: status 0 within timeout + 1 s.
     uint16_t silent_port = 0;
     const int silent = silent_listener(silent_port);

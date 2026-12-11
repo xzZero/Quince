@@ -77,7 +77,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/app_installer.hpp` | port | P3 | |
 | `src/wsm-runtime/include/wsm/app_registry.hpp` | port | P3 | icons, launchers |
 | `src/wsm-runtime/include/wsm/cancel_token.hpp` | port | P1 | Win32 event → POSIX wait (eventfd); P1 done C1 |
-| `src/wsm-runtime/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0 |
+| `src/wsm-core/include/wsm/child_processes.hpp` | port | P1 | job objects → process groups; P1 done C0; moved from wsm-runtime in A4 hardening (wsm-core api_client uses it) |
 | `src/wsm-runtime/include/wsm/devtools.hpp` | port | P2 | Xcode Command Line Tools and Homebrew install (`--devtools`) |
 | `src/wsm-runtime/include/wsm/diagnostic_output.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/drive_kind.hpp` | port | P1 | volume kind from `/sys/block` |

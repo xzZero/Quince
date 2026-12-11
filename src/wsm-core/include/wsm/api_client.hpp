@@ -71,14 +71,17 @@ inline Reply request(const std::string& method, const std::string& path, const s
     ok = ok && getsockopt(s, SOL_SOCKET, SO_ERROR, &so_error, &len) == 0 && so_error == 0;
     // The token goes only to this install's quinced run by this user, checked on this very
     // connection: after quinced exits, another program may hold the port (P2 review M4). The
-    // server end has no owner until the server accept()s it: wait for one, up to the deadline.
+    // server end has no owner until the server accept()s it, and none again once it has closed
+    // the connection (a 503 at the cap): wait for one, but not for the whole timeout.
+    // shortcut: fixed 1 s owner wait; read the row's TCP state if a loaded quinced accepts slower.
     if (ok && !token.empty()) {
         sockaddr_in me{};
         socklen_t me_len = sizeof(me);
         ok = getsockname(s, reinterpret_cast<sockaddr*>(&me), &me_len) == 0;
+        const auto owner_deadline = std::min(deadline, Clock::now() + std::chrono::seconds(1));
         std::vector<pid_t> server;
         while (ok && (server = wsm::core::loopback_tcp_owners(port, ntohs(me.sin_port))).empty()) {
-            ok = Clock::now() < deadline;
+            ok = Clock::now() < owner_deadline;
             if (ok) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         ok = ok && wsm::core::all_api_servers(server, wsm::core::trusted_api_server());
@@ -139,7 +142,7 @@ inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t
     };
     const std::string failed = "Quince's service (quinced) didn't start on " + where + ".";
     if (up()) return verified();
-    if (wsm::runtime::spawn_detached({daemon.string()}) < 0) return failed;
+    if (wsm::runtime::spawn_detached({daemon.string()}, "/") < 0) return failed;   // keeps no directory busy
     for (int i = 0; i < 100; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (up()) return verified();

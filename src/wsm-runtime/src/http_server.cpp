@@ -29,13 +29,31 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+// A client that never reads holds its connection slot at most this long for the whole reply.
+// (SO_SNDTIMEO is per send() call and restarts after each partial send, so it is not a bound.)
+constexpr std::chrono::seconds kSendDeadline{5};
+
+// One stderr line per second at most: a failing accept() must not flood the log.
+void log_accept_error(const char* what, int err) {
+    static std::atomic<int64_t> last{0};
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+    int64_t prev = last.load();
+    if (now != prev && last.compare_exchange_strong(prev, now))
+        std::cerr << "[api] " << what << " failed: " << std::strerror(err) << "\n";
+}
+
 void send_all(int s, const std::string& data) {
+    const auto deadline = Clock::now() + kSendDeadline;
     size_t sent = 0;
     while (sent < data.size()) {
-        const ssize_t n = send(s, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        const ssize_t n = send(s, data.data() + sent, data.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n > 0) { sent += static_cast<size_t>(n); continue; }
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return;
-        sent += static_cast<size_t>(n);
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0) return;
+        pollfd p{s, POLLOUT, 0};
+        if (poll(&p, 1, static_cast<int>(left)) < 0 && errno != EINTR) return;
     }
 }
 
@@ -176,11 +194,25 @@ void HttpServer::accept_loop() {
     while (running_.load()) {
         pollfd fds[2] = {{listen_fd_, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
         const int r = poll(fds, 2, -1);
-        if (r < 0 && errno == EINTR) continue;
-        if (r < 0 || fds[1].revents) break;   // stop() or a broken poll: leave the loop
+        if (r < 0) {
+            if (errno != EINTR) {   // keep serving: back off instead of spinning or giving up
+                log_accept_error("poll", errno);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            continue;
+        }
+        if (fds[1].revents) break;   // stop()
         if (!(fds[0].revents & POLLIN)) continue;
         const int client = accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
-        if (client < 0) continue;
+        if (client < 0) {
+            const int e = errno;
+            if (e == EINTR || e == EAGAIN || e == ECONNABORTED) continue;
+            log_accept_error("accept", e);
+            // Out of fds: the connection stays queued and poll() stays readable, so wait.
+            if (e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
         {
             std::lock_guard<std::mutex> lock(shared_->m);
             if (shared_->active >= limits_.max_connections) {

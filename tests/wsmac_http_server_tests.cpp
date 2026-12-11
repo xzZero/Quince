@@ -101,6 +101,9 @@ static int run() {
         return json_response(200, {{"peer", r.peer_port}, {"local", r.local_port},
                                    {"owner", owner ? static_cast<int64_t>(*owner) : -1}, {"guest", wsm::http::peer_is_guest(r)}});
     }});
+    router.add({"GET", "/api/huge", [](const HttpRequest&, const nlohmann::json&) {
+        return wsm::http::HttpResponse{200, std::string(64u << 20, 'z'), "text/plain", {}};
+    }});
     // A job route and the job status route, shaped like quinced's, for wsm::api::run_job.
     wsm::runtime::JobRunner jobs;
     router.add({"POST", "/api/job", [&jobs](const HttpRequest&, const nlohmann::json& body) {
@@ -190,6 +193,8 @@ static int run() {
     CHECK(wsm::core::sibling_daemon_exe() == self.parent_path() / "quinced");
     CHECK(wsm::core::process_is_api_server(getpid(), self));
     CHECK(!wsm::core::process_is_api_server(1, self));                    // another file (and another user)
+    CHECK(!wsm::core::process_is_api_server(getpid(), ""));               // empty exe_dir() gives ""
+    CHECK(!wsm::core::process_is_api_server(getpid(), self.filename()));  // relative: never trusted
     // P2 review M4: the check runs on every connection that carries the token.
     wsm::core::trusted_api_server() = other_exe;
     CHECK(wsm::api::request("GET", "/api/ping", "tok", {}, kWait, port).status == 0);           // not sent
@@ -234,6 +239,20 @@ static int run() {
         wsm::http::HttpServer twin(router);
         CHECK(!twin.listen(port, err) && err.find(std::to_string(port)) != std::string::npos);
         again.stop();
+    }
+    // A client that never reads a large reply holds its slot only for the send timeout (about
+    // 5 s), so stop() finishes well before its 10 s wait (A4 hardening).
+    {
+        wsm::http::HttpServer hog(router);
+        CHECK(hog.listen(port, err));
+        hog.start();
+        int reader = raw_connect(port);
+        send_str(reader, "GET /api/huge HTTP/1.1\r\nHost: 127.0.0.1:" + p + "\r\nAuthorization: Bearer tok\r\n\r\n");
+        std::this_thread::sleep_for(500ms);   // the handler is now blocked in send()
+        const auto t2 = steady_clock::now();
+        hog.stop();
+        CHECK(steady_clock::now() - t2 < 8s);
+        close(reader);
     }
     return 0;
 }

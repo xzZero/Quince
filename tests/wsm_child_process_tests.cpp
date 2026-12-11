@@ -234,6 +234,12 @@ int main(int argc, char** argv) {
         pid_t d = spawn_detached({"/bin/sleep", "60"});
         CHECK(d > 0 && getsid(d) != getsid(0));
         CHECK(spawn_detached({"bin/sleep", "60"}) == -1);
+        // cwd: the daemon does not keep the caller's directory busy (A4 hardening)
+        pid_t rooted = spawn_detached({"/bin/sleep", "60"}, "/");
+        CHECK(rooted > 0 && std::filesystem::read_symlink("/proc/" + std::to_string(rooted) + "/cwd") == "/");
+        kill(rooted, SIGKILL);
+        errno = 0;
+        CHECK(spawn_detached({"/bin/sleep", "60"}, "/nonexistent-quince-dir") == -1 && errno == ENOENT);
         // the thread rule: die_with_parent = false outlives the short thread; it stays tracked
         pid_t kept = 0;
         std::thread([&] { kept = spawn_owned({"/bin/sleep", "60"}, {.die_with_parent = false}); }).join();

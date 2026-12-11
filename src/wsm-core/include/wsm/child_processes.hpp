@@ -217,10 +217,11 @@ inline pid_t spawn_owned(const std::vector<std::string>& argv, const SpawnOption
 }
 
 // Double fork + setsid, stdio /dev/null, no PDEATHSIG, not tracked (xdg-open, ensure_service).
-// Returns the grandchild's pid, or -1 with errno.
-inline pid_t spawn_detached(const std::vector<std::string>& argv) {
+// cwd, when set, is the grandchild's working directory. Returns the grandchild's pid, or -1 with errno.
+inline pid_t spawn_detached(const std::vector<std::string>& argv, const std::filesystem::path& cwd = {}) {
     detail::ExecPlan p;
     if (!detail::plan(p, argv, {}, {})) return -1;
+    p.cwd = cwd.string();
     const int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
     int pid_pipe[2] = {-1, -1}, err[2] = {-1, -1};   // separate pipes: a pid is never read as an errno
     if (null_fd < 0 || pipe2(pid_pipe, O_CLOEXEC) != 0 || pipe2(err, O_CLOEXEC) != 0) {

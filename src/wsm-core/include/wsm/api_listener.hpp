@@ -19,10 +19,11 @@
 namespace wsm::core {
 
 // True when process pid runs the file daemon_exe (dev and inode of /proc/<pid>/exe) and
-// /proc/<pid> belongs to this process's user.
+// /proc/<pid> belongs to this process's user. A daemon_exe that is not absolute is never trusted:
+// it would resolve against the working directory.
 inline bool process_is_api_server(pid_t pid, const std::filesystem::path& daemon_exe) {
     struct stat st{};
-    return wsm::runtime::process_runs_executable(pid, daemon_exe) &&
+    return daemon_exe.is_absolute() && wsm::runtime::process_runs_executable(pid, daemon_exe) &&
            ::stat(("/proc/" + std::to_string(pid)).c_str(), &st) == 0 && st.st_uid == ::geteuid();
 }
 
@@ -39,9 +40,11 @@ inline bool verify_api_listener(const std::filesystem::path& daemon_exe, uint16_
     return all_api_servers(tcp_listener_owners(port), daemon_exe);
 }
 
-// quinced next to the calling executable (Quince installs its programs side by side).
+// quinced next to the calling executable (Quince installs its programs side by side); empty when
+// /proc/self/exe cannot be read, which process_is_api_server never trusts.
 inline std::filesystem::path sibling_daemon_exe() {
-    return exe_dir() / wsm::product::kDaemonExe;
+    const auto dir = exe_dir();
+    return dir.empty() ? std::filesystem::path{} : dir / wsm::product::kDaemonExe;
 }
 
 // The program api::request sends the token to: this install's quinced. Tests point it at their
