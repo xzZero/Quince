@@ -90,6 +90,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_paths.hpp` | port | P2 | Windows ↔ guest path mapping (mirrors `wsmacpath.sh`); P2 done C1 |
 | `src/wsm-runtime/include/wsm/guest_setup.hpp` | port | P1 | P1 done G1; P2 done P2SYNC (kGuestScriptTimedOut 258, wsmac-sim payload) |
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6; P2 done P2SYNC (guest_run and guest_exec_lines take a timeout_rc) |
+| `src/wsm-runtime/include/wsm/icon_png.hpp` | builds | P3 | new in P3 L2: app icons from the guest into hicolor |
+| builds | P3 | new in P3 L2 |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
@@ -164,6 +166,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/host_proxy.cpp` | port | P1 | WinHTTP proxy → `*_proxy` env / GNOME proxy settings; P1 done G1 |
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
+| `src/wsm-runtime/src/icon_png.cpp` | builds | P3 | new in P3 L2 (links zlib) |
 | `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | |
 | `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | |
 | `src/wsm-runtime/src/job_runner.cpp` | builds | P0 | |
@@ -292,6 +295,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_app_installer_tests.cpp` | builds | P1 | new in P1 A6: install source checks, install through the fake ssh; P1 done A6 |
 | `tests/wsmac_bench_tests.cpp` | builds | P0 | |
 | `tests/quince_desktop_entry_tests.cpp` | builds | P3 | new in P3 L1; holds the ported wsmac_bundle_id_tests checks |
+| `tests/quince_icon_png_tests.cpp` | builds | P3 | new in P3 L2: PNG validation and rebuild, hicolor install |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); P3 `wl-clipboard` gets its own test |

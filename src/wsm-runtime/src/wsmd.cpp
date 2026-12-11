@@ -11,6 +11,7 @@
 #include "wsm/guest_clock.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
+#include "wsm/icon_png.hpp"
 #include "wsm/http_server.hpp"
 #include "wsm/interop_token.hpp"
 #include "wsm/job_runner.hpp"
@@ -168,7 +169,23 @@ int main() {
                                   cli_keepalive_ms, jobs, apps, apps_mu, installer};
     // P3 L1: the .desktop launchers follow the registry: at start, after an install, and when an app is removed.
     wsm::runtime::LauncherSync launchers{wsm::runtime::launcher_paths(),
-        [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); }, {}, {}, {},
+        [&] { std::lock_guard<std::mutex> lk(apps_mu); return apps.list(); },
+        [&](const std::string& id) {   // idempotent: an app that already has hicolor files is not asked of the guest again
+            wsm::runtime::AppBundleInfo a;
+            { std::lock_guard<std::mutex> lk(apps_mu); if (!apps.find(id, a)) return; }
+            const auto icons_dir = launchers.paths.icons_dir;
+            if (wsm::runtime::app_icons_installed(icons_dir, id)) return;
+            std::map<int, std::string> pngs;
+            if (a.bundle_path.ends_with(".app") && guest_link.connected()) {
+                const auto g = guest_ssh();
+                std::string out;
+                if (g && wsm::runtime::guest_exec(*g, wsm::runtime::guest_icon_command(a.bundle_path), 20000, &out) == 0)
+                    pngs = wsm::runtime::parse_icon_lines(out);
+            }
+            if (pngs.empty()) pngs = wsm::runtime::fallback_app_icon(wsm_root, id);
+            wsm::runtime::install_app_icons(icons_dir, id, pngs);
+        },
+        [&](const std::string& id) { wsm::runtime::remove_app_icons(launchers.paths.icons_dir, id); }, {},
         [&](const std::string& id) { wsm::api::request("POST", "/api/apps/launch", *api_token, nlohmann::json{{"id", id}}.dump(), 10000, port); }};
     launchers.sync();
     installer.on_installed = [&](const std::vector<std::string>& ids, bool open_after) { launchers.on_installed(ids, open_after); };

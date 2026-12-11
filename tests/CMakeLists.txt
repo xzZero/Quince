@@ -206,6 +206,10 @@ add_test(NAME wsmac_integrate_tests COMMAND wsmac_integrate_tests)
 add_executable(quince_desktop_entry_tests quince_desktop_entry_tests.cpp)
 target_link_libraries(quince_desktop_entry_tests PRIVATE quince-core)
 add_test(NAME quince_desktop_entry_tests COMMAND quince_desktop_entry_tests)
+# P3 L2: guest app icons, validated and rebuilt (PNGs built with zlib in the test).
+add_executable(quince_icon_png_tests quince_icon_png_tests.cpp)
+target_link_libraries(quince_icon_png_tests PRIVATE quince-core ZLIB::ZLIB)
+add_test(NAME quince_icon_png_tests COMMAND quince_icon_png_tests)
 # D1: guest-to-Linux interop (plan, launch argv) and its routes; the host git credential run (R1).
 foreach(_t wsmac_interop_tests wsmac_wsmd_routes_interop_tests wsmac_git_credential_tests)
     add_executable(${_t} ${_t}.cpp)
