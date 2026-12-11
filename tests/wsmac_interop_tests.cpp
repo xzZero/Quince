@@ -110,6 +110,9 @@ static int run(const fs::path& base) {
     // between the check and the launch: the unresolved path's parents count too.
     fs::create_symlink("/usr/bin/env", base / "env-link");
     CHECK(!wsm::runtime::trusted_binary((base / "env-link").string(), shares));
+    // S1r-1: lexically_normal drops ".." without following links (<link-to-dir>/.. is not the link
+    // target's parent), so any ".." is refused, even one that resolves to a trusted file.
+    CHECK(!wsm::runtime::trusted_binary("/usr/bin/../bin/env", shares));
     // gdbus and systemd-run are checked like the rule's program (run_trusted_wait).
     CHECK(wsm::runtime::run_trusted_wait({"/bin/true"}, shares) == 0);
     std::ofstream(base / "ok.sh") << "#!/bin/sh\nexit 0\n";

@@ -132,8 +132,11 @@ inline std::variant<InteropPlan, std::string> plan_interop(
 // link that names the file), are owned by uid 0 and not group- or other-writable; the file is a
 // regular file, and none of them lies under a share root. Every parent being root-owned,
 // swapping the binary or re-pointing the link between this check and the launch needs root.
-// path must be absolute.
+// path must be absolute and hold no ".." segment (lexically_normal would drop it without following
+// links); the rule programs, gdbus and systemd-run are fixed paths and must stay constants.
 inline bool trusted_binary(const std::string& path, const std::vector<Share>& shares) {
+    for (const auto& part : std::filesystem::path(path))
+        if (part == "..") return false;
     const auto real = interop_detail::realpath_of(path);
     if (!real) return false;
     struct stat st{};
@@ -214,9 +217,10 @@ inline int run_trusted_wait(const std::vector<std::string>& argv, const std::vec
     return !argv.empty() && trusted_binary(argv[0], shares) ? run_owned_wait(argv) : -1;
 }
 
-// run_wait(systemd_run_argv(cmd)) == 0, else detached(cmd) != -1 (no user bus).
+// run_wait(systemd_run_argv(cmd)) == 0, else detached(cmd) != -1 (no user bus). run_wait has no
+// default: the route passes run_trusted_wait, so no caller skips the systemd-run trust check.
 inline bool launch_app(const std::vector<std::string>& cmd,
-                       const std::function<int(const std::vector<std::string>&)>& run_wait = run_owned_wait,
+                       const std::function<int(const std::vector<std::string>&)>& run_wait,
                        const std::function<pid_t(const std::vector<std::string>&)>& detached =
                            [](const std::vector<std::string>& a) { return spawn_detached(a); }) {
     return run_wait(systemd_run_argv(cmd)) == 0 || detached(cmd) != -1;

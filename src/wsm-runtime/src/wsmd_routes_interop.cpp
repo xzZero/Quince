@@ -218,8 +218,9 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.provisioner.busy()) return busy_response();   // before any file is opened or read
         // P2 X1: checked and read through one fd (no check-then-open race); a symlink is refused.
         const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        // ELOOP: the file itself is a link (O_NOFOLLOW), or a folder link in the path loops.
         if (fd < 0 && errno == ELOOP)
-            return wsm::http::json_response(400, json{{"ok", false}, {"error", p.string() + " is a link; give the file itself."}});
+            return wsm::http::json_response(400, json{{"ok", false}, {"error", p.string() + " is a link, or its path loops through links; give the file itself."}});
         struct stat st {};
         if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
             if (fd >= 0) ::close(fd);
