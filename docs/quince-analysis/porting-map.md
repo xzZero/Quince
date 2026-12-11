@@ -93,6 +93,9 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/guest_ssh.hpp` | port | P1 | system `ssh`; P1 done E3; P1 done G1; P1 done A6; P2 done P2SYNC (guest_run and guest_exec_lines take a timeout_rc) |
 | `src/wsm-runtime/include/wsm/icon_png.hpp` | builds | P3 | new in P3 L2: app icons from the guest into hicolor |
 | `src/wsm-runtime/include/wsm/doc_types.hpp` | builds | P3 | new in P3 L3: CFBundleDocumentTypes to MIME types for Open With |
+| `src/wsm-runtime/include/wsm/app_launcher.hpp` | builds | P3 | new in P3 L4: quince-launch argument parsing, GVariant quoting, notify argv, run_launcher |
+| `src/wsm-runtime/include/wsm/uri_list.hpp` | builds | P3 | new in P3 L4: parse_uri_list moved out of window_streamer (the launcher links no Wayland) |
+| `src/wsm-runtime/src/uri_list.cpp` | builds | P3 | new in P3 L4: parse_uri_list (moved from window_streamer.cpp) |
 | `src/wsm-runtime/include/wsm/host_proxy.hpp` | builds | P0 | pure parsing; `host_proxy.cpp` is the port; P1 done G1 |
 | `src/wsm-runtime/include/wsm/http_message.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/http_server.hpp` | port | P1 | Winsock → POSIX sockets; P1 done A4 |
@@ -196,7 +199,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops) |
-| `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch` |
+| `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch`; P3 L4 done (notifications via gdbus, xdg-activation token, --install) |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done W7 (WindowStreamer, LazyDesktop lazy Wayland connect, register_desktop_routes, clipboard and ui-scale wiring, portal pickers, shutdown order); P3 done M1 (L-326 quit marker) |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp); P2 done P2SYNC (L-603 capture_turned_on); P3 done W7 (`open_windows`, `display` in /api/vm/status; ui_scale_setting, portal_pick); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed) |
@@ -306,6 +309,7 @@ P7 iOS, P8 release and packaging.
 | `tests/quince_desktop_entry_tests.cpp` | builds | P3 | new in P3 L1; holds the ported wsmac_bundle_id_tests checks |
 | `tests/quince_icon_png_tests.cpp` | builds | P3 | new in P3 L2: PNG validation and rebuild, hicolor install |
 | `tests/quince_doc_types_tests.cpp` | builds | P3 | new in P3 L3: UTI/extension/MIME mapping, registry round trip, MimeType= line |
+| `tests/quince_app_launcher_tests.cpp` | builds | P3 | new in P3 L4: launcher args, quoting, notify argv, run_launcher against a fake quinced and notifier |
 | `tests/wsmac_cli_args_tests.cpp` | port | P2 | P2 done A2; P2 done X1; P2 done X2; P2 done FW |
 | `tests/wsmac_cli_control_tests.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done X2; P2 done P2SYNC; P2 done FW |
 | `tests/wsmac_clipboard_tests.cpp` | delete | P0 | tests `wsm-services` `ClipboardBridge` (delete); replaced by `tests/quince_clipboard_tests.cpp` (P3 W5) |
