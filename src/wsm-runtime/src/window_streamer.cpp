@@ -5,6 +5,7 @@
 #include "wsm/resource_change.hpp"
 #include "wsm/stream_dirty.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -1032,8 +1033,9 @@ WatchEvent::Kind WindowStreamer::handle_watch_line(std::string_view line) {
                 const int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
                 prewarm_apps();
                 mount_share();
-                // Signed in: a grown disk's space is taken. P3 D1: mark_move_proven(root_) (a storage
-                // move's new location works) once storage_move.cpp is built; no move can run before.
+                // Signed in: a storage move's new location works (its old copy may now be
+                // deleted), and a grown disk's space is taken.
+                mark_move_proven(root_);
                 run_pending_guest_grow(active_vm(root_).vm_dir(), [this](std::string* grow_out) {
                     if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-grow-disk.sh").string(), "Library/Caches/WSM/wsm-grow-disk.sh"))
                         return -1;

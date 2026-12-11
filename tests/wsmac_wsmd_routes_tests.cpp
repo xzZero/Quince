@@ -11,6 +11,7 @@
 #include "wsm/runtime_storage.hpp"
 #include "wsm/drive_kind.hpp"
 #include "wsm/ssh_port.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
@@ -914,6 +915,100 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(res.contains("host_commit_free_mib") && res.at("host_mib").get<uint64_t>() > 0 && res.at("host_cpus").get<int>() > 0);
         auto cfg = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body);
         CHECK(cfg.at("applies").at("resources.maxDiskSize") == "now" && cfg.at("values").contains("resources.maxDiskSize"));
+    }
+    {   // alpha integration (storage and disk routes, P3 D1): not guest-reachable.
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
+                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        for (const char* p : {"/api/settings/storage", "/api/settings/disk"})
+            CHECK(router.dispatch(req("GET", p, guest)).status == 403);
+        for (const char* p : {"/api/settings/storage/move", "/api/settings/storage/move/resume",
+                              "/api/settings/storage/move/rollback", "/api/settings/storage/cleanup", "/api/settings/disk",
+                              "/api/vm/compact"})
+            CHECK(router.dispatch(req("POST", p, guest, "{}")).status == 403);
+    }
+    {   // Dynamic resources M4 (storage, move journal and disk part; moved back from the P4 test by P3 D1).
+        const auto post = [&](const std::string& path, const std::string& body) { return router.dispatch(req("POST", path, with(H, json_ct), body)); };
+        const auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).value("error", ""); };
+        auto storage_reply = router.dispatch(req("GET", "/api/settings/storage", H));
+        CHECK(storage_reply.status == 200);
+        auto sj = nlohmann::json::parse(storage_reply.body);
+        CHECK(sj.at("ok") == true && sj.contains("path") && sj.contains("used_bytes") && sj.at("free_bytes").get<uint64_t>() > 0 &&
+              sj.at("move").is_null() && sj.at("not_moved").is_array());
+        // D1: later features are refused, not silently ignored.
+        const std::string dest = (base / "storage-dest").string();
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}, {"instance", "a"}}.dump()).status == 400);
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}, {"allow_removable", true}}.dump()).status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":"relative"})").status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":5})").status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":"/usr/quince"})").status == 400);
+        // ~/Quince-share (the default share) is never storage.
+        const auto in_share = post("/api/settings/storage/move", nlohmann::json{{"destination", (home / wsm::product::kShareName / "x").string()}}.dump());
+        CHECK(in_share.status == 400 && error_of(in_share).find("shared") != std::string::npos);
+        const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
+        fs::create_directories(pid_file.parent_path());
+        std::ofstream(pid_file) << getpid();
+        auto running = post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump());
+        CHECK(running.status == 409 && error_of(running).find("Stop ") == 0);
+        fs::remove(pid_file);
+        CHECK(!fs::exists(dest));
+        CHECK(post("/api/settings/storage/move/resume", "{}").status == 409);
+        CHECK(post("/api/settings/storage/move/rollback", "{}").status == 409);
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
+        // pending_journal_blocks_start_and_setup
+        const auto journal = wsm::runtime::move_journal_path(root_path);
+        fs::create_directories(journal.parent_path());
+        std::ofstream(journal) << R"({"state":"copying","to":"/x/Quince-Runtime","src":[],"files":[],"dirs":[]})";
+        auto blocked = post("/api/vm/start", "{}");
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        blocked = post("/api/setup/begin", R"({"license_accepted":true})");
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);   // not switched
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump()).status == 409);   // one at a time
+        // M1: resource, GPU and disk changes wait for the move too (instance routes: P4)
+        for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
+                 {"/api/settings/resources", R"({"cpus":2,"memory_mib":4096})"},
+                 {"/api/settings/gpu", R"({"gpu":"auto"})"},
+                 {"/api/settings/disk", R"({"size_gib":160})"}}) {
+            blocked = post(path, body);
+            if (blocked.status != 409 || error_of(blocked) != wsm::runtime::kMoveUnfinished) std::cerr << path << ": " << blocked.body << "\n";
+            CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        }
+        sj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/storage", H)).body);
+        CHECK(sj.at("move").at("state") == "copying");
+        std::ofstream(journal, std::ios::trunc) << R"({"state":"switched","proven":false,"to":"/x/Quince-Runtime","src":[]})";
+        CHECK(error_of(post("/api/settings/storage/cleanup", "{}")) == "Start macOS once from the new location first.");
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
+        fs::remove(journal);
+
+        // Disk: the selected instance's numbers; bad sizes and a running VM without restart refused.
+        const auto disk = runtime.current().vm_dir() / "disk.qcow2";
+        {
+            std::string hdr(32, '\0');
+            hdr[0] = 'Q'; hdr[1] = 'F'; hdr[2] = 'I'; hdr[3] = '\xfb'; hdr[7] = 3;
+            const uint64_t size = 128ull << 30;
+            for (int i = 0; i < 8; ++i) hdr[24 + i] = static_cast<char>((size >> (8 * (7 - i))) & 0xff);
+            std::ofstream(disk, std::ios::binary) << hdr;
+        }
+        auto dj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/disk", H)).body);
+        CHECK(dj.at("virtual_bytes") == 128ull << 30 && dj.at("used_source") == "host" && dj.at("nearly_full") == false &&
+              dj.at("max_bytes").get<uint64_t>() >= (64ull << 30) && dj.at("grow_pending") == false &&
+              dj.at("host_free_bytes").get<uint64_t>() > 0);
+        CHECK(post("/api/settings/disk", R"({"size_gib":"160"})").status == 400);
+        CHECK(post("/api/settings/disk", R"({"size_gib":160,"restart":"yes"})").status == 400);
+        auto smaller = post("/api/settings/disk", R"({"size_gib":100})");
+        CHECK(smaller.status == 400 && error_of(smaller).find("smaller") != std::string::npos);
+        const uint64_t max_gib = dj.at("max_bytes").get<uint64_t>() >> 30;   // resources.maxDiskSize
+        auto too_big = post("/api/settings/disk", nlohmann::json{{"size_gib", max_gib + 1}}.dump());
+        CHECK(too_big.status == 400 && error_of(too_big).find("resources.maxDiskSize") != std::string::npos);
+        std::ofstream(pid_file) << getpid();
+        CHECK(post("/api/settings/disk", R"({"size_gib":160})").status == 409);
+        fs::remove(pid_file);
+        fs::remove(disk);
+        // Free up space: scheduled for the next idle time.
+        const auto compact = post("/api/vm/compact", "{}");
+        CHECK(compact.status == 200 && nlohmann::json::parse(compact.body).at("scheduled") == true);
+        CHECK(fs::exists(root_path / "runtime" / "config" / "compact-pending"));
+        fs::remove(root_path / "runtime" / "config" / "compact-pending");
     }
     {   // A6 / P4 X1: the app install routes. The source is checked first; the Manager's drop-in (no
         // accept_license) keeps WSM's silent Xcode licence (Q-P4-2); the CLI's explicit fields reach
