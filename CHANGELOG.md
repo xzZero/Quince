@@ -13,8 +13,7 @@
   - Hardened system `ssh` with a pinned guest host key; WebDAV share `~/Quince-share` with `openat2`
     containment; sockets under `$XDG_RUNTIME_DIR/quince`; headless app library and install
     (`.dmg`, `.pkg`, `.app`); no system proxy (L-101).
-  - Open limits: L-101 to L-113 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
-    [docs/roadmap/reports/P1.md](docs/roadmap/reports/P1.md).
+  - Open limits: L-101 to L-113 in [docs/limitations.md](docs/limitations.md).
 - Quince P2, the `quince` command line:
   - Status and power verbs; guest commands over the system `ssh` with exact exit codes, pipes, a PTY and
     Ctrl+C that stops the guest command (130); keep-alive while a command runs.
@@ -30,8 +29,7 @@
   - Setup from an online (recovery) installer alone: Recovery's own `startosinstall` downloads macOS from
     Apple inside the guest (~16-20 GB, Apple's current release; L-114).
   - P4 verbs print "available in a later Quince release (P4)" and exit 2.
-  - Open limits: L-201 to L-210 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
-    [docs/roadmap/reports/P2.md](docs/roadmap/reports/P2.md).
+  - Open limits: L-201 to L-210 in [docs/limitations.md](docs/limitations.md).
 - Quince P4, instances and macOS versions on Linux:
   - Instances on Linux: list, make default, unregister, export, import (`--import-in-place`), clone,
     offline snapshots (`--snapshot`, `--restore`, `--snapshot-delete`), resource changes, and a
@@ -41,8 +39,7 @@
     instance and in `quince -l -v`. Sequoia is verified on a real VM (15.8.3); Sonoma and the T2
     suites are pending.
   - One running macOS per `quinced`; no `quince -d`. T2 lanes `b` and `c` run their own `quinced`.
-  - Open limits: L-401 to L-404 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
-    [docs/roadmap/reports/P4.md](docs/roadmap/reports/P4.md).
+  - Open limits: L-401 to L-404 in [docs/limitations.md](docs/limitations.md).
 - Quince P8, the release (0.1.0-alpha.1):
   - An AppImage (`Quince-<v>-x86_64.AppImage`): `AppRun` dispatches `quince`, `quinced`, `quince-manager`,
     `quince-launch` and `quince-debug`, sets the kernel-7.0 rule (L-801, L-804), and has `install` (a user unit,
@@ -54,12 +51,12 @@
     runtime's sources; notices and licences in the AppImage.
   - `release.yml` downloads the pinned QEMU build, builds and tests Quince, verifies (`packaging/verify-release.sh`) and makes a draft release only; the
     release is unsigned, checked by `SHA256SUMS` (L-802).
-  - Open limits: L-801 to L-809 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
+  - Open limits: L-801 to L-809 in [docs/limitations.md](docs/limitations.md). Notes:
     [docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
 The sections below are WSMac's (Windows) changelog up to the import, kept as history. Their limitation numbers
 (L-...) are WSMac's and are marked (WSMac): they are not the numbers of
-[docs/roadmap/limitation.md](docs/roadmap/limitation.md). Quince's own notes:
+[docs/limitations.md](docs/limitations.md). Quince's own notes:
 [docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
 ### Security (WSMac)

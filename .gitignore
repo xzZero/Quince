@@ -95,3 +95,13 @@ graphify-out/
 *.key
 *.pub
 id_*
+
+# Private engineering docs live in the private repo xzZero/Quince-private from 0.2.0 on.
+CLAUDE.md
+AGENTS.md
+docs/superpowers/
+docs/roadmap/
+docs/quince-analysis/
+docs/wsm-analysis/
+docs/ui-options/
+docs/release/*-checklist.md
