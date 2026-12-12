@@ -737,6 +737,8 @@ void WebDavServer::serve(int s) {
                 const bool is_dir = S_ISDIR(st.st_mode);
                 const std::string self_href = href + (is_dir ? "/" : "");
                 const std::string name = t.segs.back();
+                if (!is_dir && (!S_ISREG(st.st_mode) || (st.st_nlink > 1 && !allow_hard_links()))) code = 403;   // same as GET: no size/mtime of a hard link
+                else {
                 if (t.segs.size() == 1) {
                     uint64_t fr = 0, used = 0;
                     disk_space(target.fd, fr, used);
@@ -756,6 +758,7 @@ void WebDavServer::serve(int s) {
                                            d ? 0 : static_cast<uint64_t>(cst.st_size), cst.st_mtime, 0, 0, false, d ? std::string() : mime_of(n));
                         return true;
                     });
+                }
                 }
             } else if (code == 0) {
                 code = 404;
