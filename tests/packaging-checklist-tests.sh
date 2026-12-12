@@ -3,7 +3,7 @@
 # parked items sit in their gates; the notes template keeps the must-keep lines.
 set -u
 root=${1:-.}
-c=$root/docs/release/0.1.0-beta.2-checklist.md n=$root/docs/release/0.1.0-beta.2-notes.md
+c=$root/docs/release/0.1.0-beta.3-checklist.md n=$root/docs/release/0.1.0-beta.3-notes.md
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 gate() { awk -v i="$1" '$0 ~ "^"i"\\. \\[" {on=1; print; next} on && /^[0-9]\. \[|^## / {exit} on {print}' "$c"; }
