@@ -18,6 +18,7 @@
 #include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/stream_dirty.hpp"
 #include "wsm/window_pixels.hpp"
 
 #include <fcntl.h>
@@ -29,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstring>
 #include <cstdio>
@@ -481,7 +483,8 @@ uint64_t image_bytes(const fs::path& disk) {
 // P5 F3: the capture loop's per-window crop on this host, offline (no VM, no API), ms per crop.
 // "two_pass" is the VNC crop before F3 (row memcpy, then a second pass over the window setting
 // alpha); "fused" is crop_opaque_bgra (one pass); "rgb" is the screendump (R,G,B) crop; "memcpy"
-// is the floor (rows copied, alpha left as is). Source: a 2880x1800 guest framebuffer.
+// is the floor (rows copied, alpha left as is). Source: a 2880x1800 guest framebuffer. F1 and F2:
+// below.
 json pixel_bench(int reps) {
     const int fw = 2880, fh = 1800;
     std::vector<uint8_t> fb(static_cast<size_t>(fw) * fh * 4), rgb(static_cast<size_t>(fw) * fh * 3);
@@ -510,6 +513,82 @@ json pixel_bench(int reps) {
                       {"two_pass", time([&] { memcpy_rows(); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255; })},
                       {"fused", time([&] { wsm::runtime::crop_opaque_bgra(px.data(), fb.data(), fw, 4, x, y, w, h); })},
                       {"rgb", time([&] { wsm::runtime::crop_opaque_bgra(px.data(), rgb.data(), fw, 3, x, y, w, h); })}};
+    }
+    // P5 F1: one presented frame's buffers. "before": a new zero-filled buffer per crop, copied
+    // again for the last-frame store (frames_by_win_), the older one freed. "after": the crop goes
+    // into the frame before's buffer and swaps places with the stored one (no allocation, no copy).
+    // Rounding, row diff, the clean copy and the wl_shm copy are the same in both, so left out.
+    for (const auto& [label, w, h] : {std::tuple{"window_1600x1000", 1600, 1000}, {"window_641x479", 641, 479}}) {
+        const size_t n = static_cast<size_t>(w) * h * 4;
+        std::vector<uint8_t> last(n), stored(n), spare(n);
+        auto time = [&](auto&& frame) {
+            std::vector<double> ms;
+            for (int r = 0; r < reps; ++r) {
+                const auto t = Clock::now();
+                frame();
+                ms.push_back(ms_since(t));
+                sink = sink + last[n - 1];
+            }
+            return summary_json(summarize(ms));
+        };
+        out["f1_" + std::string(label)] = {
+            {"before", time([&] {
+                 std::vector<uint8_t> px(n);
+                 wsm::runtime::crop_opaque_bgra(px.data(), fb.data(), fw, 4, 0, 0, w, h);
+                 stored = px;
+                 last = std::move(px);
+             })},
+            {"after", time([&] {
+                 std::vector<uint8_t> px;
+                 px.swap(spare);
+                 px.resize(n);
+                 wsm::runtime::crop_opaque_bgra(px.data(), fb.data(), fw, 4, 0, 0, w, h);
+                 last.swap(px);
+                 spare = std::move(px);
+             })}};
+    }
+    // P5 F2: one capture round with Terminal printing (a text line changes) beside a static
+    // Calculator and Finder, and the menu bar clock ticking. "before": damage is one bounding box,
+    // so every window is cropped and diffed; "after": the damage rects, so only Terminal is.
+    {
+        using wsm::runtime::PixelRect;
+        const std::vector<PixelRect> wins{{200, 600, 1800, 1600}, {2000, 1200, 2641, 1679}, {1900, 150, 2860, 850}};
+        const std::vector<PixelRect> damage{{260, 1500, 1700, 1540}, {2700, 0, 2860, 40}};
+        PixelRect box{INT_MAX, INT_MAX, 0, 0};
+        for (const PixelRect& d : damage) box = {std::min(box.x0, d.x0), std::min(box.y0, d.y0), std::max(box.x1, d.x1), std::max(box.y1, d.y1)};
+        std::vector<std::vector<uint8_t>> px(wins.size()), last(wins.size());
+        for (size_t i = 0; i < wins.size(); ++i) {
+            const PixelRect& r = wins[i];
+            px[i].resize(static_cast<size_t>(r.x1 - r.x0) * (r.y1 - r.y0) * 4);
+            wsm::runtime::crop_opaque_bgra(px[i].data(), fb.data(), fw, 4, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+            last[i] = px[i];
+        }
+        auto round = [&](const std::vector<PixelRect>& dmg, int& cropped) {
+            cropped = 0;
+            for (size_t i = 0; i < wins.size(); ++i) {
+                const PixelRect& r = wins[i];
+                if (!wsm::runtime::window_needs_crop(r, dmg, false, false, false)) continue;
+                ++cropped;
+                const int w = r.x1 - r.x0, h = r.y1 - r.y0;
+                const size_t stride = static_cast<size_t>(w) * 4;
+                wsm::runtime::crop_opaque_bgra(px[i].data(), fb.data(), fw, 4, r.x0, r.y0, w, h);
+                int y0 = 0;
+                while (y0 < h && std::memcmp(&last[i][y0 * stride], &px[i][y0 * stride], stride) == 0) ++y0;
+                sink = sink + static_cast<uint8_t>(y0);
+            }
+        };
+        int before_n = 0, after_n = 0;
+        auto time = [&](const std::vector<PixelRect>& dmg, int& cropped) {
+            std::vector<double> ms;
+            for (int r = 0; r < reps; ++r) {
+                const auto t = Clock::now();
+                round(dmg, cropped);
+                ms.push_back(ms_since(t));
+            }
+            return summary_json(summarize(ms));
+        };
+        out["f2_round_3_windows"] = {{"before", time({box}, before_n)}, {"after", time(damage, after_n)}};
+        out["f2_round_3_windows"]["windows_cropped"] = {{"before", before_n}, {"after", after_n}};
     }
     return out;
 }

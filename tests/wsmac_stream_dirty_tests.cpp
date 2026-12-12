@@ -1,9 +1,11 @@
 // P5 W3 (first-run guest work waits for a quiet guest) and W4 (one re-launch of an app that shows
-// no window), both L-20: the pure rules the window streamer follows.
+// no window), both L-20, and F2 (crop only the windows QEMU changed): the pure rules the window
+// streamer follows.
 #include "wsm/stream_dirty.hpp"
 
 #include <iostream>
 #include <string>
+#include <vector>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -53,6 +55,37 @@ int main() {
     const std::string normal = window_script(false);
     CHECK(has(normal, "delay(0.05)") && has(normal, "++pbTick % 6 == 0"));
     CHECK(!has(normal, "delay(0.25)") && !has(normal, "Date.now()") && !has(normal, "changedAt"));
+
+
+    // window_needs_crop (P5 F2): a window's last frame is reused only when no damage rect touches
+    // it and nothing it depends on changed. Rects are half-open frame pixels.
+    const PixelRect win{0, 0, 100, 100};
+    const std::vector<PixelRect> none;
+    CHECK(!window_needs_crop(win, {{200, 200, 300, 300}}, false, false, false));
+    CHECK(window_needs_crop(win, {{99, 99, 300, 300}}, false, false, false));
+    CHECK(!window_needs_crop(win, {{100, 0, 200, 100}}, false, false, false));   // touching, half-open
+    CHECK(!window_needs_crop(win, {{0, 100, 100, 200}}, false, false, false));
+    CHECK(!window_needs_crop(win, none, false, false, false));                    // nothing changed
+    CHECK(window_needs_crop(win, none, true, false, false));                      // moved or resized
+    CHECK(window_needs_crop(win, none, false, true, false));                       // covered, uncovered, restacked, corners
+    CHECK(window_needs_crop(win, none, false, false, true));                      // shown while unsettled
+    // Scattered damage (a clock far away, then a cursor inside): only the rect inside counts.
+    CHECK(window_needs_crop(win, {{2700, 0, 2860, 40}, {50, 50, 52, 60}}, false, false, false));
+    CHECK(!window_needs_crop({1000, 500, 1600, 1000}, {{2700, 0, 2860, 40}, {50, 50, 52, 60}}, false, false, false));
+
+    // add_damage: empty rects are dropped; past 64 rects the list folds into its bounding box,
+    // which still holds every rect added.
+    std::vector<PixelRect> dmg;
+    add_damage(dmg, {5, 5, 5, 9});
+    add_damage(dmg, {5, 5, 9, 5});
+    CHECK(dmg.empty());
+    for (int i = 0; i < 64; ++i) add_damage(dmg, {i * 10, i, i * 10 + 2, i + 1});
+    CHECK(dmg.size() == 64);
+    add_damage(dmg, {3000, 2000, 3001, 2001});
+    CHECK(dmg.size() == 1 && dmg[0] == (PixelRect{0, 0, 3001, 2001}));
+    add_damage(dmg, {7, 7, 8, 8});
+    CHECK(dmg.size() == 2);
+    for (int i = 0; i < 64; ++i) CHECK(window_needs_crop({i * 10, i, i * 10 + 1, i + 1}, dmg, false, false, false));
 
     std::cout << "wsmac_stream_dirty_tests passed\n";
     return 0;

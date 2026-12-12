@@ -1183,8 +1183,8 @@ std::string WindowStreamer::debug_json() const {
 // The last presented frame as a 32-bit top-down BMP (diagnostics).
 bool WindowStreamer::debug_dump_frame(uint32_t wid, const std::string& path) {
     std::lock_guard<std::mutex> lk(frame_mu_);
-    auto it = frames_by_win_.find(wid);
-    if (it == frames_by_win_.end() || it->second.px.empty()) return false;
+    auto it = last_frames_.find(wid);
+    if (it == last_frames_.end() || it->second.px.empty()) return false;
     const Frame& f = it->second;
     uint8_t hdr[54] = {'B', 'M'};
     const auto put = [&](int at, uint32_t v, int n) { for (int i = 0; i < n; ++i) hdr[at + i] = static_cast<uint8_t>(v >> (8 * i)); };
@@ -1874,7 +1874,6 @@ void WindowStreamer::vnc_loop() {
             if (type == 0) {                                   // FramebufferUpdate
                 if (!sock_read(s, b, 3)) break;
                 int n = be16(b + 1);
-                int dx0 = INT_MAX, dy0 = INT_MAX, dx1 = 0, dy1 = 0;
                 for (int i = 0; i < n && ok; ++i) {
                     if (!sock_read(s, b, 12)) { ok = false; break; }
                     int rx = be16(b), ry = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
@@ -1891,24 +1890,18 @@ void WindowStreamer::vnc_loop() {
                             if (rx + rw <= fb_w_ && ry + rh <= fb_h_)
                                 for (int y = 0; y < rh; ++y)
                                     std::memcpy(&fb_[(static_cast<size_t>(ry + y) * fb_w_ + rx) * 4], row.data() + y * stride, stride);
+                            add_damage(dirty_, {rx, ry, rx + rw, ry + rh});   // each rect, not their box (P5 F2)
                         }
-                        dx0 = std::min(dx0, rx); dy0 = std::min(dy0, ry);
-                        dx1 = std::max(dx1, rx + rw); dy1 = std::max(dy1, ry + rh);
                     } else if (enc == -223) {                  // DesktopSize: the screen was resized
                         if (rw <= 0 || rh <= 0 || rw > kMaxFb || rh > kMaxFb) { ok = false; break; }
                         w = rw; h = rh;
                         std::lock_guard<std::mutex> lk(fb_mu_);
                         fb_w_ = w; fb_h_ = h;
                         fb_.assign(static_cast<size_t>(w) * h * 4, 0);
-                        dx0 = 0; dy0 = 0; dx1 = w; dy1 = h;
+                        dirty_.assign(1, PixelRect{0, 0, w, h});
                     } else { ok = false; }                     // never asked for anything else
                 }
                 if (!ok) break;
-                if (dx1 > dx0) {
-                    std::lock_guard<std::mutex> lk(fb_mu_);
-                    dirty_x0_ = std::min(dirty_x0_, dx0); dirty_y0_ = std::min(dirty_y0_, dy0);
-                    dirty_x1_ = std::max(dirty_x1_, dx1); dirty_y1_ = std::max(dirty_y1_, dy1);
-                }
                 cap_kick_.store(true);
                 cap_cv_.notify_one();
                 ok = request(true);
@@ -1929,13 +1922,24 @@ void WindowStreamer::vnc_loop() {
 void WindowStreamer::capture_loop() {
     std::vector<uint8_t> shot, crop;                 // shot: screendump pixels (RGB)
     uint64_t shot_seq = 0;                           // the dump_loop frame in `shot`
-    std::map<uint32_t, std::vector<uint8_t>> prev;   // last presented pixels per window
+    // last_frames_ holds the last presented pixels per window (the diff base). P5 F1: a window's
+    // next crop goes into `spare` (the buffer of the frame before), and a presented frame swaps
+    // places with last_frames_, so no frame is allocated, zero-filled or copied a second time.
+    std::map<uint32_t, std::vector<uint8_t>> spare;
     std::map<uint32_t, std::tuple<int, int, int, int>> prev_geom;
+    // What else a crop depends on (P5 F2): the rects other windows cover, and the corner radius.
+    std::map<uint32_t, std::pair<std::vector<PixelRect>, double>> prev_look;
     // Per window: pixels known to be its own (taken only while the stack was settled). Covered
     // parts are filled from here, so another app's pixels can never get stuck in a window.
     std::map<uint32_t, std::vector<uint8_t>> clean;
     std::set<uint32_t> redo;                          // shown while unsettled: render again once settled
     int64_t last_full = 0;
+    // No frame for this window any more: the next round crops and presents it whole.
+    auto forget = [&](uint32_t wid) {
+        { std::lock_guard<std::mutex> lk(frame_mu_); last_frames_.erase(wid); }
+        prev_geom.erase(wid);
+        prev_look.erase(wid);
+    };
     while (running_.load()) {
         std::vector<GuestWin> list;
         uint64_t resizing = 0;
@@ -1948,16 +1952,17 @@ void WindowStreamer::capture_loop() {
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
             again.swap(repaint_);
         }
-        for (const uint32_t wid : again) { prev.erase(wid); prev_geom.erase(wid); }
+        for (const uint32_t wid : again) forget(wid);
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
-        for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
-        for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
-        for (auto it = clean.begin(); it != clean.end();) it = alive(it->first) ? std::next(it) : clean.erase(it);
+        const auto prune = [&](auto& m) { for (auto it = m.begin(); it != m.end();) it = alive(it->first) ? std::next(it) : m.erase(it); };
+        prune(spare);
+        prune(prev_geom);
+        prune(prev_look);
+        prune(clean);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
         {
             std::lock_guard<std::mutex> lk(frame_mu_);
-            for (auto it = frames_by_win_.begin(); it != frames_by_win_.end();)
-                it = alive(it->first) ? std::next(it) : frames_by_win_.erase(it);
+            prune(last_frames_);
         }
         if (list.empty()) {
             std::unique_lock<std::mutex> lk(cap_mu_);
@@ -1986,14 +1991,13 @@ void WindowStreamer::capture_loop() {
         std::unique_lock<std::mutex> fb_lock(fb_mu_, std::defer_lock);
         const uint8_t* src = nullptr;
         int fw = 0, fh = 0;
-        int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;     // changed area this round
+        std::vector<PixelRect> damage;              // changed area this round (P5 F2: the rects, not their box)
         if (vnc) {
             fb_lock.lock();
             src = fb_.data(); fw = fb_w_; fh = fb_h_;
-            dx0 = dirty_x0_; dy0 = dirty_y0_; dx1 = dirty_x1_; dy1 = dirty_y1_;
-            dirty_x0_ = dirty_y0_ = INT_MAX; dirty_x1_ = dirty_y1_ = 0;
+            damage.swap(dirty_);
             if (fw <= 0 || fh <= 0) { fb_lock.unlock(); idle(50); continue; }
-            if (now_ms() - last_full > 2000) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; last_full = now_ms(); }
+            if (now_ms() - last_full > 2000) { damage.assign(1, PixelRect{0, 0, fw, fh}); last_full = now_ms(); }   // safety net: all windows
         } else {
             // The newest screendump from dump_loop (it already captures the next one meanwhile).
             dump_wanted_ms_.store(now_ms());
@@ -2012,12 +2016,14 @@ void WindowStreamer::capture_loop() {
             if (fw <= 0 || fh <= 0 || shot.size() < static_cast<size_t>(fw) * fh * 3) continue;
             src = shot.data();
             bpp = 3;
-            dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh;
+            damage.assign(1, PixelRect{0, 0, fw, fh});
         }
 
         int sw, sh;
         { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
         double sx = static_cast<double>(fw) / sw, sy = static_cast<double>(fh) / sh;
+        int dy0 = INT_MAX;   // the top changed row
+        for (const PixelRect& d : damage) dy0 = std::min(dy0, d.y0);
         if (dy0 < static_cast<int>(48 * sy) && fw > 200 && fh > 100) {
             // The runtime's menu bar: its height (rows the colour of its top row), and the
             // app's menus between the Apple logo and the first long gap (the status icons are
@@ -2064,20 +2070,19 @@ void WindowStreamer::capture_loop() {
             if (pw <= 0 || ph <= 0) continue;
             // While a window is moving inside the runtime, its reported bounds trail the pixels;
             // presenting then would show the wrong area (flicker). Wait until it settles.
-            if (now_ms() - g.changed_ms < 60) continue;
             // An app moving or resizing its own window (a player fitting a new video, a window
             // animating open or to a new size) reports its bounds after the pixels have already
             // moved, frame by frame, so each crop in between held a strip of the macOS desktop
             // at one edge. Keep the last whole frame until the bounds have stopped changing.
             // A resize the user drags on Windows stays live: there the pixels follow the edge.
             const bool user_resizing = resizing == (kIdBase | g.wid);
-            if (!user_resizing && prev.count(g.wid) && now_ms() - g.changed_ms < 250) continue;
+            // Damage taken while a window waits here is gone by the next round: crop it once it settles (P5 F2).
+            if (now_ms() - g.changed_ms < 60 || (!user_resizing && last_frames_.count(g.wid) && now_ms() - g.changed_ms < 250)) {
+                redo.insert(g.wid);
+                continue;
+            }
             auto geom = std::make_tuple(px, py, pw, ph);
-            bool geom_changed = prev_geom[g.wid] != geom;
-            // Nothing changed inside this window: no work at all.
-            const bool must_redo = settled && redo.count(g.wid);
-            if (!must_redo && !geom_changed && prev.count(g.wid) && !(dx0 < px + pw && px < dx1 && dy0 < py + ph && py < dy1)) continue;
-            if (settled) redo.erase(g.wid); else redo.insert(g.wid);
+            const bool geom_changed = prev_geom[g.wid] != geom || !last_frames_.count(g.wid);
             // Parts covered by other windows inside the runtime (crop-relative pixel rects).
             // Those pixels belong to the other app; they're masked below.
             std::vector<PixelRect> cover;
@@ -2096,12 +2101,20 @@ void WindowStreamer::capture_loop() {
                 ox0 = std::max(ox0, 0); oy0 = std::max(oy0, 0); ox1 = std::min(ox1, pw); oy1 = std::min(oy1, ph);
                 if (ox0 < ox1 && oy0 < oy1) cover.push_back({ox0, oy0, ox1, oy1});
             }
+            const double radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
+            auto& look = prev_look[g.wid];
+            const bool look_changed = look.first != cover || look.second != radius;
+            // Nothing changed inside this window or around it: its last frame is still exact (P5 F2).
+            const bool must_redo = settled && redo.count(g.wid);
+            if (!window_needs_crop({px, py, px + pw, py + ph}, damage, geom_changed, look_changed, must_redo)) continue;
+            if (settled) redo.erase(g.wid); else redo.insert(g.wid);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 if (auto wi = wins_.find(g.wid); wi != wins_.end()) wi->second.covered_rects = static_cast<int>(cover.size());
             }
             Out o{g.wid, pw, ph, 0, ph - 1, true, {}};
-            o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
+            o.radius = radius;
+            o.px.swap(spare[g.wid]);   // P5 F1: reuse a buffer; same size: no allocation, no zero fill
             o.px.resize(static_cast<size_t>(pw) * ph * 4);
             crop_opaque_bgra(o.px.data(), src, fw, bpp, px, py, pw, ph);   // opaque here, so no later alpha pass (P5 F3)
             if (!cover.empty()) {
@@ -2121,6 +2134,7 @@ void WindowStreamer::capture_loop() {
             if (settled) clean[g.wid] = o.px;     // the stack is settled: these pixels are its own
             else if (auto ci = clean.find(g.wid); ci != clean.end() && ci->second.size() != o.px.size()) clean.erase(ci);
             prev_geom[g.wid] = geom;
+            look = {std::move(cover), radius};
             outs.push_back(std::move(o));
         }
         if (fb_lock.owns_lock()) fb_lock.unlock();  // the VNC thread may write again
@@ -2128,12 +2142,15 @@ void WindowStreamer::capture_loop() {
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
             round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
-            // Only upload the rows that changed since the last frame of this window.
-            auto& last = prev[o.wid];
-            o.full = last.size() != o.px.size();
+            // Only upload the rows that changed since the last frame of this window. Only this
+            // thread writes last_frames_, so reading it here needs no lock.
+            const auto lf = last_frames_.find(o.wid);
+            const bool shown = lf != last_frames_.end();
+            o.full = !shown || lf->second.w != o.pw || lf->second.h != o.ph || lf->second.px.size() != o.px.size();
             if (!o.full) {
+                const std::vector<uint8_t>& last = lf->second.px;
                 while (o.y0 < o.ph && std::memcmp(&last[o.y0 * stride], &o.px[o.y0 * stride], stride) == 0) ++o.y0;
-                if (o.y0 == o.ph) continue;  // unchanged
+                if (o.y0 == o.ph) { spare[o.wid] = std::move(o.px); continue; }  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
             // Premultiplied BGRA (round_window_pixels); dirty = the changed rows.
@@ -2151,20 +2168,32 @@ void WindowStreamer::capture_loop() {
                     w->second.buttons_seen |= b.minimize || b.zoom;
                 }
             }
+            // The frame is in last_frames_ before present() (final review I2: hit_title finds the
+            // frame being shown). P5 F1: it moves in; the one before becomes the next crop's buffer.
+            Frame* fr = nullptr;
+            const int before_w = shown ? lf->second.w : 0, before_h = shown ? lf->second.h : 0;
             {
                 std::lock_guard<std::mutex> lk(frame_mu_);
-                Frame& fr = frames_by_win_[o.wid];
-                fr.w = o.pw; fr.h = o.ph; fr.px = o.px;
+                fr = &last_frames_[o.wid];
+                fr->w = o.pw; fr->h = o.ph;
+                fr->px.swap(o.px);
             }
             // false: not shown yet (no surface, or both buffers busy). Never shown: forget it, so the
-            // next round presents it whole even if nothing in it changes.
-            if (!sink_.present(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(), dirty)) {
-                if (last.empty()) { prev.erase(o.wid); prev_geom.erase(o.wid); }
+            // next round presents it whole even if nothing in it changes. Shown before: the last
+            // frame stays the one on screen (the diff base).
+            if (!sink_.present(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, fr->px.data(), dirty)) {
+                if (!shown) forget(o.wid);
+                else {
+                    std::lock_guard<std::mutex> lk(frame_mu_);
+                    fr->w = before_w; fr->h = before_h;
+                    fr->px.swap(o.px);
+                }
+                spare[o.wid] = std::move(o.px);
                 continue;
             }
+            spare[o.wid] = std::move(o.px);
             frames_.fetch_add(1);   // P5's latency ends here: the frame is reserved for a commit ("latency_end":"commit")
             if (diag_wait_.exchange(false)) { diag_lat_ms_.store(now_ms() - last_input_ms_.load()); diag_lat_samples_.fetch_add(1); }
-            last = std::move(o.px);
         }
 
         if (vnc) {
@@ -2614,8 +2643,8 @@ TitleHit WindowStreamer::hit_title(uint64_t window_id, int x, int y) {
     bool plain = false;
     if (y >= 0 && y < 52 && x >= geo.close_w - 10) {   // title band; traffic lights excluded
         std::lock_guard<std::mutex> lk(frame_mu_);
-        auto it = frames_by_win_.find(g.wid);
-        if (it != frames_by_win_.end() && x < it->second.w - 8 && y < it->second.h) {
+        auto it = last_frames_.find(g.wid);
+        if (it != last_frames_.end() && x < it->second.w - 8 && y < it->second.h) {
             const Frame& f = it->second;
             // The bar can be grabbed wherever nothing sharp is drawn: plain title bar, Safari's glass
             // toolbar with a gradient behind it, or the title text.

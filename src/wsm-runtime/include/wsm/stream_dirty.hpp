@@ -1,11 +1,15 @@
 #pragma once
 // Pure rules for the window streamer's guest work (P5), host-tested in wsmac_stream_dirty_tests.
+#include "wsm/window_pixels.hpp"   // PixelRect
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wsm::runtime {
 
@@ -41,6 +45,29 @@ inline bool should_relaunch(int64_t requested_ms, int64_t now_ms, bool has_windo
     return !has_window && attempts == 0 && now_ms - requested_ms >= 45000;
 }
 
+
+// P5 F2 (TD-27): the area QEMU's VNC server changed since the capture loop last looked, as the
+// rects it sent (frame pixels). Past 64 rects the list folds into their bounding box, which still
+// holds every change, so a window is never skipped for want of room.
+inline void add_damage(std::vector<PixelRect>& damage, PixelRect r) {
+    if (r.x0 >= r.x1 || r.y0 >= r.y1) return;
+    if (damage.size() < 64) { damage.push_back(r); return; }
+    for (const PixelRect& d : damage)
+        r = {std::min(r.x0, d.x0), std::min(r.y0, d.y0), std::max(r.x1, d.x1), std::max(r.y1, d.y1)};
+    damage.assign(1, r);
+}
+
+// P5 F2: crop a window again only if a damage rect touches it or something else its crop depends
+// on changed: its geometry (or it has no frame yet), its look (the rects other windows cover, its
+// corner radius: stacking, a window moved off it), or a redo (shown while the stack was unsettled).
+// Otherwise its last frame is still exact, so the crop, compare and upload are skipped.
+inline bool window_needs_crop(PixelRect win, const std::vector<PixelRect>& damage, bool geometry_changed,
+                              bool look_changed, bool redo) {
+    if (geometry_changed || look_changed || redo) return true;
+    for (const PixelRect& d : damage)
+        if (d.x0 < win.x1 && win.x0 < d.x1 && d.y0 < win.y1 && win.y0 < d.y1) return true;
+    return false;
+}
 
 // P5 D2: the guest window watcher (JXA, run by osascript). quiet = [experimental] quietWatcher: poll
 // every 0.25 s once the window list has been still for 2 s, and read the pasteboard every 300 ms.

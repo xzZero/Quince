@@ -102,7 +102,9 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P5 | K1 | Disk layout, cache and aio on the HDD (owner cut: L0 vs L1, default vs C2) | done (T1); Steps 3, 4, 6, 7 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | d844a42 | 2026-12-12 |
 | P5 | D2 | Idle CPU of the guest watcher, behind `[experimental] quietWatcher` (off by default) | done (T1); Step 5 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | cfe4c3d | 2026-12-12 |
 | P5 | Z1 | Phase close, report, PR | todo | - | 2026-12-12 |
-| P5 | H3, W2, K2, F1, F2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
+| P5 | F1 | One copy per frame: the crop reuses the frame before's buffer and swaps into `last_frames_` (was `frames_by_win_` plus `prev`); no per-frame allocation, zero fill or second copy | done (T1, owner approved 2026-12-12); T2 before/after in the P5 session (`P5.md` F3/F1/F2 recipe) | (this PR) | 2026-12-12 |
+| P5 | F2 | Dirty windows only: VNC damage kept as rects (not their box); `window_needs_crop` (`stream_dirty.hpp`) also redraws on geometry, cover/stacking or corner change, redo, or damage taken while a window waited | done (T1, owner approved 2026-12-12); T2 before/after in the P5 session | (this PR) | 2026-12-12 |
+| P5 | H3, W2, K2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
