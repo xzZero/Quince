@@ -1,7 +1,9 @@
 #include "wsm/vm_paths.hpp"
 
+#include "wsm/instance_archive.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
+#include "wsm/reims_registry.hpp"
 
 #include <signal.h>
 #include <unistd.h>
@@ -24,7 +26,16 @@ bool valid_instance_name(std::string_view name) {
     return true;
 }
 
-fs::path VmPaths::vm_dir() const { return root / "runtime" / "reims-ctl" / "vms" / name; }
+// L-810: an instance imported in place lives where reims-ctl's registry records it, which may be
+// outside vms/ (the user's folder). Only a marked one asks the registry, so a root never follows
+// another root's (or the shared) registry to someone else's VM.
+fs::path VmPaths::vm_dir() const {
+    std::error_code ec;
+    if (fs::exists(in_place_mark(*this), ec))
+        for (const auto& [n, dir] : registry_vms(reims_registry_file()))
+            if (n == name) return dir;
+    return root / "runtime" / "reims-ctl" / "vms" / name;
+}
 fs::path VmPaths::vm_toml() const { return vm_dir() / "vm.toml"; }
 fs::path VmPaths::qmp_sock() const { return wsm::core::qmp_socket_path(vm_dir(), name); }
 fs::path VmPaths::config_dir() const {
@@ -81,6 +92,14 @@ std::optional<std::string> running_instance(const fs::path& root) {
         if (!(f >> pid) || pid <= 0) continue;
         // EPERM: the process exists but is another user's.
         if (kill(pid, 0) == 0 || errno == EPERM) return e.path().filename().string();
+    }
+    // L-810: and each instance in place, in its own folder.
+    for (const auto& [name, dir] : registry_vms(reims_registry_file())) {
+        const auto vm = vm_paths(root, name);
+        if (!vm || vm->vm_dir() != dir) continue;   // only this root's instances in place (an unmarked entry elsewhere is another VM)
+        std::ifstream f(dir / "qemu.pid");
+        pid_t pid = 0;
+        if ((f >> pid) && pid > 0 && (kill(pid, 0) == 0 || errno == EPERM)) return name;
     }
     return std::nullopt;
 }

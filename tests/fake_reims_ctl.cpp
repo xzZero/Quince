@@ -10,7 +10,10 @@
 //   env            prints XDG_DATA_HOME, XDG_CACHE_HOME, QUINCE_REIMS_KERNEL_70 and, when set, WAYLAND_DISPLAY
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
-//   list --json, gpus   reims-ctl's output shapes; list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1)
+//   list --json, gpus   reims-ctl's output shapes; list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1);
+//                  like reims-ctl, list fails ("duplicate key") on a top-level vm = ... beside a [[vm]] table (L-810)
+//   delete <vm> ...  drops its [[vm]] table from that vms.toml and saves the rest, "vm = []" once none is
+//                  left, as reims-ctl's Registry::save does (L-810); no folder is deleted
 //   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
 //                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
 //                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
@@ -40,6 +43,18 @@ std::string self_dir() {
 }
 
 bool exists(const std::string& p) { struct stat st{}; return stat(p.c_str(), &st) == 0; }
+
+// $REIMS_CTL_CONFIG_DIR/vms.toml, empty when unset or missing.
+std::string registry_path() { const char* reg = std::getenv("REIMS_CTL_CONFIG_DIR"); return reg ? std::string(reg) + "/vms.toml" : ""; }
+std::string registry_text() {
+    std::string text;
+    if (FILE* in = registry_path().empty() ? nullptr : std::fopen(registry_path().c_str(), "rb")) {
+        char buf[4096];
+        for (size_t n; (n = std::fread(buf, 1, sizeof buf, in)) > 0;) text.append(buf, n);
+        std::fclose(in);
+    }
+    return text;
+}
 
 } // namespace
 
@@ -124,21 +139,31 @@ int main(int argc, char** argv) {
     }
     // list --json: reims-ctl's shape (docs/reims-ctl-contract.md), two stopped VMs (P3 L1).
     if (verb == "list" && argc > 2 && std::strcmp(argv[2], "--json") == 0) {
+        const std::string text = "\n" + registry_text();
+        if (text.find("\n[[vm]]") != std::string::npos && text.find("\nvm =") != std::string::npos) {
+            std::fprintf(stderr, "Error: parse %s: duplicate key `vm`\n", registry_path().c_str());
+            return 1;
+        }
         std::printf("[\n  {\n    \"dir\": \"/x/vms/sonoma\",\n    \"name\": \"sonoma\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  },\n"
                     "  {\n    \"dir\": \"/x/vms/quince-default\",\n    \"name\": \"quince-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }");
         // P4 R1: plus each name = "..." line of $REIMS_CTL_CONFIG_DIR/vms.toml (the instances Quince registered).
-        const char* reg = std::getenv("REIMS_CTL_CONFIG_DIR");
-        if (FILE* in = reg ? std::fopen((std::string(reg) + "/vms.toml").c_str(), "rb") : nullptr) {
-            char line[1024];
-            while (std::fgets(line, sizeof line, in)) {
-                std::string l(line);
-                if (l.rfind("name = \"", 0) != 0) continue;
-                const std::string name = l.substr(8, l.find('"', 8) - 8);
-                std::printf(",\n  {\n    \"dir\": \"/x\",\n    \"name\": \"%s\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }", name.c_str());
-            }
-            std::fclose(in);
+        for (size_t at = text.find("\nname = \""); at != std::string::npos; at = text.find("\nname = \"", at + 1)) {
+            const std::string name = text.substr(at + 9, text.find('"', at + 9) - at - 9);
+            std::printf(",\n  {\n    \"dir\": \"/x\",\n    \"name\": \"%s\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }", name.c_str());
         }
         std::printf("\n]\n");
+        return 0;
+    }
+    if (verb == "delete" && argc > 2) {
+        const std::string text = registry_text(), table = "[[vm]]\nname = \"" + std::string(argv[2]) + "\"\n";
+        const size_t at = text.find(table);
+        if (at == std::string::npos) { std::fprintf(stderr, "Error: no VM named %s\n", argv[2]); return 1; }
+        const size_t next = text.find("[[vm]]", at + 1);
+        std::string rest = text.substr(0, at) + (next == std::string::npos ? "" : text.substr(next));
+        if (rest.find("[[vm]]") == std::string::npos) rest = "vm = []\n";
+        FILE* f = std::fopen(registry_path().c_str(), "wb");
+        if (!f || std::fputs(rest.c_str(), f) < 0 || std::fclose(f) != 0) return 1;
+        std::printf("%s deleted\n", argv[2]);
         return 0;
     }
     // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), as tests/fixtures/reims-gpus-linux.txt.

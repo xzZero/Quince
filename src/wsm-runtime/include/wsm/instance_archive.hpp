@@ -18,7 +18,8 @@ namespace wsm::runtime {
 
 // Appends one [[vm]] table (name, dir as a TOML literal string) to reims-ctl's registry
 // (docs/reims-ctl-contract.md: reims-ctl has no import verb). Refuses a bad or existing name and a
-// dir holding a quote; the file is then unchanged.
+// dir holding a quote; the file is then unchanged. Drops the "vm = []" reims-ctl saves once its registry
+// is empty (L-810), and writes through a temp file and a rename.
 bool register_vm(const std::filesystem::path& registry_file, std::string_view name, const std::filesystem::path& dir,
                  std::string& err);
 

@@ -96,6 +96,10 @@ static int run(const fs::path& root) {
     CHECK(!register_vm(reg, "copy-2", root / "a\"b", err) && slurp(reg) == after);
     CHECK(!register_vm(reg, "copy-2", root / "a'b", err) && slurp(reg) == after);
     CHECK(!register_vm(reg, "Bad", root / "x", err) && slurp(reg) == after);
+    // L-810: reims-ctl saves an empty registry as "vm = []"; a [[vm]] table after it is a duplicate key.
+    std::ofstream(reg, std::ios::binary | std::ios::trunc) << "vm = []\n";
+    CHECK(register_vm(reg, "copy-3", root / "vms/copy-3", err));
+    CHECK(slurp(reg) == "[[vm]]\nname = \"copy-3\"\ndir = '" + (root / "vms/copy-3").string() + "'\n");
 
     // members_exact: exactly the six, nothing outside the folder, no duplicate. Alpha T2: OVMF_CODE.fd
     // is one, since the imported vm.toml boots from it.

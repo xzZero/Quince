@@ -10,6 +10,7 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
+#include "wsm/reims_registry.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/storage_move.hpp"
@@ -424,6 +425,25 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         std::ofstream(base / "config" / "quince" / "quince.conf") << "[runtime]\ngraphics = vmware-svga\n";
         CHECK(graphics_of("quince-default") == "vmware-svga/tahoe");
         fs::remove(base / "config" / "quince" / "quince.conf");
+    }
+    {   // L-810 (P8 smoke): an instance in place outside vms/ is found in its own folder, not vms/<name>.
+        const fs::path dir = base / "in-place";
+        const auto inp = *wsm::runtime::vm_paths(root_path, "inp-1");
+        CHECK(inp.vm_dir() == dir && !fs::exists(vms / "inp-1"));
+        std::string err;
+        wsm::runtime::RuntimeHost host(root);
+        CHECK(host.select(inp, err) && host.status().state != wsm::runtime::RtState::NotInstalled);
+        wsm::runtime::set_active_instance(wsm::product::kVmName);   // select set it for this process
+        std::ofstream(dir / "qemu.pid") << getpid() << "\n";   // live: the one-VM rule sees it
+        CHECK(wsm::runtime::running_instance(root_path) == std::optional<std::string>("inp-1"));
+        fs::remove(dir / "qemu.pid");
+        // Unregister every registered instance: reims-ctl then saves "vm = []", and the next import in
+        // place must still register (it failed with "duplicate key").
+        for (const auto& [name, d] : wsm::runtime::registry_vms(rc / "vms.toml"))
+            CHECK(job_ok(post("/api/instances/unregister", json{{"name", name}}.dump())));
+        CHECK(slurp(rc / "vms.toml") == "vm = []\n" && fs::exists(dir / "vm.toml"));   // in place: the user's files stay
+        CHECK(job_ok(post("/api/instances/import-in-place", json{{"name", "inp-1"}, {"dir", dir.string()}}.dump())));
+        CHECK(wsm::runtime::vm_paths(root_path, "inp-1")->vm_dir() == dir);
     }
     return 0;
 }

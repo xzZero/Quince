@@ -160,8 +160,8 @@ bool register_vm(const fs::path& registry_file, std::string_view name, const fs:
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
     const std::string d = dir.string();
     if (d.empty() || d.find_first_of("'\"\r\n") != std::string::npos) { err = "The instance folder's path can't be used."; return false; }
-    std::string text = read_text(registry_file);
-    for (std::istringstream in(text); !in.eof();) {
+    std::string text;   // the registry without a top-level "vm = []"
+    for (std::istringstream in(read_text(registry_file)); !in.eof();) {
         std::string line;
         std::getline(in, line);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -169,11 +169,28 @@ bool register_vm(const fs::path& registry_file, std::string_view name, const fs:
             err = "An instance named " + std::string(name) + " already exists.";
             return false;
         }
+        // L-810: reims-ctl saves an empty registry as "vm = []"; beside a [[vm]] table it is a duplicate key.
+        std::string s;
+        for (const char c : line) if (c != ' ' && c != '\t') s += c;
+        if (s == "vm=[]") continue;
+        if (!in.eof() || !line.empty()) text += line + "\n";
     }
-    std::ofstream f(registry_file, std::ios::binary | std::ios::app);
-    f << (text.empty() || text.back() == '\n' ? "" : "\n") << (text.empty() ? "" : "\n")
-      << "[[vm]]\nname = \"" << name << "\"\ndir = '" << d << "'\n";
-    if (!f.flush()) { err = "Quince couldn't write " + registry_file.string() + "."; return false; }
+    while (!text.empty() && text.front() == '\n') text.erase(0, 1);
+    text += (text.empty() ? "" : "\n") + std::string("[[vm]]\nname = \"") + std::string(name) + "\"\ndir = '" + d + "'\n";
+    // Temp file + rename, as reims-ctl saves it: a failed write leaves the registry as it was.
+    const fs::path tmp = registry_file.string() + ".quince-tmp";
+    std::error_code ec;
+    bool written;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        written = static_cast<bool>((f << text).flush());
+    }
+    if (written) fs::rename(tmp, registry_file, ec);
+    if (!written || ec) {
+        fs::remove(tmp, ec);
+        err = "Quince couldn't write " + registry_file.string() + ".";
+        return false;
+    }
     return true;
 }
 
