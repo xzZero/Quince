@@ -136,6 +136,7 @@ add_test(NAME quince_packaging_apprun COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CUR
 add_test(NAME quince_packaging_verify_release COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/verify-release-tests.sh" "${PROJECT_SOURCE_DIR}"
     $<TARGET_FILE:wsmac> $<TARGET_FILE:quinced> $<TARGET_FILE:quince-debug>)
 add_test(NAME quince_packaging_checklist COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/packaging-checklist-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_release_workflow COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quinced_no_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-no-display-libs.sh" $<TARGET_FILE:quinced>)
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
@@ -146,6 +147,7 @@ target_compile_definitions(wsmac_paths_tests PRIVATE WSMAC_PATHS_VECTORS="${CMAK
 add_test(NAME wsmac_paths_tests COMMAND wsmac_paths_tests)
 list(APPEND _sh_registered wsmacpath-tests.sh quince-debug-tests.sh)
 list(APPEND _sh_registered packaging-patches-tests.sh notices-tests.sh qemu-gate-tests.sh appimage-apprun-tests.sh verify-release-tests.sh packaging-checklist-tests.sh)
+list(APPEND _sh_registered release-workflow-tests.sh)
 add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmacpath-tests.sh"
     "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmacpath.sh" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
