@@ -16,6 +16,7 @@
 #include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/usb_passthrough.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -224,6 +225,12 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
         if (const auto e = memory_start_error(want_mib, wsm::core::host_avail_ram_bytes() >> 20); !e.empty()) { err = e; return false; }
+    }
+    // Review I2: reims-ctl gives every saved [[usb]] choice to macOS at start, with no class rule.
+    if (std::string usb; reims("usb " + vm_name(), &usb) == 0 && usb.find(". [x] ") != std::string::npos) {
+        err = usb_drop_refused_choices(vm_name(), usb, read_usb_host_sysfs(usb_sysfs), [this](const std::string& a) { return reims(a); },
+                                       [this](const std::string& line) { append_log(runtime_log(root_), line + "\n"); });
+        if (!err.empty()) return false;
     }
     apply_profile();
     ensure_free_ssh_port();

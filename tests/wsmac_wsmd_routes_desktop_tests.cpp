@@ -517,6 +517,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         dev("3-4", "046d", "c31c", "00", "03/01/01");
         fs::create_directories(sys / "class" / "net");
         fs::create_directories(sys / "class" / "input");
+        fs::create_directories(sys / "class" / "block");
         ctx.usb_sysfs = sys.string();
         const fs::path calls = bin / "calls.log", listing = bin / "usb-list", said = bin / "usb-said", fails = bin / "usb-fails";
         const std::string vm = wsm::product::kVmName;
@@ -599,9 +600,11 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         // offers (the keyboard) or that is not plugged in; neither can be attached.
         std::ofstream(listing, std::ios::trunc) << " 1. [x] Apple iPhone  [05ac:12a8]\n 2. [x] Keyboard  [046d:c31c]  keyboard\n"
                                                    " 3. [x] Gone  [1a86:7523]  not plugged in at 3-9\nGive it one with: reims-ctl usb NAME --add NUMBER\n";
+        clear();
         auto rows = devices();
         CHECK(rows.size() == 4 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == true);
-        CHECK(rows[3].at("id") == "3-p3-1552");   // the chosen keyboard is listed once, as a choice
+        CHECK(rows[3].at("id") == "3-p3-1552");   // the hub, refused; the chosen keyboard is only rows[1] (size 4, not 5)
+        CHECK(log().find("usb " + vm + " --remove 2\n") != std::string::npos);   // review I2: the GET took the keyboard's choice back
         CHECK(rows[1] == json({{"id", "chosen-046d:c31c"}, {"kind", ""}, {"vendor", 0x046d}, {"product", 0xc31c}, {"attached", true},
                                {"offered", false}, {"reason", "it is a keyboard, mouse or other input device"}}));
         CHECK(rows[2].at("id") == "chosen-1a86:7523-3-9" && rows[2].at("reason") == "not plugged in");
@@ -637,6 +640,19 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
               rows[0].at("reason") == "Quince couldn't read all of this computer's USB and input devices, so it offers none");
         CHECK(post("/api/usb/attach", R"({"id":"3-p2-4776"})").status == 404);
         fs::remove(sys / "class" / "input" / "input3");
+        {   // Review I2: a start takes back a saved choice the rules refuse now (the keyboard, row 2), then starts.
+            std::ofstream(listing, std::ios::trunc) << " 1. [x] Apple iPhone  [05ac:12a8]\n 2. [x] Keyboard  [046d:c31c]  keyboard\n";
+            runtime.usb_sysfs = sys.string();
+            clear();
+            std::string why;
+            CHECK(runtime.ensure_running(why));
+            CHECK(log().find("usb " + vm + " --remove 2\n") != std::string::npos && log().find("--remove 1") == std::string::npos);
+            CHECK(read_text(root_path / "logs" / "runtime.log").find("USB: took back the saved choice 046d:c31c: it is a keyboard") != std::string::npos);
+            std::ofstream(bin / "usb-remove-fails") << "1";
+            CHECK(!runtime.ensure_running(why) && why.find("couldn't take back the saved USB choice 046d:c31c") != std::string::npos);
+            fs::remove(bin / "usb-remove-fails");
+            runtime.usb_sysfs = "/sys";
+        }
         // M2: a listing reims-ctl changed the format of is an error, not "nothing chosen".
         std::ofstream(listing, std::ios::trunc) << "{\"devices\": []}\n";
         CHECK(router.dispatch(req("GET", "/api/usb/devices", H)).status == 502);

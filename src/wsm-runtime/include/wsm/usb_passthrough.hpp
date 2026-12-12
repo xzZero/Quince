@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -14,7 +15,10 @@
 namespace wsm::runtime {
 // A USB device as sysfs describes it (beta.1: libusb), before the filter. Interface classes come from
 // the active configuration (sysfs lists only its interfaces).
-struct UsbInterfaceClass { uint8_t cls = 0, sub = 0, protocol = 0; };
+struct UsbInterfaceClass {
+    uint8_t cls = 0, sub = 0, protocol = 0;
+    std::string driver;   // the bound driver's name ("usb-storage"), "" when none (review I1)
+};
 struct UsbDeviceInfo {
     unsigned bus = 0, address = 0, vendor = 0, product = 0;
     uint8_t cls = 0, sub = 0, protocol = 0;          // device descriptor class triple
@@ -44,7 +48,9 @@ inline std::string usb_class_refusal(const UsbDeviceInfo& d, const std::set<uint
     all.push_back({d.cls, d.sub, d.protocol});
     for (const auto& c : all) {
         if (c.cls == 0x09) return "it is a USB hub";
-        if (c.cls == 0x08) return "it is a disk or other storage device";
+        // Review I1: also a vendor-class card reader the host drives as a disk (ums-realtek and the other ums-*).
+        if (c.cls == 0x08 || c.driver == "usb-storage" || c.driver == "uas" || c.driver.rfind("ums-", 0) == 0)
+            return "it is a disk or other storage device";
         if (c.cls == 0x03 && c.sub == 0x01) return "it is a keyboard, mouse or other input device";
         if ((c.cls == 0x02 && (c.sub == 0x06 || c.sub == 0x07 || c.sub == 0x0A || c.sub == 0x0C || c.sub == 0x0D || c.sub == 0x0E)) ||
             (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x03) ||    // RNDIS
@@ -190,7 +196,9 @@ inline std::vector<UsbDeviceInfo> enumerate_usb_sysfs(const std::filesystem::pat
             if (i.rfind(name + ":", 0) == 0) {
                 const auto ic = hex(a(i, "bInterfaceClass"), 2), is = hex(a(i, "bInterfaceSubClass"), 2), ip = hex(a(i, "bInterfaceProtocol"), 2);
                 if (!ic || !is || !ip) { ok = false; break; }   // unread, it could be a keyboard: not offered
-                d.interfaces.push_back({static_cast<uint8_t>(*ic), static_cast<uint8_t>(*is), static_cast<uint8_t>(*ip)});
+                std::error_code de;   // no driver link: none bound
+                d.interfaces.push_back({static_cast<uint8_t>(*ic), static_cast<uint8_t>(*is), static_cast<uint8_t>(*ip),
+                                        fs::read_symlink(sys_usb / i / "driver", de).filename().string()});
             }
         if (!ok) continue;
         d.address = *address; d.vendor = *vid; d.product = *pid;
@@ -224,17 +232,18 @@ inline std::set<uint32_t> host_network_usb_ids_sysfs(const std::filesystem::path
     return out;
 }
 
-// The sysfs names ("3-4") of the USB devices behind every /sys/class/input device: the keyboards,
-// mice and other input the host is using now, also through a Bluetooth adapter (its hci node is
-// below the adapter's USB device). Each input's real path is walked up to the first USB device.
-// complete: as enumerate_usb_sysfs, and false when an input's real path can't be resolved.
-inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path& sys_class_input, bool* complete = nullptr) {
+// The sysfs names ("3-4") of the USB devices behind every device of a sysfs class. For class/input:
+// the keyboards, mice and other input the host is using now, also through a Bluetooth adapter (its
+// hci node is below the adapter's USB device). For class/block: the host's disks (review I1). Each
+// entry's real path is walked up to the first USB device.
+// complete: as enumerate_usb_sysfs, and false when an entry's real path can't be resolved.
+inline std::set<std::string> usb_devices_below_sysfs(const std::filesystem::path& sys_class, bool* complete = nullptr) {
     namespace fs = std::filesystem;
     std::set<std::string> out;
     std::error_code ec;
     size_t seen = 0;
     bool whole = true;
-    for (fs::directory_iterator it(sys_class_input, ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(sys_class, ec), end; !ec && it != end; it.increment(ec)) {
         if (seen++ == usb_detail::kMaxEntries) { whole = false; break; }
         std::error_code e;
         fs::path p = fs::canonical(it->path(), e);
@@ -258,9 +267,11 @@ inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path
 // as on a Leonardo or ESP32-S3 keyboard + serial board), any device behind a current input device,
 // and every Bluetooth adapter (L-328) are refused. Without readable interfaces (no active
 // configuration) a device can't be judged: refused (fail closed). Then the class rules (usb_class_refusal).
-inline std::string usb_refusal(const UsbDeviceInfo& d, const std::set<std::string>& input_devices, const std::set<uint32_t>& host_network) {
+inline std::string usb_refusal(const UsbDeviceInfo& d, const std::set<std::string>& input_devices, const std::set<uint32_t>& host_network,
+                               const std::set<std::string>& disks) {
     if (d.interfaces.empty()) return "it has no readable configuration";
     if (input_devices.count(d.name)) return "this computer uses it for input";
+    if (disks.count(d.name)) return "this computer uses it as a disk";
     if (auto why = usb_class_refusal(d, host_network); !why.empty()) return why;
     std::vector<UsbInterfaceClass> all = d.interfaces;
     all.push_back({d.cls, d.sub, d.protocol});
@@ -324,5 +335,46 @@ inline bool usb_chosen(const std::vector<UsbChoice>& chosen, const UsbDevice& d)
         if (c.ids == usb_vid_pid(d.vendor, d.product) && (c.port.empty() || (!d.port.empty() && c.port == std::to_string(d.bus) + "-" + d.port)))
             return true;
     return false;
+}
+
+// What the rules need from sysfs (<sys>/bus/usb/devices, class/input, class/net, class/block).
+// known: false when any of them was not read whole; then nothing may be offered (review N2).
+struct UsbHostState { std::vector<UsbDeviceInfo> infos; std::set<std::string> inputs, disks; std::set<uint32_t> net; bool known = false; };
+inline UsbHostState read_usb_host_sysfs(const std::filesystem::path& sys) {
+    UsbHostState h;
+    bool usb_ok = false, input_ok = false, net_ok = false, block_ok = false;
+    h.infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices", &usb_ok);
+    h.inputs = usb_devices_below_sysfs(sys / "class" / "input", &input_ok);
+    h.disks = usb_devices_below_sysfs(sys / "class" / "block", &block_ok);
+    h.net = host_network_usb_ids_sysfs(sys / "class" / "net", &net_ok);
+    h.known = usb_ok && input_ok && net_ok && block_ok;
+    if (!h.known) h.infos.clear();
+    return h;
+}
+
+// Review I2: reims-ctl gives every saved choice to macOS at each start and re-plug, by vid:pid, with
+// no class rule. This takes back each choice that matches a plugged-in device Quince refuses now
+// (`reims-ctl usb <vm> --remove <row>`, highest row first: reims-ctl renumbers after a removal) and
+// logs one line each. An unplugged choice can't be judged and stays; with host state not known,
+// nothing is judged. Returns "" or the first removal reims-ctl refused.
+inline std::string usb_drop_refused_choices(const std::string& vm, const std::string& listing, const UsbHostState& host,
+                                            const std::function<int(const std::string&)>& reims,
+                                            const std::function<void(const std::string&)>& log) {
+    if (!host.known) return {};
+    auto chosen = reims_usb_chosen(listing);
+    std::sort(chosen.begin(), chosen.end(), [](const UsbChoice& a, const UsbChoice& b) { return a.row > b.row; });
+    for (const auto& c : chosen)
+        for (const auto& i : host.infos) {
+            if (usb_vid_pid(i.vendor, i.product) != c.ids || (!c.port.empty() && c.port != i.name)) continue;
+            const std::string why = usb_refusal(i, host.inputs, host.net, host.disks);
+            if (why.empty()) continue;
+            char ids[10];
+            std::snprintf(ids, sizeof ids, "%04x:%04x", c.ids >> 16, c.ids & 0xFFFFu);
+            if (reims("usb " + vm + " --remove " + std::to_string(c.row)) != 0)
+                return "Quince couldn't take back the saved USB choice " + std::string(ids) + " (" + why + ").";
+            log("USB: took back the saved choice " + std::string(ids) + ": " + why);
+            break;
+        }
+    return {};
 }
 }

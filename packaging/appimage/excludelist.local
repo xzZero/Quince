@@ -7,7 +7,7 @@ libgtk-4.so.1
 libadwaita-1.so.0
 libwayland-*
 libxkbcommon.so.0     # P6 N2a: quinced reads the compositor's keymap; must match the host's xkb data (libxkbcommon0)
-libusb-1.0.so.0       # U-1: QEMU's usb-host opens the host's USB devices with it (the upstream list excludes it too; libusb-1.0-0)
+libusb-1.0.so.0       # the shipped QEMU links it (usb-host); the upstream list excludes it too (libusb-1.0-0)
 libEGL*
 libGL*
 # Installed with WebKitGTK 6, and linked directly by quince-manager: GLib and libsoup come from the system too

@@ -72,6 +72,15 @@ int main() {
         CHECK(kind(dev(0x04B8, 0x0005, {{0x07, 0x01, 0x02}}), none) == "printer");
         CHECK(kind(dev(0x1234, 0x0001, {{0xFF, 0x00, 0x00}, {0xFE, 0x01, 0x01}}), none) == "other");
     }
+    {   // storage_drivers_refused (review I1): a vendor-class card reader the host drives as a disk.
+        for (const char* drv : {"usb-storage", "uas", "ums-realtek"}) {
+            const auto reader = dev(0x0BDA, 0x0129, {{0xFF, 0xFF, 0xFF, drv}}, 0xFF);
+            CHECK(kind(reader, none) == "refused" && usb_class_refusal(reader, none) == "it is a disk or other storage device");
+        }
+        CHECK(kind(dev(0x0BDA, 0x0129, {{0xFF, 0xFF, 0xFF, "rtsx_usb"}}, 0xFF), none) == "other");   // another driver: not storage
+        // review M8: a vendor-class device with a HID interface is refused too.
+        CHECK(usb_refusal(dev(0x1234, 0x0009, {{0x03, 0x00, 0x00}}, 0xFF), {}, none, {}) == "it is a keyboard, mouse or other input device");
+    }
     {   // composite_refusals_win (U-1): one refused interface refuses the whole device, with a reason.
         const auto cam_disk = dev(0x046D, 0x0001, {{0x0E, 0x01, 0x00}, {0x08, 0x06, 0x50}}, 0xEF);
         CHECK(kind(cam_disk, none) == "refused" && usb_class_refusal(cam_disk, none) == "it is a disk or other storage device");

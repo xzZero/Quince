@@ -65,7 +65,7 @@ do_check() {
   chk_lib libwebkitgtk-6.0.so.4 libwebkitgtk-6.0-4
   chk_lib libadwaita-1.so.0 libadwaita-1-0
   chk_lib libxkbcommon.so.0 libxkbcommon0
-  chk_lib libusb-1.0.so.0 libusb-1.0-0   # U-1: QEMU's usb-host (USB passthrough)
+  chk_lib libusb-1.0.so.0 libusb-1.0-0   # the shipped QEMU links it (usb-host): macOS doesn't start without it
   # I1: every other host library the bundle needs (build-appimage.sh lists them); a missing one stops QEMU loading.
   local n
   while read -r n; do
