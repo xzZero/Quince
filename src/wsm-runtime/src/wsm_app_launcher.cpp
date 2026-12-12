@@ -130,9 +130,13 @@ uint32_t run_gdbus(const std::vector<std::string>& argv) {
 
 std::string api_token() {
     const std::string root = wsm::core::resolve_wsm_root();
+    const uint16_t port = wsm::core::api_port();
     for (int i = 0; i < 50; ++i) {
+        // Under the AppImage each run has its own FUSE mount, so the unit's quinced is never our sibling
+        // file: accept the quince user unit's main process as ensure_service does.
         if (auto token = wsm::core::read_api_token(root);
-            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::core::api_port()))
+            token && (wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), port) ||
+                      wsm::api::listener_is_unit(wsm::core::tcp_listener_owners(port), wsm::api::unit_main_pid)))
             return *token;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
