@@ -962,6 +962,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         blocked = post("/api/setup/begin", R"({"license_accepted":true})");
         CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        blocked = post("/api/setup/repair", "{}");   // I1: it starts macOS itself
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);   // not switched
         CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump()).status == 409);   // one at a time
         // M1: resource, GPU and disk changes wait for the move too (instance routes: P4)
@@ -975,6 +977,29 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         }
         sj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/storage", H)).body);
         CHECK(sj.at("move").at("state") == "copying");
+        {   // I3: a switch can be rolled back (here the plain folders were not switched yet)
+            nlohmann::json sw = {{"state", "switching"}, {"to", (base / "nowhere" / "Quince-Runtime").string()},
+                                 {"src", nlohmann::json::array()}, {"old", nlohmann::json::array()}, {"files", nlohmann::json::array()},
+                                 {"dirs", nlohmann::json::array()}};
+            for (const auto& l : {root_path / "runtime/reims-ctl/vms", root_path / "runtime/reims-ctl/installers", root_path / "cache/tmp"}) {
+                fs::create_directories(l);
+                sw["src"].push_back(l.string());
+                sw["old"].push_back(l.string() + ".pre-move");
+            }
+            std::ofstream(journal, std::ios::trunc) << sw.dump();
+            const auto rb = post("/api/settings/storage/move/rollback", "{}");
+            CHECK(rb.status == 202);
+            const auto id = nlohmann::json::parse(rb.body).at("job").get<uint64_t>();
+            nlohmann::json st;
+            for (int i = 0; i < 200; ++i) {
+                st = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (st.at("state") != "running") break;
+                std::this_thread::sleep_for(10ms);
+            }
+            if (st.value("result", nlohmann::json::object()).value("ok", false) != true) std::cerr << st.dump() << "\n";
+            CHECK(st.at("state") == "done" && st.at("result").at("ok") == true && !fs::exists(journal));
+            fs::create_directories(journal.parent_path());
+        }
         std::ofstream(journal, std::ios::trunc) << R"({"state":"switched","proven":false,"to":"/x/Quince-Runtime","src":[]})";
         CHECK(error_of(post("/api/settings/storage/cleanup", "{}")) == "Start macOS once from the new location first.");
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
@@ -1249,6 +1274,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
 // beside it. Its own root: storage can only be chosen while vms, installers and tmp are empty.
 static int storage_then_begin(const std::filesystem::path& base, const std::filesystem::path& fake_reims) {
     namespace fs = std::filesystem;
+    setenv("QUINCE_TEST_FREE_BYTES", "100000000000", 1);   // do not depend on the host disk
     const fs::path root_path = base / "root2";
     const std::string root = root_path.string();
     setenv(wsm::product::kRootEnvVar, root.c_str(), 1);

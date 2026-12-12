@@ -7,6 +7,9 @@
 #include "wsm/share_policy.hpp"
 #include "wsm/storage_move.hpp"
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -121,7 +124,21 @@ std::string state_of(const fs::path& root) {
     return j ? j->value("state", "") : "";
 }
 
+// What quinced sees at the first sign-in from the new place (M1): VM "a" runs (this process
+// stands in for its QEMU) with disk open. mark_move_proven then counts it.
+void prove_with(const Fixture& f, const fs::path& disk) {
+    const auto pid_file = f.root / "runtime/reims-ctl/vms/a/qemu.pid";
+    std::ofstream(pid_file, std::ios::trunc) << getpid();
+    const int fd = ::open(disk.c_str(), O_RDONLY | O_CLOEXEC);
+    mark_move_proven(f.root);
+    if (fd >= 0) ::close(fd);
+    fs::remove(pid_file);
+}
+void prove(const Fixture& f) { prove_with(f, f.to() / "vms/a/disk.qcow2"); }
+
 // Every storage link exists and leads to the old place or the new one, never anywhere else.
+fs::path new_link(const fs::path& link) { return fs::path(link).concat(".quince-new"); }
+
 bool links_old_or_new(const Fixture& f, bool plain) {
     for (const char* n : {"vms", "installers", "tmp"}) {
         const auto l = f.link(n);
@@ -153,6 +170,9 @@ int checks() {
         // Linux: system folders, protected folders, folders of another user, symlinks.
         CHECK(!check_move_destination(f.root, "/usr/local/quince", shares, env).empty());
         CHECK(!check_move_destination(f.root, "/etc/quince", shares, env).empty());
+        CHECK(!check_move_destination(f.root, "/tmp", shares, env).empty());   // I2: cleared at boot, shared by all users
+        CHECK(!check_move_destination(f.root, "/tmp/quince-x", shares, env).empty());
+        CHECK(!check_move_destination(f.root, "/var/tmp/quince-x", shares, env).empty());
         CHECK(!check_move_destination(f.root, g_sandbox / "home" / ".ssh" / "x", shares, env).empty());
         CHECK(!check_move_destination(f.root, g_sandbox / "home" / ".config" / "autostart", shares, env).empty());
         if (geteuid() != 0) {
@@ -242,7 +262,12 @@ int full_copy_and_cleanup() {
     CHECK(!move_blocks_start(f.root));   // macOS may start from the new place
     // cleanup_only_after_proven
     CHECK(cleanup_move(f.root).at("ok") == false && fs::exists(f.old_target / "vms/a/disk.qcow2"));
+    // M1: a running VM proves it only with a disk of the new place open.
     mark_move_proven(f.root);
+    CHECK(read_move_journal(f.root)->at("proven") == false);   // nothing runs
+    prove_with(f, f.old_target / "vms/a/disk.qcow2");
+    CHECK(read_move_journal(f.root)->at("proven") == false);   // running from the old copy
+    prove(f);
     CHECK(read_move_journal(f.root)->at("proven") == true);
     // cleanup_never_follows_links, cleanup_deletes_only_journal_files (M1): what the move copied
     // goes; a file it never listed (a user's note, QEMU's pid and socket) stays.
@@ -272,7 +297,7 @@ int cleanup_leaves_link_targets() {
         fs::create_directory_symlink(home, f.root / "runtime/reims-ctl/vms/a/home");
         CHECK(move_storage(f.root, f.base / "new", {}, test_env(), nullptr).at("ok") == true);
         CHECK(cleanup_move(f.root).at("ok") == false);   // not proven yet
-        mark_move_proven(f.root);
+        prove(f);
         CHECK(cleanup_move(f.root).at("ok") == true);
         CHECK(!fs::exists(fs::symlink_status(f.old_target)) && !fs::exists(fs::symlink_status(f.base / "old" / "Quince-Runtime")));
         CHECK(read_all(home / "Documents" / "thesis.txt") == "the user's own");
@@ -380,10 +405,46 @@ int rollback_and_cancel() {
         CHECK(read_all(f.old_target / "vms/a/disk.qcow2") == disk && read_all(f.old_target / "installers/x.img") == img);
         for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.old_target / n));
     }
-    {   // a rollback after the switch began is refused (resume finishes it)
-        Fixture f("rollback-late");
+    for (bool links : {true, false}) {   // I3: a switch that fails half way is rolled back, link by link
+        Fixture f(std::string("rollback-switching-") + (links ? "links" : "plain"), links);
+        const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
         CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link"), nullptr).at("ok") == false);
-        CHECK(rollback_move(f.root).at("ok") == false && fs::exists(f.to() / "vms/a/disk.qcow2"));
+        CHECK(state_of(f.root) == "switching" && points_to(f.link("vms"), f.to() / "vms"));
+        if (!links) {   // the next link's keep is in the way: resume can't finish
+            fs::create_directories(fs::path(f.link("installers")).concat(".pre-move"));
+            CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == false);
+            fs::remove(fs::path(f.link("installers")).concat(".pre-move"));
+        }
+        CHECK(move_blocks_start(f.root));
+        const auto r = rollback_move(f.root);
+        if (r.at("ok") != true) std::cerr << r.dump() << "\n";
+        CHECK(r.at("ok") == true && !read_move_journal(f.root) && !fs::exists(f.to()));
+        for (const char* n : {"vms", "installers", "tmp"}) {
+            if (links) CHECK(points_to(f.link(n), f.old_target / n));
+            else CHECK(!is_link_path(f.link(n)) && fs::is_directory(f.link(n)) && !fs::exists(fs::symlink_status(fs::path(f.link(n)).concat(".pre-move"))));
+        }
+        CHECK(read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2") == disk);
+        CHECK(links ? runtime_storage_path(f.root) == f.old_target : !fs::exists(f.root / "runtime/config/storage-path.txt"));
+        CHECK(!move_blocks_start(f.root));
+    }
+    {   // fix round 2: the old storage gone while switching: rollback refuses and deletes nothing
+        Fixture f("rollback-old-gone");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link"), nullptr).at("ok") == false);
+        CHECK(state_of(f.root) == "switching");
+        CHECK(remove_tree_no_follow(f.old_target / "vms"));   // src[0]
+        const auto r = rollback_move(f.root);
+        CHECK(r.at("ok") == false && r.at("error") == "The old storage folder is gone; resume the move instead.");
+        CHECK(state_of(f.root) == "switching" && fs::exists(f.to() / "vms/a/disk.qcow2") && fs::exists(f.to() / "installers/x.img"));
+        CHECK(points_to(f.link("vms"), f.to() / "vms"));
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(fs::exists(f.root / "runtime/reims-ctl/vms/a/disk.qcow2"));
+    }
+    {   // I3: rolled back after the links were switched and the new place recorded, before "switched"
+        Fixture f("rollback-recorded");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link", 3), nullptr).at("ok") == false);
+        std::ofstream(f.root / "runtime/config/storage-path.txt", std::ios::trunc) << f.to().string() << "\n";
+        CHECK(rollback_move(f.root).at("ok") == true && runtime_storage_path(f.root) == f.old_target);
+        for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.old_target / n));
     }
     {   // L-321 T2: a copy rollback that can't delete a copied file says so and keeps the journal
         Fixture f("rollback-locked");
@@ -466,7 +527,7 @@ int rollback_and_cancel() {
 // M2: plain folders before the move (no storage chosen at setup). Each is swapped for its link in
 // one rename (RENAME_EXCHANGE) and kept as <link>.pre-move; a crash at any step resumes.
 int switch_crash_plain_folders() {
-    for (const auto& [step, nth] : std::vector<std::pair<std::string, int>>{{"link-dir", 1}, {"link-dir", 2}, {"link", 1}, {"link", 3}}) {
+    for (const auto& [step, nth] : std::vector<std::pair<std::string, int>>{{"link-dir", 1}, {"link-dir", 2}, {"link-exchanged", 1}, {"link-exchanged", 3}, {"link", 1}, {"link", 3}}) {
         Fixture f("plain-" + step + std::to_string(nth), false);
         const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
         bool all_ok = true;
@@ -478,6 +539,8 @@ int switch_crash_plain_folders() {
         };
         CHECK(move_storage(f.root, f.base / "new", {}, env, nullptr).at("ok") == false);
         CHECK(links_old_or_new(f, true));
+        if (step == "link-exchanged")   // stopped between the exchange and the keep: the old folder waits at .quince-new
+            CHECK(fs::is_directory(fs::symlink_status(new_link(f.link(nth == 1 ? "vms" : "tmp")))));
         const auto again = resume_move(f.root, test_env(), nullptr);
         if (again.at("ok") != true) std::cerr << again.dump() << "\n";
         CHECK(again.at("ok") == true && state_of(f.root) == "switched");
@@ -486,7 +549,7 @@ int switch_crash_plain_folders() {
         CHECK(read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2") == disk);
         CHECK(read_all(fs::path(f.link("vms")).concat(".pre-move") / "a/disk.qcow2") == disk);   // the old copy, once
         CHECK(read_all(fs::path(f.link("tmp")).concat(".pre-move") / "t.txt") == "temp");
-        mark_move_proven(f.root);
+        prove(f);
         CHECK(cleanup_move(f.root).at("ok") == true);
         CHECK(!fs::exists(fs::path(f.link("vms")).concat(".pre-move") / "a/disk.qcow2"));
         CHECK(read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2") == disk);
@@ -527,7 +590,8 @@ int real_paths() {
         Fixture f("cleanup-alias");
         const auto to = f.to();
         CHECK(move_storage(f.root, f.base / "new", {}, test_env(), nullptr).at("ok") == true);
-        mark_move_proven(f.root);
+        prove(f);
+        CHECK(read_move_journal(f.root)->at("proven") == true);
         fs::create_directory_symlink(to, f.base / "alias");
         auto j = *read_move_journal(f.root);
         const auto saved = j;
@@ -566,6 +630,110 @@ int same_volume() {
     return 0;
 }
 
+// C1, M2, I5: what changes under a move is caught before the switch.
+int changes_under_the_move() {
+    {   // a source changed after its file was copied: caught at the switch, copied again on resume
+        Fixture f("changed-at-switch");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("copied"), nullptr).at("ok") == false);
+        write_bytes(f.old_target / "vms/a/disk.qcow2", 70u << 10, 99);   // as a VM's writes would
+        const auto changed = read_all(f.old_target / "vms/a/disk.qcow2");
+        const auto r = resume_move(f.root, test_env(), nullptr);
+        CHECK(r.at("ok") == false && r.at("error").get<std::string>().find("changed during the move") != std::string::npos);
+        CHECK(state_of(f.root) == "copying" && points_to(f.link("vms"), f.old_target / "vms"));
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(read_all(f.to() / "vms/a/disk.qcow2") == changed);
+    }
+    {   // a source changed after "done" while copying: a resume copies it again, not only by size
+        Fixture f("changed-done");
+        auto env = test_env();
+        bool once = false;
+        env.keep_going = [&](const std::string& step) {
+            if (step != "file" || once) return true;
+            once = true;
+            return false;
+        };
+        CHECK(move_storage(f.root, f.base / "new", {}, env, nullptr).at("ok") == false);
+        const auto j = *read_move_journal(f.root);
+        std::string done_rel;
+        for (const auto& file : j.at("files")) if (file.at("done") == true) done_rel = file.at("rel").get<std::string>();
+        CHECK(!done_rel.empty());
+        const auto src = f.old_target / done_rel;
+        const auto size = fs::file_size(src);
+        { std::fstream x(src, std::ios::in | std::ios::out | std::ios::binary); x.seekp(0); x.put('Q'); x.put('Z'); }   // same size
+        const auto mtime = fs::last_write_time(src);
+        fs::last_write_time(src, mtime + std::chrono::seconds(5));
+        CHECK(fs::file_size(src) == size);
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(read_all(f.to() / done_rel) == read_all(src));
+    }
+    {   // a VM running in the old storage at the switch: refused, nothing switched
+        Fixture f("running-at-switch");
+        auto env = test_env();
+        env.keep_going = [&](const std::string& step) {
+            if (step == "copied") std::ofstream(f.old_target / "vms/a/qemu.pid", std::ios::trunc) << getpid();
+            return true;
+        };
+        const auto r = move_storage(f.root, f.base / "new", {}, env, nullptr);
+        CHECK(r.at("ok") == false && r.at("error").get<std::string>().find("Stop a first") == 0);
+        CHECK(state_of(f.root) == "copied");
+        for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.old_target / n));
+        std::ofstream(f.old_target / "vms/a/qemu.pid", std::ios::trunc) << "0";
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+    }
+    {   // C1: a move waits for a VM start that holds the lock, so it sees that VM
+        Fixture f("lock");
+        std::atomic<bool> moved{false};
+        std::thread t;
+        {
+            const MoveLock start(f.root, false);
+            CHECK(start.ok());
+            t = std::thread([&] { move_storage(f.root, f.base / "new", {}, test_env(), nullptr); moved = true; });
+            sleep_ms(200);
+            CHECK(!moved && !read_move_journal(f.root));   // waiting on the lock
+            std::ofstream(f.root / "runtime/reims-ctl/vms/a/qemu.pid", std::ios::trunc) << getpid();   // "spawned"
+        }
+        t.join();
+        CHECK(!read_move_journal(f.root) && !fs::exists(f.to()));   // it saw the VM and refused
+        const MoveLock a(f.root, false), b(f.root, false);   // starts share it
+        CHECK(a.ok() && b.ok());
+    }
+    if (geteuid() != 0) {   // a write failure (the drive full) in the middle of a copy: no .part left
+        Fixture f("enospc", true, 256u << 10);
+        auto old_handler = ::signal(SIGXFSZ, SIG_IGN);
+        struct rlimit was{}, small{};
+        ::getrlimit(RLIMIT_FSIZE, &was);
+        small = was;
+        small.rlim_cur = 128u << 10;   // files may not grow past 128 KiB: the disk copy fails half way
+        ::setrlimit(RLIMIT_FSIZE, &small);
+        const auto r = move_storage(f.root, f.base / "new", {}, test_env(), nullptr);
+        ::setrlimit(RLIMIT_FSIZE, &was);
+        ::signal(SIGXFSZ, old_handler);
+        CHECK(r.at("ok") == false && r.at("error").get<std::string>().find("couldn't copy") != std::string::npos);
+        CHECK(!fs::exists(f.to() / "vms/a/disk.qcow2.part") && !fs::exists(f.to() / "vms/a/disk.qcow2"));
+        CHECK(state_of(f.root) == "copying" && points_to(f.link("vms"), f.old_target / "vms"));
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(read_all(f.to() / "vms/a/disk.qcow2") == read_all(f.old_target / "vms/a/disk.qcow2"));
+    }
+    {   // M2: the new location gone (an unmounted drive) or on another drive: resume refuses, makes nothing
+        Fixture f("to-gone");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("file", 2), nullptr).at("ok") == false);
+        fs::rename(f.to(), f.base / "away");
+        const auto r = resume_move(f.root, test_env(), nullptr);
+        CHECK(r.at("ok") == false && r.at("error").get<std::string>().find("isn't there") != std::string::npos);
+        CHECK(!fs::exists(f.to()) && state_of(f.root) == "copying");
+        fs::rename(f.base / "away", f.to());
+        auto j = *read_move_journal(f.root);
+        const auto dev = j.at("to_dev");
+        j["to_dev"] = dev.get<uint64_t>() + 1;
+        std::ofstream(move_journal_path(f.root), std::ios::trunc) << j.dump();
+        CHECK(resume_move(f.root, test_env(), nullptr).at("error").get<std::string>().find("another drive") != std::string::npos);
+        j["to_dev"] = dev;
+        std::ofstream(move_journal_path(f.root), std::ios::trunc) << j.dump();
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+    }
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -585,6 +753,7 @@ int main() {
     if (!rc) rc = same_volume();
     if (!rc) rc = switch_crash_plain_folders();
     if (!rc) rc = real_paths();
+    if (!rc) rc = changes_under_the_move();
     remove_tree_no_follow(g_sandbox);
     if (!rc) std::cout << "wsmac_storage_move_tests passed\n";
     return rc;

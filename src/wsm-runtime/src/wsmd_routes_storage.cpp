@@ -129,7 +129,7 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
 
     r.add({"POST", "/api/settings/storage/move/rollback", [&ctx, refuse, serial_controlled](const HttpRequest&, const json&) {
         const auto jn = read_move_journal(fs::path(ctx.root));
-        if (!jn || (jn->at("state") != "copying" && jn->at("state") != "copied"))
+        if (!jn || (jn->at("state") != "copying" && jn->at("state") != "copied" && jn->at("state") != "switching"))
             return refuse(409, "Only a move that has not switched to the new location can be rolled back.");
         return serial_controlled("storage-move", [&ctx](JobControl&) { return rollback_move(fs::path(ctx.root)); });
     }, kDefault, true, false});

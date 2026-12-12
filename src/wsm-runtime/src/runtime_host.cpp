@@ -175,7 +175,11 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     };
     if (in_maintenance()) return false;
     if (st.state == RtState::Running || st.state == RtState::Starting) return done();
-    if (err = move_block_reason(root_); !err.empty()) return false;   // never on half-moved files
+    // C1: held from this check to the spawn below, so a move that begins meanwhile waits for it
+    // (and then sees its QEMU), and a start never begins on half-moved files.
+    const MoveLock move_lock(root_, false);
+    if (!move_lock.ok()) { err = "Quince couldn't check for a storage move."; return false; }
+    if (err = move_block_reason(root_); !err.empty()) return false;
     if (st.state == RtState::Paused) {
         if (!resume(err)) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(250));

@@ -7,6 +7,8 @@
 #include "wsm/vm_paths.hpp"
 
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
 #include <linux/magic.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -188,12 +190,48 @@ bool write_all(int fd, const char* p, size_t n) {
     return true;
 }
 
+// A source file's identity when it was copied: size, mtime (ns) and inode (C1). Any change after
+// the copy (a VM that started anyway, a user's edit) means the copy is stale.
+json stat_json(const struct stat& st) {
+    return json::array({static_cast<uint64_t>(st.st_size), static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ull + static_cast<uint64_t>(st.st_mtim.tv_nsec),
+                        static_cast<uint64_t>(st.st_ino)});
+}
+bool source_unchanged(const json& j, const json& f) {
+    struct stat st{};
+    return f.contains("src_stat") && ::lstat(source_of(j, f.at("rel").get<std::string>()).c_str(), &st) == 0 && stat_json(st) == f.at("src_stat");
+}
+
+// The VM whose qemu.pid in vms names a live process. Read in the old storage itself, not through
+// the link (running_instance), which may already lead to the new place.
+std::optional<std::string> running_in(const fs::path& vms) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(vms, ec)) {
+        std::ifstream f(e.path() / "qemu.pid");
+        pid_t pid = 0;
+        if ((f >> pid) && pid > 0 && (::kill(pid, 0) == 0 || errno == EPERM)) return e.path().filename().string();
+    }
+    return std::nullopt;
+}
+
+// RENAME_EXCHANGE (the switch of a plain folder) fails on NFS and some other filesystems: tried in
+// dir before the switch begins, so a switch never stops half way for it (I3).
+bool exchange_works(const fs::path& dir) {
+    const auto a = dir / ".quince-probe-a", b = dir / ".quince-probe-b";
+    ::unlink(a.c_str());
+    ::unlink(b.c_str());
+    const bool ok = ::symlink("a", a.c_str()) == 0 && ::symlink("b", b.c_str()) == 0 &&
+                    ::renameat2(AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), RENAME_EXCHANGE) == 0;
+    ::unlink(a.c_str());
+    ::unlink(b.c_str());
+    return ok;
+}
+
 enum class Copy { Ok, Failed, Cancelled };
 
 // src -> dst.part (hashed while read, fsynced, the source's mode) -> rename to dst.
-Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint64_t& done, uint64_t total, std::string& hex) {
+Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint64_t& done, uint64_t total, std::string& hex,
+                 struct stat& st) {
     Fd in(::open(src.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-    struct stat st{};
     if (in.fd < 0 || ::fstat(in.fd, &st) != 0 || !S_ISREG(st.st_mode)) return Copy::Failed;
     const fs::path part = fs::path(dst).concat(".part");
     Copy result = Copy::Ok;
@@ -290,11 +328,45 @@ std::string switch_link(const fs::path& root, json& j, int i, const fs::path& ta
         if (lexists(old)) return "Quince couldn't switch to the new location: " + u8(old) + " is in the way. Move it elsewhere and resume.";
         if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, link.c_str(), RENAME_EXCHANGE) != 0) return again;
         wsm::core::secret_detail::fsync_dir(link.parent_path());
+        if (!ctl.step("link-exchanged")) { stopped = true; return {}; }
         if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, old.c_str(), RENAME_NOREPLACE) != 0)
             return "Quince couldn't keep the old copy at " + u8(old) + ". Resume the move.";
     }
     wsm::core::secret_detail::fsync_dir(link.parent_path());
     if (!ctl.step("link")) stopped = true;
+    return {};
+}
+
+// I3: a switch that can't finish goes back. Each switched link returns to the old storage in one
+// atomic rename (an exchange for a plain folder, kept as <link>.pre-move), last link first.
+std::string unswitch(const fs::path& root, const json& j) {
+    const auto to = from_u8(j.at("to").get<std::string>());
+    std::error_code ec;
+    for (int i = 2; i >= 0; --i) {
+        const auto link = link_path(root, i), tmp = new_link_path(link);
+        const auto old = from_u8(j.at("old")[i].get<std::string>()), src = from_u8(j.at("src")[i].get<std::string>());
+        const std::string again = "Quince couldn't put " + u8(link) + " back. Nothing was deleted; roll back again.";
+        if (lexists(tmp) && !is_link(tmp)) {   // exchanged, not kept yet: exchange back
+            if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, link.c_str(), RENAME_EXCHANGE) != 0) return again;
+        } else if (is_link(link) && fs::read_symlink(link, ec) == to / kNames[i]) {
+            if (src == link) {   // a plain folder, kept at old
+                struct stat st{};
+                if (::lstat(old.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return again;
+                if (::renameat2(AT_FDCWD, old.c_str(), AT_FDCWD, link.c_str(), RENAME_EXCHANGE) != 0) return again;
+                if (is_link(old)) ::unlink(old.c_str());   // the new symlink, now at old
+            } else {
+                ::unlink(tmp.c_str());
+                if (::symlink(src.c_str(), tmp.c_str()) != 0 || ::rename(tmp.c_str(), link.c_str()) != 0) return again;
+            }
+        }
+        if (is_link(tmp)) ::unlink(tmp.c_str());
+        wsm::core::secret_detail::fsync_dir(link.parent_path());
+    }
+    if (runtime_storage_path(root) == to) {   // recorded just before "switched"
+        const auto from = from_u8(j.value("from", ""));
+        if (from.empty() || from == root / "runtime" / "reims-ctl") fs::remove(root / "runtime" / "config" / "storage-path.txt", ec);
+        else if (!write_storage_path(root, from)) return "Quince couldn't record the old location. Roll back again.";
+    }
     return {};
 }
 
@@ -306,9 +378,15 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
         return r.at("ok") == true ? fail("Cancelled.") : r;   // a failed rollback must not look like a clean cancel
     };
     std::error_code ec;
+    // M2: the new location must be the folder the move made, on the same drive; never made again
+    // here (an unmounted drive would leave an empty folder on another one).
+    struct stat ts{};
+    if (::stat(to.c_str(), &ts) != 0 || !S_ISDIR(ts.st_mode))
+        return fail("The new location " + u8(to) + " isn't there. Connect its drive and resume, or roll the move back.");
+    if (j.contains("to_dev") && j.at("to_dev") != static_cast<uint64_t>(ts.st_dev))
+        return fail("The new location " + u8(to) + " is on another drive than when the move began. Connect the right drive and resume, or roll the move back.");
     if (j.at("state") == "copying") {
         ctl.cancellable(true);
-        if (!lexists(to) && !wsm::core::ensure_private_dir(to)) return fail("Quince couldn't create " + u8(to) + ".");
         for (const char* n : kNames) fs::create_directories(to / n, ec);
         for (const auto& d : j.at("dirs")) {
             const auto rel = d.get<std::string>();
@@ -326,15 +404,18 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
             if (ctl.cancelled()) return cancelled();
             const auto rel = f.at("rel").get<std::string>();
             const auto dst = to / from_u8(rel);
-            if (f.at("done").get<bool>() && fs::file_size(dst, ec) == f.at("size").get<uint64_t>() && !ec) {
+            if (f.at("done").get<bool>() && fs::file_size(dst, ec) == f.at("size").get<uint64_t>() && !ec && source_unchanged(j, f)) {
                 done += f.at("size").get<uint64_t>();
                 continue;
             }
             std::string hex;
-            const Copy c = copy_hashed(source_of(j, rel), dst, ctl, done, total, hex);
+            struct stat src_st{};
+            const Copy c = copy_hashed(source_of(j, rel), dst, ctl, done, total, hex, src_st);
             if (c == Copy::Cancelled) return cancelled();
             if (c == Copy::Failed) return fail("Quince couldn't copy " + rel + ". Check the drive and resume.");
             f["sha256"] = hex;
+            f["src_stat"] = stat_json(src_st);
+            f["size"] = static_cast<uint64_t>(src_st.st_size);   // a file that changed since the walk
             f["done"] = true;
             if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
             if (!ctl.step("file")) return interrupted;
@@ -360,6 +441,22 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
             done += size;
             ctl.progress(static_cast<int>(80 + (total ? done * 19 / total : 19)), "Checking the copy");
         }
+        // C1: nothing may have changed the original since it was copied, and no VM may run there.
+        if (const auto running = running_in(from_u8(j.at("src")[0].get<std::string>()))) return fail(one_vm_message(*running));
+        for (auto& f : j["files"])
+            if (!source_unchanged(j, f)) {
+                f["done"] = false;
+                j["state"] = "copying";
+                save(root, j);
+                return fail("A file changed during the move (" + f.at("rel").get<std::string>() + "). Resume to copy it again, or roll back.");
+            }
+        for (int i = 0; i < 3; ++i)
+            if (const auto link = link_path(root, i); lexists(link) && !is_link(link) && !exchange_works(link.parent_path()))
+                return fail("The filesystem of " + u8(link.parent_path()) + " can't switch folders in one step, so Quince didn't switch. Roll the move back.");
+        {   // M3: the whole copy on the drive before the links lead there
+            Fd d(::open(to.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (d.fd < 0 || ::syncfs(d.fd) != 0) return fail("Quince couldn't write the copy out to the drive. Resume the move.");
+        }
         ctl.cancellable(false);
         j["state"] = "switching";
         if (!save(root, j)) return fail("Quince couldn't save the move's progress.");
@@ -369,7 +466,6 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
         ctl.progress(99, "Switching to the new location");
         for (int i = 0; i < 3; ++i) {
             const auto target = to / kNames[i];
-            fs::create_directories(target, ec);
             bool stopped = false;
             if (const auto why = switch_link(root, j, i, target, ctl, stopped); !why.empty()) return fail(why);
             if (stopped) return interrupted;
@@ -464,9 +560,36 @@ std::string move_block_reason(const fs::path& root) {
 
 bool move_blocks_start(const fs::path& root) { return !move_block_reason(root).empty(); }
 
+MoveLock::MoveLock(const fs::path& root, bool exclusive) {
+    const auto path = root / "runtime" / "config" / "storage-move.lock";
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    while (fd_ >= 0 && ::flock(fd_, exclusive ? LOCK_EX : LOCK_SH) != 0) {
+        if (errno == EINTR) continue;
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+MoveLock::~MoveLock() { if (fd_ >= 0) ::close(fd_); }
+
 void mark_move_proven(const fs::path& root) {
     auto j = read_move_journal(root);
     if (!j || j->at("state") != "switched" || j->value("proven", false)) return;
+    // M1: only macOS running from the new place proves it: its QEMU has a file there open.
+    const auto name = running_instance(root);
+    if (!name) return;
+    pid_t pid = 0;
+    std::ifstream(root / "runtime" / "reims-ctl" / "vms" / *name / "qemu.pid") >> pid;
+    const auto vms = real(from_u8(j->at("to").get<std::string>()) / "vms");
+    bool from_new = false;
+    std::error_code ec;
+    for (fs::directory_iterator d("/proc/" + std::to_string(pid) + "/fd", ec), end; pid > 0 && !ec && d != end && !from_new; d.increment(ec)) {
+        std::error_code lec;
+        const auto target = fs::read_symlink(d->path(), lec);
+        from_new = !lec && target.is_absolute() && same_or_under(target, vms);
+    }
+    if (!from_new) return;
     (*j)["proven"] = true;
     save(root, *j);
 }
@@ -500,7 +623,7 @@ std::string check_move_destination(const fs::path& root, const fs::path& picked,
     if (is_link(lexical) || is_link(lexical / kRuntimeDir)) return "Choose a folder that is not a symbolic link.";
     const fs::path chosen = real(lexical);
     if (chosen == chosen.root_path()) return "Choose a folder, not the whole file system.";
-    for (const char* sys : {"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr"})
+    for (const char* sys : {"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var/tmp"})
         if (same_or_under(chosen, sys)) return "Choose a folder in your home folder or on a data drive, not a system folder.";
     const auto target = chosen / kRuntimeDir;
     if (overlap(target, root)) return "Choose a folder outside Quince's own folder.";
@@ -541,44 +664,54 @@ std::string check_move_destination(const fs::path& root, const fs::path& picked,
 
 json move_storage(const fs::path& root, const fs::path& picked, const std::vector<fs::path>& share_roots,
                   const MoveEnv& env, JobControl* control) {
-    if (const auto running = running_instance(root)) return fail(one_vm_message(*running));
-    std::error_code jec;
-    if (fs::exists(move_journal_path(root), jec))
-        return fail(read_move_journal(root) ? "A storage move is already in progress. Resume it or roll it back." : kMoveJournalDamaged);
-    if (const auto why = check_move_destination(root, picked, share_roots, env); !why.empty()) return fail(why);
-    auto lexical = picked.lexically_normal();
-    if (!lexical.has_filename()) lexical = lexical.parent_path();
-    const auto chosen = real(lexical);
-    const auto to = chosen / kRuntimeDir;   // the checked, final path
-    json j = {{"state", "copying"}, {"from", u8(runtime_storage_path(root))}, {"to", u8(to)}, {"proven", false},
-              {"src", json::array()}, {"old", json::array()}, {"files", json::array()}, {"dirs", json::array()}};
-    for (int i = 0; i < 3; ++i) {
-        const auto link = link_path(root, i);
-        const bool linked = is_link(link);
-        const auto src = linked ? real(link) : link;
-        j["src"].push_back(u8(src));
-        j["old"].push_back(u8(linked ? src : fs::path(link).concat(".pre-move")));
-        // A plain folder is kept beside its link: an old copy left there must not be replaced.
-        if (!linked && lexists(fs::path(link).concat(".pre-move")))
-            return fail("Move or delete " + u8(fs::path(link).concat(".pre-move")) + " first: it is left from an earlier move.");
+    json j;
+    {
+        // C1: no VM start between this running check and the journal (starts hold the lock shared).
+        const MoveLock lock(root, true);
+        if (!lock.ok()) return fail("Quince couldn't lock its storage for the move.");
+        if (const auto running = running_instance(root)) return fail(one_vm_message(*running));
+        std::error_code jec;
+        if (fs::exists(move_journal_path(root), jec))
+            return fail(read_move_journal(root) ? "A storage move is already in progress. Resume it or roll it back." : kMoveJournalDamaged);
+        if (const auto why = check_move_destination(root, picked, share_roots, env); !why.empty()) return fail(why);
+        auto lexical = picked.lexically_normal();
+        if (!lexical.has_filename()) lexical = lexical.parent_path();
+        const auto chosen = real(lexical);
+        const auto to = chosen / kRuntimeDir;   // the checked, final path
+        j = {{"state", "copying"}, {"from", u8(runtime_storage_path(root))}, {"to", u8(to)}, {"proven", false},
+                  {"src", json::array()}, {"old", json::array()}, {"files", json::array()}, {"dirs", json::array()}};
+        for (int i = 0; i < 3; ++i) {
+            const auto link = link_path(root, i);
+            const bool linked = is_link(link);
+            const auto src = linked ? real(link) : link;
+            j["src"].push_back(u8(src));
+            j["old"].push_back(u8(linked ? src : fs::path(link).concat(".pre-move")));
+            // A plain folder is kept beside its link: an old copy left there must not be replaced.
+            if (!linked && lexists(fs::path(link).concat(".pre-move")))
+                return fail("Move or delete " + u8(fs::path(link).concat(".pre-move")) + " first: it is left from an earlier move.");
+        }
+        // Paths in files and dirs are storage-relative: "vms/a/disk.qcow2". tmp is a cache: not copied.
+        json files = json::array(), dirs = json::array();
+        for (int i = 0; i < 2; ++i) {
+            dirs.push_back(kNames[i]);
+            json f = json::array(), d = json::array();
+            walk(from_u8(j["src"][i].get<std::string>()), {}, f, d);
+            for (auto& x : f) { x["rel"] = u8(fs::path(kNames[i]) / from_u8(x["rel"].get<std::string>())); files.push_back(x); }
+            for (auto& x : d) dirs.push_back(u8(fs::path(kNames[i]) / from_u8(x.get<std::string>())));
+        }
+        j["files"] = files;
+        j["dirs"] = dirs;
+        uint64_t bytes = 0;
+        for (const auto& f : files) bytes += f.at("size").get<uint64_t>();
+        j["old_copy_bytes"] = bytes;
+        j["same_volume"] = env.same_volume(from_u8(j["src"][0].get<std::string>()), chosen);   // for the record: a copy either way
+        if (!lexists(chosen) && !wsm::core::ensure_private_dir(chosen)) return fail("Quince couldn't create " + u8(chosen) + ".");
+        if (!lexists(to) && !wsm::core::ensure_private_dir(to)) return fail("Quince couldn't create " + u8(to) + ".");
+        struct stat ts{};
+        if (::stat(to.c_str(), &ts) != 0) return fail("Quince couldn't create " + u8(to) + ".");
+        j["to_dev"] = static_cast<uint64_t>(ts.st_dev);
+        if (!save(root, j)) return fail("Quince couldn't start the move: its progress file can't be written.");
     }
-    // Paths in files and dirs are storage-relative: "vms/a/disk.qcow2". tmp is a cache: not copied.
-    json files = json::array(), dirs = json::array();
-    for (int i = 0; i < 2; ++i) {
-        dirs.push_back(kNames[i]);
-        json f = json::array(), d = json::array();
-        walk(from_u8(j["src"][i].get<std::string>()), {}, f, d);
-        for (auto& x : f) { x["rel"] = u8(fs::path(kNames[i]) / from_u8(x["rel"].get<std::string>())); files.push_back(x); }
-        for (auto& x : d) dirs.push_back(u8(fs::path(kNames[i]) / from_u8(x.get<std::string>())));
-    }
-    j["files"] = files;
-    j["dirs"] = dirs;
-    uint64_t bytes = 0;
-    for (const auto& f : files) bytes += f.at("size").get<uint64_t>();
-    j["old_copy_bytes"] = bytes;
-    j["same_volume"] = env.same_volume(from_u8(j["src"][0].get<std::string>()), chosen);   // for the record: a copy either way
-    if (!lexists(chosen) && !wsm::core::ensure_private_dir(chosen)) return fail("Quince couldn't create " + u8(chosen) + ".");
-    if (!save(root, j)) return fail("Quince couldn't start the move: its progress file can't be written.");
     return run(root, j, Ctl{control, env});
 }
 
@@ -594,7 +727,22 @@ json resume_move(const fs::path& root, const MoveEnv& env, JobControl* control) 
 json rollback_move(const fs::path& root) {
     const auto j = read_move_journal(root);
     if (!j) return fail("There is no storage move to roll back.");
-    if (j->at("state") != "copying" && j->at("state") != "copied")
+    if (j->at("state") == "switching") {
+        // Fix round 2: the old storage must still be there to go back to; if not, the new copy is
+        // all there is, so nothing is deleted. A plain folder is at its link, its keep, or (exchanged,
+        // not kept yet) at <link>.quince-new.
+        const auto real_dir = [](const fs::path& p) { struct stat st{}; return ::lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode); };
+        const auto& src = j->at("src");
+        for (int i = 0; i < 3; ++i) {
+            const auto link = link_path(root, i);
+            const auto s = i < static_cast<int>(src.size()) ? from_u8(src[i].get<std::string>()) : fs::path();
+            const bool there = s == link ? real_dir(link) || real_dir(fs::path(link).concat(".pre-move")) || real_dir(new_link_path(link))
+                                         : !s.empty() && real_dir(s);
+            if (!there) return fail("The old storage folder is gone; resume the move instead.");
+        }
+        if (const auto why = unswitch(root, *j); !why.empty()) return fail(why);
+    }
+    if (j->at("state") != "copying" && j->at("state") != "copied" && j->at("state") != "switching")
         return fail("The move has already switched to the new location. Resume it to finish.");
     return rollback(root, *j);
 }

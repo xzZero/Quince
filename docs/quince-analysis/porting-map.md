@@ -64,7 +64,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/provision/wsm-offline-setup.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script; P2 done P2-L114 (online mode) |
-| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6 |
+| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6; P3 done D1 (Undo move offered while switching) |
 | `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks |
 | `src/wsm-manager/setup.html` | builds | P0 | |
 | `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0 |
@@ -184,7 +184,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/log_file.cpp` | builds | P2 | new in P2 sweep S2: `redact_log_line` out of `log_file.hpp` (keeps `<regex>` out of the header); P2 done S2 |
 | `src/wsm-runtime/src/macos_profile.cpp` | builds | P0 | K1: every table row sets every field (-Wmissing-field-initializers); K5: `reims_metal` (Tahoe only) |
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | P2 done E2 |
-| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a; P2 done P2-L120; P2 done P2-L114 |
+| `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a; P2 done P2-L120; P2 done P2-L114; P3 done D1 (a reims start takes the storage-move lock and refuses during a move) |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1; P1 done K5 |
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1; P2 done P2-L120 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |

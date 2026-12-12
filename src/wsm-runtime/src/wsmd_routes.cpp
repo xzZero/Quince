@@ -523,9 +523,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/setup/repair", [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/setup/repair", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         if (ctx.jobs.serial_busy()) return busy_response();
+        if (auto w = move_wait()) return *w;   // I1: it starts macOS itself
         // Re-runs macOS's first-boot setup for WSM (account, key, auto-login, sudo) on an
         // installed runtime. Body: {"vm","ssh_port"}, both optional (default: the selected instance, 2322);
         // another VM is for testing the step on a copy. Progress: GET /api/setup/progress.

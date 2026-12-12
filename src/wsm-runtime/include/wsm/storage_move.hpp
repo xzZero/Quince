@@ -28,7 +28,8 @@ struct MoveEnv {
     std::function<bool(const std::filesystem::path&)> fixed_drive;            // not USB, /sys/block/<dev>/removable 0
     std::function<bool(const std::filesystem::path&, const std::filesystem::path&)> same_volume;   // st_dev
     // Tests only: called at each step ("file" after each copied file, "copied", "switching",
-    // "link-dir" when a link's new symlink is made, "link" after each switched link); false
+    // "link-dir" when a link's new symlink is made, "link-exchanged" after a plain folder was
+    // exchanged for its link and before it is kept, "link" after each switched link); false
     // stops the job there, as a crash would.
     std::function<bool(const std::string&)> keep_going;
 };
@@ -44,7 +45,22 @@ inline const char* kMoveJournalDamaged =
     "Quince's storage move record is damaged, so macOS won't start and its storage can't change. Save a diagnostic report.";
 // Why starts and changes wait: "" when nothing blocks them, kMoveUnfinished, or the damaged-journal text.
 std::string move_block_reason(const std::filesystem::path& root);
-// Called once macOS signed in over ssh: a switched move is then proven (cleanup allowed).
+// flock on runtime/config/storage-move.lock (C1). A VM start holds it shared from its
+// move_block_reason check to the spawn; a move holds it exclusive from its running check to its
+// first journal write. So no VM starts unseen while a move begins.
+class MoveLock {
+public:
+    MoveLock(const std::filesystem::path& root, bool exclusive);
+    ~MoveLock();
+    MoveLock(const MoveLock&) = delete;
+    MoveLock& operator=(const MoveLock&) = delete;
+    bool ok() const { return fd_ >= 0; }
+
+private:
+    int fd_ = -1;
+};
+// Called once macOS signed in over ssh: a switched move is then proven (cleanup allowed), but only
+// when the running VM's QEMU has a disk under the new location open (/proc/<pid>/fd).
 void mark_move_proven(const std::filesystem::path& root);
 // The old and new storage while a journal exists; never served to macOS.
 std::vector<std::filesystem::path> move_protected_paths(const std::filesystem::path& root);
@@ -65,6 +81,7 @@ nlohmann::json move_storage(const std::filesystem::path& root, const std::filesy
                             const std::vector<std::filesystem::path>& share_roots, const MoveEnv& env,
                             JobControl* control);
 nlohmann::json resume_move(const std::filesystem::path& root, const MoveEnv& env, JobControl* control);
+// Before the switch, and during it (switched links go back atomically); never once switched.
 nlohmann::json rollback_move(const std::filesystem::path& root);
 nlohmann::json cleanup_move(const std::filesystem::path& root);
 

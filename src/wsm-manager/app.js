@@ -465,7 +465,7 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 // One page per area, like WSL Settings. Each page lists the words search matches and what it
 // reads when it opens; nothing else is fetched.
 const PAGES = [
-  { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown()] },
+  { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory open dmg pkg file associations", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshFileAssoc()] },
   { id: "appearance", title: "Appearance", words: "theme dark light accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
@@ -841,7 +841,7 @@ async function refreshStorage() {
     $("storage-cleanup").textContent = typeof m.old_copy_bytes === "number" ? `Delete old copy (${gbOf(m.old_copy_bytes)} GB)` : "Delete old copy";
   }
   $("storage-resume-row").hidden = !(m && ["copying", "copied", "switching"].includes(m.state)) || storageJobId !== null;
-  $("storage-rollback").hidden = !(m && ["copying", "copied"].includes(m.state));
+  $("storage-rollback").hidden = !(m && ["copying", "copied", "switching"].includes(m.state));
 }
 async function runStorageJob(path, doneText) {
   storageJobId = 0;
@@ -1415,6 +1415,11 @@ async function refreshClipboard() {
   catch { toast("Couldn't read the clipboard setting.", "bad"); }
 }
 bindSwitch("clipboard-toggle", refreshClipboard, (on) => api("/api/settings/clipboard", { method: "POST", json: { enabled: on } }), "Couldn't change the clipboard setting.");
+async function refreshFileAssoc() {
+  try { setSwitch($("file-assoc-toggle"), !!(await api("/api/settings/file-associations")).enabled); }
+  catch { toast("Couldn't read the file associations setting.", "bad"); }
+}
+bindSwitch("file-assoc-toggle", refreshFileAssoc, (on) => api("/api/settings/file-associations", { method: "POST", json: { enabled: on } }), "Couldn't change the file associations.");
 // P3 D2: the filtered list from quinced (reims-ctl usb attaches); polled every 2 s while the page shows (hot-plug).
 async function refreshUsbDevices(quiet) {
   const list = $("usb-devices");
