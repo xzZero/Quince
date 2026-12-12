@@ -1,41 +1,45 @@
-/* WSMac Manager: styles "fluent" (option A, docs/ui-options/option-A.md) and "orchard" (option B), light and dark.
-   Every colour, radius, size and spacing below is a token. A theme is a token set:
-   :root[data-theme] picks light or dark, :root[data-style] picks the look: "fluent" here,
-   "orchard" (option B, plan task UI-B) as token sets below the fluent ones and the rules at the
-   end of this file, with the same markup. Motion stops for prefers-reduced-motion. */
+/* Quince Manager: one style (from WSMac's "Orchard"), light and dark, shaped like a GNOME 47 app.
+   Every colour, radius, size and spacing below is a token. :root is light, :root[data-theme="dark"]
+   overrides it (app.js applyTheme: "system" follows prefers-color-scheme, which WebKitGTK takes from
+   libadwaita's StyleManager). Motion stops for prefers-reduced-motion. */
 @property --p { syntax: "<number>"; inherits: true; initial-value: 0; }
 :root {
   color-scheme: light;
   /* surfaces */
-  --bg: #f3f3f3;            /* window (Mica fallback) */
-  --layer: #fbfbfb;         /* page area */
-  --card: #ffffff;          /* setting cards, tiles, menus */
-  --card-hover: #f9f9f9;
-  --subtle: rgba(0, 0, 0, 0.04);         /* hover fill, tracks */
-  --subtle-strong: rgba(0, 0, 0, 0.07);  /* selected nav item */
-  --stroke: #e5e5e5;        /* card and divider lines */
-  --control-stroke: #8a8a8a;/* switch and field edges: 3:1 on every surface */
+  --bg: #ebebed;            /* window and sidebar */
+  --layer: #f6f5f4;         /* page area */
+  --card: #ffffff;          /* inset groups */
+  --card-hover: #f6f5f4;
+  --subtle: rgba(0, 0, 0, 0.05);
+  --subtle-strong: rgba(0, 0, 0, 0.08);
+  --stroke: #dcdcdf;        /* hairline separators */
+  --control-stroke: #7a7a7f;/* switch and field edges: 3:1 on every surface */
   /* text */
-  --ink: #1b1b1b;
-  --ink-2: #5f5f5f;
-  --ink-3: #6e6e6e;
+  --ink: #1d1d1f;
+  --ink-2: #5e5c64;
+  --ink-3: #5e5c64;
   --link: #005fb8;
-  /* accent: the Windows accent or a preset replaces these two at run time (app.js applyTheme) */
+  /* the Quince yellow: the product mark, the header stripe and the empty-state art only (never text) */
+  --brand: #e8c547;
+  /* accent: GNOME's accent colour or a preset replaces these two at run time (app.js applyTheme) */
   --accent: #005fb8;
   --on-accent: #ffffff;
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   /* status */
-  --ok: #0f7b0f;
-  --warn: #9d5d00;
-  --bad: #c42b1c;
+  --ok: #17702f;
+  --warn: #8a4f00;
+  --bad: #c00012;
   --warn-fill: color-mix(in srgb, var(--warn) 12%, var(--card));
   --bad-fill: color-mix(in srgb, var(--bad) 10%, var(--card));
-  /* focus: Fluent two-tone ring */
-  --focus-outer: #000000;
-  --focus-inner: #ffffff;
+  /* focus: one solid 2 px accent ring, 2 px off the control */
+  --focus-outer: var(--accent);
+  --focus-inner: transparent;
+  --switch-off: #d1d1d6;
+  --knob: #ffffff;
+  --tile-lift: 0%;          /* page tiles: 10 % brighter in dark */
   /* effects */
-  --shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 2px 4px rgba(0, 0, 0, .04);
-  --shadow-lift: 0 8px 16px rgba(0, 0, 0, .14);
+  --shadow: 0 0 0 .5px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .06);
+  --shadow-lift: 0 10px 30px rgba(0, 0, 0, .18), 0 0 0 .5px rgba(0, 0, 0, .1);
   --scrim: rgba(0, 0, 0, .3);
   --icon-shadow: rgba(0, 0, 0, .18);
   --sheen: rgba(255, 255, 255, .35);
@@ -45,27 +49,29 @@
   --brand-1: var(--accent); --brand-2: var(--accent); --accent-ink: var(--on-accent);
 
   /* type */
-  --display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --text: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --mono: "Cascadia Mono", Consolas, monospace;
+  --font: "Adwaita Sans", Cantarell, Inter, system-ui, sans-serif;
+  --display: var(--font);
+  --text: var(--font);
+  --mono: "Adwaita Mono", "DejaVu Sans Mono", monospace;
   --t-xs: 11px;    /* badge */
   --t-sm: 12px;    /* caption, descriptions */
-  --t-base: 14px;  /* body */
+  --t-base: 13px;  /* body */
   --t-md: 16px;
   --t-lg: 20px;    /* subtitle */
   --t-xl: 28px;    /* title */
   --t-2xl: 40px;
 
-  /* spacing (4 px grid) */
+  /* spacing (4 px grid; GNOME: 24 px page margin, 50 px rows, 240 px sidebar) */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
-  --card-pad-x: 16px; --card-pad-y: 14px; --card-gap: 4px; --group-gap: 24px;
-  --row-min-h: 64px; --nav-item-h: 36px; --nav-w: 280px; --control-h: 32px; --tile-icon: 72px;
+  --page-margin: 24px;
+  --card-pad-x: 12px; --card-pad-y: 10px; --card-gap: 0px; --group-gap: 20px;
+  --row-min-h: 50px; --nav-item-h: 32px; --nav-w: 240px; --control-h: 32px; --tile-icon: 72px;
 
-  /* radius: controls < cards; pills only for switches */
-  --r-sm: 4px;
-  --r-md: 8px;
-  --r-lg: 8px;
-  --r-xl: 8px;
+  /* radius: 12 px cards, 6 px buttons; pills only for switches */
+  --r-sm: 6px;
+  --r-md: 12px;
+  --r-lg: 12px;
+  --r-xl: 12px;
   --r-pill: 999px;
 
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -74,69 +80,6 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #202020;
-  --layer: #272727;
-  --card: #2d2d2d;
-  --card-hover: #323232;
-  --subtle: rgba(255, 255, 255, 0.06);
-  --subtle-strong: rgba(255, 255, 255, 0.09);
-  --stroke: #3a3a3a;
-  --control-stroke: #9a9a9a;
-  --ink: #ffffff;
-  --ink-2: #c5c5c5;
-  --ink-3: #a0a0a0;
-  --link: #60cdff;
-  --accent: #60cdff;
-  --on-accent: #000000;
-  --ok: #6ccb5f;
-  --warn: #fce100;
-  --bad: #ff99a4;
-  --focus-outer: #ffffff;
-  --focus-inner: #000000;
-  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 2px 6px rgba(0, 0, 0, .25);
-  --shadow-lift: 0 8px 24px rgba(0, 0, 0, .45);
-  --scrim: rgba(0, 0, 0, .5);
-  --icon-shadow: rgba(0, 0, 0, .35);
-  --sheen: rgba(255, 255, 255, .18);
-}
-
-/* Style "orchard" (option B, docs/ui-options/option-B.md; plan task UI-B): the same markup with
-   grouped inset lists, a sidebar of coloured page tiles and softer type. Original to WSMac; it
-   uses Windows' own fonts and no third-party icons. Every token the dark block below sets is set
-   here too, so these light values never leak into dark. The text tokens are a little darker than
-   option B's table so every pair keeps 4.5:1 on every surface (contrast_test.js). */
-:root[data-style="orchard"] {
-  --bg: #e8e8eb;            /* window and sidebar */
-  --layer: #efeff1;         /* page area */
-  --card: #ffffff;          /* inset groups */
-  --card-hover: #f5f5f7;
-  --subtle: rgba(0, 0, 0, 0.05);
-  --subtle-strong: rgba(0, 0, 0, 0.08);
-  --stroke: #dcdce0;        /* hairline separators */
-  --control-stroke: #7a7a7f;
-  --ink: #1d1d1f;
-  --ink-2: #5e5e63;
-  --ink-3: #5e5e63;
-  --link: #0058cc;
-  --accent: #0058cc;
-  --on-accent: #ffffff;
-  --ok: #17702f;
-  --warn: #8a4f00;
-  --bad: #c00012;
-  --focus-outer: #0058cc;   /* one solid 3 px ring */
-  --focus-inner: transparent;
-  --switch-off: #d1d1d6;
-  --knob: #ffffff;
-  --tile-lift: 0%;          /* page tiles: 10 % brighter in dark */
-  --shadow: 0 0 0 .5px rgba(0, 0, 0, .06), 0 1px 2px rgba(0, 0, 0, .06);
-  --shadow-lift: 0 10px 30px rgba(0, 0, 0, .18), 0 0 0 .5px rgba(0, 0, 0, .1);
-
-  --t-base: 13px;
-  --card-pad-x: 12px; --card-pad-y: 10px; --card-gap: 0px; --group-gap: 20px;
-  --row-min-h: 44px; --nav-item-h: 32px; --nav-w: 220px;
-  --r-sm: 6px; --r-md: 10px; --r-lg: 10px; --r-xl: 10px;
-}
-:root[data-style="orchard"][data-theme="dark"] {
   --bg: #2a2a2d;
   --layer: #1e1e20;
   --card: #2c2c2f;
@@ -146,21 +89,21 @@
   --stroke: #3a3a3e;
   --control-stroke: #8e8e93;
   --ink: #f5f5f7;
-  --ink-2: #a1a1a6;
-  --ink-3: #a1a1a6;
-  --link: #5aa0ff;
-  --accent: #0058cc;
-  --on-accent: #ffffff;
+  --ink-2: #b4b4b9;
+  --ink-3: #b4b4b9;
+  --link: #7ab8ff;
+  --accent: #7ab8ff;
+  --on-accent: #0b1726;
   --ok: #32d74b;
   --warn: #ffb340;
   --bad: #ff7a73;
-  --focus-outer: #5aa0ff;
-  --focus-inner: transparent;
   --switch-off: #48484a;
-  --knob: #ffffff;
   --tile-lift: 10%;
   --shadow: 0 0 0 .5px rgba(0, 0, 0, .4), 0 1px 2px rgba(0, 0, 0, .3);
   --shadow-lift: 0 10px 30px rgba(0, 0, 0, .5), 0 0 0 .5px rgba(255, 255, 255, .1);
+  --scrim: rgba(0, 0, 0, .5);
+  --icon-shadow: rgba(0, 0, 0, .35);
+  --sheen: rgba(255, 255, 255, .18);
 }
 
 * { box-sizing: border-box; }
@@ -177,7 +120,7 @@ body {
 button, a, input, select { font: inherit; color: inherit; }
 button { cursor: default; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-:focus-visible { outline: 2px solid var(--focus-outer); outline-offset: 1px; box-shadow: 0 0 0 1px var(--focus-inner); border-radius: var(--r-sm); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; border-radius: var(--r-sm); }
 .mono { font-family: var(--mono); }
 
 /* ---------- controls ---------- */
@@ -220,7 +163,7 @@ select { padding-right: var(--sp-2); min-width: 160px; }
 .number { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--ink-2); }
 .number .field, #res-cpus { width: 96px; }
 
-/* toggle switch: the "On"/"Off" text, then the track (Windows Settings order) */
+/* toggle switch: the "On"/"Off" text, then the track */
 .switch {
   display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; min-width: 84px; justify-content: flex-end;
   padding: var(--sp-1); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--ink);
@@ -303,7 +246,7 @@ select { padding-right: var(--sp-2); min-width: 160px; }
 .tile[data-busy] .tile-icon img { animation: hop 1.1s var(--ease) infinite; }
 .tile[data-busy] .tile-note { color: var(--link); }
 @keyframes hop { 0%, 100% { transform: none; } 40% { transform: translateY(-8px); } }
-/* running: an accent bar under the icon, like the Windows taskbar */
+/* running: an accent bar under the icon, a dot-sized marker */
 .tile .run-dot { position: absolute; left: 50%; bottom: -6px; width: 16px; height: 3px; margin-left: -8px; border-radius: var(--r-pill); background: var(--accent); opacity: 0; transition: opacity .2s; }
 .tile[data-running] .run-dot { opacity: 1; }
 /* installing: a progress ring on an accent tile */
@@ -344,9 +287,9 @@ select { padding-right: var(--sp-2); min-width: 160px; }
 .stack { position: relative; width: 210px; height: 140px; margin: 0 auto var(--sp-6); }
 .stack span { position: absolute; width: 76px; height: 76px; border-radius: var(--r-md); border: 1px solid var(--stroke); background: var(--card); box-shadow: var(--shadow); }
 .stack span:nth-child(1) { left: 12px; top: 40px; transform: rotate(-12deg); }
-.stack span:nth-child(2) { left: 67px; top: 12px; z-index: 2; background: var(--accent); border: 0; display: grid; place-items: center; }
+.stack span:nth-child(2) { left: 67px; top: 12px; z-index: 2; background: var(--brand); border: 0; display: grid; place-items: center; }
 .stack span:nth-child(3) { right: 12px; top: 44px; transform: rotate(11deg); }
-.stack span:nth-child(2) svg { width: 34px; height: 34px; stroke: var(--on-accent); stroke-width: 2.2; }
+.stack span:nth-child(2) svg { width: 34px; height: 34px; stroke: #3b2c05; stroke-width: 2.2; }
 .empty h2 { margin: 0 0 var(--sp-2); font: 600 var(--t-lg)/1.3 var(--display); }
 .empty p { margin: 0 0 var(--sp-5); color: var(--ink-2); line-height: 1.55; }
 .empty kbd { font: 600 var(--t-sm)/1 var(--mono); padding: 2px var(--sp-1); border-radius: var(--r-sm); background: var(--subtle); border: 1px solid var(--stroke); }
@@ -580,7 +523,7 @@ body.dropping .drop { opacity: 1; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
-/* Thin overlay scrollbars, like Windows 11's own. */
+/* Thin overlay scrollbars, in the GNOME style. */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: transparent; border: 3px solid transparent; border-radius: var(--r-pill); background-clip: padding-box; }
@@ -595,58 +538,57 @@ body.dropping .drop { opacity: 1; }
 .pane .fine a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .pane .fine a:hover { color: var(--accent); }
 
-/* ---------- style "orchard" (UI-B): rules that differ from fluent, same markup ---------- */
+/* ---------- Quince style (from Orchard): grouped inset lists, page tiles, GNOME controls ---------- */
 .nav-ico { display: none; }
-[data-style="orchard"] :focus-visible { outline: 3px solid var(--focus-outer); outline-offset: 2px; box-shadow: none; }
-[data-style="orchard"] .btn { border-color: var(--stroke); box-shadow: var(--shadow); }
-[data-style="orchard"] .btn.quiet { box-shadow: none; }
-[data-style="orchard"] .btn.primary { border-color: transparent; }
+:root .btn { border-color: var(--stroke); box-shadow: var(--shadow); }
+:root .btn.quiet { box-shadow: none; }
+:root .btn.primary { border-color: transparent; }
 /* pop-up buttons: up/down chevrons drawn by WSMac in the ink colour */
-[data-style="orchard"] select {
+:root select {
   appearance: none; padding-right: 28px; border: 1px solid var(--stroke); border-radius: var(--r-sm); box-shadow: var(--shadow);
   background: var(--card) var(--chev) no-repeat right 8px center / 10px 14px;
 }
-[data-style="orchard"] select { --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14' fill='none' stroke='%235e5e63' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E"); }
-[data-style="orchard"][data-theme="dark"] select { --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14' fill='none' stroke='%23a1a1a6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E"); }
+:root select { --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14' fill='none' stroke='%235e5e63' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E"); }
+:root[data-theme="dark"] select { --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 14' fill='none' stroke='%23a1a1a6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3'/%3E%3C/svg%3E"); }
 /* number box (A2-6): a small up/down stepper, always shown, drawn by WSMac as a mask so it takes the
    --ink-2 token in light and dark. It is the field's own spin button: the top half steps up, the
-   bottom half down, and the arrow keys still step, so markup and keyboard order stay as in fluent. */
-[data-style="orchard"] input[type="number"]::-webkit-inner-spin-button {
+   bottom half down, and the arrow keys still step, so markup and keyboard order stay. */
+:root input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none; appearance: none; opacity: 1; margin: 0 -4px 0 4px; width: 14px; height: 22px; cursor: default;
   background: var(--ink-2);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 22' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8.5l3-3 3 3M4 13.5l3 3 3-3'/%3E%3C/svg%3E") center / 14px 22px no-repeat;
 }
-[data-style="orchard"] input[type="number"]::-webkit-inner-spin-button:hover { background: var(--ink); }
+:root input[type="number"]::-webkit-inner-spin-button:hover { background: var(--ink); }
 /* sub-page chevron (A2-6): a row link that opens another page (Developer > Repair) ends in a ">" in
    its own text colour; the link's text names it, the chevron is decoration (CSS content is empty). */
-[data-style="orchard"] .row a.btn[href]::after {
+:root .row a.btn[href]::after {
   content: ""; width: 7px; height: 12px; margin-right: -2px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 12' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5L5.5 6l-4 4.5'/%3E%3C/svg%3E") center / 7px 12px no-repeat;
 }
-[data-style="orchard"] select:focus, [data-style="orchard"] .field:focus { border-bottom: 1px solid var(--stroke); }
-[data-style="orchard"] .field { border: 1px solid var(--stroke); border-radius: var(--r-sm); }
-[data-style="orchard"] .field[aria-invalid="true"] { border: 1px solid var(--bad); }
+:root select:focus, :root .field:focus { border-bottom: 1px solid var(--stroke); }
+:root .field { border: 1px solid var(--stroke); border-radius: var(--r-sm); }
+:root .field[aria-invalid="true"] { border: 1px solid var(--bad); }
 /* switch: a 38 x 22 pill with a white knob; the On/Off text stays (state is not shown by colour alone) */
-[data-style="orchard"] .switch { color: var(--ink-2); }
-[data-style="orchard"] .switch::after {
+:root .switch { color: var(--ink-2); }
+:root .switch::after {
   width: 38px; height: 22px; border-color: var(--control-stroke);
   background: radial-gradient(circle at 11px 50%, var(--knob) 0 8px, rgba(0, 0, 0, .18) 8.5px, transparent 9.5px), var(--switch-off);
 }
-[data-style="orchard"] .switch[aria-checked="true"]::after {
+:root .switch[aria-checked="true"]::after {
   border-color: var(--accent);
   background: radial-gradient(circle at 27px 50%, var(--knob) 0 8px, rgba(0, 0, 0, .18) 8.5px, transparent 9.5px), var(--accent);
 }
 
 /* settings: the sidebar holds the page tiles; the selected page is filled with the accent */
-[data-style="orchard"] .settings-head { justify-content: flex-start; }
-[data-style="orchard"] .settings-nav { padding-left: var(--sp-3); }
-[data-style="orchard"] .settings-nav #settings-search { border-radius: var(--r-sm); background: var(--subtle); box-shadow: none; }
-[data-style="orchard"] .settings-nav ul { gap: 1px; }
-[data-style="orchard"] .settings-nav a { gap: 10px; padding: 0 var(--sp-2); border-radius: var(--r-sm); }
-[data-style="orchard"] .settings-nav a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
-[data-style="orchard"] .settings-nav a[aria-current="page"]::before { content: none; }
-[data-style="orchard"] .settings-nav a.dirty::after { background: currentColor; }
-[data-style="orchard"] .nav-ico {
+:root .settings-head { justify-content: flex-start; }
+:root .settings-nav { padding-left: var(--sp-3); }
+:root .settings-nav #settings-search { border-radius: var(--r-sm); background: var(--subtle); box-shadow: none; }
+:root .settings-nav ul { gap: 1px; }
+:root .settings-nav a { gap: 10px; padding: 0 var(--sp-2); border-radius: var(--r-sm); }
+:root .settings-nav a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
+:root .settings-nav a[aria-current="page"]::before { content: none; }
+:root .settings-nav a.dirty::after { background: currentColor; }
+:root .nav-ico {
   display: block; flex: none; width: 22px; height: 22px; padding: 3px; border-radius: var(--r-sm); stroke-width: 1.7;
   color: #ffffff; background: color-mix(in srgb, var(--tile) calc(100% - var(--tile-lift)), #ffffff);
 }
@@ -654,38 +596,41 @@ body.dropping .drop { opacity: 1; }
 #nav-ports { --tile: #30b0c7; } #nav-storage { --tile: #8e8e93; } #nav-resources { --tile: #34c759; }
 #nav-interop { --tile: #ff9f0a; } #nav-devices { --tile: #5ac8fa; } #nav-instances { --tile: #af52de; }
 #nav-developer { --tile: #3a3a3c; } #nav-about { --tile: #636366; }
-[data-style="orchard"] .settings-pages { border: 0; border-radius: 0; padding: var(--sp-4) var(--sp-8) var(--sp-8); }
-[data-style="orchard"] .page { max-width: 760px; margin: 0 auto; }
-[data-style="orchard"] .page h2 { margin: 0 0 var(--sp-5); text-align: center; font: 600 15px/20px var(--text); }
-[data-style="orchard"] .group-title { margin: var(--group-gap) 0 var(--sp-2) var(--sp-3); font: 600 var(--t-base)/16px var(--text); color: var(--ink-2); }
-[data-style="orchard"] .page > .row-sub, [data-style="orchard"] .page-foot { margin-left: var(--sp-3); margin-right: var(--sp-3); }
+:root .settings-pages { border: 0; border-radius: 0; padding: var(--page-margin); }
+:root .page { max-width: 760px; margin: 0 auto; }
+:root .page h2 { margin: 0 0 var(--sp-5); text-align: center; font: 600 15px/20px var(--text); }
+:root .group-title { margin: var(--group-gap) 0 var(--sp-2) var(--sp-3); font: 600 var(--t-base)/16px var(--text); color: var(--ink-2); }
+:root .page > .row-sub, :root .page-foot { margin-left: var(--sp-3); margin-right: var(--sp-3); }
 /* grouped inset lists: rows that follow each other join into one rounded group with hairlines */
-[data-style="orchard"] .row { border: 0; border-radius: 0; box-shadow: var(--shadow); }
-[data-style="orchard"] .row + .row { border-top: 1px solid var(--stroke); }
-[data-style="orchard"] :not(.row) + .row[hidden] + .row { border-top: 0; border-top-left-radius: var(--r-md); border-top-right-radius: var(--r-md); }   /* a hidden first row */
-[data-style="orchard"] .row:first-child, [data-style="orchard"] :not(.row) + .row { border-top-left-radius: var(--r-md); border-top-right-radius: var(--r-md); }
-[data-style="orchard"] .row:last-child, [data-style="orchard"] .row:has(+ :not(.row)), [data-style="orchard"] .row:has(+ .row[hidden]:last-child), [data-style="orchard"] .row:has(+ .row[hidden] + :not(.row)) { border-bottom-left-radius: var(--r-md); border-bottom-right-radius: var(--r-md); }
+:root .row { border: 0; border-radius: 0; box-shadow: var(--shadow); }
+:root .row + .row { border-top: 1px solid var(--stroke); }
+:root :not(.row) + .row[hidden] + .row { border-top: 0; border-top-left-radius: var(--r-md); border-top-right-radius: var(--r-md); }   /* a hidden first row */
+:root .row:first-child, :root :not(.row) + .row { border-top-left-radius: var(--r-md); border-top-right-radius: var(--r-md); }
+:root .row:last-child, :root .row:has(+ :not(.row)), :root .row:has(+ .row[hidden]:last-child), :root .row:has(+ .row[hidden] + :not(.row)) { border-bottom-left-radius: var(--r-md); border-bottom-right-radius: var(--r-md); }
 /* lists that wsmacd fills (shared drives, ports, instances, USB) join the rows around them */
-[data-style="orchard"] .row:has(+ :is(#share-drives, #ports-list, #instances-list, #usb-devices) > .row) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-[data-style="orchard"] .row + :is(#share-drives, #ports-list, #instances-list, #usb-devices) > .row:first-child { border-top: 1px solid var(--stroke); border-top-left-radius: 0; border-top-right-radius: 0; }
-[data-style="orchard"] :is(#share-drives, #ports-list, #instances-list, #usb-devices):has(+ .row) > .row:last-child { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-[data-style="orchard"] :is(#share-drives, #ports-list, #instances-list, #usb-devices):has(> .row) + .row { border-top: 1px solid var(--stroke); border-top-left-radius: 0; border-top-right-radius: 0; }
-[data-style="orchard"] .row-title { font-size: var(--t-base); line-height: 18px; }
-[data-style="orchard"] .badge { border-radius: var(--r-pill); }
-[data-style="orchard"] .banner { border-radius: var(--r-md); box-shadow: var(--shadow); }
-[data-style="orchard"] .note { border: 0; box-shadow: var(--shadow); }
+:root .row:has(+ :is(#share-drives, #ports-list, #instances-list, #usb-devices) > .row) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+:root .row + :is(#share-drives, #ports-list, #instances-list, #usb-devices) > .row:first-child { border-top: 1px solid var(--stroke); border-top-left-radius: 0; border-top-right-radius: 0; }
+:root :is(#share-drives, #ports-list, #instances-list, #usb-devices):has(+ .row) > .row:last-child { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+:root :is(#share-drives, #ports-list, #instances-list, #usb-devices):has(> .row) + .row { border-top: 1px solid var(--stroke); border-top-left-radius: 0; border-top-right-radius: 0; }
+:root .row-title { font-size: var(--t-base); line-height: 18px; }
+:root .badge { border-radius: var(--r-pill); }
+:root .banner { border-radius: var(--r-md); box-shadow: var(--shadow); }
+:root .note { border: 0; box-shadow: var(--shadow); }
 
 /* library: icons stand on the window, no cards; a dot under a running app */
-[data-style="orchard"] .lib-head { padding-top: var(--sp-5); }
-[data-style="orchard"] .brand h1 { font: 600 var(--t-lg)/1.2 var(--display); }
+:root .lib-head { padding-top: var(--sp-5); }
+:root .brand h1 { font: 600 var(--t-lg)/1.2 var(--display); }
 /* three neutral window dots before the title (A2-6, option B mockup): grey ink, not the Mac's
    red/yellow/green; decoration only (no content, no events). */
-[data-style="orchard"] .lib-head .brand::before {
+:root .lib-head .brand::before {
   content: ""; flex: none; width: 51px; height: 12px; pointer-events: none;
   background: radial-gradient(circle, var(--ink-2) 0 5px, transparent 5.5px) 0 0 / 17px 12px repeat-x;
 }
-[data-style="orchard"] .tile { border-color: transparent; background: transparent; }
-[data-style="orchard"] .tile:hover { background: var(--subtle); }
-[data-style="orchard"] .tile.add-tile { border-color: var(--control-stroke); }
-[data-style="orchard"] .tile .run-dot { width: 5px; height: 5px; margin-left: -2.5px; bottom: -8px; border-radius: 50%; background: var(--ink-2); }
-[data-style="orchard"] .menu, [data-style="orchard"] .toast { border-color: transparent; }
+:root .tile { border-color: transparent; background: transparent; }
+:root .tile:hover { background: var(--subtle); }
+:root .tile.add-tile { border-color: var(--control-stroke); }
+:root .tile .run-dot { width: 5px; height: 5px; margin-left: -2.5px; bottom: -8px; border-radius: 50%; background: var(--ink-2); }
+:root .menu, :root .toast { border-color: transparent; }
+
+/* the Quince stripe across the top of every page */
+body::before { content: ""; position: fixed; inset: 0 0 auto 0; height: 3px; background: var(--brand); z-index: 50; pointer-events: none; }

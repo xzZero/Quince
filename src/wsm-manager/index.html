@@ -1,14 +1,13 @@
 <!DOCTYPE html>
-<html lang="en" data-style="fluent">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>WSMac</title>
+  <title>Quince</title>
   <link rel="stylesheet" href="/ui/styles.css" />
 </head>
 <body>
-  <!-- UI-B: page glyphs, drawn for WSMac (no third-party icons). Only the orchard style shows them,
-       each on a coloured tile beside its nav label; the label carries the meaning. -->
+  <!-- Page glyphs, drawn for Quince (no third-party icons): each sits on a coloured tile beside its nav label; the label carries the meaning. -->
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
     <symbol id="g-general" viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/><circle cx="5.5" cy="4" r="1.5" fill="currentColor"/><circle cx="10.5" cy="8" r="1.5" fill="currentColor"/><circle cx="7" cy="12" r="1.5" fill="currentColor"/></symbol>
     <symbol id="g-appearance" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></symbol>
@@ -17,6 +16,7 @@
     <symbol id="g-ports" viewBox="0 0 16 16"><path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/></symbol>
     <symbol id="g-storage" viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></symbol>
     <symbol id="g-resources" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/></symbol>
+    <symbol id="g-ssh" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 7l2 1.5L5 10M8.5 10H11"/></symbol>
     <symbol id="g-interop" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="7" height="7" rx="1.5"/><rect x="6.5" y="6.5" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="g-devices" viewBox="0 0 16 16"><path d="M6 2v3M10 2v3M4 5h8v3a4 4 0 0 1-8 0zM8 12v2.5"/></symbol>
     <symbol id="g-instances" viewBox="0 0 16 16"><path d="M8 2.5l5.5 2.75L8 8 2.5 5.25zM2.5 8.25L8 11l5.5-2.75M2.5 11L8 13.75 13.5 11"/></symbol>
@@ -26,7 +26,7 @@
   <main class="well" id="library" aria-labelledby="lib-title">
     <header class="lib-head">
       <div class="brand">
-        <img class="brand-mark" src="/ui/wsm.png" alt="" />
+        <img class="brand-mark" src="/ui/quince.png" alt="" />
         <div>
           <h1 id="lib-title">Mac apps <span class="count" id="count" hidden></span></h1>
           <p class="pill" id="status" role="status" aria-live="polite">
@@ -41,14 +41,20 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
           Install app
         </button>
+        <button class="icon-btn" id="quit-quince" aria-label="Quit Quince" title="Quit Quince">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v6M4.5 4.5a5 5 0 1 0 7 0"/></svg>
+        </button>
         <button class="icon-btn" id="open-settings" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2M10 15.5v2M17.5 10h-2M4.5 10h-2M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4M15.3 15.3l-1.4-1.4M6.1 6.1L4.7 4.7"/></svg>
         </button>
       </div>
     </header>
 
+    <p class="note warn-note" id="banner-graphics" role="status" hidden>Graphics acceleration is off (CLI-only mode). Mac apps open but draw slowly, and apps that need Metal may not start.</p>
+    <p class="note warn-note" id="banner-display" role="status" hidden>Open Quince from your desktop session to show Mac apps.</p>
+
     <section class="quit-notices" id="quit-notices" aria-label="Apps that did not quit" aria-live="polite" hidden>
-      <p id="quit-hint">macOS asks whether WSMac may quit your Mac apps. Allow it, and closing an app's last window quits it without this notice.</p>
+      <p id="quit-hint">macOS asks whether Quince may quit your Mac apps. Allow it, and closing an app's last window quits it without this notice.</p>
     </section>
 
     <section class="shelf" id="shelf" aria-label="Installed apps"></section>
@@ -60,7 +66,8 @@
         <span></span>
       </div>
       <h2>Bring your first Mac app</h2>
-      <p>Drop a <kbd>.dmg</kbd>, <kbd>.pkg</kbd>, <kbd>.zip</kbd> or <kbd>.app</kbd> here, or double-click one in File Explorer. It lands on your Desktop and in Start, and opens in its own window.</p>
+      <p class="row-sub" id="empty-version"></p>
+      <p>Drop a <kbd>.dmg</kbd>, <kbd>.pkg</kbd>, <kbd>.zip</kbd> or <kbd>.app</kbd> here, or double-click one in Files. It lands in the app grid and opens in its own window.</p>
       <button class="btn primary" id="empty-add">Choose a file</button>
     </section>
   </main>
@@ -98,6 +105,7 @@
           <li><a id="nav-ports" href="#settings/ports"><svg class="nav-ico" aria-hidden="true"><use href="#g-ports"/></svg>Ports</a></li>
           <li><a id="nav-storage" href="#settings/storage"><svg class="nav-ico" aria-hidden="true"><use href="#g-storage"/></svg>Storage</a></li>
           <li><a id="nav-resources" href="#settings/resources"><svg class="nav-ico" aria-hidden="true"><use href="#g-resources"/></svg>Resources</a></li>
+          <li><a id="nav-ssh" href="#settings/ssh"><svg class="nav-ico" aria-hidden="true"><use href="#g-ssh"/></svg>SSH</a></li>
           <li><a id="nav-interop" href="#settings/interop"><svg class="nav-ico" aria-hidden="true"><use href="#g-interop"/></svg>Interop</a></li>
           <li><a id="nav-devices" href="#settings/devices"><svg class="nav-ico" aria-hidden="true"><use href="#g-devices"/></svg>Devices</a></li>
           <li><a id="nav-instances" href="#settings/instances"><svg class="nav-ico" aria-hidden="true"><use href="#g-instances"/></svg>macOS instances</a></li>
@@ -124,60 +132,52 @@
             <div class="row-control"><button class="btn" id="rt-toggle">Sleep</button><button class="btn" id="rt-stop">Shut down</button></div>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-auto-start">Start with Windows</div><div class="row-sub" id="d-auto-start">Start WSMac and its runtime automatically when you sign in.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-auto-start">Start when you sign in</div><div class="row-sub" id="d-auto-start">Start Quince and its runtime automatically when you sign in to your desktop.</div><span class="badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="auto-start-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-auto-start" aria-describedby="d-auto-start">Off</button>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-clipboard">Share the clipboard with Mac apps</div><div class="row-sub" id="d-clipboard">Copy in Windows, paste in Mac apps, and back. Passwords copied from a password manager stay on Windows.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-clipboard">Share the clipboard with Mac apps</div><div class="row-sub" id="d-clipboard">Copy in Linux, paste in Mac apps, and back. Passwords copied from a password manager stay on Linux.</div><span class="badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="clipboard-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="t-clipboard" aria-describedby="d-clipboard">On</button>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-idle">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-idle">Free memory when idle</div><div class="row-sub" id="idle-shutdown-note">Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to this computer; the next app takes longer to open.</div><span class="badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="idle-shutdown-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-idle" aria-describedby="idle-shutdown-note">Off</button>
           </div>
           <div class="row">
-            <div><div class="row-title">WSMac <span id="update-current"></span></div><div class="row-sub" id="update-note" role="status" aria-live="polite">Checks for updates once a day.</div></div>
-            <button class="btn" id="update-action">Check now</button>
+            <div><div class="row-title" id="t-assoc">Open .dmg and .pkg files with Quince</div><div class="row-sub" id="d-assoc">Double-click a .dmg or .pkg in Files to install it into macOS. Off leaves your other apps as the default.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="file-assoc-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-assoc" aria-describedby="d-assoc">Off</button>
           </div>
-          <div class="row" id="update-auto-row">
-            <div><div class="row-title" id="t-update-auto">Install updates automatically</div><div class="row-sub" id="d-update-auto">Only while macOS is shut down. Your runtime, apps and settings are kept.</div></div>
-            <button class="switch" id="update-auto" type="button" role="switch" aria-checked="false" aria-labelledby="t-update-auto" aria-describedby="d-update-auto">Off</button>
-          </div>
-          <p class="row-sub page-foot">The WSMac icon in the notification area stays while WSMac runs. Use it to open WSMac or to quit.</p>
+          <p class="row-sub page-foot">Quince keeps running in the background while Mac apps are open. Use Quit Quince in the library header to stop it.</p>
         </section>
 
         <!-- Appearance -->
         <section class="page" id="page-appearance" aria-labelledby="page-appearance-title" hidden>
           <h2 id="page-appearance-title" tabindex="-1">Appearance</h2>
           <div class="row">
-            <div><div class="row-title" id="t-theme">Theme</div><div class="row-sub" id="d-theme">Follow Windows uses your Windows light or dark mode.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-theme">Theme</div><div class="row-sub" id="d-theme">Follow GNOME uses the light or dark setting of your desktop.</div><span class="badge" data-applies="now">Applies now</span></div>
             <select id="theme-select" aria-labelledby="t-theme" aria-describedby="d-theme">
-              <option value="system">Follow Windows</option>
+              <option value="system">Follow GNOME</option>
               <option value="light">Light</option>
               <option value="dark">Dark</option>
             </select>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-style">Style</div><div class="row-sub" id="d-style">Fluent matches Windows. Orchard is a softer look inspired by the Mac.</div><span class="badge" data-applies="now">Applies now</span></div>
-            <select id="style-select" aria-labelledby="t-style" aria-describedby="d-style">
-              <option value="fluent">Fluent</option>
-              <option value="orchard">Orchard</option>
-            </select>
-          </div>
-          <div class="row">
             <div><div class="row-title" id="t-accent">Accent colour</div><div class="row-sub" id="d-accent">Used for switches, main buttons and the selected page.</div><span class="badge" data-applies="now">Applies now</span></div>
             <select id="accent-select" aria-labelledby="t-accent" aria-describedby="d-accent">
-              <option value="system">Windows accent</option>
-              <option value="#005fb8">Blue</option>
-              <option value="#038387">Teal</option>
-              <option value="#8764b8">Purple</option>
-              <option value="#ca5010">Orange</option>
-              <option value="#107c10">Green</option>
-              <option value="#ffb900">Gold</option>
+              <option value="system">GNOME accent</option>
+              <option value="#3584e4">Blue</option>
+              <option value="#2190a4">Teal</option>
+              <option value="#3a944a">Green</option>
+              <option value="#c88800">Yellow</option>
+              <option value="#ed5b00">Orange</option>
+              <option value="#e62d42">Red</option>
+              <option value="#d56199">Pink</option>
+              <option value="#9141ac">Purple</option>
+              <option value="#6f8396">Slate</option>
             </select>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-ui-scale">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear. Auto matches Windows' display scaling.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-ui-scale">Mac app size</div><div class="row-sub" id="ui-scale-note">How big Mac apps and their text appear. Auto matches your desktop's display scaling.</div><span class="badge" data-applies="now">Applies now</span></div>
             <select id="ui-scale-select" aria-labelledby="t-ui-scale" aria-describedby="ui-scale-note">
               <option value="auto">Auto</option>
               <option value="100">100%</option>
@@ -185,6 +185,7 @@
               <option value="150">150%</option>
               <option value="175">175%</option>
               <option value="200">200%</option>
+              <option value="225">225%</option>
               <option value="250">250%</option>
             </select>
           </div>
@@ -195,9 +196,9 @@
           <h2 id="page-keyboard-title" tabindex="-1">Keyboard</h2>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-keyboard" role="status" aria-live="polite"></p>
           <div class="row">
-            <div><div class="row-title" id="t-kb-preset">Layout</div><div class="row-sub" id="d-kb-preset">Windows style: Ctrl works as Command, so Ctrl+C copies. Mac layout: Ctrl is Control and the Windows key is Command, as on a Mac keyboard.</div><span class="badge" id="kb-preset-badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-kb-preset">Layout</div><div class="row-sub" id="d-kb-preset">PC style: Ctrl works as Command, so Ctrl+C copies. Mac layout: Ctrl is Control and the Super key is Command, as on a Mac keyboard.</div><span class="badge" id="kb-preset-badge" data-applies="now">Applies now</span></div>
             <select id="kb-preset" aria-labelledby="t-kb-preset" aria-describedby="d-kb-preset">
-              <option value="windows-style">Windows style</option>
+              <option value="pc-style">PC style</option>
               <option value="mac-style">Mac layout</option>
             </select>
           </div>
@@ -228,8 +229,8 @@
             </select>
           </div>
           <div class="row">
-            <div><label class="row-title" for="kb-leftWin">Left Windows key</label><div class="row-sub" id="kb-leftWin-now">—</div></div>
-            <select id="kb-leftWin" aria-describedby="kb-leftWin-now">
+            <div><label class="row-title" for="kb-leftSuper">Left Super key</label><div class="row-sub" id="kb-leftSuper-now">—</div></div>
+            <select id="kb-leftSuper" aria-describedby="kb-leftSuper-now">
                 <option value="default">Same as the preset</option>
                 <option value="command">Command</option>
                 <option value="control">Control</option>
@@ -240,8 +241,8 @@
             </select>
           </div>
           <div class="row">
-            <div><label class="row-title" for="kb-rightWin">Right Windows key</label><div class="row-sub" id="kb-rightWin-now">—</div></div>
-            <select id="kb-rightWin" aria-describedby="kb-rightWin-now">
+            <div><label class="row-title" for="kb-rightSuper">Right Super key</label><div class="row-sub" id="kb-rightSuper-now">—</div></div>
+            <select id="kb-rightSuper" aria-describedby="kb-rightSuper-now">
                 <option value="default">Same as the preset</option>
                 <option value="command">Command</option>
                 <option value="control">Control</option>
@@ -289,18 +290,18 @@
           </div>
           <h3 class="group-title">Shortcuts</h3>
           <div class="row">
-            <div><div class="row-title" id="t-kb-translate">Ctrl shortcuts as Command</div><div class="row-sub" id="d-kb-translate">With the Mac layout, Ctrl plus C, V, X, Z, A, S, F, W, T, N or Q sends Command instead, so Windows habits keep working.</div><span class="badge" id="cfg-kb-translate-badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-kb-translate">Ctrl shortcuts as Command</div><div class="row-sub" id="d-kb-translate">With the Mac layout, Ctrl plus C, V, X, Z, A, S, F, W, T, N or Q sends Command instead, so PC habits keep working.</div><span class="badge" id="cfg-kb-translate-badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="cfg-kb-translate" type="button" role="switch" aria-checked="false" aria-labelledby="t-kb-translate" aria-describedby="d-kb-translate">Off</button>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-kb-capture">Send Windows shortcuts to macOS</div><div class="row-sub" id="d-kb-capture">While a Mac app has focus, Alt+Tab, Win+Tab, Win+D and the Windows key go to macOS instead of Windows. Win+L always locks Windows.</div><span class="badge" id="cfg-kb-capture-badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-kb-capture">Send desktop shortcuts to macOS</div><div class="row-sub" id="d-kb-capture">While a Mac app has focus, Alt+Tab, Super+Tab and the Super key go to macOS instead of your desktop. Your desktop may keep some keys, such as the lock shortcut.</div><span class="badge" id="cfg-kb-capture-badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="cfg-kb-capture" type="button" role="switch" aria-checked="false" aria-labelledby="t-kb-capture" aria-describedby="d-kb-capture">Off</button>
           </div>
           <h3 class="group-title">Try it</h3>
           <div class="row stacked">
             <div>
               <label class="row-title" for="kb-test">Press a key</label>
-              <div class="row-sub" id="d-kb-test">Shows what macOS gets for a key or shortcut. Tab leaves the box. Keys that Windows keeps, such as the Windows key alone, may not reach it.</div>
+              <div class="row-sub" id="d-kb-test">Shows what macOS gets for a key or shortcut. Tab leaves the box. Keys that your desktop keeps, such as the Super key alone, may not reach it.</div>
               <input id="kb-test" class="field" type="text" readonly autocomplete="off" aria-describedby="d-kb-test kb-test-result" />
               <div class="row-sub" id="kb-test-result" role="status" aria-live="polite">Press a key or a shortcut in the box.</div>
             </div>
@@ -310,9 +311,10 @@
         <!-- Network -->
         <section class="page" id="page-network" aria-labelledby="page-network-title" hidden>
           <h2 id="page-network-title" tabindex="-1">Network</h2>
+          <div class="row"><div><div class="row-title">Networking mode</div><div class="row-sub" id="d-net-mode">NAT (QEMU user network), like WSL's NAT mode. Mirrored mode is not available.</div></div></div>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-network" role="status" aria-live="polite"></p>
           <div class="row">
-            <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Windows too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-forwarding">Localhost forwarding</div><div class="row-sub" id="d-forwarding">A server you start in macOS, such as npm run dev, opens at localhost on Linux too.</div><span class="badge" id="cfg-forwarding-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-forwarding" type="button" role="switch" aria-checked="true" aria-labelledby="t-forwarding" aria-describedby="d-forwarding">On</button>
           </div>
           <div class="row stacked">
@@ -321,20 +323,21 @@
               <div class="row-sub" id="d-exclude-ports">Port numbers, separated by commas. Saved when you leave the box or press Enter.</div>
               <input id="cfg-exclude-ports" class="field" type="text" inputmode="numeric" maxlength="200" placeholder="5432, 6379" aria-describedby="d-exclude-ports cfg-exclude-ports-error" />
               <div class="field-error" id="cfg-exclude-ports-error" role="status" aria-live="polite"></div>
-              <span class="badge" id="cfg-exclude-ports-badge" data-applies="restart">Next start</span>
+              <span class="badge" id="cfg-exclude-ports-badge" data-applies="next-start">Next start</span>
             </div>
           </div>
           <div class="row stacked">
             <div>
               <div class="row-line">
                 <div><div class="row-title" id="t-proxy">Proxy</div>
-                  <div class="row-sub" id="d-proxy">For the wsmac command and for macOS. Automatic uses the proxy set in Windows; a proxy on this PC is reached as 10.0.2.2.</div></div>
+                  <div class="row-sub" id="d-proxy">For the wsmac command and for macOS. Automatic uses the proxy set in your desktop; a proxy on this computer is reached as 10.0.2.2.</div></div>
                 <select id="cfg-proxy-mode" aria-labelledby="t-proxy" aria-describedby="d-proxy">
                   <option value="auto">Automatic</option>
                   <option value="manual">Manual</option>
                   <option value="off">Off</option>
                 </select>
               </div>
+              <div class="row-sub" id="cfg-proxy-effective" role="status" aria-live="polite"></div>
               <div id="cfg-proxy-manual" hidden>
                 <label class="field-label" for="cfg-proxy-server">Proxy server</label>
                 <input id="cfg-proxy-server" class="field" type="text" maxlength="300" placeholder="proxy.example.com:8080" aria-describedby="cfg-proxy-server-error" />
@@ -343,7 +346,7 @@
                 <input id="cfg-proxy-bypass" class="field" type="text" maxlength="1000" placeholder="*.example.com; intranet" aria-describedby="cfg-proxy-bypass-error" />
                 <div class="field-error" id="cfg-proxy-bypass-error" role="status" aria-live="polite"></div>
               </div>
-              <span class="badge" data-applies="restart">wsmac now, macOS at the next start</span>
+              <span class="badge" data-applies="next-start">wsmac now, macOS at the next start</span>
             </div>
           </div>
         </section>
@@ -352,28 +355,28 @@
         <section class="page" id="page-ports" aria-labelledby="page-ports-title" hidden>
           <h2 id="page-ports-title" tabindex="-1">Ports</h2>
           <h3 class="group-title">Forwarding rules</h3>
-          <p class="row-sub">Forward a port on Windows to a port in macOS, for TCP or UDP. A rule applies at once while macOS runs, and again at every start.</p>
+          <p class="row-sub">Forward a port on this computer to a port in macOS, for TCP or UDP. A rule applies at once while macOS runs, and again at every start.</p>
           <form class="row stacked" id="rule-form" aria-labelledby="t-rule-form" novalidate>
             <div>
               <div class="row-title" id="t-rule-form">Add rule</div>
               <label class="field-label" for="rule-protocol">Protocol</label>
               <select id="rule-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
-              <label class="field-label" for="rule-host">Windows port</label>
+              <label class="field-label" for="rule-host">Host port</label>
               <input id="rule-host" class="field" type="text" inputmode="numeric" maxlength="5" placeholder="2222" autocomplete="off" aria-describedby="rule-error" />
               <label class="field-label" for="rule-guest">macOS port</label>
               <input id="rule-guest" class="field" type="text" inputmode="numeric" maxlength="5" placeholder="22" autocomplete="off" aria-describedby="rule-error" />
               <div class="row-line">
-                <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this PC can use the port.</div></div>
+                <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this computer can use the port.</div></div>
                 <button class="switch" id="rule-lan" type="button" role="switch" aria-checked="false" aria-labelledby="t-rule-lan" aria-describedby="d-rule-lan rule-lan-warning">Off</button>
               </div>
-              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Windows Firewall may ask you to allow WSMac's runtime.</p>
+              <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Check your firewall (ufw).</p>
               <button class="btn primary" id="rule-add" type="submit">Add rule</button>
               <div class="field-error" id="rule-error" role="status" aria-live="polite"></div>
             </div>
           </form>
           <div id="rules-list"></div>
           <h3 class="group-title">Forwarded automatically</h3>
-          <p class="row-sub">Ports that programs in macOS listen on, opened at localhost on Windows. Turning one off adds it to Ports not to forward on the Network page; it stops at the next start.</p>
+          <p class="row-sub">Ports that programs in macOS listen on, opened at localhost on Linux. Turning one off adds it to Ports not to forward on the Network page; it stops at the next start.</p>
           <p class="row-sub" id="ports-note" role="status" aria-live="polite"></p>
           <div id="ports-list"></div>
         </section>
@@ -382,7 +385,7 @@
         <section class="page" id="page-storage" aria-labelledby="page-storage-title" hidden>
           <h2 id="page-storage-title" tabindex="-1">Storage</h2>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-storage" role="status" aria-live="polite"></p>
-          <p class="note" id="storage-unavailable" hidden>Moving storage and growing the disk need a newer WSMac service. They are not available in this build.</p>
+          <p class="note" id="storage-unavailable" hidden>Moving storage and growing the disk need a newer Quince service. They are not available in this build.</p>
           <div class="row stacked">
             <div>
               <div class="row-line">
@@ -391,7 +394,7 @@
                   <div class="row-sub" id="storage-path"></div></div>
                 <div class="row-control"><button class="btn" id="storage-move" type="button" aria-describedby="storage-move-note storage-move-hint">Move…</button><button class="btn" id="storage-cancel" type="button" hidden>Cancel</button></div>
               </div>
-              <div class="row-sub" id="storage-move-note">Moves all WSMac storage, with every macOS instance, to a folder on another internal drive. macOS must be shut down. The old copy stays until you delete it.</div>
+              <div class="row-sub" id="storage-move-note">Moves all Quince storage, with every macOS instance, to a folder on another internal drive. macOS must be shut down. The old copy stays until you delete it.</div>
               <div class="row-sub hint" id="storage-move-hint" role="status" aria-live="polite"></div>
               <div class="progress" id="storage-progress" hidden><div class="meter wide"><i id="storage-meter"></i></div><span class="row-sub" id="storage-stage" role="status" aria-live="polite"></span></div>
               <span class="badge" data-applies="job">Runs in the background</span>
@@ -417,39 +420,60 @@
               <div class="field-error" id="disk-size-error" role="status" aria-live="polite"></div>
               <div class="row-line cap-line">
                 <div><label class="row-title" for="disk-max">Largest disk size</label>
-                  <div class="row-sub" id="disk-max-note">The disk can grow up to this size. 2048 GB (2 TB) unless you change it. Saved in .wsmacconfig as resources.maxDiskSize.</div></div>
+                  <div class="row-sub" id="disk-max-note">The disk can grow up to this size. 2048 GB (2 TB) unless you change it. Saved in ~/.config/quince/quince.conf as resources.maxDiskSize.</div></div>
                 <span class="number"><input id="disk-max" class="field" type="number" step="1" min="1" inputmode="numeric" aria-describedby="disk-max-note disk-max-error" /> GB</span>
               </div>
               <div class="field-error" id="disk-max-error" role="status" aria-live="polite"></div>
               <p class="note warn-note" id="disk-warning" role="status" aria-live="polite" hidden></p>
               <div class="row-sub" id="disk-pending" hidden>macOS starts using the new space the next time it starts.</div>
               <div class="row-sub" id="disk-stage" role="status" aria-live="polite"></div>
-              <span class="badge" data-applies="job">Needs macOS stopped. WSMac can restart it for you.</span>
+              <span class="badge" data-applies="job">Needs macOS stopped. Quince can restart it for you.</span>
             </div>
           </div>
           <div class="row">
-            <div><div class="row-title">Free up space</div><div class="row-sub">Gives unused space inside macOS back to Windows. WSMac can't make the disk smaller; this is how space comes back.</div><span class="badge" data-applies="job">Runs when no Mac app is open</span></div>
+            <div><div class="row-title">Free up space</div><div class="row-sub">Gives unused space inside macOS back to Linux. Quince can't make the disk smaller; this is how space comes back.</div><span class="badge" data-applies="job">Runs when no Mac app is open</span></div>
             <button class="btn" id="free-space">Free up space</button>
           </div>
 
           <h3 class="group-title">Shared folders</h3>
           <div class="row">
-            <div><div class="row-title">Windows folders in macOS</div><div class="row-sub">Shared folders are in Finder under Windows. Drag files from File Explorer onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
+            <div><div class="row-title">Shared folders in macOS</div><div class="row-sub">Shared folders are in Finder under Windows/Quince-share. Drag files from Files onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
             <button class="btn" id="open-shared">Show in Finder</button>
           </div>
           <div id="share-drives"></div>
           <div class="row">
-            <div><div class="row-title" id="t-automount">Shared folders in macOS</div><div class="row-sub" id="d-automount">Mount the shared folders in macOS, under /Volumes and in Finder.</div><span class="badge" id="cfg-automount-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-automount">Shared folders in macOS</div><div class="row-sub" id="d-automount">Mount the shared folders in macOS, under /Volumes and in Finder.</div><span class="badge" id="cfg-automount-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-automount" type="button" role="switch" aria-checked="true" aria-labelledby="t-automount" aria-describedby="d-automount">On</button>
           </div>
           <div class="row">
             <div>
               <div class="row-title">File access for the command line</div>
-              <div class="row-sub">Lets the wsmac command read your shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, select +, press Cmd+Shift+G, enter /usr/libexec/sshd-keygen-wrapper, select Open, and turn it on. If your macOS shows "Allow full disk access for remote users" under General &gt; Sharing &gt; Remote Login (i), that does the same. It lets any SSH login to the Mac read all of its files; only this PC can log in, with WSMac's key.</div>
+              <div class="row-sub">Lets the wsmac command read your shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, select +, press Cmd+Shift+G, enter /usr/libexec/sshd-keygen-wrapper, select Open, and turn it on. If your macOS shows "Allow full disk access for remote users" under General &gt; Sharing &gt; Remote Login (i), that does the same. It lets any SSH login to the Mac read all of its files; only this computer can log in, with Quince's key.</div>
               <div class="row-sub" id="file-access-state" role="status" aria-live="polite">—</div>
             </div>
             <div class="row-control"><button class="btn" id="file-access-open" type="button">Open Mac settings</button><button class="btn" id="file-access-check" type="button">Check</button></div>
           </div>
+        </section>
+
+        <!-- SSH (P3 N3) -->
+        <section class="page" id="page-ssh" aria-labelledby="page-ssh-title" hidden>
+          <h2 id="page-ssh-title" tabindex="-1">SSH</h2>
+          <div class="row">
+            <div><div class="row-title" id="t-ssh">SSH from this computer</div><div class="row-sub" id="d-ssh">Adds a quince-guest entry to your SSH settings, so you can open a macOS shell from any terminal.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="ssh-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-ssh" aria-describedby="d-ssh">Off</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title">Command</div><code id="ssh-command">ssh quince-guest</code></div>
+            <div class="row-control"><button class="btn" id="ssh-copy" type="button">Copy</button></div>
+          </div>
+          <div class="row">
+            <div><label class="row-title" for="ssh-port">SSH port</label><div class="row-sub">The port macOS listens on at 127.0.0.1, from 1024 to 65535.</div><div class="field-error" id="ssh-port-error" role="status" aria-live="polite"></div><span class="badge" data-applies="next-start">Next start</span></div>
+            <input id="ssh-port" class="field" type="number" step="1" inputmode="numeric" aria-describedby="ssh-port-error" />
+          </div>
+          <div class="row"><div><div class="row-title">Key</div><div class="row-sub" id="ssh-key">—</div></div></div>
+          <div class="row"><div><div class="row-title">Key fingerprint</div><div class="row-sub" id="ssh-key-fp">—</div></div></div>
+          <div class="row"><div><div class="row-title">macOS host key fingerprint</div><div class="row-sub" id="ssh-host-fp">—</div></div></div>
+          <p class="row-sub" id="ssh-remote-login-note">The switch only controls access from this computer. Remote Login in macOS always stays on, because Quince itself runs over SSH.</p>
         </section>
 
         <!-- Resources -->
@@ -468,7 +492,7 @@
             <div class="row">
               <div><div class="row-sub">Memory and cores apply the next time macOS starts. Save and restart applies them now; open Mac apps close.</div>
                 <p class="note warn-note" id="res-commit-warning" role="status" aria-live="polite" hidden></p>
-                <span class="badge" data-applies="restart">Next start</span></div>
+                <span class="badge" data-applies="next-start">Next start</span></div>
               <div class="row-control"><button class="btn" id="res-save" type="button" disabled>Save</button><button class="btn primary" id="res-restart" type="button" hidden disabled>Save and restart macOS</button></div>
             </div>
           </div>
@@ -480,8 +504,15 @@
             </div>
           </div>
           <div class="row" id="gpu-row" hidden>
-            <div><div class="row-title" id="t-gpu">Graphics</div><div class="row-sub" id="d-gpu">The GPU that draws macOS. If a GPU is refused at start, WSMac switches to the next one by itself.</div><span class="badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-gpu">Graphics</div><div class="row-sub" id="d-gpu">The GPU that draws macOS. If a GPU is refused at start, Quince switches to the next one by itself.</div><span class="badge" data-applies="next-start">Next start</span></div>
             <select id="gpu-choice" aria-labelledby="t-gpu" aria-describedby="d-gpu"></select>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-graphics">Graphics mode</div><div class="row-sub" id="d-graphics">Accelerated draws macOS with reims and Metal. Basic display is for the command line and for a GPU that reims can't use: Mac apps open, draw slowly, and apps that need Metal may not start.</div><span class="badge" id="cfg-graphics-badge" data-applies="next-start">Next start</span></div>
+            <select id="cfg-graphics" aria-labelledby="t-graphics" aria-describedby="d-graphics">
+              <option value="reims-vgpu">Accelerated (reims, Metal)</option>
+              <option value="vmware-svga">Basic display, no Metal</option>
+            </select>
           </div>
           <p class="row-sub page-foot">macOS runs in full compatibility mode, with every macOS framework.</p>
         </section>
@@ -491,14 +522,14 @@
           <h2 id="page-interop-title" tabindex="-1">Interop</h2>
           <p class="note warn-note cfg-warnings" id="cfg-warnings-interop" role="status" aria-live="polite"></p>
           <div class="row">
-            <div><div class="row-title" id="t-interop">Open Windows apps from macOS</div><div class="row-sub" id="d-interop">Lets commands in macOS, such as code ., open the allowed Windows apps.</div><span class="badge" id="cfg-interop-badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-interop">Open Linux apps from macOS</div><div class="row-sub" id="d-interop">Lets commands in macOS, such as code ., open the allowed Linux apps.</div><span class="badge" id="cfg-interop-badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="cfg-interop" type="button" role="switch" aria-checked="true" aria-labelledby="t-interop" aria-describedby="d-interop">On</button>
           </div>
           <div class="row">
-            <div><div class="row-title">Allowed Windows apps</div><div class="row-sub">Change this list only in the .wsmacconfig file in your user folder (Developer &gt; Open file): it decides what macOS may start on Windows.</div><div class="row-sub" id="cfg-interop-allow">—</div></div>
+            <div><div class="row-title">Allowed Linux apps</div><div class="row-sub">Change this list only in ~/.config/quince/quince.conf (Developer &gt; Open file): it decides what macOS may start on Linux.</div><div class="row-sub" id="cfg-interop-allow">—</div></div>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-interop-path">Windows apps on the macOS PATH</div><div class="row-sub" id="d-interop-path">Puts the allowed Windows apps, such as code, on the PATH in macOS.</div><span class="badge" id="cfg-interop-path-badge" data-applies="restart">Next start</span></div>
+            <div><div class="row-title" id="t-interop-path">Linux apps on the macOS PATH</div><div class="row-sub" id="d-interop-path">Puts the allowed Linux apps, such as code, on the PATH in macOS.</div><span class="badge" id="cfg-interop-path-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-interop-path" type="button" role="switch" aria-checked="true" aria-labelledby="t-interop-path" aria-describedby="d-interop-path">On</button>
           </div>
           <div class="row stacked">
@@ -516,7 +547,7 @@
         <section class="page" id="page-devices" aria-labelledby="page-devices-title" hidden>
           <h2 id="page-devices-title" tabindex="-1">Devices</h2>
           <div class="row"><div><div class="row-title">iPhone, iPad and Bluetooth (experimental)</div>
-            <div class="row-sub">Give an iPhone, iPad, a separate USB Bluetooth adapter or a USB serial device (USB-serial adapter, ESP32 board) to macOS. A WinUSB or UsbDk driver may be required, and Windows can't use the device while it's connected. Network adapters, hubs, keyboards, mice and disks are never listed. macOS works with Apple-compatible (Broadcom) Bluetooth adapters. AirDrop and iPhone Mirroring aren't available.</div></div>
+            <div class="row-sub">Give an iPhone, iPad or a USB serial device (USB-serial adapter, ESP32 board) to macOS. Linux can't use the device while it's connected. Network adapters, hubs, Bluetooth adapters, disks, keyboards, mice and any device this computer uses for input are never listed. Devices you connected before stay listed until you disconnect them. AirDrop and iPhone Mirroring aren't available.</div></div>
             <button class="btn" id="usb-refresh">Refresh</button></div>
           <div id="usb-devices" aria-live="polite" class="row-sub"></div>
         </section>
@@ -526,12 +557,12 @@
           <h2 id="page-instances-title" tabindex="-1">macOS instances</h2>
           <div id="instances-list"></div>
           <p class="row-sub" id="instances-note" hidden></p>
-          <p class="row-sub">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
-          <div class="row"><div><div class="row-title">macOS versions</div><div class="row-sub" id="versions-list">—</div></div></div>
+          <p class="row-sub" id="instances-cli">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
+          <div class="row stacked"><div class="row-title">macOS versions</div><div id="versions-list" class="row-sub">—</div><p class="row-sub" id="version-note" aria-live="polite" hidden></p></div>
           <div class="row stacked" id="macos-account-settings" hidden>
             <div class="password-settings">
               <div class="row-title">Runtime password</div>
-              <div class="row-sub">Use this password when a Mac app asks for authorization. WSMac wakes the runtime when you change it.</div>
+              <div class="row-sub">Use this password when a Mac app asks for authorization. Quince wakes the runtime when you change it.</div>
               <div class="password-line">
                 <input id="runtime-password" class="field" type="password" readonly value="" placeholder="Hidden" autocomplete="off" aria-label="Current runtime password" />
                 <button class="btn" id="show-runtime-password" type="button">Show</button>
@@ -561,7 +592,7 @@
             <a class="btn" href="/setup">Repair</a>
           </div>
           <div class="row">
-            <div><div class="row-title">.wsmacconfig</div><div class="row-sub">The Network, Interop and shared-folder settings live in this file, like .wslconfig. You can edit it by hand; WSMac reads it again when you come back to this window.</div>
+            <div><div class="row-title">quince.conf</div><div class="row-sub">The Network, Interop and shared-folder settings live in ~/.config/quince/quince.conf. You can edit it by hand; Quince reads it again when you come back to this window.</div>
               <div class="row-sub mono" id="cfg-path">—</div>
               <div class="row-sub" id="cfg-warnings" role="status" aria-live="polite"></div></div>
             <button class="btn" id="cfg-open" type="button">Open file</button>
@@ -571,8 +602,11 @@
         <!-- About -->
         <section class="page" id="page-about" aria-labelledby="page-about-title" hidden>
           <h2 id="page-about-title" tabindex="-1">About</h2>
-          <p class="about"><img src="/ui/wsm.png" alt="" /><span id="about">WSMac</span></p>
-          <p class="row-sub">Runs macOS apps on Windows. WSMac is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
+          <p class="about"><img src="/ui/quince.png" alt="" /><span id="about">Quince</span></p>
+          <p class="row-sub" id="about-macos"></p>
+          <p class="row-sub" id="about-credits">Runs macOS apps on Linux. Based on WSMac. Quince is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
+          <p class="row-sub" id="about-licences">Licences: Quince code, and the code it is built on, is under Apache-2.0. Third-party parts keep their own licences, such as QEMU (GPL-2.0) and reims; see THIRD_PARTY_NOTICES.md and LICENSES/ in Quince's source.</p>
+          <p class="row-sub" id="about-update">Quince has no updater: update it with your package.</p>
         </section>
       </div>
     </div>
@@ -590,7 +624,8 @@
 
   <div class="menu" id="menu" role="menu" hidden>
     <button role="menuitem" data-act="open"><svg viewBox="0 0 16 16"><path d="M6 3H3v10h10v-3M9 3h4v4M13 3L7 9"/></svg>Open</button>
-    <button role="menuitem" data-act="remove" class="danger"><svg viewBox="0 0 16 16"><path d="M3 4h10M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"/></svg>Uninstall</button>
+    <button role="menuitem" data-act="pin"><svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-2 .5-2.5 2.5.5 3-1 1-3-3-3.5 3.5M6 6l-.5-1 1-1 4 4"/></svg>Pin to dash</button>
+    <button role="menuitem" data-act="remove" class="danger"><svg viewBox="0 0 16 16"><path d="M3 4h10M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"/></svg>Remove</button>
   </div>
 
   <script src="/ui/app.js"></script>

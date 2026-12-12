@@ -78,10 +78,41 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 37c6fee, 83ff0ae..952ee21 | 2026-12-11 |
 | P2 | P2-JOBS | API jobs and route-driven guest commands count as busy, so quinced does not idle-pause mid-job; app-sync flag is RAII | done | (this commit) | 2026-12-11 |
 | P2 | P2-L114 | Online (Recovery) installer route: `WSM_INSTALL_ONLINE=1` staging, Recovery's `startosinstall` downloads macOS in the guest (L-114 resolved; T2 lane c: Sequoia from the online DMG alone to "macOS is ready", 3 h 8 min; conformance 1-11 on lane c, see P2 report) | done | 947241f.. | 2026-12-11 |
+| P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
+| P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
+| P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
+| P3 | W2 | `WindowStreamer` on Linux | done | 2532e1d..f9fda25 | 2026-12-11 |
+| P3 | W3 | Keyboard, pointer and scroll input; Keyboard settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W4 | Window behaviour: focus, resize, minimise, close, popups, menu bar, scale | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W5 | Clipboard both ways | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W6 | Files dropped on a Mac window | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W7 | Desktop routes and `quinced` wiring; CLI-only and no-display behaviour | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L1 | `.desktop` launchers in step with the app registry | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L2 | App icons from the guest into hicolor | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L3 | Document types for "Open With" | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L4 | `quince-launch` | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M1 | `quince-manager` host (C++, WebKitGTK 6, libadwaita); single instance and the L-326 quit race | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M2 | Quince theme from Orchard, and the icon set | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M3 | Manager wording and bridge for Linux; library pin | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | B1 | macOS version and GPU badge; macOS versions per instance in Settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | G1 | Settings: General, Resources, GPU, Sharing, Interop, Developer, About; `quince --config`; `docs/settings.md` | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N1 | Network and Ports pages; forwarding rules | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N2 | Proxy page and GNOME proxy settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N3 | SSH page (WSL-style `ssh quince-guest`) | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | D1 | Storage page: location move, disk size, free up space | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | D2 | USB passthrough and the Devices page | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
+| P3 | FR | Final whole-branch review (daemon, UI, desktop) and its fix wave | done | the fix commits after 88d92d6 on phase/P3-desktop | 2026-12-12 |
+| P3 | FR-M6 | Deviation: `quince-install.desktop` claims only `application/x-apple-diskimage` and `application/x-xar`; zip and tar were dropped, reversing plan round 6 I6, because "Open With" for every archive offered Quince (and could make it the default) even with file associations off | done | (fix wave) | 2026-12-12 |
+| P3 | FU-1 | Follow-up: the storage folder `/api/setup/storage` makes is still named `WSMac-Runtime` (wsmd_routes.cpp); kept, because existing installs use that name. Rename only with a migration | todo | | 2026-12-12 |
+| P3 | Z1 | Phase close | todo | | 2026-12-11 |
+| P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 
 P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
+
+P3 start (S0, 2026-12-11): branch `phase/P3-desktop` at 37c6fee (the last reviewed P2 commit). P2 is NOT merged into main yet (PR xzZero/Quince#8 open), so the "P1 and P2 merged" prerequisite is waived by controller ruling. `git merge-base HEAD upstream/main` fails. Real names (J1-J25, K1-K8) were recorded from this branch's code; `origin/phase/P2-cli` already has one newer commit (947241f, online installer L-114) and may gain more (long-job idle fix), so re-check J/K names that touch setup or idle at the next sync. J22 (golden image and lane script) and J23 (api_port, per-root sockets) both exist, so V1, D1 and D2 keep their lane tags. Owner queue: HUMAN-QUEUE "P3 (a)-(e)".
 
 ## Phase assignments from the beta.1 import
 
@@ -89,8 +120,10 @@ Owner-accepted (PR #3 review, 2026-12-11); the porting map carries them:
 
 - P1: `keyboard_map.hpp` (pure `KeyboardMap`/`MacKey` types split out of `input_map.hpp`, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`), `guest_clock`.
 - P2: `keychain`, `devtools`, `git_credential`.
-- P3: `wsmac-bench`, `input_map` (VK/`KeyMapper` parts), `port_rules`, USB (`usb_passthrough`, usb filter test).
+- P3: `input_map` (VK/`KeyMapper` parts), `port_rules`, USB (`usb_passthrough`, usb filter test).
 - P4: `instance_snapshot`.
+- P4 (P3 G1 review M1): `instance_archive.cpp` still accepts only 4096..65536 MiB of memory and falls back to 5120, while Settings > Resources now allows up to host − 4096 MiB. Export/import or clone of an instance above 64 GiB comes back at 5 GB; align the archive range with the Settings map in P4.
+- P5: `wsmac-bench` (rulings round 5: P5 H1).
 
 The P1 and P2 plans are amended for these in the next plan round.
 

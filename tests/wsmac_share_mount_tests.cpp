@@ -1,5 +1,6 @@
 // mount_guest_share's guest commands (review H1): mounting never unmounts, and off unmounts once.
 #include "wsm/guest_link.hpp"
+#include "wsm/host_proxy.hpp"
 #include "wsm/window_streamer.hpp"   // plan_drop and drop_open_command stay WindowStreamer's (P3)
 
 #include <iostream>
@@ -13,6 +14,7 @@
 } while (0)
 
 int main() {
+    wsm::runtime::set_default_gsettings_runner([](const std::vector<std::string>&) { return std::string(); });   // N2: never the real dconf
     const std::string url = "http://10.0.2.2:17522/0123456789abcdef/";
     const auto on = wsm::runtime::share_mount_commands(true, url, "$HOME/Windows/WSMac-share/Desktop", "", "");
     CHECK(on.size() == 3 && on[0].find("mount_webdav") != std::string::npos && on[0].find(url) != std::string::npos);

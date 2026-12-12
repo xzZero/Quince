@@ -28,7 +28,7 @@ void runtime_log_line(const std::string& root, const std::string& line) {
 // P2 C2: WSMac's guest helpers, the /Volumes/<share> links and the interop token, sent on stdin to
 // "sh -s" after each share change. Sharing off (or automount off) removes the share links.
 // shortcut: runs on every mount, one ssh call; add a version check if reconnects get slow.
-void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacConfig& cfg, bool share_on) {
+void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacConfig& cfg, bool share_on, const GuestSpawn* spawn) {
     const fs::path assets = wsm::core::asset_dir();
     const auto files = load_guest_setup_files(assets.empty() ? fs::path() : assets / "guest" / "agent");
     const std::string token = load_or_create_interop_token(root);
@@ -41,8 +41,8 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     try {
         const int rc = run_guest_setup(g, guest_setup_stdin(
             *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,
-            effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy),
-            cfg.interop_enabled && cfg.interop_git_credentials));
+            effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [] { return read_host_proxy(); }),
+            cfg.interop_enabled && cfg.interop_git_credentials), 60000, spawn);
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
     } catch (const std::invalid_argument& e) {
         runtime_log_line(root, std::string("Guest setup not sent: ") + e.what());
@@ -223,7 +223,7 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
     return out;
 }
 
-void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on) {
+void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn) {
     if (url.empty() || url.find_first_of("'\"\\") != std::string::npos) return;
     const auto cfg = load_wsmac_config(wsmac_config_path());
     // Alpha T2: [automount] enabled = false must keep ~/Windows unmounted too, not only the links.
@@ -240,9 +240,9 @@ void mount_guest_share(const std::string& root, const GuestSsh& g, const std::st
     std::string script;
     for (const auto& c : commands) script += c + "\n";
     // The URL carries the share token: stdin only, never argv (ps shows argv to every user).
-    const int rc = guest_exec(g, "/bin/sh -s", 90000, nullptr, &script);
+    const int rc = detail::guest_run(g, "/bin/sh -s", 90000, {}, &script, false, -1, spawn);   // guest_exec, through spawn
     runtime_log_line(root, std::string("Share ") + (on ? "mount" : "unmount") + " exited with " + std::to_string(rc));
-    deploy_guest_setup(root, g, cfg, on);
+    deploy_guest_setup(root, g, cfg, on, spawn);
 }
 
 ShareMounter::ShareMounter(std::function<void(bool on)> mount, std::function<bool()> skip)

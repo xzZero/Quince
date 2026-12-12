@@ -167,19 +167,33 @@ int main() {
         CHECK(!k0.mac_style && !k0.translate_shortcuts && !k0.capture_system_keys);
         for (auto k : k0.keys) CHECK(k == MacKey::Preset);
         const auto k1 = wsm::runtime::parse_wsmac_config(
-            "[keyboard]\npreset = mac-style\nleftAlt = command\nleftWin = option\ncapsLock = escape\nrightAlt = none\n"
+            "[keyboard]\npreset = mac-style\nleftAlt = command\nleftSuper = option\ncapsLock = escape\nrightAlt = none\n"
             "rightCtrl = default\ntranslateShortcuts = true\ncaptureSystemKeys = true\n");
         CHECK(k1.warnings.empty());
         CHECK(k1.keyboard.mac_style && k1.keyboard.translate_shortcuts && k1.keyboard.capture_system_keys);
         CHECK(k1.keyboard.keys[4] == MacKey::Command && k1.keyboard.keys[2] == MacKey::Option);
         CHECK(k1.keyboard.keys[6] == MacKey::Escape && k1.keyboard.keys[5] == MacKey::None && k1.keyboard.keys[1] == MacKey::Preset);
-        CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\npreset = windows-style\n").warnings.empty());
+        CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\npreset = pc-style\n").warnings.empty());
+        // P3 W3: the old Windows names are warned about and ignored.
+        {
+            const auto old = wsm::runtime::parse_wsmac_config("[keyboard]\npreset = windows-style\nleftWin = command\nrightWin = none\n");
+            CHECK(!old.keyboard.mac_style && old.keyboard.keys[2] == MacKey::Preset && old.keyboard.keys[3] == MacKey::Preset);
+            CHECK(old.warnings.size() == 3);
+            CHECK(has_warning(old.warnings, "keyboard.preset: 'windows-style' is not pc-style or mac-style"));
+            CHECK(has_warning(old.warnings, "keyboard.leftWin: unknown key"));
+            CHECK(!wsmac_config_value_error("keyboard.leftWin", "command").empty());
+            CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\nleftSuper = command\n").warnings.empty());
+            CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\nleftSuper = command\n").keyboard.keys[2] == MacKey::Command);
+            // A change that leaves no Command key is refused with the no-Command warning (the route answers 400).
+            CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\nleftCtrl = control\nrightCtrl = control\nleftSuper = none\nrightSuper = none\n")
+                      .warnings == std::vector<std::string>{wsm::runtime::kKeyboardNoCommand});
+        }
         // Unknown keys and values are refused with a warning; the default stays.
         const auto bad = wsm::runtime::parse_wsmac_config(
             "[keyboard]\npreset = linux\nleftCtrl = cmd\nleftShift = command\ntranslateShortcuts = on\n");
         CHECK(!bad.keyboard.mac_style && bad.keyboard.keys[0] == MacKey::Preset && !bad.keyboard.translate_shortcuts);
         CHECK(bad.warnings.size() == 4);
-        CHECK(has_warning(bad.warnings, "keyboard.preset: 'linux' is not windows-style or mac-style"));
+        CHECK(has_warning(bad.warnings, "keyboard.preset: 'linux' is not pc-style or mac-style"));
         CHECK(has_warning(bad.warnings, "keyboard.leftCtrl: 'cmd' is not"));
         CHECK(has_warning(bad.warnings, "keyboard.leftShift: unknown key"));
         // A mapping that leaves no Command key is refused: the preset's own keys are used.
@@ -188,7 +202,7 @@ int main() {
         CHECK(no_cmd.warnings.size() == 1 && no_cmd.warnings[0] == wsm::runtime::kKeyboardNoCommand);
         CHECK(wsm::runtime::parse_wsmac_config("[keyboard]\nleftCtrl = control\nrightCtrl = option\ncapsLock = command\n").warnings.empty());
         // Settable from the Manager, applied at once (no macOS restart).
-        for (const char* key : {"keyboard.preset", "keyboard.leftCtrl", "keyboard.rightCtrl", "keyboard.leftWin", "keyboard.rightWin",
+        for (const char* key : {"keyboard.preset", "keyboard.leftCtrl", "keyboard.rightCtrl", "keyboard.leftSuper", "keyboard.rightSuper",
                                 "keyboard.leftAlt", "keyboard.rightAlt", "keyboard.capsLock", "keyboard.translateShortcuts",
                                 "keyboard.captureSystemKeys"})
             CHECK(wsm::runtime::find_settable_key(key) && wsm::runtime::find_settable_key(key)->now);

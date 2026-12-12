@@ -11,7 +11,11 @@
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
 //   list --json, gpus   reims-ctl's output shapes
-//   create, stop, set   stubs: print their arguments, exit 0; each also appends them as one line
+//   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
+//                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
+//                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
+//                  --remove while usb-remove-fails does
+//   create, stop, set   stubs (set also takes --ssh-port N, P3 N3): print their arguments, exit 0; each also appends them as one line
 //                       to calls.log beside this exe when that file exists (K5's setup tests);
 //                       set exits 1 while set-fails exists beside this exe
 #include <fcntl.h>
@@ -132,7 +136,16 @@ int main(int argc, char** argv) {
                     "Give a VM one with: reims-ctl set NAME --gpu NUMBER\n");
         return 0;
     }
-    if (verb == "create" || verb == "stop" || verb == "set") {
+    if (verb == "usb") {
+        if (FILE* in = std::fopen((self_dir() + (argc > 3 ? "usb-said" : "usb-list")).c_str(), "rb")) {
+            char buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, in)) > 0;) std::fwrite(buf, 1, n, stdout);
+            std::fclose(in);
+        } else if (argc <= 3) {
+            std::printf("No USB devices are plugged into this host, other than hubs.\n");
+        }
+    }
+    if (verb == "create" || verb == "stop" || verb == "set" || verb == "usb") {
         for (int i = 1; i < argc; ++i) std::printf(i > 1 ? " %s" : "%s", argv[i]);
         std::printf("\n");
         const std::string log = self_dir() + "calls.log";
@@ -142,6 +155,8 @@ int main(int argc, char** argv) {
                 std::fprintf(f, "\n");
                 std::fclose(f);
             }
+        if (verb == "usb" && argc > 3 && std::strcmp(argv[3], "--add") == 0 && exists(self_dir() + "usb-fails")) return 1;
+        if (verb == "usb" && argc > 3 && std::strcmp(argv[3], "--remove") == 0 && exists(self_dir() + "usb-remove-fails")) return 1;
         return verb == "set" && exists(self_dir() + "set-fails") ? 1 : 0;
     }
     if (verb == "progress") {

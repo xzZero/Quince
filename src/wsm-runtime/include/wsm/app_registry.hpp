@@ -25,6 +25,7 @@ struct AppBundleInfo {
     std::string icon_path;         // Resolved Contents/Resources/<icon>.icns
     BinaryArch arch = BinaryArch::Unknown;
     bool requires_arm64_translation = false;
+    std::vector<std::string> mime_types;   // P3 L3: sorted, from CFBundleDocumentTypes; MimeType= of the launcher
 };
 
 // A bundle id the guest reported, safe to put in a file name: 1 to 255 characters of
@@ -34,6 +35,13 @@ inline bool valid_bundle_id(std::string_view id) {
     for (char c : id)
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
     return true;
+}
+
+// A bundle id that may become an app id, a .desktop name or an Exec argument (P3): within
+// NAME_MAX with "quince." and ".desktop" around it.
+// A leading - would be an option of quince-launch in Exec; a leading . would hide the file.
+inline bool valid_desktop_bundle_id(std::string_view id) {
+    return valid_bundle_id(id) && id.size() <= 200 && id[0] != '-' && id[0] != '.';
 }
 
 // <root>/runtime/apps/icons/<id><ext>; empty when id is not a valid_bundle_id.

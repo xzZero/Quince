@@ -18,7 +18,10 @@ int main() {
     const auto root = base / "app", target = base / "data with spaces";
     fs::create_directories(root);
     std::string error;
-    if (!wsm::runtime::select_runtime_storage(root, target, error)) { std::cerr << error << '\n'; return 1; }
+    const auto tiny = [](const fs::path&) -> uint64_t { return 10; };   // below the limit: must refuse
+    CHECK(!wsm::runtime::select_runtime_storage(root, target, error, tiny) && !fs::exists(root / "runtime/config/storage-path.txt"));
+    const auto roomy = [](const fs::path&) -> uint64_t { return 100000000000ull; };   // never the host disk
+    if (!wsm::runtime::select_runtime_storage(root, target, error, roomy)) { std::cerr << error << '\n'; return 1; }
     const auto vms = root / "runtime/reims-ctl/vms";
     for (auto suffix : {"runtime/reims-ctl/vms", "runtime/reims-ctl/installers", "cache/tmp"})
         CHECK(fs::is_symlink(root / suffix));

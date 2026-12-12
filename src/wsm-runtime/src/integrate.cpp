@@ -1,5 +1,6 @@
-#include "wsmac/cli.hpp"
+#include "wsm/integrate.hpp"
 
+#include "wsm/shell_integration.hpp"
 #include "wsm/product.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/ssh_private_key.hpp"
@@ -19,6 +20,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <sstream>
 
 namespace wsmac {
 namespace {
@@ -164,17 +166,6 @@ std::optional<std::string> ssh_config_quote(const std::string& path) {
     return out + "'";
 }
 
-std::string desktop_exec_quote(const std::string& path) {
-    std::string out = "\"";
-    for (char c : path) {
-        if (c == '\\') out += "\\\\\\\\";   // the string escape (\\) first, then the quoting rule (\\): four
-        else if (c == '"' || c == '`' || c == '$') out += std::string("\\") + c;
-        else if (c == '%') out += "%%";
-        else out += c;
-    }
-    return out + "\"";
-}
-
 std::optional<IntegratePaths> integrate_paths(const std::string& home, const std::string& xdg_config_home,
                                               const std::string& xdg_data_home, const std::string& root,
                                               const fs::path& exe, std::ostream& err) {
@@ -271,7 +262,7 @@ bool integrate(const IntegratePaths& p, std::ostream& err) {
 
     // The shell launcher (WSMac's Windows Terminal profile on Linux).
     fs::create_directories(p.desktop_file.parent_path(), ec);
-    const std::string desktop = "[Desktop Entry]\nType=Application\nName=Quince (macOS shell)\nExec=" + desktop_exec_quote(p.exe.string()) +
+    const std::string desktop = "[Desktop Entry]\nType=Application\nName=Quince (macOS shell)\nExec=" + wsm::runtime::desktop_exec_quote(p.exe.string()) +
                                 "\nTerminal=true\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n";
     return replace_file(p.desktop_file, desktop, 0644, ::geteuid(), ::getegid(), err);
 }
@@ -299,6 +290,13 @@ bool integrate_remove(const IntegratePaths& p, std::ostream& err) {
     fs::remove(p.include_file, ec);
     fs::remove(p.desktop_file, ec);
     return ok;
+}
+
+bool integrated(const IntegratePaths& p) {
+    std::ostringstream ignored;
+    const auto f = read_file(p.ssh_config, ignored);
+    const size_t start = f ? find_line(f->bytes, kStart) : std::string::npos;
+    return start != std::string::npos && find_line(f->bytes, kEnd, start) != std::string::npos;
 }
 
 int relay_ssh(int in_fd, int out_fd, uint16_t port) {

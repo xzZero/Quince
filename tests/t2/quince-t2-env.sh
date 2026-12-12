@@ -46,8 +46,11 @@ quince_t2_env() {
             return 1
         fi
         systemctl --user reset-failed "$unit" 2>/dev/null
+        # Lane a keeps the session display (P3); b and c stay headless (round 6 I5).
+        local -a unset=()
+        [ "$lane" = a ] || unset=(-p UnsetEnvironment=WAYLAND_DISPLAY -p UnsetEnvironment=DISPLAY)
         systemd-run --user --unit="$unit" -p KillMode=mixed -p TimeoutStopSec=240 -p UMask=0077 -p NoNewPrivileges=yes \
-            -p UnsetEnvironment=WAYLAND_DISPLAY -p UnsetEnvironment=DISPLAY \
+            "${unset[@]}" \
             -E QUINCE_ROOT="$QUINCE_ROOT" -E XDG_CONFIG_HOME="$XDG_CONFIG_HOME" -E XDG_DATA_HOME="$XDG_DATA_HOME" -E XDG_CACHE_HOME="$XDG_CACHE_HOME" \
             -E QUINCE_REIMS_KERNEL_70=1 ${port:+-E QUINCE_DEV_API_PORT=$port} \
             "$bin/quinced" || return 1

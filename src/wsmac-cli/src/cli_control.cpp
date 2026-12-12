@@ -105,6 +105,8 @@ constexpr const char* kUsage =
     "                      Open the macOS setting that lets quince read your shared folders\n"
     "                      (Privacy & Security > Full Disk Access for remote logins)\n"
     "                      and wait until you change it\n"
+    "  --config list | get <key> | set <key> <value>\n"
+    "                      Show or change a setting in quince.conf, as Settings does\n"
     "  --quit              Shut macOS down and quit Quince\n"
     "  --version           Show version information\n"
     "  --help              Show this help\n";
@@ -309,6 +311,44 @@ std::string reply_error(const wsm::api::Reply& r) {
     const json j = json::parse(r.body, nullptr, false);
     return j.is_object() && j.contains("error") && j["error"].is_string() ? j["error"].get<std::string>()
                                                                           : "HTTP " + std::to_string(r.status);
+}
+
+// --config (G1): the Manager's routes. list prints "# <file>" and "key = value" per settable key;
+// get prints one value (rc 1 for an unknown key); set sends "true"/"false" as a JSON bool, like the
+// Manager, and prints when it applies, or quinced's 400 reason (rc 1).
+int config_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
+    const auto text = [](const json& v) { return v.is_string() ? v.get<std::string>() : v.dump(); };
+    if (o.args[0] == "set") {
+        const std::string& value = o.args[2];
+        const json body{{"key", o.args[1]}, {"value", value == "true" ? json(true) : value == "false" ? json(false) : json(value)}};
+        const auto j = call("POST", "/api/settings/wsmacconfig", token, port, 10000, err, body.dump());
+        if (!j) return 1;
+        out << "applies: " << (j->value("applies", "") == "now" ? "now" : "next start") << "\n";
+        return 0;
+    }
+    const auto j = call("GET", "/api/settings/wsmacconfig", token, port, 10000, err);
+    if (!j || !j->contains("values") || !(*j)["values"].is_object()) return 1;
+    const json& values = (*j)["values"];
+    if (o.args[0] == "get") {
+        const std::string& key = o.args[1];
+        // A file-only key (interop.allow, ports.rules...) is known, only not settable here (review M3).
+        if (wsm::runtime::wsmac_config_value_error(key, "").rfind("file only", 0) == 0) {
+            if (key == "interop.allow" && j->contains("interop_allow") && (*j)["interop_allow"].is_array()) {
+                std::string list;
+                for (const auto& a : (*j)["interop_allow"]) list += (list.empty() ? "" : ", ") + text(a);
+                out << list << "  (file only)\n";
+            } else {
+                out << "(file only: see quince.conf)\n";
+            }
+            return 0;
+        }
+        if (!values.contains(key)) { err << "quince: unknown setting: " << key << "\n"; return 1; }
+        out << text(values[o.args[1]]) << "\n";
+        return 0;
+    }
+    out << "# " << j->value("path", "") << "\n";
+    for (const auto& [key, v] : values.items()) out << key << " = " << text(v) << "\n";
+    return 0;
 }
 
 
@@ -717,6 +757,8 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     case Verb::ResizeDisk:
     case Verb::SetResources:
         return resource_command(o, token, port, out, err);
+    case Verb::Config:
+        return config_command(o, token, port, out, err);
     case Verb::Run:
     case Verb::Shell:
     case Verb::SshProxy:

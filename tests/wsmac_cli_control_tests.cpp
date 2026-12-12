@@ -252,6 +252,20 @@ static int run() {
         record(r);
         return json_response(200, {{"ok", true}});
     }});
+    // G1: --config over the wsmacconfig routes, as quinced answers them.
+    std::vector<nlohmann::json> config_posts;
+    router.add({"GET", "/api/settings/wsmacconfig", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        return json_response(200, {{"path", "/home/u/.config/quince/quince.conf"},
+                                   {"values", {{"network.localhostForwarding", true}, {"user.default", "wsm"}}}, {"interop_allow", {"xdg-open", "code"}},
+                                   {"applies", {{"network.localhostForwarding", "next-start"}, {"user.default", "now"}}}});
+    }});
+    router.add({"POST", "/api/settings/wsmacconfig", [&](const HttpRequest& r, const nlohmann::json& j) {
+        record(r);
+        { std::lock_guard<std::mutex> l(mu); config_posts.push_back(j); }
+        if (j.value("key", "") == "bogus.key") return json_response(400, {{"ok", false}, {"error", "bogus.key: this setting cannot be changed here"}});
+        return json_response(200, {{"ok", true}, {"applies", j.value("key", "") == "user.default" ? "now" : "next-start"}});
+    }});
     wsm::http::HttpServer server(router);
     std::string err;
     CHECK(server.listen(port, err));
@@ -552,6 +566,25 @@ static int run() {
 
     auto ver = ctl({"--version"}, tok, port);
     CHECK(ver.rc == 0 && has(ver.out, "Quince version: 0.1.0") && has(ver.out, "quinced: 9.8.7"));
+    {   // G1: quince --config list | get | set.
+        auto list = ctl({"--config", "list"}, tok, port);
+        CHECK(list.rc == 0 && has(list.out, "# /home/u/.config/quince/quince.conf\n") &&
+              has(list.out, "network.localhostForwarding = true\n") && has(list.out, "user.default = wsm\n"));
+        auto get = ctl({"--config", "get", "user.default"}, tok, port);
+        CHECK(get.rc == 0 && get.out == "wsm\n");
+        auto unknown = ctl({"--config", "get", "bogus.key"}, tok, port);
+        CHECK(unknown.rc == 1 && has(unknown.err, "bogus.key") && unknown.out.empty());
+        auto file_only = ctl({"--config", "get", "interop.allow"}, tok, port);   // review M3: known, file only
+        CHECK(file_only.rc == 0 && file_only.out == "xdg-open, code  (file only)\n");
+        CHECK(ctl({"--config", "get", "ports.rules"}, tok, port).out == "(file only: see quince.conf)\n");
+        auto set = ctl({"--config", "set", "network.localhostForwarding", "false"}, tok, port);
+        CHECK(set.rc == 0 && set.out == "applies: next start\n");
+        CHECK(config_posts.back() == nlohmann::json({{"key", "network.localhostForwarding"}, {"value", false}}));   // a JSON bool
+        auto now = ctl({"--config", "set", "user.default", "admin"}, tok, port);
+        CHECK(now.rc == 0 && now.out == "applies: now\n" && config_posts.back().at("value") == "admin");
+        auto refused = ctl({"--config", "set", "bogus.key", "1"}, tok, port);
+        CHECK(refused.rc == 1 && has(refused.err, "this setting cannot be changed here") && refused.out.empty());
+    }
     server.stop();
     {   // H2: wsmacd unreachable
         const auto parsed = wsmac::parse_args({"--install", "--name", "ok-1", "--accept-license"});
@@ -568,7 +601,7 @@ static int run() {
     CHECK(help.rc == 0);
     for (const char* verb : {"--status", "--shutdown", "--terminate", "--version", "--path", "--cd", "--exec",
                              "--user", "--ssh-proxy", "--integrate", "--install", "--accept-license",
-                             "--enable-file-access", "--disable-file-access", "--quit", "--list", "--usb", "--xcode-install"})
+                             "--enable-file-access", "--disable-file-access", "--quit", "--list", "--usb", "--xcode-install", "--config"})
         CHECK(has(help.out, verb));
     CHECK(has(help.out, "quince") && has(help.out, "'~/dir'") && !has(help.out, "wsmac.exe"));
     CHECK(has(help.out, "Quote guest paths: quince --cd '~/dir' ... (an unquoted ~ is your Linux home)\n"));

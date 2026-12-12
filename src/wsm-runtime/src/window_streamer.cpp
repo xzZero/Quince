@@ -1,46 +1,50 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/clipboard_bridge.hpp"
 #include "wsm/product.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/resource_change.hpp"
-#include "wsm/storage_move.hpp"
 #include "wsm/stream_dirty.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/macos_profile.hpp"
-#include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
-#include "wsm/input_map.hpp"
 #include "wsm/window_focus.hpp"
-#include "wsm/ssh_port.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/runtime_sockets.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_setup.hpp"
-#include "wsm/interop.hpp"
 #include "wsm/share_policy.hpp"
-#include "wsm/wsmac_config.hpp"
-#include "wsm/version.hpp"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <afunix.h>
-#include <windows.h>
-#include <tlhelp32.h>
-#include <shlobj.h>
+#include <nlohmann/json.hpp>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <filesystem>
 #include <algorithm>
+#include <charconv>
 #include <climits>
 #include <tuple>
 #include <cstdlib>
@@ -51,30 +55,38 @@ namespace wsm::runtime {
 
 namespace {
 
-// logs\window-stream.log, a local-time stamp on each line: without it the lines could not be
+namespace fs = std::filesystem;
+
+// logs/window-stream.log, a local-time stamp on each line: without it the lines could not be
 // matched to a boot (bug found 2026-12-09).
 std::ofstream stream_log(const std::string& root) {
-    std::ofstream o(root + "\\logs\\window-stream.log", std::ios::app);
-    SYSTEMTIME t{};
-    GetLocalTime(&t);
+    std::ofstream o(fs::path(root) / "logs" / "window-stream.log", std::ios::app);
+    const std::time_t now = std::time(nullptr);
+    std::tm t{};
+    localtime_r(&now, &t);
     char stamp[32];
-    std::snprintf(stamp, sizeof stamp, "%04u-%02u-%02u %02u:%02u:%02u ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S ", &t);
     o << stamp;
     return o;
 }
 
-std::string b64_decode(const std::string& in) {
-    static int T[256]; static bool init = false;
-    if (!init) {
-        for (int& v : T) v = -1;
+// Strict base64 (padding optional at the end); nullopt on any other character.
+std::optional<std::string> b64_decode(std::string_view in) {
+    static const auto table = [] {
+        std::array<int8_t, 256> t{};
+        t.fill(-1);
         const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        for (int i = 0; i < 64; ++i) T[static_cast<unsigned char>(a[i])] = i;
-        init = true;
-    }
-    std::string out; int val = 0, bits = -8;
+        for (int i = 0; i < 64; ++i) t[static_cast<unsigned char>(a[i])] = static_cast<int8_t>(i);
+        return t;
+    }();
+    while (!in.empty() && in.back() == '=') in.remove_suffix(1);
+    std::string out;
+    out.reserve(in.size() * 3 / 4);
+    int val = 0, bits = -8;
     for (unsigned char c : in) {
-        if (T[c] < 0) continue;
-        val = (val << 6) + T[c]; bits += 6;
+        if (table[c] < 0) return std::nullopt;
+        val = ((val << 6) + table[c]) & 0xFFFFFF;
+        bits += 6;
         if (bits >= 0) { out.push_back(static_cast<char>((val >> bits) & 0xFF)); bits -= 8; }
     }
     return out;
@@ -84,7 +96,7 @@ std::string b64_encode(const std::string& in) {
     const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out; int val = 0, bits = -6;
     for (unsigned char c : in) {
-        val = (val << 8) + c; bits += 8;
+        val = ((val << 8) + c) & 0xFFFFFF; bits += 8;
         while (bits >= 0) { out.push_back(a[(val >> bits) & 0x3F]); bits -= 6; }
     }
     if (bits > -6) out.push_back(a[((val << 8) >> (bits + 8)) & 0x3F]);
@@ -92,12 +104,239 @@ std::string b64_encode(const std::string& in) {
     return out;
 }
 
-const char* const kDisconnected = "\x01";  // apply_window_list: watcher lost the runtime
+// One UTF-8 code point at s[i]: its value and length, or nullopt (overlong, surrogate, > U+10FFFF, cut).
+std::optional<std::pair<uint32_t, size_t>> utf8_at(std::string_view s, size_t i) {
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const unsigned char c = b(i);
+    if (c < 0x80) return std::pair<uint32_t, size_t>{c, 1};
+    const size_t n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+    if (n == 0 || c > 0xF4 || i + n > s.size()) return std::nullopt;
+    uint32_t cp = c & (0x7F >> n);
+    for (size_t k = 1; k < n; ++k) {
+        if ((b(i + k) & 0xC0) != 0x80) return std::nullopt;
+        cp = (cp << 6) | (b(i + k) & 0x3F);
+    }
+    if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return std::nullopt;
+    return std::pair<uint32_t, size_t>{cp, n};
+}
+
+// A decimal int in [lo, hi]; nullopt for anything else (empty, sign only, junk, overflow).
+std::optional<long long> num(std::string_view s, long long lo, long long hi) {
+    if (s.empty() || s.size() > 12) return std::nullopt;
+    size_t i = s[0] == '-' ? 1 : 0;
+    if (i == s.size()) return std::nullopt;
+    long long v = 0;
+    for (; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return std::nullopt;
+        v = v * 10 + (s[i] - '0');
+    }
+    if (s[0] == '-') v = -v;
+    if (v < lo || v > hi) return std::nullopt;
+    return v;
+}
+
+constexpr size_t kWatchLineMax = 1 << 20;
+constexpr size_t kClipLineMax = 2 + (kClipboardMax + 2) / 3 * 4;   // "C " + base64 of kClipboardMax bytes
+constexpr size_t kMaxEntries = 512;
+constexpr long long kMaxSide = 16384;
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+// write() with SIGPIPE held back: a guest ssh that exited must not kill quinced.
+bool write_all(int fd, std::string_view data) {
+    sigset_t pipe_set, old_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, &old_set);
+    bool ok = true;
+    while (!data.empty()) {
+        const ssize_t w = write(fd, data.data(), data.size());
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) { ok = false; break; }
+        data.remove_prefix(static_cast<size_t>(w));
+    }
+    timespec zero{};
+    while (sigtimedwait(&pipe_set, nullptr, &zero) > 0) {}
+    pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
+    return ok;
+}
+
+// The local P6 screendump file: private to us before QEMU writes it (mode 0600).
+bool prepare_private_file(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    const bool ok = fchmod(fd, 0600) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// A P6 PPM (as QEMU's screendump writes it): w, h within 1..8192, maxval 255. RGB into px.
+bool read_ppm(const std::string& path, int min_w, int min_h, std::vector<uint8_t>& px, int& w, int& h) {
+    std::ifstream f(path, std::ios::binary);
+    std::string magic;
+    int maxv = 0;
+    w = h = 0;
+    if (!(f >> magic >> w >> h >> maxv)) return false;
+    f.get();
+    if (magic != "P6" || w < min_w || h < min_h || w > 8192 || h > 8192 || maxv != 255) return false;
+    px.resize(static_cast<size_t>(w) * h * 3);
+    f.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()));
+    return static_cast<size_t>(f.gcount()) == px.size();
+}
+
+} // namespace
+
+bool valid_utf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        const auto u = utf8_at(s, i);
+        if (!u) return false;
+        i += u->second;
+    }
+    return true;
+}
+
+
+std::string sanitize_owner(std::string_view s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const auto u = utf8_at(s, i);
+        if (!u) { out += "\xEF\xBF\xBD"; ++i; continue; }
+        const uint32_t cp = u->first;
+        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) out += ' ';
+        else if (cp == 0xAD || cp == 0x61C || cp == 0x180E || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+                 (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || (cp >= 0xFFF9 && cp <= 0xFFFB)) {
+            // format characters (bidi overrides, zero-width): dropped, so a title cannot spoof another
+        }
+        else out.append(s.substr(i, u->second));
+        i += u->second;
+    }
+    const size_t a = out.find_first_not_of(' ');
+    if (a == std::string::npos) return {};
+    return out.substr(a, out.find_last_not_of(' ') - a + 1);
+}
+
+std::string app_id_for(std::string_view bundle) {
+    return std::string(wsm::product::kAppIdPrefix) + (valid_desktop_bundle_id(bundle) ? std::string(bundle) : std::string("unknown"));
+}
+
+WatchEvent parse_watch_line(std::string_view line) {
+    WatchEvent e{WatchEvent::Bad};
+    if (line.size() > (line.rfind("C ", 0) == 0 ? kClipLineMax : kWatchLineMax)) return e;
+    if (line == "K") { e.kind = WatchEvent::Keepalive; return e; }
+    if (line == "\x01") { e.kind = WatchEvent::Disconnect; return e; }
+    if (line == "A 0" || line == "A 1") { e.kind = WatchEvent::Setup; e.setup = line[2] == '1'; return e; }
+    if (line.rfind("S ", 0) == 0) {
+        const auto sp = line.find(' ', 2);
+        if (sp == std::string_view::npos) return e;
+        const auto w = num(line.substr(2, sp - 2), 1, kMaxSide), h = num(line.substr(sp + 1), 1, kMaxSide);
+        if (!w || !h) return e;
+        e.kind = WatchEvent::Screen; e.w = static_cast<int>(*w); e.h = static_cast<int>(*h);
+        return e;
+    }
+    if (line.rfind("C ", 0) == 0) {
+        auto text = b64_decode(line.substr(2));
+        if (!text || text->empty() || text->size() > kClipboardMax || !valid_utf8(*text)) return e;   // the JXA never sends ""
+        e.kind = WatchEvent::Clipboard; e.text = std::move(*text);
+        return e;
+    }
+    if (line != "W" && line.rfind("W ", 0) != 0) return e;
+    std::string_view rest = line.size() > 2 ? line.substr(2) : std::string_view();
+    while (!rest.empty()) {
+        const size_t semi = rest.find(';');
+        std::string_view item = rest.substr(0, semi);
+        rest = semi == std::string_view::npos ? std::string_view() : rest.substr(semi + 1);
+        if (e.wins.size() == kMaxEntries) return WatchEvent{WatchEvent::Bad};
+        std::vector<std::string_view> f;
+        for (size_t b = 0; f.size() < 9;) {
+            const size_t bar = item.find('|', b);
+            f.push_back(item.substr(b, bar == std::string_view::npos ? std::string_view::npos : bar - b));
+            if (bar == std::string_view::npos) break;
+            b = bar + 1;
+        }
+        if (f.size() < 8) continue;
+        const auto wid = num(f[0], 1, UINT32_MAX), pid = num(f[1], 0, UINT32_MAX), layer = num(f[2], INT_MIN, INT_MAX);
+        const auto x = num(f[3], -kMaxSide, kMaxSide), y = num(f[4], -kMaxSide, kMaxSide);
+        const auto w = num(f[5], 1, kMaxSide), h = num(f[6], 1, kMaxSide);
+        if (!wid || !pid || !layer || !x || !y || !w || !h) continue;
+        GuestWinInfo g{static_cast<uint32_t>(*wid), static_cast<uint32_t>(*pid), static_cast<int>(*layer), static_cast<int>(*x),
+                       static_cast<int>(*y), static_cast<int>(*w), static_cast<int>(*h), sanitize_owner(f[7]), {}};
+        if (g.owner.size() > 256) {   // cut at a code point boundary (sanitize_owner left valid UTF-8)
+            size_t cut = 256;
+            while (cut > 0 && (static_cast<unsigned char>(g.owner[cut]) & 0xC0) == 0x80) --cut;
+            g.owner.resize(cut);
+        }
+        if (f.size() > 8 && valid_bundle_id(f[8])) g.bundle = std::string(f[8]);
+        e.wins.push_back(std::move(g));
+    }
+    e.kind = WatchEvent::Windows;
+    return e;
+}
+
+namespace {
+// The PNG's chunk structure, before desktop image loaders ever read guest bytes: the signature,
+// IHDR first (13 bytes, sides 1..1024), every chunk inside the body, IEND last.
+// CRCs and pixel data are not checked.
+bool png_shape_ok(std::string_view b) {
+    const auto be = [&](size_t at) {
+        return (uint32_t(uint8_t(b[at])) << 24) | (uint32_t(uint8_t(b[at + 1])) << 16) | (uint32_t(uint8_t(b[at + 2])) << 8) | uint8_t(b[at + 3]);
+    };
+    if (b.size() < 8 + 25 + 12 || b.substr(0, 8) != std::string_view("\x89PNG\r\n\x1a\n", 8)) return false;
+    if (be(8) != 13 || b.substr(12, 4) != "IHDR") return false;
+    const uint32_t w = be(16), h = be(20);
+    if (w < 1 || h < 1 || w > 1024 || h > 1024) return false;
+    for (size_t at = 8, n = 0; at + 12 <= b.size() && n < 4096; ++n) {
+        const uint32_t len = be(at);
+        if (len > b.size() - at - 12) return false;
+        if (b.substr(at + 4, 4) == "IEND") return len == 0 && at + 12 == b.size();
+        at += 12 + len;
+    }
+    return false;
+}
+} // namespace
+
+int extract_icon_tar(std::string_view tar, const std::filesystem::path& dir) {
+    constexpr size_t kIconMax = 8u << 20;
+    int written = 0;
+    for (size_t at = 0; at + 512 <= tar.size();) {
+        const std::string_view h = tar.substr(at, 512);
+        if (h.find_first_not_of('\0') == std::string_view::npos) return written;   // end of archive
+        if (h.substr(257, 5) != "ustar") return -1;
+        long long bytes = 0;   // octal, NUL- or space-terminated; base-256 (huge) sizes are refused
+        bool digits = false;
+        for (char c : h.substr(124, 12)) {
+            if (c == '\0' || c == ' ') { if (digits) break; continue; }
+            if (c < '0' || c > '7') return -1;
+            bytes = bytes * 8 + (c - '0');
+            digits = true;
+        }
+        if (!digits) return -1;
+        const size_t data = at + 512, next = data + (static_cast<size_t>(bytes) + 511) / 512 * 512;
+        if (static_cast<size_t>(bytes) > tar.size() - data) return -1;
+        std::string name(h.substr(0, 100).substr(0, h.substr(0, 100).find('\0')));
+        if (name.rfind("./", 0) == 0) name.erase(0, 2);
+        const char type = h[156];
+        const std::string_view body = tar.substr(data, static_cast<size_t>(bytes));
+        const bool png_name = name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0 &&
+                              valid_bundle_id(std::string_view(name).substr(0, name.size() - 4));
+        if ((type == '0' || type == '\0') && h[345] == '\0' && png_name && body.size() <= kIconMax && png_shape_ok(body)) {
+            // A temp file renamed into place: a failed write never leaves a cut icon.
+            const fs::path tmp = dir / (name + ".part");
+            const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+            if (fd >= 0) {
+                const bool ok = write_all(fd, body) && ::close(fd) == 0;
+                if (ok && ::rename(tmp.c_str(), (dir / name).c_str()) == 0) ++written;
+                else ::unlink(tmp.c_str());
+            }
+        }
+        at = next;
+    }
+    return written;
+}
+
+namespace {
 
 // Runtime-side window reporter. Prints "S <w> <h>" once, then "W <list>" whenever the set of
 // windows or their geometry changes ("K" as a keepalive otherwise). Entries are
@@ -149,8 +388,9 @@ while (true) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
-      if (t && t.length > 0 && t.length < 1000000)
-        out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
+      var d = (t && t.length > 0) ? t.dataUsingEncoding($.NSUTF8StringEncoding) : null;
+      if (d && d.length > 0 && d.length <= 1000000)   // the host's cap, in UTF-8 bytes (kClipboardMax)
+        out("C " + ObjC.unwrap(d.base64EncodedStringWithOptions(0)));
     }
   }
   var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
@@ -178,154 +418,121 @@ while (true) {
 }
 )JXA";
 
-std::string quote_arg(const std::string& s) {
-    std::string o = "\"";
-    for (char c : s) {
-        if (c == '"') o += "\\\"";
-        else o += c;
-    }
-    return o + "\"";
-}
-
-struct Proc {
-    HANDLE process = nullptr;
-    HANDLE in_w = nullptr;   // our end of child's stdin
-    HANDLE out_r = nullptr;  // our end of child's stdout
-};
-
-bool spawn(const std::string& cmdline, Proc& p) {
-    // Not inheritable: ssh gets only its two pipe ends, through its handle list (review item 9).
-    HANDLE in_r = nullptr, out_w = nullptr;
-    if (!CreatePipe(&in_r, &p.in_w, nullptr, 0)) return false;
-    if (!CreatePipe(&p.out_r, &out_w, nullptr, 0)) { CloseHandle(in_r); CloseHandle(p.in_w); p = {}; return false; }
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdInput = in_r;
-    si.hStdOutput = out_w;
-    si.hStdError = out_w;
-    PROCESS_INFORMATION pi{};
-    std::string cl = cmdline;
-    BOOL ok = wsm::runtime::create_owned_process_inheriting_a(cl.data(), CREATE_NO_WINDOW, nullptr, si, {in_r, out_w}, &pi);
-    CloseHandle(in_r);
-    CloseHandle(out_w);
-    if (!ok) {
-        CloseHandle(p.in_w); CloseHandle(p.out_r);
-        p = {};
-        return false;
-    }
-    CloseHandle(pi.hThread);
-    p.process = pi.hProcess;
-    return true;
-}
-
-void close_proc(Proc& p) {
-    if (p.in_w) CloseHandle(p.in_w);
-    if (p.out_r) CloseHandle(p.out_r);
-    if (p.process) CloseHandle(p.process);
-    p = {};
-}
-
-uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) {
-    // Sampled hash: every 7th byte is enough to notice a changed frame and keeps it cheap.
-    for (size_t i = 0; i < n; i += 7) { h ^= d[i]; h *= 1099511628211ull; }
-    return h;
-}
-
 } // namespace
 
-WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root)
-    : compositor_(compositor), root_(std::move(wsm_root)) {
-    // The per-frame screendump goes to %TEMP% (normally the system SSD), never to the drive
-    // holding the runtime, so frame captures don't compete with macOS's own disk reads.
-    char tmp[MAX_PATH] = {};
-    DWORD n = GetTempPathA(MAX_PATH, tmp);
-    ppm_path_ = (n > 0 && n < MAX_PATH ? std::string(tmp) : root_ + "\\cache\\tmp\\") + "wsmac_stream_frame.ppm";
+WindowStreamer::WindowStreamer(desktop::WindowSink& sink, std::string wsm_root, std::function<std::optional<GuestSsh>()> ssh,
+                               GuestLink& link)
+    : sink_(sink), ssh_(std::move(ssh)), link_(link),
+      spawn_([](const std::vector<std::string>& argv, int* out, int* in, bool merge) { return detail::spawn_ssh(argv, out, in, merge); }),
+      root_(std::move(wsm_root)) {
+    // The per-frame screendump stays in the private 0700 runtime socket dir (never the data drive,
+    // so frame captures don't compete with macOS's own disk reads).
+    const std::string dir = runtime_socket_dir(root_);
+    ppm_path_ = dir.empty() ? std::string() : dir + "/wsm-cap.ppm";
 }
 
 WindowStreamer::~WindowStreamer() { stop(); }
 
-std::string WindowStreamer::ssh_base() const {
-    return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
-           " -p " + std::to_string(runtime_ssh_port(root_, active_instance(root_))) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 wsm@127.0.0.1 ";
+pid_t WindowStreamer::spawn_tracked(const std::vector<std::string>& argv, int* out, int* in, bool merge) const {
+    std::lock_guard<std::mutex> lk(live_mu_);   // stop() can't miss a child started meanwhile
+    if (stopping_.load()) { errno = ECANCELED; return -1; }
+    const pid_t pid = spawn_(argv, out, in, merge);
+    if (pid > 0) live_.insert(pid);
+    return pid;
+}
+
+void WindowStreamer::untrack(pid_t pid) const {
+    std::lock_guard<std::mutex> lk(live_mu_);
+    live_.erase(pid);
+}
+
+bool WindowStreamer::idle(int ms) {
+    std::unique_lock<std::mutex> lk(stop_mu_);
+    stop_cv_.wait_for(lk, std::chrono::milliseconds(ms), [&] { return !running_.load(); });
+    return running_.load();
+}
+
+bool WindowStreamer::helper(std::function<void()> f) {
+    std::lock_guard<std::mutex> lk(helpers_mu_);
+    if (stopping_.load()) return false;
+    // Join the helpers that finished, so a long-running quinced keeps only the live ones.
+    for (auto it = helpers_.begin(); it != helpers_.end();) {
+        if (it->done->load()) { it->thread.join(); it = helpers_.erase(it); }
+        else ++it;
+    }
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    helpers_.push_back({std::thread([f = std::move(f), done] { f(); done->store(true); }), done});
+    return true;
+}
+
+size_t WindowStreamer::helper_count() {
+    std::lock_guard<std::mutex> lk(helpers_mu_);
+    std::erase_if(helpers_, [](Helper& h) { if (!h.done->load()) return false; h.thread.join(); return true; });
+    return helpers_.size();
 }
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
                                const std::function<void(const std::string&)>& on_line) const {
     last_activity_ms_.store(now_ms());
     struct Touch { std::atomic<int64_t>& t; ~Touch() { t.store(now_ms()); } } touch{last_activity_ms_};
-    Proc p;
-    if (!spawn(ssh_base() + quote_arg(command), p)) return -1;
-    CloseHandle(p.in_w); p.in_w = nullptr;
-    // Security review DI1: on_line gets lines cut at kMaxGuestLine; out keeps at most
-    // kMaxGuestOutput bytes, and a command that prints more is stopped.
+    if (out) out->clear();
+    const auto g = ssh_();
+    if (!g) return -1;
+    // Security review DI1: on_line gets lines cut at kMaxGuestLine; out keeps at most kMaxGuestOutput bytes.
     GuestLines lines(on_line);
-    std::string buf;
-    bool over = false;
-    char tmp[4096];
-    DWORD n = 0;
-    const auto take = [&] {
-        if (on_line) lines.feed(std::string_view(tmp, n));
-        if (out && !append_guest_output(buf, std::string_view(tmp, n))) over = true;
+    std::function<void(std::string_view)> sink;
+    if (out || on_line) sink = [&](std::string_view d) {
+        if (on_line) lines.feed(d);
+        if (out) append_guest_output(*out, d);
     };
-    int64_t deadline = now_ms() + timeout_ms;
-    for (;;) {
-        DWORD avail = 0;
-        if (PeekNamedPipe(p.out_r, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-            if (ReadFile(p.out_r, tmp, sizeof(tmp), &n, nullptr) && n > 0) take();
-            if (over) { TerminateProcess(p.process, 255); break; }
-            continue;
-        }
-        if (WaitForSingleObject(p.process, 30) == WAIT_OBJECT_0) {
-            while (PeekNamedPipe(p.out_r, nullptr, 0, nullptr, &avail, nullptr) && avail > 0 &&
-                   ReadFile(p.out_r, tmp, sizeof(tmp), &n, nullptr) && n > 0) take();
-            if (on_line) lines.finish();
-            break;
-        }
-        if (now_ms() > deadline) { TerminateProcess(p.process, 255); break; }
-    }
-    DWORD code = 255;
-    GetExitCodeProcess(p.process, &code);
-    close_proc(p);
-    if (out) *out = buf;
-    return static_cast<int>(code);
+    pid_t mine = -1;
+    const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+        return mine = spawn_tracked(argv, o, i, merge);
+    };
+    const int rc = detail::guest_run(*g, command, timeout_ms, sink, nullptr, true, -1, &spawn);
+    if (on_line) lines.finish();
+    if (mine > 0) untrack(mine);
+    return rc;
 }
 
+// scp with P1's guest options (-p becomes scp's -P). Only once the host key is pinned (the watch
+// session pinned it): scp never makes the first connection.
 int WindowStreamer::scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const {
-    std::string cmd = ssh_tool_command("scp") + " -q -i " +
-                      quote_arg(ssh_private_key_path(root_)) +
-                      " -P " + std::to_string(runtime_ssh_port(root_, active_instance(root_))) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + ""
-                      " -o LogLevel=ERROR -o ConnectTimeout=10 " + quote_arg(from) + " " + quote_arg(to);
-    Proc p;
-    if (!spawn(cmd, p)) return -1;
-    CloseHandle(p.in_w); p.in_w = nullptr;
-    char tmp[1024]; DWORD n = 0, avail = 0;
-    int64_t deadline = now_ms() + timeout_ms;
-    while (WaitForSingleObject(p.process, 50) != WAIT_OBJECT_0) {
-        while (PeekNamedPipe(p.out_r, nullptr, 0, nullptr, &avail, nullptr) && avail > 0 &&
-               ReadFile(p.out_r, tmp, sizeof(tmp), &n, nullptr) && n > 0) {}
-        if (now_ms() > deadline) { TerminateProcess(p.process, 255); break; }
-    }
-    DWORD code = 255;
-    GetExitCodeProcess(p.process, &code);
-    close_proc(p);
-    return static_cast<int>(code);
+    const auto g = ssh_();
+    const auto exe = find_ssh_tool("scp", ssh_tool_directories());
+    if (!g || exe.empty() || !guest_host_key_pinned(g->known_hosts)) return -1;
+    std::vector<std::string> argv = {exe.string(), "-q"};
+    for (const auto& a : guest_ssh_options(*g)) argv.push_back(a == "-p" ? "-P" : a);
+    argv.insert(argv.end(), {"--", from, to});
+    const pid_t pid = spawn_tracked(argv, nullptr, nullptr, false);
+    if (pid <= 0) return -1;
+    const auto rc = wait_owned(pid, std::chrono::milliseconds(timeout_ms));
+    if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
+    untrack(pid);
+    return rc.value_or(-1);
 }
 
 bool WindowStreamer::copy_to_guest(const std::string& local, const std::string& remote_rel) const {
     return scp(local, "wsm@127.0.0.1:" + remote_rel, 120 * 60 * 1000) == 0;   // a 12 GB Xcode archive on a slow disk
 }
 
-bool WindowStreamer::copy_from_guest(const std::string& remote, const std::string& local) const {
-    return scp("wsm@127.0.0.1:" + remote, local, 120000) == 0;
-}
-
 void WindowStreamer::kick() {
     kick_watch_.store(true);
-    std::lock_guard<std::mutex> lock(handle_mu_);
-    if (void* proc = watch_proc_.load()) TerminateProcess(static_cast<HANDLE>(proc), 0);
+    {
+        std::lock_guard<std::mutex> lock(handle_mu_);
+        if (watch_pid_ > 0) detail::signal_owned(watch_pid_, SIGTERM);
+    }
+    stop_cv_.notify_all();
+}
+
+void WindowStreamer::close_shell() {
+    if (sh_in_ >= 0) ::close(sh_in_);
+    if (sh_out_ >= 0) ::close(sh_out_);
+    sh_in_ = sh_out_ = -1;
+    if (const pid_t pid = sh_pid_.exchange(-1); pid > 0) {
+        kill_owned(pid, std::chrono::milliseconds(200));
+        untrack(pid);
+    }
 }
 
 // One SSH session kept open with a shell on the other end: commands run in milliseconds
@@ -334,41 +541,44 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
     if (counts_as_activity) last_activity_ms_.store(now_ms());
     std::lock_guard<std::mutex> lk(sh_mu_);
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!sh_proc_ || WaitForSingleObject(static_cast<HANDLE>(sh_proc_), 0) == WAIT_OBJECT_0) {
-            if (sh_proc_) { CloseHandle(static_cast<HANDLE>(sh_in_)); CloseHandle(static_cast<HANDLE>(sh_out_)); CloseHandle(static_cast<HANDLE>(sh_proc_)); }
-            sh_proc_ = sh_in_ = sh_out_ = nullptr;
-            Proc p;
-            if (!spawn(ssh_base() + quote_arg("exec /bin/zsh -s"), p)) return -1;
-            sh_proc_ = p.process; sh_in_ = p.in_w; sh_out_ = p.out_r;
+        if (sh_pid_ > 0 && wait_owned(sh_pid_, std::chrono::milliseconds(0))) {   // the shell ended (now reaped)
+            untrack(sh_pid_.exchange(-1));
+            close_shell();
         }
-        std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
-        DWORD wr = 0;
-        if (!WriteFile(static_cast<HANDLE>(sh_in_), line.data(), static_cast<DWORD>(line.size()), &wr, nullptr)) {
-            TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
-            continue;
+        if (sh_pid_ <= 0) {
+            const auto g = ssh_();
+            const auto argv = g ? detail::guest_argv(*g, "exec /bin/zsh -s", false) : std::nullopt;
+            if (!argv) return -1;
+            int in = -1, o = -1;
+            const pid_t pid = spawn_tracked(*argv, &o, &in, false);
+            if (pid <= 0) return -1;
+            sh_pid_ = pid; sh_in_ = in; sh_out_ = o;
         }
+        const std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
+        if (!write_all(sh_in_, line)) { close_shell(); continue; }
         std::string buf;
-        char tmp[4096]; DWORD n = 0, avail = 0;
-        int64_t deadline = now_ms() + timeout_ms;
-        for (;;) {
-            size_t m = buf.find("__WSM_RC__ ");
+        const int64_t deadline = now_ms() + timeout_ms;
+        bool died = false;
+        while (!died) {
+            const size_t m = buf.find("__WSM_RC__ ");
             if (m != std::string::npos && buf.find('\n', m) != std::string::npos) {
-                int rc = std::atoi(buf.c_str() + m + 11);
+                const int rc = static_cast<int>(std::strtol(buf.c_str() + m + 11, nullptr, 10));
                 if (out) *out = buf.substr(0, m);
                 if (counts_as_activity) last_activity_ms_.store(now_ms());
                 return rc;
             }
-            if (PeekNamedPipe(static_cast<HANDLE>(sh_out_), nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                if (ReadFile(static_cast<HANDLE>(sh_out_), tmp, sizeof(tmp), &n, nullptr) && n > 0 &&
-                    !append_guest_output(buf, std::string_view(tmp, n))) {   // security review DI1: too much output
-                    TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
-                    return -1;
-                }
-                continue;
-            }
-            if (WaitForSingleObject(static_cast<HANDLE>(sh_proc_), 5) == WAIT_OBJECT_0) break;  // shell died
-            if (now_ms() > deadline) {                                                   // stuck: start over
-                TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
+            const int64_t left = deadline - now_ms();
+            if (left <= 0) { close_shell(); return -1; }   // stuck: start over next time
+            pollfd p{sh_out_, POLLIN, 0};
+            const int r = poll(&p, 1, static_cast<int>(std::min<int64_t>(left, 100)));
+            if (r < 0 && errno != EINTR) { close_shell(); return -1; }
+            if (r <= 0) continue;
+            char tmp[4096];
+            const ssize_t n = read(sh_out_, tmp, sizeof tmp);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { close_shell(); died = true; continue; }   // shell died: one more attempt
+            if (!append_guest_output(buf, std::string_view(tmp, static_cast<size_t>(n)))) {   // security review DI1
+                close_shell();
                 return -1;
             }
         }
@@ -377,18 +587,38 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
 }
 
 void WindowStreamer::set_guest_clipboard(const std::string& text) {
-    if (text.empty() || text.size() > 1000000 || !watching_.load()) return;
+    if (!clip_on_.load() || text.empty() || text.size() > kClipboardMax || !valid_utf8(text) || !watching_.load()) return;
+    if (!clip_echo_.to_guest(text)) return;   // came from the guest
     {
-        std::lock_guard<std::mutex> lk(clip_mu_);
-        if (text == last_clip_) return;                            // came from the guest
-        last_clip_ = text;
+        std::lock_guard<std::mutex> l(paste_mu_);
+        paste_text_ = text;
+        if (paste_busy_) return;   // the running worker takes it next
+        paste_busy_ = true;
     }
-    std::thread([this, text] {
-        quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
-    }).detach();
+    const bool started = helper([this] {
+        for (;;) {
+            std::string next;
+            {
+                std::lock_guard<std::mutex> l(paste_mu_);
+                if (paste_text_.empty()) { paste_busy_ = false; return; }
+                next.swap(paste_text_);
+            }
+            // The text goes on stdin, never into argv or a shell line.
+            const auto g = ssh_();
+            if (!g) continue;
+            pid_t mine = -1;
+            const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+                return mine = spawn_tracked(argv, o, i, merge);
+            };
+            const int rc = detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &next, true, -1, &spawn);
+            if (rc != 0) stream_log(root_) << "clipboard: paste into the guest failed (exit " << rc << ")\n";
+            if (mine > 0) untrack(mine);
+        }
+    });
+    if (!started) { std::lock_guard<std::mutex> l(paste_mu_); paste_busy_ = false; }   // stopping: no worker
 }
 
-bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
+bool WindowStreamer::launch_app(const std::string& app, std::string& err, const std::string& activation_token) {
     auto cmd = gui_open_command(app);
     int timeout_ms = 30000;
     if (app == "com.apple.dt.Xcode") {
@@ -404,15 +634,21 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         std::lock_guard<std::mutex> lk(mu_);
         if (hidden_bundle_ == app) hidden_bundle_.clear();
         bool visible = false;
-        for (const auto& [wid, window] : wins_)
-            if (window.bundle == app || window.owner == app ||
-                (app.find('/') != std::string::npos && guest_app_name(app) == window.owner)) visible = true;
+        const GuestWin* front = nullptr;   // its front window on the desktop: takes the token now
+        for (const auto& [wid, window] : wins_) {
+            if (!(window.bundle == app || window.owner == app ||
+                  (app.find('/') != std::string::npos && guest_app_name(app) == window.owner))) continue;
+            visible = true;
+            if (app_layer(window.layer) && !window.toolbar_popup && window.created && (!front || window.z > front->z)) front = &window;
+        }
         if (!visible) pending_launches_[app] = asked_ms = now_ms();
+        if (!activation_token.empty() && front) sink_.activate(kIdBase | front->wid, activation_token);
+        else if (!activation_token.empty()) launch_tokens_[app] = {activation_token, now_ms()};
     }
     std::string out;
     int rc = quick(cmd, &out, timeout_ms);
     if (rc != 0) {
-        { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); }
+        { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); launch_tokens_.erase(app); }
         err = out.empty() ? ("exit " + std::to_string(rc)) : out; return false;
     }
     last_input_ms_.store(now_ms());
@@ -421,8 +657,8 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         // P5 W4 (L-20): no window 45 s after the request, open it once more. "open" on an app that
         // still runs only activates it, so a slow app is not started twice. The list watcher drops
         // the pending entry when a window shows; a newer request for the app replaces it.
-        std::thread([this, app, asked_ms] {
-            while (running_.load() && !should_relaunch(asked_ms, now_ms(), false, 0)) Sleep(1000);
+        helper([this, app, asked_ms] {
+            while (running_.load() && !should_relaunch(asked_ms, now_ms(), false, 0)) idle(1000);
             bool has_window;
             {
                 std::lock_guard<std::mutex> lk(mu_);
@@ -432,14 +668,14 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
             if (!running_.load() || !should_relaunch(asked_ms, now_ms(), has_window, 0)) return;
             stream_log(root_) << "relaunch " << app << ": no window after 45 s\n";
             quick(gui_open_command(app), nullptr, 30000);
-        }).detach();
+        });
     }
     return true;
 }
 
 void WindowStreamer::remember_recent(const std::string& id) {
     std::lock_guard<std::mutex> lk(recent_mu_);
-    const std::string path = root_ + "\\runtime\\config\\recent-apps.txt";
+    const fs::path path = fs::path(root_) / "runtime" / "config" / "recent-apps.txt";
     std::vector<std::string> ids{id};
     std::ifstream in(path);
     for (std::string l; std::getline(in, l) && ids.size() < 6;)
@@ -455,35 +691,15 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
         share_url_ = url;
         share_on_ = on;
     }
-    if (watching_.load()) std::thread([this] { mount_share(); }).detach();
+    if (watching_.load()) helper([this] { mount_share(); });
 }
 
-namespace {
-std::string utf8_of(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-
-
-std::wstring known_folder(REFKNOWNFOLDERID id) {
-    PWSTR p = nullptr;
-    std::wstring out;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) out = p;
-    CoTaskMemFree(p);
-    return out;
-}
-} // namespace
-
-// C:\Users\x\file.txt -> $HOME/Windows/<share>/... when a share covers it (as the WebDAV share
+// /home/u/file.txt -> $HOME/Windows/<share>/... when a share covers it (as the WebDAV share
 // mounts it); "" otherwise.
-std::string WindowStreamer::guest_path_of_windows(const std::wstring& path) const {
+std::string WindowStreamer::guest_path_of_host(const std::string& path) const {
     std::function<std::vector<Share>()> list;
     { std::lock_guard<std::mutex> lk(share_mu_); list = share_list_; }
-    return list ? share_guest_path(list(), std::filesystem::path(path)) : std::string();
+    return list ? share_guest_path(list(), fs::path(path)) : std::string();
 }
 
 void WindowStreamer::reveal_windows_drives() {
@@ -491,31 +707,41 @@ void WindowStreamer::reveal_windows_drives() {
     quick("mkdir -p ~/Windows; open ~/Windows", nullptr, 15000);
 }
 
-void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths) {
+void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths) {
     GuestWin g;
-    if (!lookup(host_window_id, g) || paths.empty()) return;
+    if (lookup(host_window_id, g)) open_files(g.bundle, paths);
+}
+
+void WindowStreamer::open_files(const std::string& bundle, const std::vector<std::string>& paths) {
+    if (paths.empty()) return;
     bool share_on;
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
-    const std::string bundle = g.bundle;
-    std::vector<std::wstring> list = paths;
-    std::thread([this, bundle, list, share_on] {
+    helper([this, bundle, list = paths, share_on] {
         if (share_on) mount_share();
+        const auto guarded = share_protected_paths(wsm::core::resolve_wsm_root(), wsm::core::exe_dir(), wsm::core::asset_dir());
+        const auto refuse = [&](const char* why) { stream_log(root_) << "drop: refused " << why << "\n"; };   // never the path
         std::string args;
-        for (const auto& w : list) {
+        for (const auto& p : list) {
+            const fs::path raw(p);
+            if (!raw.is_absolute() || p.size() > 4096 || std::any_of(p.begin(), p.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) { refuse("bad path"); continue; }
+            if (std::any_of(raw.begin(), raw.end(), [](const fs::path& s) { return s == ".."; })) { refuse("parent segment"); continue; }
             std::error_code ec;
-            const auto plan = plan_drop(share_on ? guest_path_of_windows(w) : std::string(),
-                                        utf8_of(std::filesystem::path(w).filename().wstring()), std::filesystem::is_directory(w, ec));
-            if (!plan) continue;
-            if (!plan->copy_name.empty()) {   // not on a shared drive: copy it into the runtime first
+            const fs::path real = fs::canonical(raw, ec);   // realpath: links and "..", resolved
+            if (ec) { refuse("not found"); continue; }
+            if (path_is_protected(real, guarded)) { refuse("protected"); continue; }
+            const bool is_dir = fs::is_directory(real, ec);
+            const std::string in_share = share_on ? guest_path_of_host(real.string()) : std::string();
+            if (in_share.empty() && !is_dir && !fs::is_regular_file(real, ec)) { refuse("not a regular file"); continue; }
+            const auto plan = plan_drop(in_share, real.filename().string(), is_dir);
+            if (!plan) { refuse("outside the shares"); continue; }
+            if (!plan->copy_name.empty()) {   // not in a share: copy it into the runtime first
                 quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
-                std::string local;
-                try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
-                if (!copy_to_guest(local, "Downloads/WSM/" + plan->copy_name)) continue;
+                if (!copy_to_guest(real.string(), "Downloads/WSM/" + plan->copy_name)) { refuse("copy failed"); continue; }
             }
             args += " " + dq_home(plan->open_path);
         }
         if (!args.empty()) quick(drop_open_command(bundle, args), nullptr, 20000);
-    }).detach();
+    });
 }
 
 void WindowStreamer::request_quit(uint32_t pid, const std::string& bundle) {
@@ -543,7 +769,20 @@ bool WindowStreamer::force_quit(uint32_t pid, std::string& err) {
     return true;
 }
 
+// Runs f with a spawner that tracks every child it starts (stop() signals them), then untracks them.
+template <class F> void WindowStreamer::with_tracked_spawn(F&& f) const {
+    std::vector<pid_t> mine;
+    const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+        const pid_t pid = spawn_tracked(argv, o, i, merge);
+        if (pid > 0) mine.push_back(pid);
+        return pid;
+    };
+    f(&spawn);
+    for (pid_t pid : mine) untrack(pid);
+}
+
 void WindowStreamer::mount_share() {
+    if (stopping_.load()) return;
     std::string url;
     bool on;
     {
@@ -552,42 +791,58 @@ void WindowStreamer::mount_share() {
         on = share_on_;
     }
     // G1: the mount, the home links and the guest setup are guest_link's (quinced runs them headless).
-    mount_guest_share(root_, guest_ssh_for_root(root_), url, on);
+    // Its ssh calls go through the tracked spawner, so stop() ends a stalled mount at once.
+    if (const auto g = ssh_()) with_tracked_spawn([&](const GuestSpawn* spawn) { mount_guest_share(root_, *g, url, on, spawn); });
 }
 
 // Icons for the "System Apps" folder (Finder, Calculator, ...), rendered inside macOS once and
-// unpacked to runtime\apps\icons\system\<bundle id>.png. Without them the folder showed
-// letters until each app had been opened once (#141).
+// unpacked to runtime/apps/icons/system/<bundle id>.png. Without them the folder showed
+// letters until each app had been opened once (#141). The tar is read in-process
+// (extract_icon_tar): no host tar ever runs on guest bytes.
 void WindowStreamer::fetch_system_icons() {
-    namespace fs = std::filesystem;
     std::error_code ec;
-    const std::string dir = root_ + "\\runtime\\apps\\icons\\system";
-    if (fs::exists(dir + "\\complete", ec)) return;
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-system-icons.sh", "Library/Caches/WSM/wsm-system-icons.sh")) return;
+    const fs::path dir = fs::path(root_) / "runtime" / "apps" / "icons" / "system";
+    if (fs::exists(dir / "complete", ec)) return;
+    if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-system-icons.sh").string(), "Library/Caches/WSM/wsm-system-icons.sh")) return;
     std::string out;
     if (guest_exec("zsh ~/Library/Caches/WSM/wsm-system-icons.sh ~/Library/Caches/WSM/system-icons.tar", &out, 11 * 60 * 1000) != 0) return;
+    // "ICONS <done> <total>" from the guest: from_chars, so an overflowing number is no number.
     int done = 0, total = 0;
     const auto at = out.find("ICONS ");
-    if (at == std::string::npos || std::sscanf(out.c_str() + at + 6, "%d %d", &done, &total) < 1 || done <= 0) return;
+    if (at == std::string::npos) return;
+    const char* p = out.data() + at + 6;
+    const char* const end = out.data() + out.size();
+    const auto r = std::from_chars(p, end, done);
+    if (r.ec != std::errc() || done <= 0) return;
+    if (r.ptr < end && *r.ptr == ' ' && (std::from_chars(r.ptr + 1, end, total).ec != std::errc() || total < 0)) total = 0;
     fs::create_directories(dir, ec);
-    const std::string tar = dir + "\\system-icons.tar";
-    if (!copy_from_guest("Library/Caches/WSM/system-icons.tar", tar)) return;
-    std::wstring cmd = L"\"" + system_tool(L"tar.exe") + L"\" -xf \"" + fs::path(tar).wstring() + L"\" -C \"" + fs::path(dir).wstring() + L"\"";
-    STARTUPINFOW si{}; si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 60000);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    const fs::path tar = dir / "system-icons.tar";
+    if (!copy_icon_tar(tar)) return;   // refused during the copy past kIconTarMax
+    std::string bytes;
+    {
+        std::ifstream f(tar, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     }
     fs::remove(tar, ec);
+    if (extract_icon_tar(bytes, dir) < 0) stream_log(root_) << "System icons: the archive from the guest was malformed\n";
     // A few bundles have no identifier; a slow first run that stopped early is retried next start.
-    if (total > 0 && done + 3 >= total) std::ofstream(dir + "\\complete") << done << "\n";
+    if (total > 0 && done + 3 >= total) std::ofstream(dir / "complete") << done << "\n";
+}
+
+bool WindowStreamer::copy_icon_tar(const std::filesystem::path& local, uint64_t max_bytes) {
+    const auto g = ssh_();
+    if (!g || stopping_.load()) return false;
+    bool ok = false;
+    with_tracked_spawn([&](const GuestSpawn* spawn) {
+        ok = guest_copy_from(*g, "/Users/wsm/Library/Caches/WSM/system-icons.tar", local, max_bytes, 120000, spawn);
+    });
+    return ok;
 }
 
 std::string WindowStreamer::check_app(const std::string& bundle_path) {
     // Opened, but no window came (#155): ask macOS why. "CHECK <reason> <detail>", or empty.
     if (bundle_path.empty() || bundle_path.find('\'') != std::string::npos) return {};
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-app-check.sh", "Library/Caches/WSM/wsm-app-check.sh")) return {};
+    if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-app-check.sh").string(), "Library/Caches/WSM/wsm-app-check.sh")) return {};
     std::string out;
     guest_exec("zsh ~/Library/Caches/WSM/wsm-app-check.sh '" + bundle_path + "'", &out, 30000);
     const auto at = out.find("CHECK ");
@@ -603,23 +858,22 @@ void WindowStreamer::tune_simulators() {
     const int64_t now = now_ms();
     if (now - sim_tune_ms_.load() < 20000) return;
     sim_tune_ms_.store(now);
-    std::thread([this] {
-        if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-sim-tune.sh", "Library/Caches/WSM/wsm-sim-tune.sh")) return;
+    helper([this] {
+        if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-sim-tune.sh").string(), "Library/Caches/WSM/wsm-sim-tune.sh")) return;
         for (int round = 0; round < 30; ++round) {
-            for (int i = 0; i < (round ? 30 : 5) && running_.load(); ++i) Sleep(1000);
-            if (!running_.load()) return;
+            if (!idle((round ? 30 : 5) * 1000)) return;
             std::string out;
             guest_exec("zsh ~/Library/Caches/WSM/wsm-sim-tune.sh", &out, 120000);
             if (out.find("BOOTING") == std::string::npos) return;
         }
-    }).detach();
+    });
 }
 
 void WindowStreamer::prewarm_apps() {
     std::vector<std::string> ids;
     {
         std::lock_guard<std::mutex> lk(recent_mu_);
-        std::ifstream in(root_ + "\\runtime\\config\\recent-apps.txt");
+        std::ifstream in(fs::path(root_) / "runtime" / "config" / "recent-apps.txt");
         for (std::string l; std::getline(in, l) && ids.size() < 3;) {
             bool ok = !l.empty() && l.size() < 200;
             for (char c : l) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok = false;
@@ -632,15 +886,15 @@ void WindowStreamer::prewarm_apps() {
     // never spawn a hidden instance that can race with a user click and mask its window.
     std::string list;
     for (auto& id : ids) list += " " + id;
-    std::thread([this, list] {
-        for (int i = 0; i < 15 && running_.load(); ++i) Sleep(1000);
+    helper([this, list] {
+        if (!idle(15000)) return;
         wait_for_quiet_guest("prewarm");
         if (!running_.load() || !watching_.load()) return;
         quick("( ( for id in" + list + "; do "
               "p=$(osascript -l JavaScript -e \"ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$id').path.js\" 2>/dev/null); "
               "[[ -n $p && -d \"$p/Contents/MacOS\" ]] && taskpolicy -b find \"$p/Contents/MacOS\" -maxdepth 1 -type f -size -96M -exec cat {} + >/dev/null 2>&1; "
               "done ) </dev/null &>/dev/null & )", nullptr, 15000);
-    }).detach();
+    });
 }
 
 void WindowStreamer::wait_for_quiet_guest(const char* job) {
@@ -657,71 +911,113 @@ void WindowStreamer::wait_for_quiet_guest(const char* job) {
                 stream_log(root_) << job << ": waited " << waited / 1000 << " s for a quiet guest (load " << load << ")\n";
             return;
         }
-        for (int i = 0; i < 15 && running_.load(); ++i) Sleep(1000);
+        idle(15000);
     }
 }
 
 void WindowStreamer::start() {
-    if (running_.exchange(true)) return;
-    std::filesystem::create_directories(root_ + "\\cache\\tmp");
-    watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
-    capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
-    menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
-    dump_thread_ = std::thread(&WindowStreamer::dump_loop, this);
-    vnc_thread_ = std::thread(&WindowStreamer::vnc_loop, this);
-    input_thread_ = std::thread(&WindowStreamer::input_loop, this);
-    setup_thread_ = std::thread(&WindowStreamer::setup_assistant_loop, this);
+    std::lock_guard<std::mutex> life(life_mu_);
+    if (stopped_ || running_.exchange(true)) return;
+    stopping_.store(false);
+    std::error_code ec;
+    fs::create_directories(fs::path(root_) / "cache" / "tmp", ec);
+    fs::create_directories(fs::path(root_) / "logs", ec);
+    // The watch session follows the guest link's edges (J6): up starts it, down ends it.
+    link_token_ = link_.subscribe([this](bool up) {
+        { std::lock_guard<std::mutex> lk(stop_mu_); link_up_ = up; }
+        stop_cv_.notify_all();
+        if (!up) kick();
+    });
+    { std::lock_guard<std::mutex> lk(stop_mu_); link_up_ = link_.connected(); }
+    auto loop = [this](size_t name, void (WindowStreamer::*fn)()) {
+        return std::thread([this, name, fn] {
+            pthread_setname_np(pthread_self(), kStreamerThreadNames[name]);   // P5 H1: per-thread CPU in wsmac-bench
+            (this->*fn)();
+        });
+    };
+    watch_thread_ = loop(0, &WindowStreamer::watch_loop);
+    capture_thread_ = loop(1, &WindowStreamer::capture_loop);
+    menubar_thread_ = loop(2, &WindowStreamer::menubar_loop);
+    dump_thread_ = loop(3, &WindowStreamer::dump_loop);
+    vnc_thread_ = loop(4, &WindowStreamer::vnc_loop);
+    input_thread_ = loop(5, &WindowStreamer::input_loop);
+    setup_thread_ = loop(6, &WindowStreamer::setup_assistant_loop);
 }
 
 void WindowStreamer::stop() {
-    if (!running_.exchange(false)) return;
+    std::lock_guard<std::mutex> life(life_mu_);
+    stopped_ = true;
     {
-        // Interrupt, never close: each loop closes its own handle after clearing the field.
-        std::lock_guard<std::mutex> lock(handle_mu_);
-        if (void* proc = watch_proc_.load()) TerminateProcess(static_cast<HANDLE>(proc), 0);
-        if (const uintptr_t sock = vnc_sock_.load(); sock != static_cast<uintptr_t>(INVALID_SOCKET))
-            shutdown(static_cast<SOCKET>(sock), SD_BOTH);
+        std::lock_guard<std::mutex> lk(stop_mu_);
+        running_.store(false);
     }
+    {
+        std::lock_guard<std::mutex> lk(live_mu_);
+        stopping_.store(true);
+        for (pid_t pid : live_) detail::signal_owned(pid, SIGTERM);   // guest commands in flight end now
+    }
+    if (link_token_) { link_.unsubscribe(link_token_); link_token_ = 0; }
+    {
+        // Interrupt, never close: each loop closes its own fd or reaps its own child after clearing the field.
+        std::lock_guard<std::mutex> lock(handle_mu_);
+        if (watch_pid_ > 0) detail::signal_owned(watch_pid_, SIGTERM);
+        if (const int s = vnc_sock_.load(); s >= 0) shutdown(s, SHUT_RDWR);
+    }
+    if (const pid_t sh = sh_pid_.load(); sh > 0) detail::signal_owned(sh, SIGTERM);
+    stop_cv_.notify_all();
     in_cv_.notify_all();
-    if (sh_proc_) TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
-    if (vnc_thread_.joinable()) vnc_thread_.join();
-    if (watch_thread_.joinable()) watch_thread_.join();
-    if (capture_thread_.joinable()) capture_thread_.join();
-    if (menubar_thread_.joinable()) menubar_thread_.join();
+    cap_cv_.notify_all();
     dump_cv_.notify_all();
-    if (dump_thread_.joinable()) dump_thread_.join();
-    if (input_thread_.joinable()) input_thread_.join();
-    if (setup_thread_.joinable()) setup_thread_.join();
+    for (std::thread* t : {&vnc_thread_, &watch_thread_, &capture_thread_, &menubar_thread_, &dump_thread_, &input_thread_, &setup_thread_})
+        if (t->joinable()) t->join();
+    for (;;) {   // helpers may start helpers (request_place, first-connect work): join until none is left
+        std::vector<Helper> hs;
+        { std::lock_guard<std::mutex> lk(helpers_mu_); hs.swap(helpers_); }
+        if (hs.empty()) break;
+        for (auto& h : hs) h.thread.join();
+    }
+    std::lock_guard<std::mutex> lk(sh_mu_);
+    close_shell();
+}
+
+std::vector<GuestWin> WindowStreamer::windows() const {
+    std::vector<GuestWin> out;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& [wid, g] : wins_) out.push_back(g);
+    return out;
 }
 
 std::string WindowStreamer::debug_json() const {
-    std::lock_guard<std::mutex> lk(mu_);
-    std::ostringstream o;
-    o << "[";
-    bool first = true;
-    for (auto& [wid, g] : wins_) {
-        o << (first ? "" : ",") << "{\"wid\":" << wid << ",\"pid\":" << g.pid << ",\"layer\":" << g.layer << ",\"z\":" << g.z
-          << ",\"x\":" << g.x << ",\"y\":" << g.y << ",\"w\":" << g.w << ",\"h\":" << g.h << ",\"missing\":" << g.missing << ",\"covered\":" << g.covered_rects
-          << ",\"bundle\":\"" << g.bundle << "\",\"identity_sent\":" << (g.created ? "true" : "false")
-          << ",\"presented\":" << [&] { std::lock_guard<std::mutex> plk(presented_mu_); const auto p = presented_.find(wid); return p == presented_.end() ? 0ull : static_cast<unsigned long long>(p->second); }() << "}";
-        first = false;
+    // stats() outside mu_ keeps mu_ short. upsert/destroy do run under mu_ (apply_window_list):
+    // that relies on WindowSink's rule that its calls never call back into the streamer.
+    // Built with nlohmann: owner and bundle are guest strings (WSMac TD-20).
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto& g : windows()) {
+        const auto st = sink_.stats(kIdBase | g.wid);
+        list.push_back({{"wid", g.wid}, {"pid", g.pid}, {"layer", g.layer}, {"z", g.z}, {"x", g.x}, {"y", g.y}, {"w", g.w},
+                        {"h", g.h}, {"missing", g.missing}, {"covered", g.covered_rects}, {"owner", g.owner}, {"bundle", g.bundle},
+                        {"identity_sent", g.created}, {"presented", st.presented}, {"skipped", st.skipped}});
     }
-    o << "]";
-    return o.str();
+    return list.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
+// The last presented frame as a 32-bit top-down BMP (diagnostics).
 bool WindowStreamer::debug_dump_frame(uint32_t wid, const std::string& path) {
     std::lock_guard<std::mutex> lk(frame_mu_);
     auto it = frames_by_win_.find(wid);
     if (it == frames_by_win_.end() || it->second.px.empty()) return false;
     const Frame& f = it->second;
-    BITMAPFILEHEADER bf{}; BITMAPINFOHEADER bi{};
-    bi.biSize = sizeof(bi); bi.biWidth = f.w; bi.biHeight = -f.h; bi.biPlanes = 1; bi.biBitCount = 32;
-    bf.bfType = 0x4D42; bf.bfOffBits = sizeof(bf) + sizeof(bi);
-    bf.bfSize = bf.bfOffBits + static_cast<DWORD>(f.px.size());
+    uint8_t hdr[54] = {'B', 'M'};
+    const auto put = [&](int at, uint32_t v, int n) { for (int i = 0; i < n; ++i) hdr[at + i] = static_cast<uint8_t>(v >> (8 * i)); };
+    put(2, static_cast<uint32_t>(54 + f.px.size()), 4);
+    put(10, 54, 4);
+    put(14, 40, 4);
+    put(18, static_cast<uint32_t>(f.w), 4);
+    put(22, static_cast<uint32_t>(-f.h), 4);   // negative: top-down rows
+    put(26, 1, 2);
+    put(28, 32, 2);
     std::ofstream o(path, std::ios::binary | std::ios::trunc);
-    o.write(reinterpret_cast<const char*>(&bf), sizeof(bf));
-    o.write(reinterpret_cast<const char*>(&bi), sizeof(bi));
+    o.write(reinterpret_cast<const char*>(hdr), sizeof hdr);
     o.write(reinterpret_cast<const char*>(f.px.data()), static_cast<std::streamsize>(f.px.size()));
     return static_cast<bool>(o);
 }
@@ -731,17 +1027,94 @@ size_t WindowStreamer::window_count() const {
     return wins_.size() - wins_.count(kMenuBarWid);   // WSMac's menu bar strip is no app window
 }
 
+WatchEvent::Kind WindowStreamer::handle_watch_line(std::string_view line) {
+    WatchEvent e = parse_watch_line(line);
+    switch (e.kind) {
+    case WatchEvent::Screen:
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            screen_w_ = e.w; screen_h_ = e.h;
+        }
+        if (!watching_.exchange(true)) {
+            helper([this] {
+                // The first SSH response can arrive before Setup Assistant closes.
+                // Avoid prewarming an app or cleaning up while its overlay is active.
+                while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) idle(500);
+                if (!running_.load()) return;
+                // scp doesn't create folders, and cache cleanup inside macOS can remove it.
+                quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
+                if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-trim.sh").string(), "Library/Caches/WSM/wsm-trim.sh")) return;
+                std::string out;
+                const int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
+                prewarm_apps();
+                mount_share();
+                // Signed in: a storage move's new location works (its old copy may now be
+                // deleted), and a grown disk's space is taken.
+                mark_move_proven(root_);
+                run_pending_guest_grow(active_vm(root_).vm_dir(), [this](std::string* grow_out) {
+                    if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-grow-disk.sh").string(), "Library/Caches/WSM/wsm-grow-disk.sh"))
+                        return -1;
+                    return guest_exec("sh ~/Library/Caches/WSM/wsm-grow-disk.sh", grow_out, 180000);
+                });
+                // After the first app launch has had the disk to itself, one
+                // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
+                // leftover cleanup (from 25 s), then the system icons (from 60 s).
+                helper([this, trc] {
+                    const int64_t t0 = now_ms();
+                    if (!idle(25000)) return;
+                    if (trc == 0) {
+                        wait_for_quiet_guest("post-setup cleanup");
+                        if (running_.load() && watching_.load()) post_setup_cleanup();
+                    }
+                    while (running_.load() && now_ms() - t0 < 60000) idle(1000);
+                    wait_for_quiet_guest("system icons");
+                    if (running_.load() && watching_.load()) fetch_system_icons();
+                });
+            });
+        }
+        break;
+    case WatchEvent::Clipboard:
+        if (!clip_on_.load() || !clip_echo_.to_host(e.text)) break;   // off, or our own paste coming back
+        sink_.set_clipboard_text(e.text);
+        break;
+    case WatchEvent::Setup:
+        setup_detection_known_.store(true);
+        if (e.setup) { if (!setup_active_.exchange(true)) apply_window_list({}, true); }
+        else if (setup_active_.exchange(false)) apply_window_list(last_list_, false);
+        break;
+    case WatchEvent::Windows:
+        last_list_ = std::move(e.wins);
+        if (!setup_active_ || setup_unhandled_) apply_window_list(last_list_, false);
+        break;
+    case WatchEvent::Keepalive:
+        // Unchanged: apply it again so windows missing from it finish closing.
+        if (!setup_active_ || setup_unhandled_) apply_window_list(last_list_, false);
+        break;
+    case WatchEvent::Disconnect:
+        apply_window_list({}, true);
+        break;
+    case WatchEvent::Bad:
+        break;   // never logged: its content is the guest's
+    }
+    return e.kind;
+}
+
 void WindowStreamer::watch_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-watch");   // P5 H1: per-thread CPU in wsmac-bench
     uint32_t recovered_updater = 0;
     while (running_.load()) {
+        {
+            // No polling: GuestLink's up edge (or a kick) starts a session.
+            std::unique_lock<std::mutex> lk(stop_mu_);
+            stop_cv_.wait(lk, [&] { return !running_.load() || link_up_; });
+        }
+        if (!running_.load()) break;
+        kick_watch_.store(false);
         // Never connect over SSH, run wsm-trim/prewarm_apps, or mark the guest "watching" while
         // provisioning owns the runtime; doing so competes with UserAccountUpdater on first sign-in
         // and used to trigger wsmd's idle auto-pause right in the middle of 96% setup.
         std::error_code ec;
-        if (std::filesystem::exists(active_vm(root_).setup_running(), ec) ||
-            !std::filesystem::exists(active_vm(root_).ready_marker(), ec)) {
-            Sleep(2000);
+        if (fs::exists(active_vm(root_).setup_running(), ec) || !fs::exists(active_vm(root_).ready_marker(), ec)) {
+            idle(2000);
             continue;
         }
         setup_detection_known_.store(false);
@@ -751,7 +1124,7 @@ void WindowStreamer::watch_loop() {
             geometry_ = g;
         }
         std::string desktop;
-        if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { Sleep(2000); continue; }
+        if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { idle(2000); continue; }
         if (desktop.rfind("UAU ", 0) == 0) {
             std::istringstream probe(desktop.substr(4));
             uint32_t pid = 0; std::string elapsed;
@@ -761,7 +1134,7 @@ void WindowStreamer::watch_loop() {
                     << "Recovering stalled runtime UserAccountUpdater pid " << pid << ", age " << elapsed << "\n";
                 guest_exec(recover_runtime_account_command(pid), nullptr, 15000);
             }
-            Sleep(2000); continue;
+            idle(2000); continue;
         }
         recovered_updater = 0;
         if (desktop.rfind("LOGIN ", 0) == 0) {
@@ -779,139 +1152,86 @@ void WindowStreamer::watch_loop() {
                 stream_log(root_)
                     << "Runtime at the login window for " << age << " s: restarting it to log in automatically\n";
                 guest_exec("sync; sudo -n shutdown -r now", nullptr, 15000);
-                Sleep(20000);
+                idle(20000);
             }
-            Sleep(2000); continue;
+            idle(2000); continue;
         }
-        if (desktop != "READY\n" && desktop != "READY\r\n") { Sleep(2000); continue; }
-        Proc p;
+        if (desktop != "READY\n" && desktop != "READY\r\n") { idle(2000); continue; }
         // SSH can answer during boot, before a GUI session exists. AppKit calls
         // can block indefinitely there; wait for this runtime user's console.
-        if (!spawn(ssh_base() + quote_arg("test \"$(stat -f %Su /dev/console)\" = wsm && exec osascript -l JavaScript -"), p)) { Sleep(2000); continue; }
-        { std::lock_guard<std::mutex> lock(handle_mu_); watch_proc_ = p.process; }
-        DWORD wr = 0;
-        WriteFile(p.in_w, kWindowScript, static_cast<DWORD>(std::strlen(kWindowScript)), &wr, nullptr);
-        CloseHandle(p.in_w); p.in_w = nullptr;
+        const auto g = ssh_();
+        const auto argv = g ? detail::guest_argv(*g, "test \"$(stat -f %Su /dev/console)\" = wsm && exec osascript -l JavaScript -", false)
+                            : std::nullopt;
+        int in_fd = -1, out_fd = -1;
+        pid_t pid = -1;
+        {
+            std::lock_guard<std::mutex> lock(handle_mu_);   // kick() and stop() see the pid from its start
+            if (argv && running_.load()) pid = spawn_(*argv, &out_fd, &in_fd, false);
+            watch_pid_ = pid;
+        }
+        if (pid <= 0) { idle(2000); continue; }
+        write_all(in_fd, kWindowScript);
+        ::close(in_fd);
 
-        std::string acc, last_list;
-        char buf[8192];
-        DWORD n = 0;
+        std::string acc;
         int64_t last_output = now_ms(); bool received_output = false;
         while (running_.load()) {
-            DWORD available = 0;
-            if (!PeekNamedPipe(p.out_r, nullptr, 0, nullptr, &available, nullptr)) break;
-            if (!available) {
-                if (WaitForSingleObject(p.process, 10) == WAIT_OBJECT_0) break;
+            pollfd p{out_fd, POLLIN, 0};
+            const int r = poll(&p, 1, 100);
+            if (r < 0 && errno != EINTR) break;
+            if (r <= 0) {
                 if (window_watcher_timed_out(now_ms() - last_output, received_output)) {
                     stream_log(root_) << "Window reporter stopped responding; reconnecting without restarting macOS\n";
                     break;
                 }
                 continue;
             }
-            if (!ReadFile(p.out_r, buf, std::min<DWORD>(sizeof(buf), available), &n, nullptr) || !n) break;
+            char buf[8192];
+            const ssize_t n = read(out_fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
             last_output = now_ms();
-            acc.append(buf, n);
-            size_t pos;
-            while ((pos = acc.find('\n')) != std::string::npos) {
-                std::string line = acc.substr(0, pos);
-                acc.erase(0, pos + 1);
-                if (!line.empty() && line.back() == '\r') line.pop_back();
+            acc.append(buf, static_cast<size_t>(n));
+            size_t start = 0, pos;
+            while ((pos = acc.find('\n', start)) != std::string::npos) {
+                std::string_view line(acc.data() + start, pos - start);
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
                 // Screen dimensions arrive before AppKit finishes its cold
                 // start. Tight heartbeat deadlines apply only to the reporter
                 // loop, not the initial framework loading on a hard disk.
-                if (line == "K" || line.rfind("W ", 0) == 0) received_output = true;
-                if (line.rfind("S ", 0) == 0) {
-                    int w = 0, h = 0;
-                    if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        screen_w_ = w; screen_h_ = h;
-                    }
-                    if (!watching_.exchange(true)) {
-                        std::thread([this] {
-                            // The first SSH response can arrive before Setup Assistant closes.
-                            // Avoid prewarming an app or cleaning up while its overlay is active.
-                            while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) Sleep(500);
-                            if (!running_.load()) return;
-                            // scp doesn't create folders, and cache cleanup inside macOS can remove it.
-                            quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
-                            if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
-                                std::string out;
-                                int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
-                                prewarm_apps();
-                                mount_share();
-                                // Signed in: a storage move's new location works (its old copy
-                                // may now be deleted), and a grown disk's space is taken.
-                                mark_move_proven(root_);
-                                run_pending_guest_grow(active_vm(root_).vm_dir(), [this](std::string* grow_out) {
-                                    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-grow-disk.sh", "Library/Caches/WSM/wsm-grow-disk.sh"))
-                                        return -1;
-                                    return guest_exec("sh ~/Library/Caches/WSM/wsm-grow-disk.sh", grow_out, 180000);
-                                });
-                                // After the first app launch has had the disk to itself, one
-                                // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
-                                // leftover cleanup (from 25 s), then the system icons (from 60 s).
-                                std::thread([this, trc] {
-                                    const int64_t t0 = now_ms();
-                                    for (int i = 0; i < 25 && running_.load(); ++i) Sleep(1000);
-                                    if (trc == 0) {
-                                        wait_for_quiet_guest("post-setup cleanup");
-                                        if (running_.load() && watching_.load()) post_setup_cleanup();
-                                    }
-                                    while (running_.load() && now_ms() - t0 < 60000) Sleep(1000);
-                                    wait_for_quiet_guest("system icons");
-                                    if (running_.load() && watching_.load()) fetch_system_icons();
-                                }).detach();
-                            }
-                        }).detach();
-                    }
-                } else if (line.rfind("C ", 0) == 0) {
-                    std::string text = b64_decode(line.substr(2));
-                    {
-                        std::lock_guard<std::mutex> lk(clip_mu_);
-                        if (text == last_clip_) continue;          // our own paste coming back
-                        last_clip_ = text;
-                    }
-                    if (on_guest_clipboard_) on_guest_clipboard_(text);
-                } else if (line == "A 1") {
-                    setup_detection_known_.store(true);
-                    if (!setup_active_.exchange(true)) apply_window_list(kDisconnected);
-                } else if (line == "A 0") {
-                    setup_detection_known_.store(true);
-                    if (setup_active_.exchange(false) && !last_list.empty()) apply_window_list(last_list);
-                } else if (line.rfind("W", 0) == 0) {
-                    last_list = line.size() > 2 ? line.substr(2) : std::string();
-                    if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
-                } else if (line == "K") {
-                    // Unchanged: apply it again so windows missing from it finish closing.
-                    if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
-                }
+                const auto kind = handle_watch_line(line);
+                if (kind == WatchEvent::Keepalive || kind == WatchEvent::Windows) received_output = true;
+                start = pos + 1;
             }
-            if (acc.size() > kMaxGuestOutput) acc.clear();   // security review DI1: no newline in 4 MiB, not a reporter line
+            acc.erase(0, start);
+            if (acc.size() > kClipLineMax) acc.clear();   // no newline within any line cap: not a reporter line
         }
         watching_.store(false);
         setup_detection_known_.store(false);
         setup_active_.store(false);
         setup_needs_attention_.store(false);
-        { std::lock_guard<std::mutex> lock(handle_mu_); watch_proc_ = nullptr; }
-        TerminateProcess(p.process, 0);
-        close_proc(p);
+        { std::lock_guard<std::mutex> lock(handle_mu_); watch_pid_ = -1; }
+        kill_owned(pid, std::chrono::milliseconds(200));
+        ::close(out_fd);
         // Runtime gone (paused/stopped/booting): drop its windows, retry shortly.
-        apply_window_list(kDisconnected);  // disconnected: drop windows, quit nothing
-        for (int i = 0; i < 30 && running_.load() && !kick_watch_.exchange(false); ++i) Sleep(100);
+        apply_window_list({}, true);  // disconnected: drop windows, quit nothing
+        std::unique_lock<std::mutex> lk(stop_mu_);
+        stop_cv_.wait_for(lk, std::chrono::seconds(3), [&] { return !running_.load() || kick_watch_.exchange(false); });
     }
 }
 
 void WindowStreamer::setup_assistant_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-setup-guard");   // P5 H1: per-thread CPU in wsmac-bench
     SetupAssistantStep previous = SetupAssistantStep::Unknown;
     int matching_frames = 0;
     int64_t unknown_since = 0;
-    const std::string ppm = root_ + "\\cache\\tmp\\wsm-setup-guard.ppm";
+    const std::string dir = runtime_socket_dir(root_);
+    const std::string ppm = dir.empty() ? std::string() : dir + "/wsm-setup.ppm";
     wsm::core::QmpUnixClient q(active_vm(root_).qmp_sock().string());
+    std::vector<uint8_t> pixels;
     while (running_.load()) {
         if (!watching_ || !setup_active_) {
             previous = SetupAssistantStep::Unknown; matching_frames = 0; unknown_since = 0;
-            setup_needs_attention_.store(false); setup_unhandled_.store(false); Sleep(500); continue;
+            setup_needs_attention_.store(false); setup_unhandled_.store(false); idle(500); continue;
         }
         if (!unknown_since) unknown_since = now_ms();
         // The runtime finished setup, so this is MiniBuddy (after an update or new system
@@ -929,16 +1249,13 @@ void WindowStreamer::setup_assistant_loop() {
                   "[ -f /var/db/.AppleSetupDone ] && [ -n \"$P\" ] && kill -TERM $P; true", nullptr, 15000);
         }
         std::string error;
-        if (!q.capture_screendump_ppm(ppm, error)) { matching_frames = 0; Sleep(1000); continue; }
-        std::ifstream f(ppm, std::ios::binary);
-        std::string magic; int w = 0, h = 0, max = 0;
-        f >> magic >> w >> h >> max; f.get();
-        if (magic != "P6" || w < 160 || h < 90 || w > 8192 || h > 8192 || max != 255) { matching_frames = 0; Sleep(1000); continue; }
-        std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
-        f.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
-        if (static_cast<size_t>(f.gcount()) != pixels.size()) { matching_frames = 0; Sleep(1000); continue; }
+        int w = 0, h = 0;
+        if (ppm.empty() || !prepare_private_file(ppm) || !q.capture_screendump_ppm(ppm, error) || !read_ppm(ppm, 160, 90, pixels, w, h)) {
+            matching_frames = 0; idle(1000); continue;
+        }
         // The templates are Tahoe's screens: on another macOS every screen counts as unknown (V2).
-        const bool templates = macos_profile(recorded_macos(active_vm(root_)).value_or("tahoe"))->setup_assistant_templates;
+        const MacosProfile* profile = macos_profile(recorded_macos(active_vm(root_)).value_or("tahoe"));
+        const bool templates = profile && profile->setup_assistant_templates;
         const auto action = templates ? recognize_setup_assistant(pixels.data(), w, h) : SetupAssistantAction{};
         // The initial country screen is a detection marker, never an actionable button.
         // Apple Account is safe to handle: its template click is specifically "Other Sign-In
@@ -946,7 +1263,7 @@ void WindowStreamer::setup_assistant_loop() {
         // credential field or Continue button is ever guessed or submitted.
         if (!setup_action_clickable(action.step)) {
             previous = action.step; matching_frames = 0;
-            Sleep(1000); continue;
+            idle(1000); continue;
         }
         unknown_since = 0; setup_needs_attention_.store(false); setup_unhandled_.store(false);
         matching_frames = action.step == previous ? matching_frames + 1 : 1;
@@ -956,68 +1273,74 @@ void WindowStreamer::setup_assistant_loop() {
             // account-specific prompts, are left untouched; never guess at a blue button.
             q.send_mouse_click(action.x, action.y);
             previous = SetupAssistantStep::Unknown; matching_frames = 0;
-            Sleep(2500);
-        } else Sleep(1000);
+            idle(2500);
+        } else idle(1000);
     }
 }
 
+namespace {
+// reims-util downloading an installer: its process name in /proc.
+bool reims_util_running() {
+    DIR* d = opendir("/proc");
+    if (!d) return false;
+    bool found = false;
+    while (dirent* e = readdir(d)) {
+        if (!std::isdigit(static_cast<unsigned char>(e->d_name[0]))) continue;
+        std::ifstream comm(std::string("/proc/") + e->d_name + "/comm");
+        std::string name;
+        if (std::getline(comm, name) && name == "reims-util") { found = true; break; }
+    }
+    closedir(d);
+    return found;
+}
+} // namespace
+
 void WindowStreamer::post_setup_cleanup() {
-    namespace fs = std::filesystem;
     std::error_code ec;
-    const std::string cfg = active_vm(root_).config_dir().string() + "\\";
-    if (!fs::exists(active_vm(root_).ready_marker(), ec) || fs::exists(cfg + "setup-cleaned", ec)) return;
+    const fs::path cfg = active_vm(root_).config_dir();
+    if (!fs::exists(active_vm(root_).ready_marker(), ec) || fs::exists(cfg / "setup-cleaned", ec)) return;
     // Confirmed working: we got here because macOS booted, logged in, answers over SSH and its
     // window watcher runs. Inside macOS: the installer's own 17 GB copy ("Previous Content").
     std::string out;
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-shrink.sh", "Library/Caches/WSM/wsm-shrink.sh") ||
+    if (!copy_to_guest((wsm::core::asset_dir() / "guest" / "agent" / "wsm-shrink.sh").string(), "Library/Caches/WSM/wsm-shrink.sh") ||
         guest_exec("taskpolicy -b zsh ~/Library/Caches/WSM/wsm-shrink.sh --leftovers-only", &out, 15 * 60 * 1000) != 0)
         return;  // try again next start
-    // On Windows: the downloaded installer / recovery images. Only finished ones: a .part is a
+    // On the host: the downloaded installer / recovery images. Only finished ones: a .part is a
     // download in progress (deleting it killed one), and nothing while a download holds the lock.
     uint64_t freed = 0;
-    const std::string inst = root_ + "\\runtime\\reims-ctl\\installers";
+    const fs::path inst = fs::path(root_) / "runtime" / "reims-ctl" / "installers";
     {
-        HANDLE lk = CreateFileA((inst + "\\.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (lk == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) return;   // try again next start
-        if (lk != INVALID_HANDLE_VALUE) CloseHandle(lk);
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        bool downloading = false;
-        PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-        if (snap != INVALID_HANDLE_VALUE && Process32FirstW(snap, &pe))
-            do { downloading |= _wcsicmp(pe.szExeFile, L"reims-util.exe") == 0; } while (Process32NextW(snap, &pe));
-        if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
-        if (downloading) return;                                   // try again next start
+        // shortcut: assumes the downloader flock()s installers/.lock; the /proc check below covers it otherwise.
+        const int lk = ::open((inst / ".lock").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (lk >= 0) {
+            int r;
+            while ((r = flock(lk, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {}
+            const bool held = r != 0;
+            ::close(lk);
+            if (held) return;   // try again next start
+        }
+        if (reims_util_running()) return;   // try again next start
     }
     for (auto& e : fs::directory_iterator(inst, ec)) {
         auto ext = e.path().extension().string();
         for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (!e.is_regular_file(ec) || (ext != ".img" && ext != ".dmg" && ext != ".pkg")) continue;
+        if (!e.is_regular_file(ec) || e.is_symlink(ec) || (ext != ".img" && ext != ".dmg" && ext != ".pkg")) continue;
         uint64_t sz = e.file_size(ec);
         if (fs::remove(e.path(), ec)) freed += sz;
     }
-    std::ofstream(cfg + "setup-cleaned") << "installer images removed: " << (freed >> 20) << " MB\n" << out;
-    // The disk image only gives the freed space back when it's rewritten offline; wsmd does
+    std::ofstream(cfg / "setup-cleaned") << "installer images removed: " << (freed >> 20) << " MB\n" << out;
+    // The disk image only gives the freed space back when it's rewritten offline; quinced does
     // that the next time the runtime is idle.
-    std::ofstream(cfg + "compact-pending") << "after setup\n";
+    std::ofstream(cfg / "compact-pending") << "after setup\n";
 }
 
-void WindowStreamer::apply_window_list(const std::string& list) {
+void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bool disconnected) {
     std::map<uint32_t, GuestWin> seen;
-    std::stringstream ss(list);
-    std::string item;
-    while (std::getline(ss, item, ';')) {
-        std::vector<std::string> f;
-        std::stringstream is(item);
-        std::string part;
-        while (std::getline(is, part, '|')) f.push_back(part);
-        if (f.size() < 8) continue;
+    for (const GuestWinInfo& w : list) {   // parse_watch_line checked every field
         GuestWin g;
-        g.wid = static_cast<uint32_t>(std::stoul(f[0]));
-        g.pid = static_cast<uint32_t>(std::stoul(f[1]));
-        g.layer = std::stoi(f[2]);
-        g.x = std::stoi(f[3]); g.y = std::stoi(f[4]);
-        g.w = std::stoi(f[5]); g.h = std::stoi(f[6]);
-        g.owner = f[7]; g.bundle = f.size() > 8 ? f[8] : "";
+        g.wid = w.wid; g.pid = w.pid; g.layer = w.layer;
+        g.x = w.x; g.y = w.y; g.w = w.w; g.h = w.h;
+        g.owner = w.owner; g.bundle = w.bundle;
         g.z = static_cast<int>(seen.size());   // list is back to front
         {
             // Started hidden by prewarm_apps and not opened yet: not on the Windows desktop.
@@ -1042,7 +1365,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         for (auto& [wid, g] : seen)
             sig += std::to_string(wid) + ":" + std::to_string(g.z) + ":" + std::to_string(g.x) + "," + std::to_string(g.y) + "," +
                    std::to_string(g.w) + "," + std::to_string(g.h) + ";";
-        if (sig != stack_sig_ && list != kDisconnected) { stack_sig_ = sig; stack_changed_ms_.store(now_ms()); }
+        if (sig != stack_sig_ && !disconnected) { stack_sig_ = sig; stack_changed_ms_.store(now_ms()); }
     }
     // Windows behaviour: closing an app's last window quits the app. Only apps that had a
     // window streamed (so a launching app with no window yet is left alone), after a short grace.
@@ -1052,7 +1375,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         int64_t t = now_ms();
         for (auto& [wid, g] : wins_) {
             if (!app_layer(g.layer) || g.owner == "Finder" || g.bundle == "com.apple.finder" ||
-                now_count.count(g.pid) || list == kDisconnected) continue;
+                now_count.count(g.pid) || disconnected) continue;
             // Only when the user closed it: a window an app replaces by itself (Xcode's welcome
             // window, a splash or progress window) must never take the whole app down.
             const auto closed = user_close_ms_.find(g.pid);
@@ -1067,7 +1390,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                 uint32_t pid = it->first;
                 // AppleScript quit only, never a kill (TD-25, L-117); its own SSH session, so a
                 // pending consent prompt in macOS does not hold up the shared shell.
-                std::thread([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); }).detach();
+                helper([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); });
                 pid_offset_.erase(pid);
                 quit_bundle_.erase(pid);
                 it = pid_empty_since_.erase(it);
@@ -1079,16 +1402,27 @@ void WindowStreamer::apply_window_list(const std::string& list) {
     // While macOS switches the active app it can report no windows (or not all) for ~100 ms.
     // Closing on that blip destroyed and re-created every window on each app switch (flicker),
     // so a window is gone only after 3 lists in a row without it (~300 ms), or on disconnect.
-    const bool disconnected = list == kDisconnected;
     for (auto& [wid, g] : wins_) {
         if (wid == kMenuBarWid) continue;     // WSMac's own menu bar strip
         if (seen.count(wid)) { g.missing = 0; continue; }
         if (disconnected || ++g.missing >= 3) gone.push_back(wid);
     }
     for (uint32_t wid : gone) {
-        compositor_.destroy_window(kIdBase | wid);
+        sink_.destroy(kIdBase | wid);
         wins_.erase(wid);
     }
+    // A launch with an activation token (L4): the app's first window takes it, once.
+    std::set<uint32_t> token_used;
+    auto take_token = [&](GuestWin& g) {
+        if (!g.created || !app_layer(g.layer) || g.bundle.empty()) return;
+        const auto t = launch_tokens_.find(g.bundle);
+        if (t == launch_tokens_.end()) return;
+        // Unused for 60 s (the launch showed no window): stale, GNOME would refuse it anyway.
+        if (now_ms() - t->second.second > 60000) { launch_tokens_.erase(t); return; }
+        sink_.activate(kIdBase | g.wid, t->second.first);
+        launch_tokens_.erase(t);
+        token_used.insert(g.wid);
+    };
     for (auto& [wid, s] : seen) {
         auto it = wins_.find(wid);
         if (it == wins_.end()) {
@@ -1121,6 +1455,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                 }
             }
             sync_host_window(wins_[wid]);
+            take_token(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
@@ -1134,72 +1469,76 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                 g.bundle = s.bundle;
                 g.created = false;
                 sync_host_window(g);
+                take_token(g);
             }
         }
+    }
+    // Guest to host: macOS brought another of our windows to the front while one of ours has
+    // focus (a new document window, a raise from the Dock): we ask GNOME to focus it with our own
+    // xdg_activation token. A window just activated with its launch token is left to that.
+    const GuestWin* front = nullptr;
+    for (const auto& [wid, w] : wins_)
+        if (seen.count(wid) && app_layer(w.layer) && !w.toolbar_popup && w.created && (!front || w.z > front->z)) front = &w;
+    const uint32_t front_wid = front ? front->wid : 0;
+    if (front_wid != front_wid_ && !disconnected) {
+        front_wid_ = front_wid;
+        const uint64_t fid = focused_host_id_.load();
+        // Not right after the user focused a window here: the guest may still show the raise it
+        // skipped (focus_guest_window throttles one per pid per 300 ms), and focus would bounce back.
+        if (front_wid && fid && fid != (kIdBase | front_wid) && !token_used.count(front_wid) && now_ms() - host_focus_ms_.load() > 500)
+            sink_.activate(kIdBase | front_wid, "");
     }
     if (!disconnected) leave_native_fullscreen();
 }
 
-// Caller holds mu_.
+
+// Caller holds mu_. App-layer windows are toplevels with the app's id and name (L-331: the
+// owner, not the window's own title); a modal panel (layer 8) names its app's front window as
+// parent. Menus and popovers are popups of popup_parent at their offset from it, and are not
+// shown without one. The menu bar (menubar_loop) is a popup above its window; its menus hang
+// from it, and neither shows while the bar is hidden (L-334).
 void WindowStreamer::sync_host_window(GuestWin& g) {
+    // Wayland gives clients no global position: the offset only keeps moves and fits consistent.
+    pid_offset_.emplace(g.pid, std::make_pair(0, 0));
+    desktop::WinDesc d;
+    d.id = kIdBase | g.wid;
+    d.w_pt = g.w;
+    d.h_pt = g.h;
+    d.app_id = app_id_for(g.bundle);
+    d.title = g.owner.empty() ? g.bundle : g.owner;
     if (g.wid == kMenuBarWid || g.menubar_child) {
-        proto::WindowDescriptor d{};
-        d.window_id = kIdBase | g.wid;
-        d.pid = g.pid;
-        d.style_flags = (1u << 3) | (1u << 6);   // guest-drawn, menu-like (no focus, topmost)
-        d.bounds = {g.x + menubar_off_.first, g.y + menubar_off_.second, g.w, g.h};
-        d.visible = 1;
-        compositor_.create_or_update_window(d, g.wid == kMenuBarWid ? "Menu bar" : g.owner);
-        return;
+        const auto bar = wins_.find(kMenuBarWid);
+        if (bar == wins_.end() || !menubar_parent_) return;
+        d.popup = true;
+        if (g.wid == kMenuBarWid) {
+            d.parent = kIdBase | menubar_parent_;
+            d.above_parent = true;
+            d.title = "Menu bar";
+        } else {
+            d.parent = kIdBase | kMenuBarWid;
+            d.x_pt = g.x - bar->second.x;
+            d.y_pt = g.y - bar->second.y;
+        }
+    } else if (!app_layer(g.layer)) {
+        const uint64_t fid = focused_host_id_.load();
+        const uint32_t pw = popup_parent(g.pid, fid & kIdBase ? static_cast<uint32_t>(fid) : 0, wins_);
+        if (!pw) return;
+        const GuestWin& parent = wins_.at(pw);
+        d.popup = true;
+        d.parent = kIdBase | pw;
+        d.x_pt = g.x - parent.x;
+        d.y_pt = g.y - parent.y;
+    } else if (g.layer == 8) {
+        const GuestWin* front = nullptr;
+        for (const auto& [wid, w] : wins_)
+            if (w.pid == g.pid && w.layer == 0 && !w.toolbar_popup && w.created && (!front || w.z > front->z)) front = &w;
+        if (front) d.parent = kIdBase | front->wid;
     }
-    auto off = pid_offset_.find(g.pid);
-    if (off == pid_offset_.end()) {
-        // First window of this app: place it where it is in the runtime, kept inside the
-        // primary monitor's work area. Later windows of the app keep the same offset so menus
-        // and sheets line up with their parent.
-        RECT wa{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-        // Window geometry is in runtime points; the compositor multiplies it by its UI scale.
-        const float k = compositor_.ui_scale();
-        wa = {std::lround(wa.left / k), std::lround(wa.top / k), std::lround(wa.right / k), std::lround(wa.bottom / k)};
-        int ox = 0, oy = 0;
-        if (g.x + g.w > wa.right) ox = wa.right - (g.x + g.w);
-        if (g.y + g.h > wa.bottom) oy = wa.bottom - (g.y + g.h);
-        if (g.x + ox < wa.left) ox = wa.left - g.x;
-        if (g.y + oy < wa.top) oy = wa.top - g.y;
-        off = pid_offset_.emplace(g.pid, std::make_pair(ox, oy)).first;
-    }
-    proto::WindowDescriptor d{};
-    d.window_id = kIdBase | g.wid;
-    d.pid = g.pid;
-    d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
-    d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
-    d.visible = 1;
-    compositor_.create_or_update_window(d, g.owner);
-    if (!g.created) {
-        g.created = true;
-        std::string bundle = g.bundle, owner = g.owner, icon = app_icon_file(root_, g.bundle, ".ico");
-        uint64_t id = d.window_id;
-        // The HWND is created asynchronously on the compositor thread.
-        // Relaunching or pinning the taskbar button opens the app as its Start menu shortcut does.
-        wchar_t exe[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        const std::filesystem::path launcher_path = std::filesystem::path(exe).parent_path() / wsm::product::kLauncherExe;
-        const std::string launcher = utf8_of(launcher_path.wstring());
-        std::string relaunch;
-        std::error_code exists_ec;
-        if (!bundle.empty() && bundle.find('"') == std::string::npos && std::filesystem::exists(launcher_path, exists_ec))
-            relaunch = "\"" + launcher + "\" \"" + bundle + "\"";
-        std::thread([this, id, bundle, icon, relaunch, owner] {
-            const bool have_icon = std::filesystem::exists(icon);
-            for (int i = 0; i < 100; ++i) {   // up to 5 s: a busy compositor makes it late
-                Sleep(50);
-                if (compositor_.set_window_identity(id, bundle.empty() ? "" : wsm::product::kAumidPrefixUtf8 + bundle,
-                                                    have_icon ? icon : "", have_icon ? relaunch : "",
-                                                    owner.empty() ? bundle : owner)) break;
-            }
-        }).detach();
-    }
+    // The host makes a popup again under a new parent (WaylandHost::upsert): its pixels must come again.
+    if (d.popup && g.created && g.host_parent != d.parent) repaint_.insert(g.wid);
+    g.host_parent = d.parent;
+    sink_.upsert(d);
+    g.created = true;
 }
 
 bool WindowStreamer::lookup(uint64_t host_id, GuestWin& out) const {
@@ -1236,67 +1575,82 @@ bool WindowStreamer::focus_guest_window(const GuestWin& g, bool pointer_click, i
     // operate a different application underneath the independent host window.
     if (!g.bundle.empty() && now - last_raise_ms_.load() >= 300) {
         last_raise_pid_ = 0; last_raise_ms_ = now;
-        std::thread([this, bundle = g.bundle] { quick(gui_open_command(bundle), nullptr, 15000); }).detach();
+        helper([this, bundle = g.bundle] { quick(gui_open_command(bundle), nullptr, 15000); });
     }
     return false;
 }
 
+
 namespace {
 
-bool sock_read(SOCKET s, void* buf, size_t len) {
+// Whole reads and writes; false on EOF, error or the SO_RCVTIMEO timeout (errno EAGAIN).
+bool sock_read(int s, void* buf, size_t len) {
     auto* p = static_cast<char*>(buf);
     while (len) {
-        int n = recv(s, p, static_cast<int>(len > (1 << 20) ? (1 << 20) : len), 0);
+        const ssize_t n = recv(s, p, len > (1 << 20) ? (1 << 20) : len, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { if (n == 0) errno = ECONNRESET; return false; }
+        p += n; len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+bool sock_write(int s, const void* buf, size_t len) {
+    auto* p = static_cast<const char*>(buf);
+    while (len) {
+        const ssize_t n = send(s, p, len, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n; len -= static_cast<size_t>(n);
     }
     return true;
 }
-bool sock_write(SOCKET s, const void* buf, size_t len) {
-    auto* p = static_cast<const char*>(buf);
-    while (len) {
-        int n = send(s, p, static_cast<int>(len), 0);
-        if (n <= 0) return false;
-        p += n; len -= static_cast<size_t>(n);
+// Drops n bytes the stream holds (a reply we never use), without allocating n.
+bool sock_skip(int s, size_t n) {
+    char tmp[4096];
+    while (n) {
+        const size_t k = std::min(n, sizeof tmp);
+        if (!sock_read(s, tmp, k)) return false;
+        n -= k;
     }
     return true;
 }
 uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
 uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
+constexpr int kMaxFb = 8192;   // framebuffer side cap: 8192 x 8192 x 4 = 256 MiB at most
 
 } // namespace
 
-// Frames from QEMU's VNC server on a unix socket in the per-user socket directory (the runtime
+// Frames from QEMU's VNC server on vnc.sock in the private runtime socket directory (the runtime
 // is started with -vnc unix:, see wsmac_qemu_extra_args). QEMU tracks which parts of the
 // screen changed and sends only those, so a blinking caret costs a few hundred bytes instead
 // of a 6 MB screen capture. Pixels land straight in fb_ (BGRX).
 void WindowStreamer::vnc_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-vnc");   // P5 H1: per-thread CPU in wsmac-bench
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-    const std::string vnc_path = runtime_socket_dir(root_) + "\\vnc.sock";
+    const std::string dir = runtime_socket_dir(root_);
+    const std::string vnc_path = dir.empty() ? std::string() : dir + "/vnc.sock";
     while (running_.load()) {
-        if (!watching_.load()) { vnc_live_.store(false); Sleep(500); continue; }
-        // The streamer also launches SSH children with handle inheritance enabled. Keep the
-        // VNC connection private to wsmd so a child cannot retain it after this loop closes it.
-        SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, nullptr, 0,
-                              WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
-        SOCKADDR_UN a{}; a.sun_family = AF_UNIX;
-        const bool fits = vnc_path.size() < sizeof(a.sun_path);
+        if (!watching_.load()) { vnc_live_.store(false); idle(500); continue; }
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        const bool fits = !vnc_path.empty() && unix_socket_path_fits(vnc_path);
         if (fits) std::memcpy(a.sun_path, vnc_path.c_str(), vnc_path.size() + 1);
-        if (s == INVALID_SOCKET || !fits || connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-            if (s != INVALID_SOCKET) closesocket(s);
+        // SOCK_CLOEXEC: no ssh child keeps the VNC connection after this loop closes it.
+        const int s = fits ? socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) : -1;
+        int rc = -1;
+        if (s >= 0) while ((rc = connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a)) != 0 && errno == EINTR) {}
+        if (s < 0 || rc != 0) {
+            if (s >= 0) ::close(s);
             vnc_live_.store(false);
-            for (int i = 0; i < 30 && running_.load(); ++i) Sleep(100);
+            idle(3000);
             continue;
         }
         int rcv = 8 << 20;
-        setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcv), sizeof(rcv));
-        { std::lock_guard<std::mutex> lock(handle_mu_); vnc_sock_ = static_cast<uintptr_t>(s); }
+        setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof rcv);
+        { std::lock_guard<std::mutex> lock(handle_mu_); vnc_sock_ = s; }
+        if (!running_.load()) shutdown(s, SHUT_RDWR);   // stop() ran before the store
 
         bool ok = true;
         uint8_t b[64];
-        // Handshake: RFB 3.8, no authentication (the socket is in the user's own profile).
+        // Handshake: RFB 3.8, no authentication (the socket is in the user's own 0700 dir).
         ok = ok && sock_read(s, b, 12) && std::memcmp(b, "RFB ", 4) == 0 && sock_write(s, "RFB 003.008\n", 12);
         uint8_t ntypes = 0;
         ok = ok && sock_read(s, &ntypes, 1) && ntypes > 0 && sock_read(s, b, ntypes);
@@ -1305,9 +1659,8 @@ void WindowStreamer::vnc_loop() {
         uint8_t shared = 1;
         ok = ok && sock_write(s, &shared, 1) && sock_read(s, b, 24);
         int w = ok ? be16(b) : 0, h = ok ? be16(b + 2) : 0;
-        uint32_t name_len = ok ? be32(b + 20) : 0;
-        std::vector<uint8_t> name(name_len);
-        ok = ok && (name_len == 0 || sock_read(s, name.data(), name_len));
+        const uint32_t name_len = ok ? be32(b + 20) : 0;
+        ok = ok && w > 0 && h > 0 && w <= kMaxFb && h <= kMaxFb && name_len <= 4096 && sock_skip(s, name_len);
         // 32-bit little-endian true colour with red at bit 16: bytes arrive as B,G,R,X.
         const uint8_t setfmt[20] = {0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0};
         ok = ok && sock_write(s, setfmt, sizeof(setfmt));
@@ -1328,13 +1681,13 @@ void WindowStreamer::vnc_loop() {
         if (ok) vnc_live_.store(true);
 
         std::vector<uint8_t> row;
-        DWORD rto = 3000;
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rto), sizeof(rto));
+        timeval rto{3, 0};
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof rto);
         while (ok && running_.load()) {
             uint8_t type = 0;
             if (!watching_.load()) break;
             if (!sock_read(s, &type, 1)) {
-                if (WSAGetLastError() == WSAETIMEDOUT && watching_.load()) continue;  // nothing changed
+                if ((errno == EAGAIN || errno == EWOULDBLOCK) && watching_.load()) continue;  // nothing changed
                 break;
             }
             if (type == 0) {                                   // FramebufferUpdate
@@ -1346,7 +1699,7 @@ void WindowStreamer::vnc_loop() {
                     int rx = be16(b), ry = be16(b + 2), rw = be16(b + 4), rh = be16(b + 6);
                     int32_t enc = static_cast<int32_t>(be32(b + 8));
                     if (enc == 0) {
-                        if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx + rw > w || ry + rh > h) { ok = false; break; }
+                        if (rw <= 0 || rh <= 0 || rx + rw > w || ry + rh > h) { ok = false; break; }
                         const size_t stride = static_cast<size_t>(rw) * 4;
                         row.resize(stride * rh);
                         if (!sock_read(s, row.data(), row.size())) { ok = false; break; }
@@ -1361,6 +1714,7 @@ void WindowStreamer::vnc_loop() {
                         dx0 = std::min(dx0, rx); dy0 = std::min(dy0, ry);
                         dx1 = std::max(dx1, rx + rw); dy1 = std::max(dy1, ry + rh);
                     } else if (enc == -223) {                  // DesktopSize: the screen was resized
+                        if (rw <= 0 || rh <= 0 || rw > kMaxFb || rh > kMaxFb) { ok = false; break; }
                         w = rw; h = rh;
                         std::lock_guard<std::mutex> lk(fb_mu_);
                         fb_w_ = w; fb_h_ = h;
@@ -1378,26 +1732,20 @@ void WindowStreamer::vnc_loop() {
                 cap_cv_.notify_one();
                 ok = request(true);
             } else if (type == 1) {                            // SetColourMapEntries (unused)
-                if (!sock_read(s, b, 5)) break;
-                std::vector<uint8_t> skip(static_cast<size_t>(be16(b + 3)) * 6);
-                if (!sock_read(s, skip.data(), skip.size())) break;
+                if (!sock_read(s, b, 5) || !sock_skip(s, static_cast<size_t>(be16(b + 3)) * 6)) break;
             } else if (type == 2) {                            // Bell
-            } else if (type == 3) {                            // ServerCutText
-                if (!sock_read(s, b, 7)) break;
-                std::vector<uint8_t> skip(be32(b + 3));
-                if (!skip.empty() && !sock_read(s, skip.data(), skip.size())) break;
+            } else if (type == 3) {                            // ServerCutText: never used, at most 1 MiB skipped
+                if (!sock_read(s, b, 7) || be32(b + 3) > (1u << 20) || !sock_skip(s, be32(b + 3))) break;
             } else break;
         }
         vnc_live_.store(false);
-        { std::lock_guard<std::mutex> lock(handle_mu_); vnc_sock_ = static_cast<uintptr_t>(INVALID_SOCKET); }
-        closesocket(s);
-        for (int i = 0; i < 10 && running_.load(); ++i) Sleep(100);
+        { std::lock_guard<std::mutex> lock(handle_mu_); vnc_sock_ = -1; }
+        ::close(s);
+        idle(1000);
     }
 }
 
 void WindowStreamer::capture_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-capture");   // P5 H1: per-thread CPU in wsmac-bench
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     std::vector<uint8_t> shot, crop;                 // shot: screendump pixels (RGB)
     uint64_t shot_seq = 0;                           // the dump_loop frame in `shot`
     std::map<uint32_t, std::vector<uint8_t>> prev;   // last presented pixels per window
@@ -1411,12 +1759,15 @@ void WindowStreamer::capture_loop() {
         std::vector<GuestWin> list;
         uint64_t resizing = 0;
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
+        std::set<uint32_t> again;  // new host surfaces: present whole (I1)
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& [wid, g] : wins_) list.push_back(g);
             resizing = resize_window_;
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
+            again.swap(repaint_);
         }
+        for (const uint32_t wid : again) { prev.erase(wid); prev_geom.erase(wid); }
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
         for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
@@ -1444,8 +1795,8 @@ void WindowStreamer::capture_loop() {
         // gave ~23 (43 ms each, a 6 MB file per frame). VNC is used throughout, screendumps only
         // without it; WSMAC_STREAM_SCREENDUMPS=1 brings back the screendumps after input.
         static const bool dumps_after_input = [] {
-            char v[4]{};
-            return GetEnvironmentVariableA("WSMAC_STREAM_SCREENDUMPS", v, sizeof(v)) > 0 && v[0] == '1';
+            const char* v = std::getenv("WSMAC_STREAM_SCREENDUMPS");
+            return v && v[0] == '1';
         }();
         const bool vnc = vnc_live_.load() && !(typing && dumps_after_input);
         int bpp = 4;                                  // VNC: B,G,R,X   screendump: R,G,B
@@ -1460,7 +1811,7 @@ void WindowStreamer::capture_loop() {
             src = fb_.data(); fw = fb_w_; fh = fb_h_;
             dx0 = dirty_x0_; dy0 = dirty_y0_; dx1 = dirty_x1_; dy1 = dirty_y1_;
             dirty_x0_ = dirty_y0_ = INT_MAX; dirty_x1_ = dirty_y1_ = 0;
-            if (fw <= 0 || fh <= 0) { fb_lock.unlock(); Sleep(50); continue; }
+            if (fw <= 0 || fh <= 0) { fb_lock.unlock(); idle(50); continue; }
             if (now_ms() - last_full > 2000) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; last_full = now_ms(); }
         } else {
             // The newest screendump from dump_loop (it already captures the next one meanwhile).
@@ -1486,7 +1837,6 @@ void WindowStreamer::capture_loop() {
         int sw, sh;
         { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
         double sx = static_cast<double>(fw) / sw, sy = static_cast<double>(fh) / sh;
-        compositor_.set_frame_density(static_cast<float>(sx));
         if (dy0 < static_cast<int>(48 * sy) && fw > 200 && fh > 100) {
             // The runtime's menu bar: its height (rows the colour of its top row), and the
             // app's menus between the Apple logo and the first long gap (the status icons are
@@ -1612,17 +1962,10 @@ void WindowStreamer::capture_loop() {
                 if (o.y0 == o.ph) continue;  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
-            bool ok = o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
-                             : compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(),
-                                                              0, o.y0, o.pw, o.y1 - o.y0 + 1);
-            if (!ok) continue;
-            frames_.fetch_add(1);
-            {
-                std::lock_guard<std::mutex> plk(presented_mu_);
-                ++presented_[o.wid];
-            }
-            if (diag_wait_.exchange(false)) { diag_lat_ms_.store(now_ms() - last_input_ms_.load()); diag_lat_samples_.fetch_add(1); }
-            // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
+            // Premultiplied BGRA (round_window_pixels); dirty = the changed rows.
+            const desktop::Rect dirty = o.full ? desktop::Rect{0, 0, o.pw, o.ph} : desktop::Rect{0, o.y0, o.pw, o.y1 - o.y0 + 1};
+            // The frame and its title-bar buttons are known before present() (final review I2): a host event
+            // that follows the shown frame (hit_title) finds them. The yellow/green buttons (BGRA) are top left.
             if (o.full || o.y0 < 56) {
                 const ButtonCentres b = find_title_buttons(o.px.data(), o.pw, o.ph, 1.0);
                 std::lock_guard<std::mutex> lk2(mu_);
@@ -1639,6 +1982,14 @@ void WindowStreamer::capture_loop() {
                 Frame& fr = frames_by_win_[o.wid];
                 fr.w = o.pw; fr.h = o.ph; fr.px = o.px;
             }
+            // false: not shown yet (no surface, or both buffers busy). Never shown: forget it, so the
+            // next round presents it whole even if nothing in it changes.
+            if (!sink_.present(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(), dirty)) {
+                if (last.empty()) { prev.erase(o.wid); prev_geom.erase(o.wid); }
+                continue;
+            }
+            frames_.fetch_add(1);   // P5's latency ends here: the frame is reserved for a commit ("latency_end":"commit")
+            if (diag_wait_.exchange(false)) { diag_lat_ms_.store(now_ms() - last_input_ms_.load()); diag_lat_samples_.fetch_add(1); }
             last = std::move(o.px);
         }
 
@@ -1659,6 +2010,7 @@ void WindowStreamer::capture_loop() {
         }
     }
 }
+
 
 void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {
     const int64_t now = now_ms();
@@ -1688,15 +2040,10 @@ void WindowStreamer::queue_abs(int gx, int gy, bool urgent) {
 }
 
 void WindowStreamer::input_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-input");   // P5 H1: per-thread CPU in wsmac-bench
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // Its own QMP connection, kept open: every key and click paid a connect and handshake.
-    const std::string vmd = active_vm(root_).vm_dir().string();
-    wsm::core::QmpSession qmp(runtime_socket_dir(root_) + "\\in.sock", vmd + "\\qmp.sock");
-    std::set<std::string> held_keys;
+    const std::string dir = runtime_socket_dir(root_);
+    wsm::core::QmpSession qmp(dir.empty() ? std::string() : dir + "/in.sock", active_vm(root_).qmp_sock().string());
     InputCadence cadence;
-    HANDLE input_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (!input_timer) input_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     while (running_.load()) {
         std::deque<std::string> batch;
         {
@@ -1707,14 +2054,8 @@ void WindowStreamer::input_loop() {
         if (batch.empty()) continue;
         for (const auto& events : synchronized_input_batches(batch)) {
             const auto delay = cadence.wait_ms(events, now_ms());
-            if (delay > 0) {
-                LARGE_INTEGER due{}; due.QuadPart = -delay * 10000;
-                if (input_timer && SetWaitableTimer(input_timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(input_timer, static_cast<DWORD>(delay + 20));
-                else Sleep(static_cast<DWORD>(delay));
-            }
+            if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));   // pacing: a few ms
             std::string resp;
-            const auto key = input_key_code(events);
-            if (!key.empty() && events.find("\"down\":true") != std::string::npos) held_keys.insert(key);
             // QEMU's main loop can stall for a moment (disk I/O on a slow drive, a busy guest):
             // wait longer for the acknowledgement and try again. The rest of the batch is never
             // dropped: it used to be (break), together with the key releases queued in it, so
@@ -1722,7 +2063,7 @@ void WindowStreamer::input_loop() {
             const std::string cmd = "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[" + events + "]}}";
             bool delivered = qmp.execute(cmd, resp, 3000);
             for (int retry = 0; !delivered && retry < 2 && running_.load(); ++retry) {
-                Sleep(50);
+                idle(50);
                 delivered = qmp.execute(cmd, resp, 3000);
             }
             if (!delivered) {
@@ -1730,7 +2071,6 @@ void WindowStreamer::input_loop() {
                     << "input-send-event not acknowledged after retries: " << resp.substr(0, 200) << "\n";
                 continue;   // a key release follows in the queue; nothing is thrown away
             }
-            if (!key.empty() && events.find("\"down\":false") != std::string::npos) held_keys.erase(key);
             cadence.delivered(events, now_ms());
             if (events.find("\"down\"") != std::string::npos) {
                 // Capture after delivery, not before QEMU receives the click/key.
@@ -1738,8 +2078,18 @@ void WindowStreamer::input_loop() {
             }
         }
     }
-    if (input_timer) CloseHandle(input_timer);
+    // Stopping: whatever is still held (keys, buttons) goes up now, behind what is queued, on this
+    // connection before it closes. Otherwise Command or Control stays down in the running guest.
+    release_held_input(true);
+    std::deque<std::string> rest;
+    { std::lock_guard<std::mutex> lk(in_mu_); rest.swap(in_q_); }
+    for (const auto& events : synchronized_input_batches(rest)) {
+        std::string resp;
+        if (!qmp.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[" + events + "]}}", resp, 1000))
+            stream_log(root_) << "input-send-event not acknowledged at stop: " << resp.substr(0, 200) << "\n";
+    }
 }
+
 
 bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
     GuestWin g;
@@ -1756,8 +2106,24 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
     if (ev.button > 2) return true;
     const uint32_t bit = 1u << ev.button;
     if (g.wid == kMenuBarWid && ev.pressed) menubar_click_ms_.store(now_ms());
+    // (a no-op on Linux: only release_held_input(true) releases; kept so a partial call keeps what is held)
     release_held_input(false, {}, static_cast<int>(ev.button));
     if (!ev.pressed && (suppressed_buttons_.fetch_and(~bit) & bit)) return true;
+    if (ev.pressed && ev.button == 0 && app_layer(g.layer)) {
+        // The title bar's own actions stay on the desktop; neither press nor release reaches macOS.
+        const TitleHit hit = hit_title(ev.window_id, ev.x, ev.y);
+        if (hit == TitleHit::Caption || hit == TitleHit::Minimize || hit == TitleHit::Zoom) {
+            suppressed_buttons_.fetch_or(bit);
+            if (hit == TitleHit::Caption) sink_.move_by_user(ev.window_id);   // the host owns the position
+            else if (hit == TitleHit::Minimize) sink_.set_state(ev.window_id, desktop::WinState::Minimized);   // L-330
+            else {
+                bool maximized;
+                { std::lock_guard<std::mutex> lk(mu_); maximized = host_fullscreen_.count(g.wid) > 0; }
+                sink_.set_state(ev.window_id, maximized ? desktop::WinState::Normal : desktop::WinState::Maximized);
+            }
+            return true;
+        }
+    }
     if (ev.pressed && !focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) {
         suppressed_buttons_.fetch_or(bit); return true;
     }
@@ -1777,16 +2143,20 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
     return true;
 }
 
+
+// Scroll in wheel notches, Wayland's sign (positive = down, right); the Wayland host already turned
+// axis_value120 / axis_discrete into notches and continuous touchpad axes into dy / 15.
 bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
-    release_held_input(false);
     if (!focus_guest_window(g, true, g.x + ev.x, g.y + ev.y)) return true;
     queue_abs(g.x + ev.x, g.y + ev.y);
-    const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, ev.delta_y);
+    // wheel_steps counts up as positive, as the QEMU wheel buttons do: Wayland's vertical axis is reversed.
+    const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, -ev.delta_y);
     // One queued item per wheel message and direction; the input thread merges notches into few HID reports.
-    for (const auto [n, b] : {std::pair{steps.y, steps.y > 0 ? "wheel-up" : "wheel-down"},
-                              std::pair{steps.x, steps.x > 0 ? "wheel-right" : "wheel-left"}}) {
+    const bool natural = natural_scroll_.load();
+    for (const auto [n, b] : {std::pair{steps.y, wheel_button(true, steps.y, natural)},
+                              std::pair{steps.x, wheel_button(false, steps.x, natural)}}) {
         if (n == 0) continue;
         std::string events = "W";
         for (int i = 0; i < std::abs(n); ++i) {
@@ -1799,29 +2169,26 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     return true;
 }
 
-// Releases in the runtime what it holds but Windows no longer does (all = everything held).
+// Releases in the runtime what it holds but the host no longer does (all = everything held).
+// Wayland gives no global key or button state: only the keyboard leave (on_focus_lost, all) and
+// the explicit except_* arguments release here; a partial call keeps what is held.
 void WindowStreamer::release_held_input(bool all, const std::string& except_key, int except_button) {
-    // Keys the capture hook took are down although Windows never saw them (KB-1).
-    auto down = [this](int vk) { return compositor_.key_down(static_cast<uint32_t>(vk)); };
     std::vector<std::string> keys;
     std::vector<const char*> buttons;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        if (all) keys_.reset();
+        if (all) { keys_.reset(); down_codes_.clear(); }
         for (auto it = held_keys_.begin(); it != held_keys_.end();) {
-            if (it->first != except_key && (all || !down(static_cast<int>(it->second)))) {
+            if (it->first != except_key && all) {
                 keys.push_back(it->first);
                 it = held_keys_.erase(it);
             } else {
                 ++it;
             }
         }
-        // GetAsyncKeyState reads the physical buttons; Windows' button swap maps them.
-        const bool swap = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-        const int vks[3] = {swap ? VK_RBUTTON : VK_LBUTTON, swap ? VK_LBUTTON : VK_RBUTTON, VK_MBUTTON};
         const char* names[3] = {"left", "right", "middle"};
         for (int b = 0; b < 3; ++b) {
-            if (!(held_buttons_ & (1u << b)) || b == except_button || (!all && down(vks[b]))) continue;
+            if (!(held_buttons_ & (1u << b)) || b == except_button || !all) continue;
             held_buttons_ &= ~(1u << b);
             buttons.push_back(names[b]);
         }
@@ -1841,33 +2208,28 @@ void WindowStreamer::on_focus_lost() {
     if (now_ms() - menubar_click_ms_.load() > 1500) focused_host_id_.store(0);
 }
 
+
 void WindowStreamer::set_keyboard(const KeyboardMap& map) {
-    std::lock_guard<std::mutex> lk(held_mu_);
-    keys_.map = map;
+    {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        keys_.map = map;
+    }
+    sink_.inhibit_shortcuts(map.capture_system_keys);   // outside held_mu_: sink calls never wait on us
 }
 
 bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
     if ((ev.window_id & kIdBase) == 0) return false;
+    std::vector<QKey> events;   // one key, or a translated shortcut (translateShortcuts)
     std::string q;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        q = map_vk_to_qcode(keys_.map, ev.vk_code);
-    }
-    if (q.empty()) return true;
-    // Windows' auto-repeat (another key-down ~30 times a second while held): macOS repeats keys
-    // itself. Forwarding them queued a 10 ms keyboard slot each, so the release of a held arrow
-    // or Backspace waited behind them and the cursor ran on after the key was let go.
-    if (ev.pressed && ev.repeat) {
-        std::lock_guard<std::mutex> lk(held_mu_);
-        if (held_keys_.count(q)) return true;
-    }
-    release_held_input(false, q);
-    std::vector<QKey> events;   // one key, or a translated shortcut (translateShortcuts)
-    {
-        std::lock_guard<std::mutex> lk(held_mu_);
-        events = keys_.key(ev.vk_code, ev.pressed != 0, [this](uint32_t vk) { return compositor_.key_down(vk); });
+        q = map_evdev_to_qcode(keys_.map, ev.evdev_code);
+        if (q.empty()) return true;
+        if (ev.pressed) down_codes_.insert(ev.evdev_code);
+        else down_codes_.erase(ev.evdev_code);
+        events = keys_.key(ev.evdev_code, ev.pressed != 0, [this](uint32_t c) { return down_codes_.count(c) > 0; });
         for (const auto& e : events) {
-            if (e.down) held_keys_[e.qcode] = e.vk;
+            if (e.down) held_keys_[e.qcode] = e.code;
             else held_keys_.erase(e.qcode);
         }
     }
@@ -1886,80 +2248,183 @@ bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
     return true;
 }
 
+void WindowStreamer::bind_input(desktop::HostEvents& h) {
+    // Surface-local logical px / ui_scale = guest points. id 0: the pointer left every Mac window.
+    h.pointer = [this](uint64_t id, double x, double y) {
+        const double k = sink_.ui_scale();
+        ptr_win_.store(id);
+        ptr_x_.store(static_cast<int>(std::lround(x / k))); ptr_y_.store(static_cast<int>(std::lround(y / k)));
+        proto::InputMouseMoveEvent e{}; e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load();
+        on_mouse_move(e);
+    };
+    h.button = [this](uint64_t id, const char* name, bool down) {
+        const std::string n = name;
+        proto::InputMouseButtonEvent e{};
+        e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load(); e.pressed = down;
+        e.button = n == "left" ? 0 : n == "right" ? 1 : n == "middle" ? 2 : 3;   // side, extra: ignored by on_mouse_button
+        on_mouse_button(e);
+    };
+    h.scroll = [this](uint64_t id, double dx, double dy) {
+        proto::InputScrollEvent e{};
+        e.window_id = id; e.x = ptr_x_.load(); e.y = ptr_y_.load();
+        e.delta_x = static_cast<float>(dx); e.delta_y = static_cast<float>(dy);
+        on_scroll(e);
+    };
+    h.key = [this](uint64_t id, uint32_t code, bool down) {
+        proto::InputKeyEvent e{};
+        e.window_id = id; e.evdev_code = code; e.pressed = down;
+        on_key(e);
+    };
+    // Focus in: the window is raised in macOS (beta.1 focus_guest_window: queued input or a helper,
+    // never a wait on the Wayland thread). Focus out: nothing may stay held in macOS.
+    h.focus = [this](uint64_t id, bool focused) {
+        if (!focused) { on_focus_lost(); return; }
+        proto::WindowActionEvent e{};
+        e.window_id = id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Focus);
+        on_window_action(e);
+    };
+    // Files from GNOME (paths already parsed by the host). The drop point is not used: macOS opens them in the app.
+    h.drop = [this](uint64_t id, std::vector<std::string> paths, double, double) { open_dropped_files(id, paths); };
+    // W5/W7: the host selection goes to the guest; Settings > clipboard off stops the host reading it at all.
+    h.host_selection = [this](std::string text) { set_guest_clipboard(text); };
+    h.clipboard_on = [this] { return clip_on_.load(); };
+    h.configure = [this](uint64_t id, int w, int h_px, desktop::WinState st) { on_configure(id, w, h_px, st); };
+    // GNOME's close button, Alt+F4, the dock's Quit for the window: its red button (P6 C1).
+    h.close = [this](uint64_t id) {
+        proto::WindowActionEvent e{};
+        e.window_id = id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Close);
+        on_window_action(e);
+    };
+}
+
 void WindowStreamer::debug_key(const std::string& q) {
     for (char c : q) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return;
     queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
     queue_events("E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
 }
 
-int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
+// Caller holds mu_. w x h (guest points) for g, kept on the runtime's screen below its menu bar.
+// shortcut: a desktop size larger than the guest screen is capped, so a maximized surface can stay
+// smaller than GNOME's configure (Mutter accepts it; L-341); a bigger guest screen would fix it.
+WindowStreamer::Place WindowStreamer::fit_place(const GuestWin& g, int w, int h) const {
+    const int top = menubar_h_ > 0 ? menubar_h_ : 30;
+    Place p;
+    p.wid = g.wid;
+    p.w = std::min(w, screen_w_);
+    p.h = std::min(h, screen_h_ - top);
+    p.x = std::clamp(g.x, 0, std::max(0, screen_w_ - p.w));
+    p.y = std::clamp(g.y, top, std::max(top, screen_h_ - p.h));
+    return p;
+}
+
+// Maximized and Fullscreen keep the frame from before in host_fullscreen_ (beta.1) and size the Mac
+// window to the desktop's size; Normal puts the saved frame back, or takes a tiled size.
+void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, desktop::WinState st) {
     GuestWin g;
-    if (!lookup(window_id, g)) return 0;
-    {
-        std::lock_guard<std::mutex> lock(frame_mu_);
-        if (auto it = frames_by_win_.find(g.wid); it != frames_by_win_.end() && g.w > 0 && g.h > 0 &&
-            x >= 0 && y >= 0 && x < g.w && y < g.h && !it->second.px.empty()) {
-            const auto& frame = it->second;
-            const int px = std::clamp(x * frame.w / g.w, 0, frame.w - 1);
-            const int py = std::clamp(y * frame.h / g.h, 0, frame.h - 1);
-            if (frame.px[(static_cast<size_t>(py) * frame.w + px) * 4 + 3] < 16) return HTTRANSPARENT;
-        }
+    if (!lookup(window_id, g) || !app_layer(g.layer) || st == desktop::WinState::Minimized) return;
+    const double k = sink_.ui_scale();
+    const int w = static_cast<int>(std::lround(w_px / k)), h = static_cast<int>(std::lround(h_px / k));
+    if (st == desktop::WinState::Normal) {
+        bool saved;
+        { std::lock_guard<std::mutex> lk(mu_); saved = host_fullscreen_.count(g.wid) > 0; }
+        if (saved) { set_host_fullscreen(g, false); return; }
+        // A size GNOME chose (tiling); not one that only echoes a size the guest is still changing.
+        if (now_ms() - g.changed_ms < 1000) return;
+        proto::WindowActionEvent e{};
+        e.window_id = window_id; e.action = static_cast<uint32_t>(proto::WindowActionKind::Resize);
+        e.arg1 = w; e.arg2 = h;
+        on_window_action(e);
+        return;
     }
-    if (!app_layer(g.layer)) return 0;
-    // macOS's yellow button minimizes the Windows window (in the runtime it would hide the
-    // window in the Dock, which nobody can see); green toggles host fullscreen without
-    // creating a hidden macOS Space. Red goes to the app and closes its window properly.
+    if (w < 40 || h < 40) return;
+    Place p;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        const bool already = !host_fullscreen_.emplace(g.wid, SavedFrame{g.x, g.y, g.w, g.h}).second;
+        p = fit_place(g, w, h);
+        if (already && std::abs(p.w - g.w) <= 4 && std::abs(p.h - g.h) <= 4) return;   // a repeated configure
+    }
+    request_place(p);
+}
+
+// Under mu_: every window again (sync_host_window). quinced calls it after a new host connection
+// (the windows are made there) and after a Display setting change (WaylandHost::set_ui_scale has
+// refreshed the viewports, popup positions and input regions itself, W7).
+void WindowStreamer::rescale() {
+    std::lock_guard<std::mutex> lk(mu_);
+    // Parents first (final review I1): the host drops a popup whose parent it has not made yet, so
+    // toplevels, then modal panels, then the menu bar, then menus and popovers (lowest first).
+    std::vector<GuestWin*> order;
+    for (auto& [wid, g] : wins_) if (g.created) order.push_back(&g);
+    const auto rank = [](const GuestWin& g) {
+        if (g.wid == kMenuBarWid) return 2;
+        if (g.menubar_child || !app_layer(g.layer)) return 3;
+        return g.layer == 8 ? 1 : 0;
+    };
+    std::stable_sort(order.begin(), order.end(), [&](const GuestWin* a, const GuestWin* b) {
+        return std::make_pair(rank(*a), a->z) < std::make_pair(rank(*b), b->z);
+    });
+    for (GuestWin* g : order) {
+        sync_host_window(*g);
+        repaint_.insert(g->wid);   // a new host has none of their pixels, changed or not
+    }
+    cap_kick_.store(true);
+    cap_cv_.notify_all();
+}
+
+// macOS's yellow button minimizes the desktop window (in the runtime it would hide the window in
+// the Dock, which nobody can see); green toggles maximized without creating a hidden macOS Space.
+// Red goes to the app and closes its window properly. Plain title bar moves the desktop window.
+TitleHit WindowStreamer::hit_title(uint64_t window_id, int x, int y) {
+    GuestWin g;
+    if (!lookup(window_id, g) || !app_layer(g.layer)) return TitleHit::None;
     WindowGeometry geo;
     { std::lock_guard<std::mutex> lk(mu_); geo = geometry_; }
-    auto close_to = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
-    if (!g.buttons_seen) {
-        if (const int ht = profile_button_hit(geo, x, y)) return ht;   // grey since it opened: either layout
-    } else {
-        if (close_to(g.min_x, g.min_y)) return 8;    // HTMINBUTTON
-        if (close_to(g.zoom_x, g.zoom_y)) return 9;  // HTMAXBUTTON: host fullscreen
+    if (!g.buttons_seen) {   // grey since it opened: either profile layout
+        if (const int ht = profile_button_hit(geo, x, y)) return ht == 8 ? TitleHit::Minimize : TitleHit::Zoom;
     }
-    const int buttons_w = geo.close_w;
-    if (y < 0 || y >= 52 || x < buttons_w - 10) return 0;   // title band; traffic lights excluded
-    std::lock_guard<std::mutex> lk(frame_mu_);
-    auto it = frames_by_win_.find(g.wid);
-    if (it == frames_by_win_.end()) return 0;
-    const Frame& f = it->second;
-    if (x >= f.w - 8 || y >= f.h) return 0;
-    // The bar can be grabbed wherever nothing sharp is drawn: plain title bar, Safari's glass
-    // toolbar with a gradient behind it, or the title text. A click there that doesn't move the
-    // window is handed to the app (compositor), so buttons and fields on the bar still work.
-    const uint8_t* c = &f.px[(static_cast<size_t>(y) * f.w + x) * 4];
-    auto px_at = [&](int xx, int yy) { return &f.px[(static_cast<size_t>(yy) * f.w + xx) * 4]; };
-    auto diff = [](const uint8_t* a, const uint8_t* b) {
-        return std::max(std::abs(a[0] - b[0]), std::max(std::abs(a[1] - b[1]), std::abs(a[2] - b[2])));
-    };
-    // 1. Smooth: no edge between neighbouring pixels (icons, glyphs and outlines have edges).
-    if (caption_is_plain(f.px.data(), f.w, f.h, x, y)) return 2;  // HTCAPTION
-    // 2. The window's title: grey anti-aliased text on mostly plain bar.
-    int plain = 0, total = 0;
-    for (int dy = -5; dy <= 5; ++dy) {
-        int yy = y + dy;
-        if (yy < 0 || yy >= f.h) continue;
-        for (int dx = -7; dx <= 7; ++dx) {
-            int xx = x + dx;
-            if (xx < 0 || xx >= f.w) continue;
-            const uint8_t* q = px_at(xx, yy);
-            ++total;
-            if (diff(q, c) <= 6) { ++plain; continue; }
-            bool grey = std::abs(q[0] - q[1]) <= 10 && std::abs(q[1] - q[2]) <= 10;
-            if (!grey) return 0;
+    bool plain = false;
+    if (y >= 0 && y < 52 && x >= geo.close_w - 10) {   // title band; traffic lights excluded
+        std::lock_guard<std::mutex> lk(frame_mu_);
+        auto it = frames_by_win_.find(g.wid);
+        if (it != frames_by_win_.end() && x < it->second.w - 8 && y < it->second.h) {
+            const Frame& f = it->second;
+            // The bar can be grabbed wherever nothing sharp is drawn: plain title bar, Safari's glass
+            // toolbar with a gradient behind it, or the title text.
+            const uint8_t* c = &f.px[(static_cast<size_t>(y) * f.w + x) * 4];
+            auto px_at = [&](int xx, int yy) { return &f.px[(static_cast<size_t>(yy) * f.w + xx) * 4]; };
+            auto diff = [](const uint8_t* a, const uint8_t* b) {
+                return std::max(std::abs(a[0] - b[0]), std::max(std::abs(a[1] - b[1]), std::abs(a[2] - b[2])));
+            };
+            // 1. Smooth: no edge between neighbouring pixels (icons, glyphs and outlines have edges).
+            plain = caption_is_plain(f.px.data(), f.w, f.h, x, y);
+            // 2. The window's title: grey anti-aliased text on mostly plain bar.
+            if (!plain) {
+                int same = 0, total = 0;
+                bool colour = false;
+                for (int dy = -5; dy <= 5 && !colour; ++dy) {
+                    const int yy = y + dy;
+                    if (yy < 0 || yy >= f.h) continue;
+                    for (int dx = -7; dx <= 7; ++dx) {
+                        const int xx = x + dx;
+                        if (xx < 0 || xx >= f.w) continue;
+                        const uint8_t* q = px_at(xx, yy);
+                        ++total;
+                        if (diff(q, c) <= 6) { ++same; continue; }
+                        if (std::abs(q[0] - q[1]) > 10 || std::abs(q[1] - q[2]) > 10) { colour = true; break; }
+                    }
+                }
+                plain = !colour && total > 0 && same * 2 >= total;   // mostly bar, at most some text
+            }
         }
     }
-    if (total == 0 || plain * 2 < total) return 0;   // mostly bar, at most some text
-    return 2;  // HTCAPTION
+    return title_hit(x, y, geo, g.min_x, g.min_y, g.zoom_x, g.zoom_y, plain);
 }
 
 void WindowStreamer::dump_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-dump");   // P5 H1: per-thread CPU in wsmac-bench
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // Its own QMP connection, kept open (a new one per screendump cost a handshake per frame).
-    const std::string vmd = active_vm(root_).vm_dir().string();
-    wsm::core::QmpSession qmp(runtime_socket_dir(root_) + "\\cap.sock", vmd + "\\qmp.sock");
+    const std::string dir = runtime_socket_dir(root_);
+    wsm::core::QmpSession qmp(dir.empty() ? std::string() : dir + "/cap.sock", active_vm(root_).qmp_sock().string());
     std::vector<uint8_t> px;
     while (running_.load()) {
         {
@@ -1973,17 +2438,10 @@ void WindowStreamer::dump_loop() {
         }
         std::string err;
         const int64_t td = now_ms();
-        if (!qmp.capture_screendump_ppm(ppm_path_, err)) { Sleep(300); continue; }
+        if (ppm_path_.empty() || !prepare_private_file(ppm_path_) || !qmp.capture_screendump_ppm(ppm_path_, err)) { idle(300); continue; }
         diag_dump_ms_.store(now_ms() - td);
-        std::ifstream f(ppm_path_, std::ios::binary);
-        if (!f) { Sleep(50); continue; }
-        std::string magic; int w = 0, h = 0, maxv = 0;
-        f >> magic >> w >> h >> maxv;
-        f.get();
-        if (magic != "P6" || w <= 0 || h <= 0) { Sleep(50); continue; }
-        px.resize(static_cast<size_t>(w) * h * 3);
-        f.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()));
-        if (!f) { Sleep(20); continue; }
+        int w = 0, h = 0;
+        if (!read_ppm(ppm_path_, 1, 1, px, w, h)) { idle(50); continue; }
         {
             std::lock_guard<std::mutex> lk(dump_mu_);
             dump_px_.swap(px);
@@ -1993,6 +2451,7 @@ void WindowStreamer::dump_loop() {
         dump_cv_.notify_all();
     }
 }
+
 
 void WindowStreamer::fit_offscreen_windows() {
     struct Fit { uint32_t wid, pid; int x, y, w, h, z; };
@@ -2039,129 +2498,48 @@ void WindowStreamer::fit_offscreen_windows() {
     }
 }
 
+
+// The app's menu bar (cut from the runtime's own bar, so clicks open the real macOS menus) as a
+// popup above the focused app window (L-334). Wayland gives no global pointer position, so the
+// space above the window that beta.1 watched becomes the window's own top 8 points (MenuBarHover).
 void WindowStreamer::menubar_loop() {
-    SetThreadDescription(GetCurrentThread(), L"wsmac-menubar");   // P5 H1: per-thread CPU in wsmac-bench
-    int64_t hover_until = 0;
     int64_t last_fit = 0;
-    int64_t edge_since = 0, edge_last = 0;   // pointer resting against the top edge (no room above the window)
-    while (running_.load()) {
-        Sleep(40);
+    while (idle(40)) {
         if (now_ms() - last_fit > 1000) { last_fit = now_ms(); fit_offscreen_windows(); }
         const uint64_t fid = focused_host_id_.load();
-        const float k = compositor_.ui_scale();
-        POINT cur{};
-        GetCursorPos(&cur);
-        RECT wa{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-        // Before taking mu_: the compositor's lock is held while it moves windows, and a move
-        // calls back into this class (mu_). Asking it under mu_ deadlocked both (wsmd hung).
-        int left = 0, top = 0, right = 0, bottom = 0;
-        const bool have_rect = fid && compositor_.window_screen_rect(fid, left, top, right, bottom);
+        const uint64_t over = ptr_win_.load();
+        const bool in_strip = fid && over == fid && ptr_y_.load() >= 0 && ptr_y_.load() < 8;
         std::lock_guard<std::mutex> lk(mu_);
-        const bool shown = menubar_pid_ != 0;
-        auto hide = [&]() {
+        const bool shown = wins_.count(kMenuBarWid) > 0;
+        auto hide = [&] {
             if (!shown) return;
-            compositor_.destroy_window(kIdBase | kMenuBarWid);
+            sink_.destroy(kIdBase | kMenuBarWid);   // its menus go with it (popups of the bar)
             wins_.erase(kMenuBarWid);
             menubar_pid_ = 0;
+            menubar_parent_ = 0;
         };
-        auto it = fid ? wins_.find(static_cast<uint32_t>(fid & 0xFFFFFFFFu)) : wins_.end();
-        if (it == wins_.end() || !app_layer(it->second.layer) || menubar_h_ <= 0 || menubar_x1_ <= menubar_x0_) { hide(); continue; }
+        const auto it = (fid & kIdBase) ? wins_.find(static_cast<uint32_t>(fid)) : wins_.end();
+        if (it == wins_.end() || !app_layer(it->second.layer) || !it->second.created || menubar_h_ <= 0 ||
+            menubar_x1_ <= menubar_x0_) { hide(); continue; }
         const GuestWin& g = it->second;
-        // The app window as it is on the Windows desktop (wherever the user dragged it).
-        if (!have_rect) { hide(); continue; }
-        const int bar_h_px = static_cast<int>(std::lround(menubar_h_ * k));
-        // Room above the window: the bar sits right above it and shows only while the pointer
-        // is in that space, never over the window. No room (window at the top of the screen):
-        // pushing the pointer against the top edge shows it, as macOS does in full screen.
-        const bool room = top - wa.top >= bar_h_px;
-        const int strip_top = room ? top - bar_h_px : wa.top;
-        const int strip_bottom = strip_top + bar_h_px;
-        const int bar_x = static_cast<int>(std::lround(left / k));
-        const int bar_y = static_cast<int>(std::lround(strip_top / k));
-        const int width = std::min(menubar_x1_ - menubar_x0_, g.w);
-        const int bar_right = left + static_cast<int>(std::lround(width * k));
-        bool over_space = cur.x >= left && cur.x < right &&
-                          (room ? (cur.y >= strip_top && cur.y < top) : (cur.y >= wa.top && cur.y <= wa.top + 1));
-        // No room above (maximized window): the bar would cover the app's own toolbar, tabs and
-        // address field, which sit at the very top. Show it only when the pointer rests against
-        // the top edge, not every time it passes there on its way to the toolbar (#141).
-        if (!room && over_space && !shown) {
-            if (!edge_since || now_ms() - edge_last > 200) edge_since = now_ms();   // a new visit
-            edge_last = now_ms();
-            over_space = now_ms() - edge_since >= 450;
-        }
-        const bool over_bar = shown && cur.x >= left && cur.x < bar_right && cur.y >= strip_top && cur.y < strip_bottom;
-        const bool over_zone = over_space || over_bar;
         bool menus_open = false;
         for (const auto& [wid, w] : wins_) menus_open |= w.menubar_child;
-        const int64_t t = now_ms();
-        if (over_zone || menus_open || t - menubar_click_ms_.load() < 600) hover_until = t + 250;
-        if (t > hover_until) { hide(); continue; }
-        // Show, or follow the window / the app's menus.
-        const std::pair<int, int> want_off{bar_x - menubar_x0_, bar_y};
-        auto bar = wins_.find(kMenuBarWid);
-        const bool changed = bar == wins_.end() || menubar_pid_ != g.pid || menubar_off_ != want_off ||
-                             bar->second.x != menubar_x0_ || bar->second.w != width || bar->second.h != menubar_h_;
-        if (!changed) continue;
-        if (menubar_pid_ != g.pid && shown) { compositor_.destroy_window(kIdBase | kMenuBarWid); wins_.erase(kMenuBarWid); }
+        const bool over_bar = over == (kIdBase | kMenuBarWid) || menus_open || now_ms() - menubar_click_ms_.load() < 600;
+        if (!menubar_hover_.update(in_strip, over_bar, shown, now_ms())) { hide(); continue; }
+        // Show, or follow the focused window / the app's menus.
+        const int width = std::min(menubar_x1_ - menubar_x0_, g.w);
+        const auto bar = wins_.find(kMenuBarWid);
+        if (bar != wins_.end() && menubar_parent_ == g.wid && bar->second.x == menubar_x0_ && bar->second.w == width &&
+            bar->second.h == menubar_h_) continue;
         menubar_pid_ = g.pid;
-        menubar_off_ = want_off;
+        menubar_parent_ = g.wid;
         GuestWin& b = wins_[kMenuBarWid];
         b.wid = kMenuBarWid; b.pid = g.pid; b.layer = 25; b.owner = g.owner; b.bundle = g.bundle;
         b.x = menubar_x0_; b.y = 0; b.w = width; b.h = menubar_h_;
         b.z = 1 << 30;                    // in front of everything in the runtime, like the real bar
         b.changed_ms = 0; b.last_hash = 0;
-        sync_host_window(b);
+        sync_host_window(b);              // a new parent re-creates the popup, and its menus with it
         for (auto& [wid, w] : wins_) if (w.menubar_child) sync_host_window(w);
-    }
-}
-
-void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
-    // macOS resizes its own window: the pointer presses on the window's edge, follows the
-    // Windows edge, and releases with it. Live, native resizing with the app's own minimum and
-    // fixed sizes; no Accessibility permission needed. Points are 1 pt inside the edge (macOS'
-    // resize band straddles it), so a window that can't be resized only gets a click on its
-    // border.
-    GuestWin g;
-    if (!lookup(window_id, g) || !app_layer(g.layer) || g.w <= 2 || g.h <= 2) return;
-    std::pair<int, int> off{0, 0};
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
-    }
-    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
-    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT;
-    const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
-    if (!left && !right && !bottom) return;
-    auto grab = [&](int rx, int ry, int rw, int rh, int& px, int& py) {
-        px = left ? rx : right ? rx + rw - 1 : rx + rw / 2;
-        py = bottom ? ry + rh - 1 : ry + rh / 2;
-    };
-    int px = 0, py = 0;
-    if (phase == 0) {
-        grab(g.x, g.y, g.w, g.h, px, py);
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            resize_anchor_ = {px, py};
-            resize_window_ = window_id;
-        }
-        queue_abs(px, py);
-        queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
-        // The first Windows step usually already moved the edge.
-    } else {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (resize_window_ != window_id) return;
-    }
-    // Target rectangle in runtime coordinates (the Windows window sits at runtime + offset).
-    grab(x - off.first, y - off.second, w, h, px, py);
-    queue_abs(px, py);
-    if (phase == 2) {
-        queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
-        std::lock_guard<std::mutex> lk(mu_);
-        resize_window_ = 0;
-        resize_end_ms_ = now_ms();
-        last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
     }
 }
 
@@ -2169,13 +2547,15 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     GuestWin g;
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
-        release_held_input(false);
-        if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        release_held_input(false);   // no-op on Linux (see on_mouse_button)
+        if (app_layer(g.layer)) { focused_host_id_.store(ev.window_id); host_focus_ms_.store(now_ms()); }
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
         // A real pointer press can focus naturally; injecting another click first
         // would turn an ordinary title-bar click into a double-click.
-        if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) focus_guest_window(g);
+        bool pressed;   // no global button state on Wayland: the buttons the guest holds from us
+        { std::lock_guard<std::mutex> lk(held_mu_); pressed = (held_buttons_ & 3u) != 0; }
+        if (!pressed) focus_guest_window(g);
         return true;
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Move)) {
@@ -2198,20 +2578,13 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // window menu): the Mac window takes that size, staying on the runtime's screen. The
         // Windows window keeps its place (its WM_MOVE already set the offset).
         if (!app_layer(g.layer) || ev.arg1 < 40 || ev.arg2 < 40) return true;
-        int sw = 0, sh = 0, top = 0;
+        Place p;
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (resize_window_ || now_ms() - resize_end_ms_ < 1000 || host_fullscreen_.count(g.wid)) return true;
-            sw = screen_w_; sh = screen_h_;
-            top = menubar_h_ > 0 ? menubar_h_ : 30;
+            if (std::abs(ev.arg1 - g.w) <= 4 && std::abs(ev.arg2 - g.h) <= 4) return true;
+            p = fit_place(g, ev.arg1, ev.arg2);
         }
-        if (std::abs(ev.arg1 - g.w) <= 4 && std::abs(ev.arg2 - g.h) <= 4) return true;
-        Place p;
-        p.wid = g.wid;
-        p.w = std::min(ev.arg1, sw);
-        p.h = std::min(ev.arg2, sh - top);
-        p.x = std::clamp(g.x, 0, std::max(0, sw - p.w));
-        p.y = std::clamp(g.y, top, std::max(top, sh - p.h));
         request_place(p);
         return true;
     }
@@ -2241,14 +2614,14 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // Another window covers the red button, or the window's buttons were never seen: bring
         // the app to the front first (a title-bar click to raise it could again hit a control),
         // then click.
-        std::thread([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click] {
+        helper([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click] {
             quick(gui_open_command(bundle), nullptr, 15000);
-            if (seen) { Sleep(300); click(x, y); return; }
+            if (seen) { idle(300); click(x, y); return; }
             // Up to ~500 ms for a frame of the window in front that shows the coloured buttons;
             // then the red button from the measured centre, else the seed spot (as before).
             int cx = x, cy = y;
             for (int waited = 0; waited < 500; waited += 50) {
-                Sleep(50);
+                idle(50);
                 std::lock_guard<std::mutex> lk(mu_);
                 const auto w = wins_.find(wid);
                 if (w == wins_.end()) return;   // closed meanwhile: nothing to click
@@ -2259,26 +2632,22 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
                 break;
             }
             click(cx, cy);
-        }).detach();
+        });
     }
     return true;
 }
 
+
+// No host origin is kept: Wayland clients have no global position, the compositor places the window.
 void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
-    const uint64_t id = kIdBase | g.wid;
     Place p;
     p.wid = g.wid;
-    p.has_host = true;
     if (on) {
         // Fill the runtime's screen below its menu bar, shown 1:1 on the monitor. Menus and
         // sheets of the app then open where the monitor shows them.
-        int l = 0, t = 0, r = 0, b = 0;
-        const float k = compositor_.ui_scale();
-        if (compositor_.window_screen_rect(id, l, t, r, b)) { p.host_x = std::lround(l / k); p.host_y = std::lround(t / k); }
         std::lock_guard<std::mutex> lk(mu_);
         if (host_fullscreen_.count(g.wid)) return;
-        const auto off = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(0, 0);
-        host_fullscreen_[g.wid] = {g.x, g.y, g.w, g.h, g.x + off.first, g.y + off.second};
+        host_fullscreen_[g.wid] = {g.x, g.y, g.w, g.h};
         const int top = menubar_h_ > 0 ? menubar_h_ : 30;
         p.x = 0; p.y = top; p.w = screen_w_; p.h = screen_h_ - top;
     } else {
@@ -2288,42 +2657,48 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
         const SavedFrame s = it->second;
         host_fullscreen_.erase(it);
         p.x = s.x; p.y = s.y; p.w = s.w; p.h = s.h;
-        p.host_x = s.host_x; p.host_y = s.host_y;
     }
     request_place(p);
 }
 
 void WindowStreamer::request_place(const Place& p) {
+    if (place_hook_) { place_hook_(p.wid, p.x, p.y, p.w, p.h); return; }
     {
         std::lock_guard<std::mutex> lk(mu_);
         place_req_[p.wid] = p;
         if (place_busy_) return;
         place_busy_ = true;
     }
-    std::thread([this] {
+    const bool started = helper([this] {
         for (;;) {
             // Windows sends a few sizes in a row (Snap animates): act on the last one.
-            Sleep(150);
+            const bool run = idle(150);
             Place next;
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (place_req_.empty() || !running_.load()) { place_req_.clear(); place_busy_ = false; return; }
+                if (place_req_.empty() || !run) { place_req_.clear(); place_busy_ = false; return; }
                 next = place_req_.begin()->second;
                 place_req_.erase(place_req_.begin());
             }
             drag_place(next);
         }
-    }).detach();
+    });
+    if (!started) {   // stopping: nothing runs, and a later start() may place again
+        std::lock_guard<std::mutex> lk(mu_);
+        place_req_.clear();
+        place_busy_ = false;
+    }
 }
 
 void WindowStreamer::drag_place(const Place& p) {
     // No Accessibility permission in the runtime: the window is moved by its title bar and sized
     // by its bottom-right corner with the pointer, as a person would.
-    for (int i = 0; i < 40; ++i) {
-        std::lock_guard<std::mutex> hk(held_mu_);
-        if (!held_buttons_) break;
-        if (i == 39) return;
-        Sleep(50);
+    for (int i = 0; i < 40; ++i) {   // the user's own press first (waited for without the lock)
+        {
+            std::lock_guard<std::mutex> hk(held_mu_);
+            if (!held_buttons_) break;
+        }
+        if (i == 39 || !idle(50)) return;
     }
     GuestWin g;
     int sw = 0, sh = 0;
@@ -2336,8 +2711,8 @@ void WindowStreamer::drag_place(const Place& p) {
         sw = screen_w_; sh = screen_h_;
         if (auto o = pid_offset_.find(g.pid); o != pid_offset_.end()) off = o->second;
     }
-    const int hx = p.has_host ? p.host_x : g.x + off.first;
-    const int hy = p.has_host ? p.host_y : g.y + off.second;
+    const int hx = g.x + off.first;
+    const int hy = g.y + off.second;
     auto current = [&](GuestWin& out) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = wins_.find(p.wid);
@@ -2347,7 +2722,7 @@ void WindowStreamer::drag_place(const Place& p) {
     };
     auto wait_for = [&](auto done) {
         for (int i = 0; i < 30; ++i) {
-            Sleep(50);
+            if (!idle(50)) return false;
             GuestWin c;
             if (!current(c)) return false;
             g = c;
@@ -2371,18 +2746,18 @@ void WindowStreamer::drag_place(const Place& p) {
         // landed where the previous drag had ended (the left edge was dragged twice, down to
         // the app's minimum size), and macOS picks the resize cursor on hover.
         queue_abs(sx + (sx > ex ? 1 : sx < ex ? -1 : 0), sy + (sy > ey ? 1 : sy < ey ? -1 : 0));
-        Sleep(80);
+        idle(80);
         queue_abs(sx, sy);
-        Sleep(60);
+        idle(60);
         queue_events(down);
-        Sleep(30);
+        idle(30);
         for (int s = 1; s <= kSteps; ++s) {
-            Sleep(16);
+            idle(16);
             queue_abs(sx + (ex - sx) * s / kSteps, sy + (ey - sy) * s / kSteps);
         }
-        Sleep(60);
+        idle(60);
         queue_events(up);
-        Sleep(60);
+        idle(60);
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (resize_window_ == (kIdBase | p.wid)) resize_window_ = 0;
@@ -2414,7 +2789,7 @@ void WindowStreamer::drag_place(const Place& p) {
     };
     // Edges that grow the window first, then those that shrink it: the app's minimum size is
     // never hit on the way, and the target lies on the screen.
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 2 && running_.load(); ++pass) {
         const bool grow = pass == 0;
         if (g.x != p.x && (p.x < g.x) == grow) {
             if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
@@ -2465,7 +2840,7 @@ void WindowStreamer::leave_native_fullscreen() {
         if (tries >= 3 || now_ms() - last < 6000) continue;
         last = now_ms(); ++tries;
         const uint64_t id = kIdBase | wid;
-        std::thread([this, id] {
+        helper([this, id] {
             // Control+Command+F: the app is frontmost in its full-screen Space.
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"ctrl\"}}}");
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\"}}}");
@@ -2476,7 +2851,7 @@ void WindowStreamer::leave_native_fullscreen() {
             // macOS animates out of the Space (~1 s); then the user still gets a fullscreen app,
             // WSM's own (the Mac window fills the screen, the Windows window the monitor).
             for (int i = 0; i < 40; ++i) {
-                Sleep(100);
+                if (!idle(100)) return;   // stopping: no fullscreen request after stop()
                 GuestWin g;
                 if (!lookup(id, g)) return;
                 std::lock_guard<std::mutex> lk(mu_);
@@ -2487,13 +2862,13 @@ void WindowStreamer::leave_native_fullscreen() {
             GuestWin last;
             int64_t still_since = now_ms();
             for (int i = 0; i < 60 && now_ms() - still_since < 900; ++i) {
-                Sleep(100);
+                if (!idle(100)) return;   // stopping: no fullscreen request after stop()
                 GuestWin g;
                 if (!lookup(id, g)) return;
                 if (g.x != last.x || g.y != last.y || g.w != last.w || g.h != last.h) { last = g; still_since = now_ms(); }
             }
-            compositor_.set_fullscreen(id, true);
-        }).detach();
+            sink_.set_state(id, desktop::WinState::Fullscreen);   // W4: its configure brings set_host_fullscreen
+        });
     }
 }
 

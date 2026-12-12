@@ -112,7 +112,7 @@ struct WindowFrameHeader {
 
 struct InputKeyEvent {
     uint64_t window_id = 0;
-    uint32_t vk_code = 0;
+    uint32_t evdev_code = 0; // Linux evdev key code (KEY_*), as the Wayland host delivers it
     uint32_t mac_keycode = 0;
     uint32_t modifiers = 0; // bit0=Shift, bit1=Ctrl, bit2=Alt/Opt, bit3=Cmd/Win
     uint8_t pressed = 0;

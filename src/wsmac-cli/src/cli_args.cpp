@@ -71,6 +71,16 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
             o.args.assign(rest.begin() + 1, rest.end());
             if (o.exec || o.cd || o.user || o.remove || o.verbose || o.online || o.usb) return fail(a + " takes no other option");
             return r;
+        } else if (a == "--config") {
+            // G1 (WSL-style): --config list | get <key> | set <key> <value> is the whole command line.
+            const std::vector<std::string> rest(argv.begin() + 1, argv.end());
+            const bool ok = i == 0 && !rest.empty() &&
+                            ((rest[0] == "list" && rest.size() == 1) || (rest[0] == "get" && rest.size() == 2) ||
+                             (rest[0] == "set" && rest.size() == 3));
+            if (!ok) return fail("usage: quince --config list | get <key> | set <key> <value>");
+            o.verb = Verb::Config;
+            o.args = rest;
+            return r;
         } else if (a == "--enable-file-access" || a == "--disable-file-access") {
             if (argv.size() != 1) return fail(a + " takes no other option");
             o.verb = Verb::FileAccess;

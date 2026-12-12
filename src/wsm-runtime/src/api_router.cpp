@@ -1,6 +1,7 @@
 #include "wsm/api_router.hpp"
 #include "wsm/tcp_owner.hpp"
 
+#include <stdexcept>
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
@@ -113,7 +114,12 @@ HttpResponse json_response(int status, const nlohmann::json& j) {
 ApiRouter::ApiRouter(std::string token, uint16_t port)
     : token_(std::move(token)), port_(port), state_(std::make_shared<State>()) {}
 
-void ApiRouter::add(Route r) { routes_.push_back(std::move(r)); }
+void ApiRouter::add(Route r) {
+    // A route registered twice would silently shadow one handler (the W7/M3 theme route did): fail loudly at start-up.
+    for (const auto& e : routes_)
+        if (e.method == r.method && e.path == r.path) throw std::logic_error("route registered twice: " + r.method + " " + r.path);
+    routes_.push_back(std::move(r));
+}
 
 bool is_qemu_image(std::string_view image_path) {
     const size_t slash = image_path.rfind('/');

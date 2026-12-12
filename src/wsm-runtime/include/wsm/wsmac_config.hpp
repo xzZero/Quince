@@ -211,8 +211,8 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             if (value == "reims-vgpu" || value == "vmware-svga") cfg.runtime_graphics = value;
             else warn("'" + value + "' is not reims-vgpu or vmware-svga; reims-vgpu used");
         } else if (key == "keyboard.preset") {
-            if (value == "windows-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
-            else warn("'" + value + "' is not windows-style or mac-style; default kept");
+            if (value == "pc-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
+            else warn("'" + value + "' is not pc-style or mac-style; default kept");
         } else if (key == "keyboard.translateShortcuts") {
             set_bool(cfg.keyboard.translate_shortcuts);
         } else if (key == "keyboard.captureSystemKeys") {
@@ -238,8 +238,8 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
 }
 
 // The keys the Manager may change (P6 U3), and whether a change applies at once ("now": read on
-// each use) or the next time macOS starts ("restart": read when the guest connects). interop.allow
-// is not here: its rules are a security boundary and stay file-only.
+// each use) or the next time macOS starts ("next-start": read when the guest connects or reims-ctl starts
+// it). interop.allow and the git credential keys are not here: security boundaries, file-only.
 struct WsmacSettableKey { const char* key; bool now; };
 inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"automount.enabled", false},          // guest setup at each share mount
@@ -252,11 +252,12 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"proxy.server", false},
     {"proxy.bypass", false},
     {"resources.maxDiskSize", true},       // read by each disk resize
+    {"runtime.graphics", false},           // G1: reims-ctl's graphics at the next start (round 6 C3)
     {"keyboard.preset", true},             // KB-1: given to the key path when saved
     {"keyboard.leftCtrl", true},
     {"keyboard.rightCtrl", true},
-    {"keyboard.leftWin", true},
-    {"keyboard.rightWin", true},
+    {"keyboard.leftSuper", true},
+    {"keyboard.rightSuper", true},
     {"keyboard.leftAlt", true},
     {"keyboard.rightAlt", true},
     {"keyboard.capsLock", true},
@@ -273,6 +274,8 @@ inline const WsmacSettableKey* find_settable_key(std::string_view key) {
 // Why value cannot be stored under key ("" = it can): an unknown or file-only key, a control
 // character (it would break the line), or the parser's own warning for it.
 inline std::string wsmac_config_value_error(std::string_view key, std::string_view value) {
+    if (key == "interop.allow" || key == "interop.gitCredentials" || key == "interop.gitCredentialHosts" || key == "ports.rules")
+        return "file only: this setting cannot be changed here, only in quince.conf";   // security boundaries (ports.rules: its own routes)
     if (!find_settable_key(key)) return "this setting cannot be changed here";
     if (value.size() > 1024) return "value is too long";
     for (unsigned char c : value)

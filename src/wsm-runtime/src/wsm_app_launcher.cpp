@@ -1,205 +1,244 @@
-// wsmaclaunch.exe — the target of every Mac app's Start menu and Desktop shortcut.
+// quince-launch: the target of every Mac app's .desktop Exec (WSMac's wsmaclaunch.exe on Linux).
+// It makes sure quinced is running, asks it to open or install, and reports through
+// org.freedesktop.Notifications (gdbus, run as an argv through trusted_binary, never a shell).
 //
-// A GUI-subsystem executable, so clicking a shortcut never flashes a console. It makes sure the
-// WSM service is running, asks it to open the app (the service wakes the macOS runtime when it
-// is asleep), and returns. If something goes wrong it says so in a normal Windows dialog.
-//
-//   wsmaclaunch.exe <bundle-id>          open an installed Mac app
-//   wsmaclaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
-//   wsmaclaunch.exe --background         start WSMac's service at sign-in (warms the runtime)
-#include <winsock2.h>
+//   quince-launch <bundle-id> [path-or-file-URI ...]   open an installed Mac app (with files)
+//   quince-launch --install <file>                     install a .dmg/.pkg/.zip/.app/...
+//   quince-launch --background                         start quinced at sign-in (warms the runtime)
+#include "wsm/app_launcher.hpp"
+
 #include "wsm/api_client.hpp"
-#include "wsm/api_listener.hpp"
 #include "wsm/api_token.hpp"
+#include "wsm/app_installer.hpp"
+#include "wsm/app_registry.hpp"
+#include "wsm/interop.hpp"
 #include "wsm/paths.hpp"
-#include "wsm/product.hpp"
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <shellapi.h>
-#include <commctrl.h>
+#include "wsm/uri_list.hpp"
 
-#include <nlohmann/json.hpp>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include <filesystem>
-#include <string>
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
 
-#pragma comment(lib, "ws2_32.lib")
+namespace wsm::runtime {
 
 namespace {
+namespace fs = std::filesystem;
 
-std::wstring exe_dir() {
-    wchar_t buf[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return std::filesystem::path(buf).parent_path().wstring();
-}
-
-SOCKET connect_wsmd() {
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return s;
-    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(wsm::product::kApiPort);
-    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-    if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) { closesocket(s); return INVALID_SOCKET; }
-    return s;
-}
-
-bool ensure_service() {
-    SOCKET s = connect_wsmd();
-    if (s != INVALID_SOCKET) { closesocket(s); return true; }
-    std::wstring path = exe_dir() + L"\\" + std::wstring(wsm::product::kDaemonExe);
-    STARTUPINFOW si{}; si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS,
-                        nullptr, exe_dir().c_str(), &si, &pi)) return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    for (int i = 0; i < 100; ++i) {
-        Sleep(100);
-        s = connect_wsmd();
-        if (s != INVALID_SOCKET) { closesocket(s); return true; }
-    }
-    return false;
-}
-
-// The API token wsmacd wrote on its first start; waits for it at most 5 s. "" if missing, or
-// if the API port's listener is not this install's wsmacd run by this user (never send it there).
-std::string api_token() {
-    const std::string root = wsm::core::resolve_wsm_root();
-    for (int i = 0; i < 50; ++i) {
-        if (auto token = wsm::core::read_api_token(root);
-            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::product::kApiPort))
-            return *token;
-        Sleep(100);
-    }
-    return {};
-}
-
-// The reply body as JSON; a discarded value when there was no reply or it isn't JSON.
-nlohmann::json call(const std::string& method, const std::string& path, const std::string& token,
-                    const nlohmann::json& body, DWORD timeout_ms) {
-    const auto reply = wsm::api::request(method, path, token, method == "POST" ? body.dump() : std::string(), timeout_ms);
-    if (reply.status == 0) return nlohmann::json(nlohmann::json::value_t::discarded);
-    return nlohmann::json::parse(reply.body, nullptr, false);
-}
+constexpr size_t kMaxFiles = 32;
 
 std::string text_field(const nlohmann::json& j, const char* key) {
     return j.is_object() && j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string();
 }
 
-void error_box(const std::wstring& msg) {
-    MessageBoxW(nullptr, msg.c_str(), L"WSMac", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+} // namespace
+
+std::variant<LaunchArgs, std::string> parse_launch_args(int argc, char** argv) {
+    std::vector<std::string> a;
+    for (int i = 1; i < argc; ++i) a.emplace_back(argv[i]);
+    const std::string usage = "This shortcut doesn't name an app. Remove it and add the app again in Quince.";
+    if (a.empty()) return usage;
+    LaunchArgs out;
+    if (a[0] == "--background") {
+        out.mode = LaunchArgs::Background;
+        return out;
+    }
+    size_t at = 1;   // --install: index of the file
+    if (a[0] == "--install") {
+        out.mode = LaunchArgs::Install;
+        if (a.size() > 1 && a[1] == "--") at = 2;
+        if (a.size() != at + 1 || a[at].empty()) return "--install needs one file.";
+        out.bundle = fs::absolute(a[at]).string();
+        return out;
+    }
+    if (a[0] == "--") a.erase(a.begin());   // strict argv: -- ends the options
+    if (a.empty() || !valid_desktop_bundle_id(a[0])) return usage;
+    out.bundle = a[0];
+    for (size_t i = 1; i < a.size(); ++i) {
+        std::string path = a[i];
+        if (path.rfind("file:", 0) == 0) {
+            const auto got = parse_uri_list(path);
+            if (got.size() != 1) return "Not a local file: " + path;
+            path = got[0];
+        } else if (path.find("://") != std::string::npos) {
+            return "Not a local file: " + path;
+        }
+        if (path.empty() || path.find('\0') != std::string::npos) return "Not a local file.";
+        out.files.push_back(fs::absolute(path).string());
+        if (out.files.size() > kMaxFiles) return "At most 32 files can be opened at once.";
+    }
+    return out;
 }
 
-std::wstring widen(const std::string& s) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
-    return w;
+nlohmann::json launch_body(const LaunchArgs& a, const char* activation_token_env) {
+    nlohmann::json j = {{"id", a.bundle}, {"files", a.files}};
+    if (const char* t = activation_token_env ? std::getenv(activation_token_env) : nullptr; t && *t) j["activation_token"] = t;
+    return j;
+}
+
+std::string gvariant_quote(std::string_view s) {
+    std::string out = "'";
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        std::string piece;
+        if (c < 0x20 || c == 0x7f) { ++i; continue; }
+        if (c == '\'' || c == '\\') piece = std::string("\\") + static_cast<char>(c);
+        else if (c < 0x80) piece = std::string(1, static_cast<char>(c));
+        else {
+            // shortcut: structure only (lead + continuation bytes), overlong forms are not rejected.
+            len = c >= 0xf0 && c < 0xf8 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+            bool good = len != 0 && i + len <= s.size() && c < 0xf8;
+            for (size_t k = 1; good && k < len; ++k) good = (static_cast<unsigned char>(s[i + k]) & 0xc0) == 0x80;
+            if (!good) { ++i; continue; }
+            piece = std::string(s.substr(i, len));
+        }
+        if (out.size() + piece.size() + 1 > 1024) break;
+        out += piece;
+        i += len;
+    }
+    return out + "'";
+}
+
+std::vector<std::string> notify_argv(std::string_view summary, std::string_view body, uint32_t replaces_id) {
+    return {"/usr/bin/gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path",
+            "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+            "'Quince'", std::to_string(replaces_id), "'quince'", gvariant_quote(summary), gvariant_quote(body), "[]", "{}", "5000"};
+}
+
+namespace {
+
+// gdbus, only when trusted_binary holds; its reply "(uint32 N,)" gives the notification id. 0: unknown.
+uint32_t run_gdbus(const std::vector<std::string>& argv) {
+    if (argv.empty() || !trusted_binary(argv[0], {})) return 0;
+    int out = -1;
+    SpawnOptions o;
+    o.stdout_read = &out;
+    o.die_with_parent = false;
+    const pid_t pid = spawn_owned(argv, o);
+    if (pid < 0) return 0;
+    std::string text;
+    char buf[256];
+    for (ssize_t n; text.size() < 4096 && (n = ::read(out, buf, sizeof buf)) > 0;) text.append(buf, static_cast<size_t>(n));
+    ::close(out);
+    if (!wait_owned(pid, std::chrono::seconds(5))) kill_owned(pid, std::chrono::milliseconds(200));
+    const size_t at = text.find("uint32 ");
+    return at == std::string::npos ? 0 : static_cast<uint32_t>(std::strtoul(text.c_str() + at + 7, nullptr, 10));
+}
+
+std::string api_token() {
+    const std::string root = wsm::core::resolve_wsm_root();
+    for (int i = 0; i < 50; ++i) {
+        if (auto token = wsm::core::read_api_token(root);
+            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::core::api_port()))
+            return *token;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return {};
+}
+
+// One notification that later calls replace.
+struct Notifier {
+    const LauncherDeps& d;
+    uint32_t id = 0;
+    void show(std::string_view summary, std::string_view body) {
+        if (const uint32_t got = d.notify(notify_argv(summary, body, id))) id = got;
+    }
+};
+
+std::string show_name(const std::string& file) {
+    return fs::path(file).filename().string();
+}
+
+int install(const LaunchArgs& a, const LauncherDeps& d, const std::string& token, Notifier& n) {
+    const fs::path file = a.bundle;
+    struct stat st{};
+    const bool app = file.extension() == ".app" || file.extension() == ".APP";
+    if (!install_kind_of(file) || ::stat(file.c_str(), &st) != 0 || !(S_ISREG(st.st_mode) || (app && S_ISDIR(st.st_mode)))) {
+        n.show("Can't install " + show_name(a.bundle), "Quince installs .dmg, .pkg, .zip, .tar, .xip and .app files.");
+        return 2;
+    }
+    const auto r = wsm::api::request("POST", "/api/apps/install", token,
+                                     nlohmann::json{{"path", a.bundle}, {"chosen_by_user", true}}.dump(), 60000, d.port);
+    const auto j = nlohmann::json::parse(r.body, nullptr, false);
+    if (r.status == 0 || !j.is_object()) { n.show("Quince didn't respond", "Quince's service didn't answer."); return 1; }
+    if (!j.value("ok", false)) { n.show("Can't install " + show_name(a.bundle), text_field(j, "error")); return 1; }
+    const std::string name = show_name(a.bundle);
+    std::string last;
+    for (int i = 0; i < d.install_polls; ++i) {
+        std::this_thread::sleep_for(d.poll);
+        const auto s = nlohmann::json::parse(wsm::api::request("GET", "/api/apps/install/status", token, {}, 10000, d.port).body, nullptr, false);
+        if (!s.is_object()) continue;
+        if (s.value("done", false)) {
+            if (!s.value("ok", true)) { n.show("Can't install " + name, text_field(s, "error")); return 1; }
+            n.show(name + " installed", "");
+            return 0;
+        }
+        const std::string line = text_field(s, "stage") + " " + std::to_string(s.value("percent", 0)) + "%";
+        if (line != last) { n.show("Installing " + name, line); last = line; }
+    }
+    n.show("Installing " + name, "Still working. Open Quince to follow it.");
+    return 0;
 }
 
 } // namespace
 
-std::string utf8(const std::wstring& w) {
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string s(n > 0 ? n - 1 : 0, '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-// Progress dialog for an install started from Explorer. The service does the work; this
-// polls its status and closes when the app is installed (the app then opens by itself).
-struct InstallUi { nlohmann::json result; std::string token; };
-
-HRESULT CALLBACK install_cb(HWND h, UINT msg, WPARAM, LPARAM, LONG_PTR ref) {
-    auto* ui = reinterpret_cast<InstallUi*>(ref);
-    if (msg == TDN_CREATED) {
-        SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 100));
-    } else if (msg == TDN_TIMER) {
-        const nlohmann::json st = call("GET", "/api/apps/install/status", ui->token, {}, 10000);
-        if (!st.is_object()) return S_OK;
-        SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, st.value("percent", 0), 0);
-        std::wstring stage = widen(text_field(st, "stage"));
-        SendMessageW(h, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, reinterpret_cast<LPARAM>(stage.c_str()));
-        if (st.value("done", false)) {
-            ui->result = st;
-            SendMessageW(h, TDM_CLICK_BUTTON, IDOK, 0);
-        }
-    }
-    return S_OK;
-}
-
-int install(const std::wstring& file, const std::string& token) {
-    std::wstring name = std::filesystem::path(file).filename().wstring();
-    const nlohmann::json r = call("POST", "/api/apps/install", token, {{"path", utf8(file)}}, 60000);
-    if (!r.is_object()) { error_box(L"WSMac's service didn't respond."); return 1; }
-    if (!r.value("ok", false)) { error_box(widen(text_field(r, "error"))); return 1; }
-
-    InstallUi ui;
-    ui.token = token;
-    TASKDIALOGCONFIG c{};
-    c.cbSize = sizeof(c);
-    c.dwFlags = TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-    c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-    c.pszWindowTitle = L"WSMac";
-    std::wstring head = L"Installing " + name;
-    c.pszMainInstruction = head.c_str();
-    c.pszContent = L"Getting ready";
-    c.pszFooter = L"You can close this window. The app opens when it's ready.";
-    c.pfCallback = install_cb;
-    c.lpCallbackData = reinterpret_cast<LONG_PTR>(&ui);
-    using TdiFn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
-    HMODULE cc = LoadLibraryW(L"comctl32.dll");
-    auto tdi = cc ? reinterpret_cast<TdiFn>(GetProcAddress(cc, "TaskDialogIndirect")) : nullptr;
-    if (tdi) {
-        tdi(&c, nullptr, nullptr, nullptr);
-    } else {
-        for (int i = 0; i < 3600 && ui.result.is_null(); ++i) {
-            Sleep(1000);
-            const nlohmann::json st = call("GET", "/api/apps/install/status", token, {}, 10000);
-            if (st.is_object() && st.value("done", false)) ui.result = st;
-        }
-    }
-    if (ui.result.is_object() && !ui.result.value("ok", true)) {
-        error_box(widen(text_field(ui.result, "error")));
+int run_launcher(const LaunchArgs& a, const LauncherDeps& d) {
+    Notifier n{d};
+    // The activation token goes in the body, then leaves the environment (nothing else inherits it).
+    const nlohmann::json body = a.mode == LaunchArgs::Open ? launch_body(a, "XDG_ACTIVATION_TOKEN") : nlohmann::json();
+    ::unsetenv("XDG_ACTIVATION_TOKEN");
+    if (const std::string why = d.ensure(d.exe_dir, d.port); !why.empty()) {
+        if (a.mode != LaunchArgs::Background) n.show("Quince's service couldn't start", why);
         return 1;
     }
-    return 0;
-}
+    if (a.mode == LaunchArgs::Background) return 0;
+    const std::string token = d.token();
+    if (token.empty()) { n.show("Quince's service didn't start", "Open Quince to see what's wrong."); return 1; }
+    if (a.mode == LaunchArgs::Install) return install(a, d, token, n);
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    int argc = 0;
-    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc < 2) { error_box(L"This shortcut doesn't name an app. Remove it and add the app again in WSMac."); return 2; }
-    if (std::wstring(argv[1]) == L"--background") {
-        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        ensure_service();
-        return 0;
-    }
-    if (std::wstring(argv[1]) == L"--install" || std::wstring(argv[1]) == L"open") {
-        if (argc < 3) return 2;
-        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSMac's service couldn't start."); return 1; }
-        const std::string token = api_token();
-        if (token.empty()) { error_box(L"WSMac's service didn't start."); return 1; }
-        AllowSetForegroundWindow(ASFW_ANY);
-        return install(argv[2], token);
-    }
-    const std::string id = utf8(argv[1]);
-
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-    if (!ensure_service()) { error_box(L"The macOS runtime couldn't start. Open WSMac to see what's wrong."); return 1; }
-    const std::string token = api_token();
-    if (token.empty()) { error_box(L"WSMac's service didn't start."); return 1; }
-
-    // Let the service bring the app's window to the front (the user just clicked its shortcut).
-    AllowSetForegroundWindow(ASFW_ANY);
     // The launch job may boot macOS first (minutes); wait for it at most 15 minutes.
-    const nlohmann::json r = wsm::api::run_job("/api/apps/launch", {{"id", id}}, token, 900000).value_or(nlohmann::json());
-    WSACleanup();
-    if (!r.is_object()) { error_box(L"The macOS runtime didn't respond. Open WSMac to see what's wrong."); return 1; }
-    if (!r.value("ok", false)) {
-        std::string e = text_field(r, "error");
-        error_box(e.empty() ? L"The app couldn't be opened." : widen(e));
+    const auto start = std::chrono::steady_clock::now();
+    bool shown = false;
+    const auto r = wsm::api::run_job("/api/apps/launch", body, token, 900000, d.port, [&](const nlohmann::json&) {
+        if (!shown && std::chrono::steady_clock::now() - start >= d.slow) {
+            shown = true;
+            n.show("Starting macOS…", a.bundle + " opens when macOS is ready.");
+        }
+    });
+    if (!r || !r->is_object()) { n.show("Quince didn't respond", "The macOS runtime didn't respond. Open Quince to see what's wrong."); return 1; }
+    if (!r->value("ok", false)) {
+        const std::string e = text_field(*r, "error");
+        n.show("Couldn't open " + a.bundle, e.empty() ? "The app couldn't be opened." : e);
         return 1;
     }
+    if (shown) n.show(a.bundle + " is open", "");
     return 0;
 }
+
+LauncherDeps default_launcher_deps() {
+    LauncherDeps d;
+    d.port = wsm::core::api_port();
+    d.exe_dir = wsm::core::exe_dir();
+    d.ensure = [](const fs::path& dir, uint16_t port) { return wsm::api::ensure_service(dir, port); };
+    d.token = api_token;
+    d.notify = run_gdbus;
+    return d;
+}
+
+} // namespace wsm::runtime
+
+#ifndef QUINCE_LAUNCH_NO_MAIN
+int main(int argc, char** argv) {
+    const auto parsed = wsm::runtime::parse_launch_args(argc, argv);
+    const auto d = wsm::runtime::default_launcher_deps();
+    if (const auto* why = std::get_if<std::string>(&parsed)) {
+        std::cerr << "quince-launch: " << *why << "\n";
+        wsm::runtime::Notifier{d}.show("Quince", *why);
+        return 2;
+    }
+    return wsm::runtime::run_launcher(std::get<wsm::runtime::LaunchArgs>(parsed), d);
+}
+#endif
