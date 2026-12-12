@@ -14,6 +14,9 @@
 #include <utility>
 #include <vector>
 
+struct xkb_state;
+struct xkb_compose_state;
+
 namespace wsm::desktop {
 
 struct HostEvents {              // called on the Wayland thread; must not block
@@ -21,7 +24,11 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, double x_px, double y_px)> pointer;
     std::function<void(uint64_t id, const char* qemu_button, bool down)> button;  // "left" "right" "middle" "side" "extra"
     std::function<void(uint64_t id, double dx, double dy)> scroll;           // in wheel notches (value120 / 120; 15 px per notch)
-    std::function<void(uint64_t id, uint32_t evdev, bool down)> key;
+    std::function<void(uint64_t id, uint32_t evdev, bool down, const KeyInfo& info)> key;   // info: N2a, from the host keymap
+    // P6 N2a: text from zwp_text_input_v3 commits (IBus: dead keys, compose, IMEs) and xkb compose results.
+    std::function<void(uint64_t id, std::string utf8)> text;
+    // [experimental] textInput: true = enable zwp_text_input_v3 on our surfaces. Empty or false: never enabled.
+    std::function<bool()> text_input_on;
     std::function<void(uint64_t id, bool focused)> focus;
     std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
@@ -32,6 +39,11 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, std::vector<std::string> uris, double x_px, double y_px)> drop;
     std::function<void()> display_lost;
 };
+
+// P6 N2a: what the key evdev makes now on the host layout (state after the compositor's modifiers).
+// compose (may be null) is fed on presses: a key that starts or continues a sequence is dead, and a
+// finished sequence's text goes to *composed (the key itself is then dead too).
+KeyInfo xkb_key_info(xkb_state* state, xkb_compose_state* compose, uint32_t evdev, bool down, std::string* composed);
 
 // Pure parts, tested without a compositor.
 class FramePacer {               // one per surface

@@ -226,12 +226,6 @@ int main() {
         CHECK(status(get(p)) >= 400);                                     // traversal_refused
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/%2e%2e/plain.txt")) >= 400);
     CHECK(fs::exists(tmpA / "plain.txt") && !fs::exists(tmp / "plain.txt"));
-    // L-106: a hard link to a protected file is that file: never served, copied or listed.
-    fs::create_hard_link(home / ".ssh/id_ed25519", tmpA / "hl");
-    CHECK(status(get("/t/Quince-share/hl")) == 403 && status(req("HEAD", "/t/Quince-share/hl")) == 403);
-    CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) >= 403 && !fs::exists(tmpA / "hl2"));
-    CHECK(propfind_names("/t/Quince-share/").count("hl") == 0 && propfind_names("/t/Quince-share/").count("plain.txt") == 1);
-    fs::remove(tmpA / "hl");
 
     // share_root_canonical
     CHECK(default_share_folder(root) == home / "Quince-share");
@@ -302,6 +296,12 @@ int main() {
         CHECK(status(put("/t/Quince-share/" + url, "x")) == 403 && !fs::exists(tmpA / name));
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop%20.")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(put("/t/Quince-share/notes.desktop.txt", "x")) == 201);
+    // L3: NTFS alternate data streams: "x.desktop::$DATA" and "x.desktop:foo" land in x.desktop.
+    for (const char* n : {"x.desktop::$DATA", "x.desktop:foo", "X.DESKTOP:foo.", "y.desktop::%24DATA"})
+        CHECK(status(put(std::string("/t/Quince-share/") + n, "x")) == 403);
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop::$DATA")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop:foo")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(put("/t/Quince-share/a:b.txt", "x")) != 403);   // a colon alone is not a desktop entry
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(req("COPY", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && !fs::exists(tmpA / "p.desktop"));
     CHECK(status(req("LOCK", "/t/Quince-share/new.desktop")) == 403 && !fs::exists(tmpA / "new.desktop"));

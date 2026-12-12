@@ -4,8 +4,13 @@
 
 #include "support/fake_sink.hpp"
 
+#include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
+
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -156,6 +161,19 @@ public:
     explicit FakeCompositor(int fd) : fd_(fd), th_([this] { loop(); }) {}
     ~FakeCompositor() { stop(); }
     void send_configure() { std::lock_guard<std::mutex> l(mu_); want_configure_ = true; }
+    // wl_keyboard.keymap(format, fd, size): the fd rides in SCM_RIGHTS, so this does not use send().
+    void send_keymap(int fd, uint32_t size) {
+        std::lock_guard<std::mutex> l(mu_);
+        uint32_t m[4] = {kbd_, (16u << 16) | 0, 1, size};   // format 1 = XKB_V1
+        iovec iov{m, sizeof m};
+        alignas(cmsghdr) char cb[CMSG_SPACE(sizeof(int))] = {};
+        msghdr mh{};
+        mh.msg_iov = &iov; mh.msg_iovlen = 1; mh.msg_control = cb; mh.msg_controllen = sizeof cb;
+        cmsghdr* c = CMSG_FIRSTHDR(&mh);
+        c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(c), &fd, sizeof fd);
+        if (::sendmsg(fd_, &mh, MSG_NOSIGNAL) < 0) std::perror("sendmsg keymap");
+    }
     void send_keyboard_enter() { std::lock_guard<std::mutex> l(mu_); want_enter_ = true; }   // on the first window
     void stop() { quit_ = true; if (th_.joinable()) th_.join(); }
     std::vector<Commit> commits() { std::lock_guard<std::mutex> l(mu_); return commits_; }
@@ -389,6 +407,39 @@ static void destroy_ends_keyboard_focus() {
     CHECK(focus.size() == 2 && focus[0] == std::make_pair(d.id, true) && focus[1] == std::make_pair(d.id, false));
 }
 
+// L1: a keymap whose size exceeds the file must not be mapped (SIGBUS on read); the host keeps its state.
+static void keymap_larger_than_file() {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    FakeCompositor comp(sv[1]);
+    std::atomic<int> configures{0}, focus_on{0};
+    HostEvents ev;
+    ev.configure = [&](uint64_t, int, int, WinState) { ++configures; };
+    ev.focus = [&](uint64_t, bool on) { if (on) ++focus_on; };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    if (!host) return;
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    d.app_id = "quince.com.apple.TextEdit";
+    host->upsert(d);
+    CHECK(wait_for([&] { return configures >= 1; }));
+    int mfd = ::memfd_create("keymap", MFD_CLOEXEC);
+    CHECK(mfd >= 0);
+    if (mfd < 0) return;
+    const std::string page(4096, 'a');   // no NUL: a read past the file end faults
+    CHECK(::write(mfd, page.data(), page.size()) == ssize_t(page.size()));
+    comp.send_keymap(mfd, 8192);
+    ::close(mfd);
+    comp.send_keyboard_enter();   // a later event still arrives, so the host survived
+    CHECK(wait_for([&] { return focus_on == 1; }));
+}
+
 // P3 W4 fix 1: a frame with transparent rounded corners, w x h, radius r (alpha 0 outside the arc).
 static std::vector<uint8_t> rounded_frame(int w, int h, int r) {
     std::vector<uint8_t> px(size_t(w) * h * 4, 0xff);
@@ -551,6 +602,98 @@ static void fake_sink_lines() {
     CHECK(s.stats(d.id).presented == 1);
 }
 
+// P6 N2a: KeyInfo from a German keymap (compiled from names; installed xkb data, no compositor),
+// and dead acute + e through the locale's Compose table.
+static void german_key_info() {
+    xkb_context* ctx = xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
+    const xkb_rule_names de{"evdev", "pc105", "de", "", ""};
+    xkb_keymap* km = ctx ? xkb_keymap_new_from_names(ctx, &de, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+    CHECK(km);
+    if (!km) return;
+    xkb_state* st = xkb_state_new(km);
+    xkb_compose_table* tbl = xkb_compose_table_new_from_locale(ctx, "en_US.UTF-8", XKB_COMPOSE_COMPILE_NO_FLAGS);
+    CHECK(tbl);
+    xkb_compose_state* cs = tbl ? xkb_compose_state_new(tbl, XKB_COMPOSE_STATE_NO_FLAGS) : nullptr;
+    std::string text;
+    KeyInfo k = xkb_key_info(st, cs, KEY_Y, true, &text);
+    CHECK(k.produced == U'z' && k.level1_sym == XKB_KEY_z && !k.dead && !k.mods.shift && text.empty());
+    CHECK(wsm::runtime::route_key(KEY_Y, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Text);
+    xkb_state_update_key(st, KEY_RIGHTALT + 8, XKB_KEY_DOWN);   // AltGr
+    k = xkb_key_info(st, cs, KEY_Q, true, &text);
+    CHECK(k.produced == U'@' && k.mods.altgr && !k.mods.ctrl && k.level1_sym == XKB_KEY_q);
+    CHECK(wsm::runtime::route_key(KEY_Q, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Text);
+    xkb_state_update_key(st, KEY_RIGHTALT + 8, XKB_KEY_UP);
+    xkb_state_update_key(st, KEY_LEFTCTRL + 8, XKB_KEY_DOWN);
+    k = xkb_key_info(st, cs, KEY_Y, true, &text);
+    CHECK(k.mods.ctrl && k.level1_sym == XKB_KEY_z && wsm::runtime::shortcut_qcode(k.level1_sym) == "z");
+    CHECK(wsm::runtime::route_key(KEY_Y, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Key);
+    xkb_state_update_key(st, KEY_LEFTCTRL + 8, XKB_KEY_UP);
+    k = xkb_key_info(st, cs, KEY_EQUAL, true, &text);   // dead acute: swallowed, starts a sequence
+    CHECK(k.dead && text.empty());
+    k = xkb_key_info(st, cs, KEY_EQUAL, false, &text);  // its release feeds nothing
+    CHECK(text.empty());
+    k = xkb_key_info(st, cs, KEY_E, true, &text);       // acute + e: the text "é", the key itself swallowed
+    CHECK(k.dead && text == "\xc3\xa9");
+    text.clear();
+    k = xkb_key_info(st, cs, KEY_E, true, &text);       // the sequence is over: a plain e
+    CHECK(!k.dead && k.produced == U'e' && text.empty());
+    k = xkb_key_info(nullptr, nullptr, KEY_Y, true, &text);   // no keymap yet: a positional key
+    CHECK(k.produced == 0 && !k.dead && k.level1_sym == 0);
+    if (cs) xkb_compose_state_unref(cs);
+    if (tbl) xkb_compose_table_unref(tbl);
+    xkb_state_unref(st);
+    xkb_keymap_unref(km);
+    xkb_context_unref(ctx);
+}
+
+// P6 N2a review: with [experimental] textInput off the host never binds zwp_text_input_manager_v3 (so it
+// never creates a zwp_text_input_v3), and mutter/IBus see the same client as before. The peer advertises
+// the manager and a seat, then records everything the client sends.
+static std::string client_requests(bool text_on) {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return {}; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    std::string got;
+    std::thread peer([fd = sv[1], &got] {
+        read_some(fd, 24);   // get_registry + sync
+        std::vector<uint32_t> m;
+        put(m, 2, 0, global(1, "wl_compositor", 4));
+        put(m, 2, 0, global(2, "wl_shm", 1));
+        put(m, 2, 0, global(3, "xdg_wm_base", 2));
+        put(m, 2, 0, global(4, "wp_viewporter", 1));
+        put(m, 2, 0, global(5, "wl_seat", 5));
+        put(m, 2, 0, global(6, "zwp_text_input_manager_v3", 1));
+        put(m, 3, 0, {1});   // wl_callback.done
+        put(m, 1, 1, {3});   // wl_display.delete_id
+        if (::write(fd, m.data(), m.size() * 4) < 0) std::perror("peer write");
+        char buf[4096];
+        for (;;) {   // until the client has been quiet for 500 ms
+            pollfd p{fd, POLLIN, 0};
+            if (::poll(&p, 1, 500) <= 0) break;
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n <= 0) break;
+            got.append(buf, size_t(n));
+        }
+        ::close(fd);
+    });
+    HostEvents ev;
+    ev.text_input_on = [text_on] { return text_on; };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    peer.join();
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    host.reset();
+    return got;
+}
+static void text_input_only_when_on() {
+    const std::string off = client_requests(false), on = client_requests(true);
+    CHECK(off.find("wl_seat") != std::string::npos);                          // the peer saw the binds
+    CHECK(off.find("zwp_text_input_manager_v3") == std::string::npos);        // off: no text-input object at all
+    CHECK(on.find("zwp_text_input_manager_v3") != std::string::npos);         // on: bound (the test sees binds)
+}
+
 int main() {
     frame_pacer();
     frame_replaced_counts_skipped();
@@ -561,10 +704,13 @@ int main() {
     fake_sink_lines();
     popup_teardown_order();
     destroy_ends_keyboard_focus();
+    keymap_larger_than_file();
     input_region_rects();
     input_region_sent_on_change();
     scale_change_refreshes_viewport();
     lazy_desktop();
+    german_key_info();
+    text_input_only_when_on();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }
