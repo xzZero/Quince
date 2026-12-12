@@ -93,6 +93,10 @@ fi
 CARGO_HOME_V=${CARGO_HOME:-"<CARGO_HOME>"}
 CMAKE="$REPO/scripts/cmake-sdl-wrapper.sh"
 RUSTFLAGS="--remap-path-prefix=$WORK=/quince-src --remap-path-prefix=$CARGO_HOME_V=/cargo"
+# Deterministic codegen: the crate's .cargo/config.toml sets rustflags -Zthreads=0 (parallel front end, as many threads as cores) for the
+# release profile, which gave different code in ~30 functions from two runs of one commit (P8 B3). One front-end thread and one codegen
+# unit, through the profile's own environment overrides, so RUSTFLAGS (the path maps) and the crate's other settings stay as they are.
+PROFILE_ENV="CARGO_PROFILE_RELEASE_RUSTFLAGS=-Zthreads=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1"
 # QEMU's features: exactly what Quince runs (q35 + KVM, usb-host passthrough, user networking, VNC and
 # qemu-img), nothing the host happens to have. reims-vgpu's own Makefile adds the target list and
 # --enable-reims-vgpu. vvfat (setup's payload stick) and PulseAudio (-audiodev pa; PipeWire hosts run
@@ -108,6 +112,7 @@ if [[ ${QUINCE_BUILD_DRY:-} == 1 ]]; then
   echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
   echo "CMAKE=$CMAKE"
   echo "RUSTFLAGS=$RUSTFLAGS"
+  echo "$PROFILE_ENV"
   echo "QEMU_CONFIGURE=$QEMU_CONFIGURE"
   echo "make QEMU_CONFIGURE=$QEMU_CONFIGURE_MAKE"
   echo "reims-ctl: no clang (no arm64 Ambrosia module)"
@@ -135,6 +140,7 @@ done
 # OUT is replaced at the end: only an empty folder, a folder this script made, or nothing, and never the repo.
 [[ -z $(ls -A "$OUT" 2>/dev/null) || -f $OUT/.build-qemu-reims-out ]] || die "$OUT exists and is not a build-qemu-reims output dir"
 case $REPO/ in "$OUT"/*) die "OUT $OUT contains the repository" ;; esac
+export $PROFILE_ENV
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" CARGO_BUILD_JOBS="$JOBS" CMAKE RUSTFLAGS
 
 # WORK starts empty: a reproducible build is a clean build.
