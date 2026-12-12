@@ -86,8 +86,13 @@ grep -qx gcc <<<"$c" || fail "closure: an installed package is missing"
 grep -qx make <<<"$c" && fail "closure: a package dpkg does not have installed is kept"
 
 # pins: a runner package newer than the snapshot candidate (git from a PPA) is pinned to the candidate; equal or absent ones are not.
-out=$(printf "git:\n  Installed: 1:2.56.1-0ppa1\n  Candidate: 1:2.43.0-1\n  Version table:\n\ncurl:\n  Installed: 1\n  Candidate: 1\n\nnew:\n  Installed: (none)\n  Candidate: 3\n" | bash $chk policy-pins)
+# The candidate apt reports can be the installed version (a runner preference or PPA pin): pins and policy-ok must agree.
+gitp=$(printf 'git:\n  Installed: 1:2.56.1-0ppa1\n  Candidate: 1:2.56.1-0ppa1\n  Version table:\n *** 1:2.56.1-0ppa1 1001\n        100 /var/lib/dpkg/status\n     1:2.43.0-1 500\n        500 http://s/ noble/main amd64 Packages\n\ncurl:\n  Installed: 1\n  Candidate: 1\n  Version table:\n *** 1 500\n        500 http://s/ noble/main amd64 Packages\n        100 /var/lib/dpkg/status\n\nnew:\n  Installed: (none)\n  Candidate: 3\n  Version table:\n     3 500\n        500 http://s/ noble/main amd64 Packages\n')
+out=$(bash $chk policy-pins <<<"$gitp") || fail "pins: failed on a pinnable package"
 [[ $out == "git=1:2.43.0-1" ]] || fail "pins: wrong pins: $out"
+out=$(bash $chk policy-ok <<<"$gitp") && fail "policy-ok accepted what pins would pin"; grep -qx "bad: git" <<<"$out" || fail "policy-ok: git not named: $out"
+nosnap=$(printf 'git:\n  Installed: 1:2.56.1\n  Candidate: 1:2.56.1\n  Version table:\n *** 1:2.56.1 100\n        100 /var/lib/dpkg/status\n')
+err=$(bash $chk policy-pins <<<"$nosnap" 2>&1) && fail "pins: printed success for a package with no snapshot version"; grep -q "no snapshot version of git" <<<"$err" || fail "pins: not loud: $err"
 
 # Batched policy: two packages in one output, the second one bad, is named; both good passes.
 good=$(printf "a:\n  Installed: 1\n  Candidate: 1\n  Version table:\n *** 1 500\n        500 http://s/ noble/main amd64 Packages\n        100 /var/lib/dpkg/status\n")
@@ -109,6 +114,7 @@ grep -q "tee apt-update.log" "$w" && grep -q "check-apt-snapshot.sh update-log" 
 grep -q "check-apt-snapshot.sh closure" "$w" && grep -q "install --snapshot \"\$UBUNTU_SNAPSHOT\" -y --no-install-recommends" "$w" || fail "workflow: no closure upgrade to the snapshot"
 grep -q -- "--allow-downgrades \$pins" "$w" && [[ $(grep -c -- --allow-downgrades "$w") == 1 ]] || fail "workflow: downgrades only for the pins"
 grep -q "check-apt-snapshot.sh pins" "$w" || fail "workflow: no pins step"
+grep -q "rm -rf /etc/apt/preferences.d" "$w" && grep -q "apt-mark unhold" "$w" || fail "workflow: apt preferences and holds stay"
 grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
 grep -q '^  workflow_dispatch:' "$w" || fail "workflow: workflow_dispatch"
 grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"
