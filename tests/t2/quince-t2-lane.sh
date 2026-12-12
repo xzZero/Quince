@@ -17,7 +17,8 @@ export LC_ALL=C
 
 die() { local rc=$1; shift; echo "quince-t2-lane: $*" >&2; exit "$rc"; }
 ledger() {  # kind what where remove
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$1" "$2" "$3" "$(du -sh "$3" 2>/dev/null | cut -f1 || echo -)" "$4" >>"$LEDGER"
+    local sz; sz=$(du -sh "$3" 2>/dev/null | cut -f1) || true; sz=${sz:--}
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$1" "$2" "$3" "$sz" "$4" >>"$LEDGER"
 }
 devof() { stat -c %d "$1"; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die 2 "bad name '$1'"; }
@@ -26,7 +27,9 @@ name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die 2 "bad name '$1'"; }
 load_env() {
     systemctl() { return 0; }
     # shellcheck disable=SC1090
-    . "$ENVSH" "$1" || true   # an unseeded lane returns 1 after exporting
+    # An unseeded lane returns 1 after exporting and mkdir; any other failure is real.
+    . "$ENVSH" "$1" || [ -d "${QUINCE_ROOT:-/nonexistent}" ] || die 1 "env script failed for lane $1"
+    case ${QUINCE_ROOT:-} in "$T2"/*) ;; *) die 1 "QUINCE_ROOT ${QUINCE_ROOT:-unset} is not under $T2" ;; esac
     unset -f systemctl
 }
 latest_golden() {  # slug -> newest golden/<slug>-<date>.qcow2
@@ -60,7 +63,7 @@ cmd_freeze() {
     find "$base.guest" -type d -exec chmod 0700 {} + ; find "$base.guest" -type f -exec chmod 0600 {} +
     rm -rf "$cfg"
     chmod 0444 "$base.qcow2"
-    ledger golden "golden $slug from $inst" "$base.qcow2" "rm -rf $base.qcow2 $base.guest $base.fw"
+    ledger vm "golden $slug from $inst" "$base.qcow2" "rm -rf $base.qcow2 $base.guest $base.fw"
     echo "$base.qcow2"
 }
 
@@ -80,6 +83,8 @@ seed_files() {  # name slug dir
     root=$(dirname "$dir")/data/quince i=$dir/$name
     [ ! -e "$i" ] || die 1 "$i exists"
     (umask 077; mkdir -p "$i")
+    local cfg=$root/runtime/config/instances/$name
+    ledger vm "seed $name from $(basename "$gold")" "$i" "rm -rf $i $cfg"
     "$QIMG" create -f qcow2 -F qcow2 -b "$gold" "$i/disk.qcow2"
     for f in opencore.qcow2 OVMF_CODE.fd OVMF_VARS.fd; do cp "$fw/$f" "$i/$f"; done
     chmod 0600 "$i/OVMF_VARS.fd"   # NVRAM is per instance
@@ -111,12 +116,10 @@ disk_port = 3
 [extra_env]
 REIMS_VGPU_WINDOW = "0"
 TOML
-    local cfg=$root/runtime/config/instances/$name
     (umask 077; mkdir -p "$cfg/guest")
     for f in "$guest"/*; do
         case ${f##*/} in macos|runtime-ready.json) cp "$f" "$cfg/" ;; *) cp -a "$f" "$cfg/guest/" ;; esac
     done
-    ledger overlay "seed $name from $(basename "$gold")" "$i" "rm -rf $i $cfg"
 }
 register() {  # name dir: needs the root's quinced
     "$QUINCE" --import-in-place "$1" "$2/$1"
@@ -131,7 +134,7 @@ cmd_seed() {
 cmd_lane() {
     local sub=${1:-}; shift || true
     local x=${1:-}
-    if [ "$sub" = up ]; then [[ $x =~ ^[bc]$ ]] || die 2 "lane must be b or c (a is the T2 quinced)"; else [[ $x =~ ^[abc]$ ]] || die 2 "lane must be a, b or c"; fi
+    if [[ $sub =~ ^(up|down)$ ]]; then [[ $x =~ ^[bc]$ ]] || die 2 "lane must be b or c (a is the T2 quinced)"; else [[ $x =~ ^[abc]$ ]] || die 2 "lane must be a, b or c"; fi
     case $sub in
     env)
         ( load_env "$x"
@@ -140,23 +143,27 @@ cmd_lane() {
           done ) ;;
     run) shift; ( load_env "$x"; exec "$QUINCE" "$@" ) ;;
     down)
-        ( load_env "$x"; "$QUINCE" --shutdown || true; systemctl --user stop "quinced-$x" || true )
+        ( load_env "$x"; "$QUINCE" --shutdown || true; systemctl --user stop "$QUINCE_T2_UNIT" || true )
         rm -rf "$T2/lane-$x"
-        ledger removed "lane $x torn down" "$T2" "-" ;;
+        ledger removed "lane $x torn down" "$T2/lane-$x" "already removed" ;;
     up)
-        local slug=${2:?slug} avail gold i n port unit=quinced-$x
-        [ "$(pgrep -x qemu-system-x86_64 | wc -l)" -lt 3 ] || die 1 "3 qemu-system-x86_64 processes already run"
+        local slug=${2:?slug} avail i n port unit cfg newlane=
+        [ "$(pgrep -c -x qemu-system-x86 || true)" -lt 3 ] || die 1 "3 qemu-system-x86_64 processes already run"
         avail=$(awk '/^MemAvailable:/ {print $2}' "$MEMINFO")
         [ $((avail - 8 * 1048576)) -ge $((12 * 1048576)) ] || die 1 "MemAvailable minus 8 GB must leave 12 GB"
         flock -n "$T2/disk.lock" true || die 1 "disk.lock is held"
         i=$T2/lane-$x/inst/quince-$x
+        [ -e "$T2/lane-$x" ] || newlane=1
         load_env "$x"   # exports and mkdirs; the unit is started below, after the seed
+        [ -z "$newlane" ] || ledger dir "lane $x dirs (config data cache tmp)" "$T2/lane-$x" "rm -rf $T2/lane-$x"
+        cfg=$QUINCE_ROOT/runtime/config/instances/quince-$x
         seed_files "quince-$x" "$slug" "$T2/lane-$x/inst"
         mkdir -p "$XDG_CONFIG_HOME/quince"
         grep -qs vmware-svga "$XDG_CONFIG_HOME/quince/quince.conf" || printf '[runtime]\ngraphics = vmware-svga\n' >>"$XDG_CONFIG_HOME/quince/quince.conf"
         # The env script refuses an unregistered lane; registering needs the daemon, hence the bypass.
         # shellcheck disable=SC1090
         QUINCE_T2_UNSEEDED=1 . "$ENVSH" "$x" || die 1 "env script failed for lane $x"
+        unit=$QUINCE_T2_UNIT
         port=${QUINCE_DEV_API_PORT:-17621}
         for ((n = 0; n < ${QUINCE_T2_HEALTH_WAIT:-60}; n++)); do
             systemctl --user is-active --quiet "$unit" || break
@@ -165,7 +172,7 @@ cmd_lane() {
         done
         if ! systemctl --user is-active --quiet "$unit" || ! curl -fsS -o /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null; then
             systemctl --user stop "$unit" 2>/dev/null || true
-            rm -f "$i/disk.qcow2"
+            [ -n "$i" ] && [ -n "$cfg" ] && rm -rf "$i" "$cfg"
             echo "lanes need P1's test-only port override (quinced did not answer /api/health on $port)" >&2
             exit 3
         fi

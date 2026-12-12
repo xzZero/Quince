@@ -30,7 +30,7 @@ quince_t2_env() {
     (umask 077 && mkdir -p "$dir/config" "$dir/data" "$dir/cache" "$dir/tmp" "$QUINCE_ROOT") || return 1
 
     if [ "$lane" != a ] && [ -z "${QUINCE_T2_UNSEEDED:-}" ]; then
-        # Seeded by P1 V1 Step 4b's recipe (P4 T0's `lane up` automates it later).
+        # Seeded by `quince-t2-lane.sh lane up` (it sets QUINCE_T2_UNSEEDED=1 to register the instance through the lane's own quinced).
         if ! REIMS_CTL_CONFIG_DIR=$QUINCE_ROOT/runtime/config/reims-ctl XDG_DATA_HOME=$QUINCE_ROOT/runtime \
                 "$QUINCE_ROOT/cache/cargo/bin/reims-ctl" list 2>/dev/null | grep -qw "quince-$lane" ||
            [ "$(cat "$QUINCE_ROOT/runtime/config/default-instance" 2>/dev/null)" != "quince-$lane" ]; then

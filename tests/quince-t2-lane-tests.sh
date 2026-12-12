@@ -39,7 +39,8 @@ STUB
     printf '#!/bin/sh\nexit 0\n' >"$S/curl"
     cat >"$S/pgrep" <<STUB
 #!/bin/sh
-case "\$*" in *-x*) n=\$(cat "$work/qemus"); i=0; while [ \$i -lt \$n ]; do echo \$((1000+i)); i=\$((i+1)); done ;; *) exit 1 ;; esac
+# like procps: a -x pattern over 15 characters warns and matches nothing
+case "\$*" in "-c -x qemu-system-x86") cat "$work/qemus" ;; *) exit 1 ;; esac
 STUB
     printf '#!/bin/sh\nexit 0\n' >"$S/ss"
     cat >"$S/quince" <<STUB
@@ -73,6 +74,18 @@ out=$(lane "$script" lane up b tahoe 2>&1); rc=$?
 { [ $rc != 0 ] && [[ $out == *"3 qemu"* ]]; } || bad "3 qemu not refused: $out"
 echo 0 >"$work/qemus"
 [ ! -s "$work/sdlog" ] || bad "a refused lane started a unit"
+
+# --- held disk.lock, lane down a, unseeded env
+fresh; mkgold tahoe t; mkdir -p "$T"
+( flock 9; sleep 4 ) 9>"$T/disk.lock" &
+sleep 1
+out=$(lane "$script" lane up b tahoe 2>&1); rc=$?
+wait
+{ [ $rc != 0 ] && [[ $out == *disk.lock* ]]; } || bad "held disk.lock not refused: $out"
+lane "$script" lane down a >/dev/null 2>&1; [ $? = 2 ] || bad "lane down a must exit 2"
+out=$(HOME=$H PATH=$S:$PATH QUINCE_T2_BIN=$work/bin bash -c ". \"$realenv\" b" 2>&1); rc=$?
+{ [ $rc != 0 ] && [[ $out == *"not seeded"* ]]; } || bad "env must refuse an unseeded lane: $out"
+HOME=$H PATH=$S:$PATH QUINCE_T2_BIN=$work/bin QUINCE_T2_UNSEEDED=1 bash -c ". \"$realenv\" b" >/dev/null 2>&1 || bad "QUINCE_T2_UNSEEDED must bypass the seed check"
 
 # --- freeze
 mkfrozen() {
@@ -133,7 +146,7 @@ out=$(lane env QUINCE_T2_ENV=$work/stubenv.sh WAYLAND_DISPLAY=wl-1 "$script" lan
 fresh; mkgold tahoe t
 out=$(lane env STUB_QUINCED_DIES=1 QUINCE_T2_ENV=$realenv "$script" lane up b tahoe 2>&1); rc=$?
 { [ $rc = 3 ] && [[ $out == *"lanes need P1's test-only port override"* ]]; } || bad "dying quinced: rc=$rc $out"
-[ ! -e "$T/lane-b/inst/quince-b/disk.qcow2" ] || bad "overlay not removed after failed start"
+[ ! -e "$T/lane-b/inst/quince-b" ] && [ ! -e "$T/lane-b/data/quince/runtime/config/instances/quince-b" ] || bad "instance dir or config left after failed start"
 fresh; mkgold tahoe t
 out=$(lane env QUINCE_T2_ENV=$realenv "$script" lane up b tahoe 2>&1) || bad "lane up b failed: $out"
 grep -q -- '--unit=quinced-b' "$work/sdlog" || bad "no unit quinced-b"
