@@ -85,6 +85,10 @@ c=$(DPKG_QUERY=$t/fake-dpkg-query bash $chk closure $t/pkgs) || fail "closure: f
 grep -qx gcc <<<"$c" || fail "closure: an installed package is missing"
 grep -qx make <<<"$c" && fail "closure: a package dpkg does not have installed is kept"
 
+# pins: a runner package newer than the snapshot candidate (git from a PPA) is pinned to the candidate; equal or absent ones are not.
+out=$(printf "git:\n  Installed: 1:2.56.1-0ppa1\n  Candidate: 1:2.43.0-1\n  Version table:\n\ncurl:\n  Installed: 1\n  Candidate: 1\n\nnew:\n  Installed: (none)\n  Candidate: 3\n" | bash $chk policy-pins)
+[[ $out == "git=1:2.43.0-1" ]] || fail "pins: wrong pins: $out"
+
 # Batched policy: two packages in one output, the second one bad, is named; both good passes.
 good=$(printf "a:\n  Installed: 1\n  Candidate: 1\n  Version table:\n *** 1 500\n        500 http://s/ noble/main amd64 Packages\n        100 /var/lib/dpkg/status\n")
 badp=$(printf "b:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://s/ noble/main amd64 Packages\n")
@@ -103,7 +107,8 @@ done
 w=$root/.github/workflows/qemu-build.yml
 grep -q "tee apt-update.log" "$w" && grep -q "check-apt-snapshot.sh update-log" "$w" || fail "workflow: no update-log proof"
 grep -q "check-apt-snapshot.sh closure" "$w" && grep -q "install --snapshot \"\$UBUNTU_SNAPSHOT\" -y --no-install-recommends" "$w" || fail "workflow: no closure upgrade to the snapshot"
-! grep -q allow-downgrades "$w" || fail "workflow: downgrades allowed"
+grep -q -- "--allow-downgrades \$pins" "$w" && [[ $(grep -c -- --allow-downgrades "$w") == 1 ]] || fail "workflow: downgrades only for the pins"
+grep -q "check-apt-snapshot.sh pins" "$w" || fail "workflow: no pins step"
 grep -q 'runs-on: ubuntu-24.04' "$w" || fail "workflow: runs-on"
 grep -q '^  workflow_dispatch:' "$w" || fail "workflow: workflow_dispatch"
 grep -q '^  contents: read$' "$w" || fail "workflow: contents: read"

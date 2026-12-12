@@ -58,9 +58,13 @@ jobs:
           # Allowlist: only lock, partial, auxfiles and the archive.ubuntu.com_ubuntu_dists_noble* lists of our own source (apt keeps the original names under Snapshot: enable).
           bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
-          # Preinstalled dependencies older than the snapshot come up to it; newer ones stay and fail the check (no downgrades).
+          # Preinstalled dependencies older than the snapshot come up to it.
           closure=$(bash scripts/check-apt-snapshot.sh closure scripts/build-deps-apt.txt)
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends $closure
+          # The runner image may ship newer packages (git from a PPA, ...): pin those to the snapshot candidate, downgrading.
+          pins=$(bash scripts/check-apt-snapshot.sh pins scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT")
+          echo "pinned to the snapshot: ${pins:-nothing}"
+          if [[ -n $pins ]]; then sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends --allow-downgrades $pins; fi
           # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
           bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
