@@ -24,8 +24,9 @@ namespace wsm::runtime {
 
 inline constexpr int kDefaultSshPort = wsm::product::kSshDefaultPort;
 
+// The instance's own folder (VmPaths::vm_dir: the recorded one for an instance outside vms/, L-810).
 inline std::string runtime_vm_toml_path(const std::string& root, const std::string& vm = wsm::product::kVmName) {
-    return (std::filesystem::path(root) / "runtime" / "reims-ctl" / "vms" / vm / "vm.toml").string();
+    return (VmPaths{root, vm}.vm_dir() / "vm.toml").string();
 }
 
 // [network] ssh_port from vm.toml; 2322 when the file or key is missing. No `vm`: the active

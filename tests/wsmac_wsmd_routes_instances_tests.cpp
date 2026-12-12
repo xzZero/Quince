@@ -443,6 +443,9 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(job_ok(post("/api/instances/import", json{{"name", "imp-c"}, {"file", e_tar.string()}, {"dir", custom.string()}}.dump())));
         const auto impc = *wsm::runtime::vm_paths(root_path, "imp-c");
         CHECK(impc.vm_dir() == custom && fs::exists(custom / "vm.toml") && !fs::exists(vms / "imp-c"));
+        // Z1 re-smoke: the SSH port of an instance outside vms/ comes from its own vm.toml, not the default.
+        CHECK(wsm::runtime::runtime_vm_toml_path(root_path.string(), "imp-c") == (custom / "vm.toml").string());
+        CHECK(wsm::runtime::runtime_ssh_port(root_path.string(), "imp-c") == wsm::runtime::read_vm_toml(custom / "vm.toml")->ssh_port);
         CHECK(host.select(impc, err) && host.status().state != wsm::runtime::RtState::NotInstalled);
         wsm::runtime::set_active_instance(wsm::product::kVmName);
         // I2: when Quince's record and reims-ctl's registry disagree, instance jobs and the start are refused.

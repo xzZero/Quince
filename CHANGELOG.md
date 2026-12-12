@@ -54,7 +54,7 @@
     runtime's sources; notices and licences in the AppImage.
   - `release.yml` downloads the pinned QEMU build, builds and tests Quince, verifies (`packaging/verify-release.sh`) and makes a draft release only; the
     release is unsigned, checked by `SHA256SUMS` (L-802).
-  - Open limits: L-801 to L-810 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
+  - Open limits: L-801 to L-809 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
     [docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
 The sections below are WSMac's (Windows) changelog up to the import, kept as history. Their limitation numbers
