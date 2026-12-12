@@ -498,7 +498,7 @@ P1 K5 owns the GPU decision (round 6 C3): `MacosProfile::reims_metal`, `graphics
 - [ ] **Step 7: Decide and record** in the report, with evidence:
   - (i) **P1 K5's `--installer` path with the online installer works for both**: no reims-ctl patch. `supported = true` stays for both. This is the expected result: WSMac shipped the `--installer` path, and G3 created `quince-gate` from the Tahoe online DMG the same way.
   - (ii) **Only a catalog entry works**: write `reims-ctl-macos-catalog.patch` (the `reims_util.rs` catalog plus its test), add it to Q1's patch list with its SHA-256, and HUMAN-QUEUE the rebuild.
-  - (iii) **Neither works**: `supported = false` with the exact reason in L-405.
+  - (iii) **Neither works**: `supported = false` with the exact reason in L-406.
 
   Update the measured sizes in `macos_profile.cpp` and run the full suite.
 - [ ] **Step 8: Commit** `feat(versions): Sequoia and Sonoma on Linux from T2 evidence; golden images`.
