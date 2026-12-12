@@ -238,6 +238,27 @@ int main() {
         CHECK(!wsm::runtime::find_settable_key("ports.rules"));
     }
 
+    {   // [experimental]: off by default; each key parses; bad value warns and stays false; settable, next start.
+        const auto e0 = parse_wsmac_config("").experimental;
+        CHECK(!e0.text_input && !e0.horizontal_scroll && !e0.quiet_watcher);
+        const auto on = parse_wsmac_config("[experimental]\ntextInput = true\nhorizontalScroll = true\nquietWatcher = true\n");
+        CHECK(on.experimental.text_input && on.experimental.horizontal_scroll && on.experimental.quiet_watcher && on.warnings.empty());
+        const auto off = parse_wsmac_config("[experimental]\ntextInput = false\nhorizontalScroll = false\nquietWatcher = false\n");
+        CHECK(!off.experimental.text_input && !off.experimental.horizontal_scroll && !off.experimental.quiet_watcher && off.warnings.empty());
+        const auto one = parse_wsmac_config("[experimental]\nhorizontalScroll = true\n").experimental;
+        CHECK(!one.text_input && one.horizontal_scroll && !one.quiet_watcher);
+        const auto bad = parse_wsmac_config("[experimental]\ntextInput = yes\nhorizontalScroll = 1\nquietWatcher = on\n");
+        CHECK(!bad.experimental.text_input && !bad.experimental.horizontal_scroll && !bad.experimental.quiet_watcher);
+        CHECK(bad.warnings.size() == 3 && has_warning(bad.warnings, "experimental.textInput: 'yes' is not true or false"));
+        for (const char* key : {"experimental.textInput", "experimental.horizontalScroll", "experimental.quietWatcher"}) {
+            CHECK(wsm::runtime::find_settable_key(key) && !wsm::runtime::find_settable_key(key)->now);
+            CHECK(wsmac_config_value_error(key, "true").empty() && wsmac_config_value_error(key, "false").empty());
+            CHECK(!wsmac_config_value_error(key, "maybe").empty());
+        }
+        const auto set = wsm::runtime::set_wsmac_config_value("", "experimental", "quietWatcher", "true");
+        CHECK(set == "[experimental]\nquietWatcher = true\n" && parse_wsmac_config(set).experimental.quiet_watcher);
+    }
+
     // A missing file gives the defaults without warnings; an existing one is read.
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("wsmac-config-test-" + std::to_string(getpid()));
