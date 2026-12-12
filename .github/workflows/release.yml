@@ -3,27 +3,38 @@ name: Quince release
 # Builds the release assets and creates a DRAFT GitHub release; the owner reviews and publishes it (L-802: the
 # release is unsigned, users check SHA256SUMS). Never publishes, edits or un-drafts a release.
 # Assets: Quince-<v>-x86_64.AppImage, Quince-<v>-gpl-sources.tar.xz, SHA256SUMS-<v>.txt.
-# QEMU is rebuilt here with qemu-build.yml's line and must hash to packaging/qemu-manifest.json (qemu-gate.sh):
-# the bundled libraries and the Ubuntu source lock then come from this runner and the same apt snapshot.
+# Job build (contents: read) builds and verifies; job release (contents: write) re-checks the assets with the
+# repo's scripts only and creates the draft. No build output and nothing from rustup, cargo or QEMU runs there.
+# QEMU is rebuilt with qemu-build.yml's line and must hash to packaging/qemu-manifest.json (qemu-gate.sh): the
+# bundled libraries and the Ubuntu source lock then come from this runner and the same apt snapshot.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version without the v, starting with the CMake version (e.g. 0.1.0-alpha.1)'
+        description: 'Version without the v: CMake VERSION plus QUINCE_VERSION_SUFFIX (e.g. 0.1.0-alpha.1)'
         required: true
         type: string
 
-# contents: write is for `gh release create --draft` only; the checkout keeps no credentials.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: quince-release-${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build assets and draft the release
+  build:
+    name: Build and verify the assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    # qemu-build.yml run 48919732081 took 15 min for QEMU alone; with Quince, tests, bundle and AppImage about
+    # an hour is expected.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       RUSTUP_HOME: /home/runner/rustup
       CARGO_HOME: /home/runner/cargo
@@ -34,15 +45,18 @@ jobs:
           persist-credentials: false
 
       - name: Resolve version
+        id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ $GITHUB_EVENT_NAME == push ]]; then v=${GITHUB_REF_NAME#v}; else v=$INPUT_VERSION; fi
-          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "bad version '$v'"; exit 1; }
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "bad version '$v'"; exit 1; }
           cmv=$(sed -n 's/^project(Quince VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          [[ -n $cmv && ( $v == "$cmv" || $v == "$cmv"[-+]* ) ]] || { echo "version $v does not start with the CMake version '$cmv'"; exit 1; }
+          suffix=$(sed -n 's/^set(QUINCE_VERSION_SUFFIX "\([^"]*\)".*/\1/p' CMakeLists.txt)
+          [[ -n $cmv && $v == "$cmv$suffix" ]] || { echo "version $v is not the CMake version '$cmv' plus QUINCE_VERSION_SUFFIX '$suffix'"; exit 1; }
           [[ -f docs/release/$v-notes.md ]] || { echo "docs/release/$v-notes.md is missing"; exit 1; }
           echo "VERSION=$v" >>"$GITHUB_ENV"
+          echo "version=$v" >>"$GITHUB_OUTPUT"
 
       # scripts/reims-pins.env must stay a trusted, owner-reviewed file: only these keys with plain values
       # reach the environment.
@@ -96,7 +110,7 @@ jobs:
           bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
       - name: Configure
-        run: cmake -S . -B build/quince -G Ninja -DQUINCE_DEV_ROOT=${{ github.workspace }}/.quince-dev
+        run: cmake -S . -B build/quince -G Ninja -DQUINCE_DEV_ROOT="$GITHUB_WORKSPACE/.quince-dev"
 
       - name: Build native targets
         run: cmake --build build/quince
@@ -120,8 +134,10 @@ jobs:
         run: |
           cat build/qemu-reims/SHA256SUMS
           bash packaging/qemu-gate.sh --dir build/qemu-reims
+          df -h /
 
-      # "continuous" assets can change upstream: a hash that differs from build-appimage.sh's pin fails here.
+      # appimagetool and runtime-x86_64 are "continuous" release assets (L-805): upstream may replace them, and a
+      # hash that differs from build-appimage.sh's pin then fails here until the pins or the hosting change.
       - name: Fetch pinned AppImage tools
         run: |
           t=$RUNNER_TEMP/appimage-tools; mkdir -p "$t"
@@ -145,34 +161,43 @@ jobs:
           export QUINCE_CARGO_MANIFEST="$CI_WORK/reims-vgpu/Cargo.toml $CI_WORK/reims-util/Cargo.toml"
           mkdir -p "$RUNNER_TEMP/no-bundle"
           echo "Stand-in for the lock stage; not a source bundle." >"$RUNNER_TEMP/no-bundle/SOURCES.txt"
-          if ! packaging/build-appimage.sh "$VERSION" --build build/quince --qemu build/qemu-reims --sources "$RUNNER_TEMP/no-bundle" \
-              --tools "$TOOLS" --dist "$RUNNER_TEMP/lock-stage" --dry-run 2>"$RUNNER_TEMP/lock-stage.err"; then
-            cat "$RUNNER_TEMP/lock-stage.err"
-            tail -n1 "$RUNNER_TEMP/lock-stage.err" | grep -q '^copy-notices: ' || exit 1
-          fi
+          rc=0
+          packaging/build-appimage.sh "$VERSION" --build build/quince --qemu build/qemu-reims --sources "$RUNNER_TEMP/no-bundle" \
+            --tools "$TOOLS" --dist "$RUNNER_TEMP/lock-stage" --dry-run 2>"$RUNNER_TEMP/lock-stage.err" || rc=$?
+          cat "$RUNNER_TEMP/lock-stage.err"
+          if (( rc )); then tail -n1 "$RUNNER_TEMP/lock-stage.err" | grep -q '^copy-notices: ' || exit 1; fi
           libs=$RUNNER_TEMP/lock-stage/stage/usr/lib/quince/runtime/lib
           echo "LIBS=$libs" >>"$GITHUB_ENV"
           printf 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/%s noble noble-updates noble-backports noble-security main universe restricted multiverse\n' \
             "$UBUNTU_SNAPSHOT" >"$RUNNER_TEMP/deb-src.list"
-          QUINCE_LOCK_DEBSRC=$RUNNER_TEMP/deb-src.list packaging/lock-ubuntu-sources.sh "$libs" >"$RUNNER_TEMP/ubuntu-sources.lock"
-          bad=$(awk -v p="https://snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT/pool/" 'index($5, p) != 1' "$RUNNER_TEMP/ubuntu-sources.lock")
+          lock=$RUNNER_TEMP/ubuntu-sources-runner.lock
+          QUINCE_LOCK_DEBSRC=$RUNNER_TEMP/deb-src.list packaging/lock-ubuntu-sources.sh "$libs" >"$lock"
+          bad=$(awk -v p="https://snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT/pool/" 'index($5, p) != 1' "$lock")
           [[ -z $bad ]] || { echo "lock lines not from snapshot $UBUNTU_SNAPSHOT:"; echo "$bad"; exit 1; }
-          cp "$RUNNER_TEMP/ubuntu-sources.lock" packaging/ubuntu-sources.lock
-          # verify-release.sh on a checkout of the tag reads the committed lock: commit this one if it differs.
-          git diff --exit-code packaging/ubuntu-sources.lock || echo "::warning::packaging/ubuntu-sources.lock differs from the committed one (diff above): commit the runner lock before tagging"
+          # verify-release.sh on a checkout of the tag reads the committed lock (cmp also catches an untracked one).
+          git show HEAD:packaging/ubuntu-sources.lock >"$RUNNER_TEMP/committed.lock" || { echo "packaging/ubuntu-sources.lock is not committed"; exit 1; }
+          if ! cmp -s "$RUNNER_TEMP/committed.lock" "$lock"; then
+            diff "$RUNNER_TEMP/committed.lock" "$lock" || true
+            echo "RUNNER_LOCK=1" >>"$GITHUB_ENV"
+            echo "::warning::The runner lock differs from packaging/ubuntu-sources.lock; it is attached to the draft as ubuntu-sources-runner.lock. Commit the runner lock, re-tag and re-run before publishing, and delete this asset; verify-release treats it as unexpected."
+          fi
+          cp "$lock" packaging/ubuntu-sources.lock
 
       - name: Make GPL source bundle
         run: |
           export PATH=$CARGO_HOME/bin:$PATH RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN TMPDIR=$RUNNER_TEMP
           rm -rf dist; mkdir -p dist
           packaging/make-source-bundle.sh "$VERSION" --release --libs "$LIBS" --runtime "$TOOLS/runtime-x86_64" --cache "$RUNNER_TEMP/gpl-cache" --out dist
+          rm -rf "$RUNNER_TEMP/gpl-cache" "$RUNNER_TEMP/lock-stage"
+          df -h /
 
+      # build-appimage.sh reads only SOURCES.txt of the bundle.
       - name: Build AppImage
         run: |
           export PATH=$CARGO_HOME/bin:$PATH RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN TMPDIR=$RUNNER_TEMP
           export QUINCE_CARGO_MANIFEST="$CI_WORK/reims-vgpu/Cargo.toml $CI_WORK/reims-util/Cargo.toml"
           mkdir -p "$RUNNER_TEMP/bundle"
-          tar -xJf "dist/Quince-$VERSION-gpl-sources.tar.xz" -C "$RUNNER_TEMP/bundle"
+          tar -xJf "dist/Quince-$VERSION-gpl-sources.tar.xz" -C "$RUNNER_TEMP/bundle" SOURCES.txt
           packaging/build-appimage.sh "$VERSION" --build build/quince --qemu build/qemu-reims --sources "$RUNNER_TEMP/bundle" \
             --tools "$TOOLS" --dist "$RUNNER_TEMP/appimage"
           mv "$RUNNER_TEMP/appimage/Quince-$VERSION-x86_64.AppImage" dist/
@@ -181,12 +206,65 @@ jobs:
       - name: Write checksums
         run: |
           cd dist
-          sha256sum Quince-$VERSION-x86_64.AppImage Quince-$VERSION-gpl-sources.tar.xz >SHA256SUMS-$VERSION.txt
-          cat SHA256SUMS-$VERSION.txt
+          sha256sum "Quince-$VERSION-x86_64.AppImage" "Quince-$VERSION-gpl-sources.tar.xz" >"SHA256SUMS-$VERSION.txt"
+          cat "SHA256SUMS-$VERSION.txt"
           ls -la
 
       - name: Verify assets
         run: packaging/verify-release.sh --dir dist --tag "v$VERSION"
+
+      # After verify (it allows only the three assets): the runner lock rides along when it differs.
+      - name: Upload assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/upload"
+          cp dist/* "$RUNNER_TEMP/upload/"
+          if [[ -n ${RUNNER_LOCK:-} ]]; then cp "$RUNNER_TEMP/ubuntu-sources-runner.lock" "$RUNNER_TEMP/upload/"; fi
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quince-release-assets
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create the draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quince-release-assets
+          path: dl
+
+      # Only repo scripts and coreutils run here. The AppImage runtime is executed by verify-release.sh
+      # (--appimage-extract), so its first bytes must be the pinned upstream runtime first.
+      - name: Re-verify assets
+        run: |
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "bad version '$VERSION'"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/extra"
+          if [[ -f dl/ubuntu-sources-runner.lock ]]; then
+            mv dl/ubuntu-sources-runner.lock "$RUNNER_TEMP/extra/"
+            cp "$RUNNER_TEMP/extra/ubuntu-sources-runner.lock" packaging/ubuntu-sources.lock
+          fi
+          (cd dl && sha256sum --strict -c "SHA256SUMS-$VERSION.txt")
+          rt=$RUNNER_TEMP/runtime-x86_64
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 -o "$rt" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          pin=$(sed -n 's/^RUNTIME_SHA256=\([0-9a-f]\{64\}\)$/\1/p' packaging/build-appimage.sh)
+          [[ -n $pin && $(sha256sum "$rt" | cut -d' ' -f1) == "$pin" ]] || { echo "runtime-x86_64 is not the pinned one"; exit 1; }
+          cmp -n "$(stat -c %s "$rt")" "$rt" "dl/Quince-$VERSION-x86_64.AppImage" || { echo "the AppImage does not start with the pinned runtime"; exit 1; }
+          packaging/verify-release.sh --dir dl --tag "v$VERSION"
 
       # Draft only: the owner reviews and publishes. --prerelease for any version with a "-".
       - name: Create draft release
@@ -194,7 +272,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if c=$(gh api "repos/$GH_REPO/commits/v$VERSION" --jq .sha 2>/dev/null) && [[ $c != "$GITHUB_SHA" ]]; then
+            echo "tag v$VERSION exists at $c, not at $GITHUB_SHA"; exit 1
+          fi
           pre=(); [[ $VERSION != *-* ]] || pre=(--prerelease)
-          gh release create "v$VERSION" "dist/Quince-$VERSION-x86_64.AppImage" "dist/Quince-$VERSION-gpl-sources.tar.xz" \
-            "dist/SHA256SUMS-$VERSION.txt" --draft "${pre[@]}" --target "$GITHUB_SHA" --title "Quince $VERSION" \
+          extra=(); [[ ! -f $RUNNER_TEMP/extra/ubuntu-sources-runner.lock ]] || extra=("$RUNNER_TEMP/extra/ubuntu-sources-runner.lock")
+          gh release create "v$VERSION" "dl/Quince-$VERSION-x86_64.AppImage" "dl/Quince-$VERSION-gpl-sources.tar.xz" \
+            "dl/SHA256SUMS-$VERSION.txt" "${extra[@]}" --draft "${pre[@]}" --target "$GITHUB_SHA" --title "Quince $VERSION" \
             --notes-file "docs/release/$VERSION-notes.md"

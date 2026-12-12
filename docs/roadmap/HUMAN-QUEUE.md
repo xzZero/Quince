@@ -46,6 +46,7 @@ P8 entries (S0, 2026-12-11; D1 and D3 are accepted and need no answer, the rest 
 - P8-D8 (decision 8): no signing in alpha: `SHA256SUMS` only, no AppImage update information (L-802). Why: alpha, as WSMac through 0.2.0; signing and an updater come later. Recommendation: yes. Date: 2026-12-11.
 - P8-B3 (owner dispatch, B3 Step 5): the owner dispatches `qemu-build.yml` twice on the pushed P8 commit (GitHub Actions; publishes nothing); the agent then downloads the artifacts read-only with `gh` and compares hashes. Blocks B3's pin and W1's refusal hash. Why: the pin in `qemu-manifest.json` is the hash of a guest-tested runner build, and the gate fails closed until two identical runner builds exist (decision 5). Date: 2026-12-11.
 - P8-DL3 (apt, B2): the owner installs `libusb-1.0-0-dev` with apt (sudo, owner only). Why: QEMU needs `--enable-libusb` for USB passthrough (P3 D2, an owner requirement); B2 found it missing. Date: 2026-12-11.
+- P8-W1 (hosting of the AppImage tools): `release.yml` fetches `appimagetool-x86_64.AppImage` and `runtime-x86_64` from upstream "continuous" URLs, which upstream replaces (L-805); the SHA-256 pins then fail the release. Options: (a) keep the continuous URLs and re-pin when they change; (b) attach the pinned files to a Quince release (for example a `tools-<date>` pre-release) and fetch from there; (c) pin a numbered upstream release if the projects publish one. Recommendation: (b). Date: 2026-12-12.
 
 ## Resolved
 
