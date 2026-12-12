@@ -111,4 +111,12 @@ grep -qE 'cmake -S . -B build/quince .*-DCMAKE_BUILD_TYPE=Release' "$w" || fail 
 grep -qE '^ *echo "[0-9a-f]{64}  \$RUNNER_TEMP/rustup-init" \| sha256sum --strict -c$' "$w" || fail "rustup-init is not checked against a pinned SHA-256"
 grep -qx '      RUSTUP_HOME: /home/runner/rustup' "$w" && grep -qx '      CARGO_HOME: /home/runner/cargo' "$w" || fail "RUSTUP_HOME/CARGO_HOME differ from qemu-build.yml"
 
+# R-4: ci.yml builds no draft PR and no docs-only PR; a PR that leaves draft is built; main is always built.
+c=$root/.github/workflows/ci.yml
+pr=$(sed -n '/^  pull_request:/,/^  [a-z_]*:$/p' "$c" | sed '$d')
+grep -qE '^    types: \[.*ready_for_review.*\]' <<<"$pr" || fail "ci.yml: a PR leaving draft is not built (types lacks ready_for_review)"
+for p in "'docs/**'" "'**.md'"; do grep -qF -- "- $p" <<<"$pr" || fail "ci.yml: pull_request paths-ignore lacks $p"; done
+! sed -n '/^  push:/,/^  [a-z_]*:$/p' "$c" | grep -q paths-ignore || fail "ci.yml: push to main ignores paths (the docs lints must run there)"
+grep -qxF "    if: github.event_name != 'pull_request' || !github.event.pull_request.draft" "$c" || fail "ci.yml: the job runs on draft PRs"
+
 exit $rc
