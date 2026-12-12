@@ -482,6 +482,11 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
             fs::remove(bin / "list-locks");
             CHECK(why.find("reims-ctl didn't accept") != std::string::npos && why.find("Its entry for inp-lk is still there.") != std::string::npos);
         }
+        // P4 T2 Step 2: in a root whose instances all live outside vms/, vms/ doesn't exist yet. The
+        // clone's free-space check counted that as 0 GB free; it is the free space of the folder above.
+        fs::rename(vms, base / "vms-away");
+        const auto c = post("/api/instances/clone", R"({"name":"inp-1","new_name":"cl-2"})");
+        CHECK(c.status == 202 && wait_for(c).at("result").value("ok", false) && fs::exists(vms / "cl-2" / "disk.qcow2"));
     }
     return 0;
 }

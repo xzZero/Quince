@@ -20,6 +20,12 @@ ledger() {  # kind what where remove
     local sz; sz=$(du -sh "$3" 2>/dev/null | cut -f1) || true; sz=${sz:--}
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F)" "$1" "$2" "$3" "$sz" "$4" >>"$LEDGER"
 }
+# /api/health needs the API token (not a public route); the header goes through a file, never argv.
+health() {  # port, with QUINCE_ROOT loaded
+    local t=$QUINCE_ROOT/runtime/config/api-token
+    if [ -r "$t" ]; then curl -fsS -o /dev/null -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$t")") "http://127.0.0.1:$1/api/health" 2>/dev/null
+    else curl -fsS -o /dev/null "http://127.0.0.1:$1/api/health" 2>/dev/null; fi
+}
 devof() { stat -c %d "$1"; }
 name_ok() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || die 2 "bad name '$1'"; }
 
@@ -124,6 +130,18 @@ TOML
         case ${f##*/} in macos|runtime-ready.json) cp "$f" "$cfg/" ;; *) cp -a "$f" "$cfg/guest/" ;; esac
     done
 }
+# A fresh lane root has no reims-ctl, QEMU or OpenCore cache: link the tools and copy lane a's
+# caches (as V1 did by hand for lanes d and e), so the lane's first `reims-ctl set` downloads nothing.
+provision() {  # root
+    local r=$1 a=$T2/data/quince t
+    mkdir -p "$r/cache/cargo/bin" "$r/runtime/reims-ctl/qemu/current/bin"
+    ln -sfn "$QD/toolchains/reims/bin/reims-ctl" "$r/cache/cargo/bin/reims-ctl"
+    for t in qemu-img qemu-system-x86_64; do
+        ln -sfn "$QD/toolchains/reims/bin/$t" "$r/runtime/reims-ctl/qemu/current/bin/$t"
+    done
+    [ -e "$r/cache/reims-util" ] || [ ! -d "$a/cache/reims-util" ] || cp -a "$a/cache/reims-util" "$r/cache/"
+    [ -e "$r/runtime/reims-ctl/prebuilt" ] || [ ! -d "$a/runtime/reims-ctl/prebuilt" ] || cp -a "$a/runtime/reims-ctl/prebuilt" "$r/runtime/reims-ctl/"
+}
 register() {  # name dir: needs the root's quinced
     "$QUINCE" --import-in-place "$1" "$2/$1"
 }
@@ -146,7 +164,10 @@ cmd_lane() {
           done ) ;;
     run) shift; ( load_env "$x"; exec "$QUINCE" "$@" ) ;;
     down)
-        ( load_env "$x"; "$QUINCE" --shutdown || true; systemctl --user stop "$QUINCE_T2_UNIT" || true )
+        # quince starts a quinced when none answers: ask only a running one, or a daemon outlives its deleted root.
+        ( load_env "$x"
+          ! health "$QUINCE_DEV_API_PORT" || "$QUINCE" --shutdown || true
+          systemctl --user stop "$QUINCE_T2_UNIT" || true )
         rm -rf "$T2/lane-$x"
         ledger removed "lane $x torn down" "$T2/lane-$x" "already removed" ;;
     up)
@@ -160,6 +181,7 @@ cmd_lane() {
         load_env "$x"   # exports and mkdirs; the unit is started below, after the seed
         [ -z "$newlane" ] || ledger dir "lane $x dirs (config data cache tmp)" "$T2/lane-$x" "rm -rf $T2/lane-$x"
         cfg=$QUINCE_ROOT/runtime/config/instances/quince-$x
+        provision "$QUINCE_ROOT"
         seed_files "quince-$x" "$slug" "$T2/lane-$x/inst"
         mkdir -p "$XDG_CONFIG_HOME/quince"
         grep -qs vmware-svga "$XDG_CONFIG_HOME/quince/quince.conf" || printf '[runtime]\ngraphics = vmware-svga\n' >>"$XDG_CONFIG_HOME/quince/quince.conf"
@@ -170,10 +192,10 @@ cmd_lane() {
         port=${QUINCE_DEV_API_PORT:-17621}
         for ((n = 0; n < ${QUINCE_T2_HEALTH_WAIT:-60}; n++)); do
             systemctl --user is-active --quiet "$unit" || break
-            curl -fsS -o /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null && break
+            health "$port" && break
             sleep 1
         done
-        if ! systemctl --user is-active --quiet "$unit" || ! curl -fsS -o /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null; then
+        if ! systemctl --user is-active --quiet "$unit" || ! health "$port"; then
             systemctl --user stop "$unit" 2>/dev/null || true
             [ -n "$i" ] && [ -n "$cfg" ] && rm -rf "$i" "$cfg"
             echo "lanes need P1's test-only port override (quinced did not answer /api/health on $port)" >&2

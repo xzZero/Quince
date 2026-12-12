@@ -870,7 +870,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         json keyboard_map = json::object();   // KB-2: what each key sends now, for the Manager's key test
         json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "pc-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
-                    {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys}};
+                    {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys},
+                    {"experimental.textInput", cfg.experimental.text_input},
+                    {"experimental.horizontalScroll", cfg.experimental.horizontal_scroll},
+                    {"experimental.quietWatcher", cfg.experimental.quiet_watcher}};
         for (int i = 0; i < 7; ++i) {
             values[std::string("keyboard.") + kKeyboardKeys[i]] = mac_key_name(cfg.keyboard.keys[i]);
             keyboard_map[kKeyboardKeys[i]] = mac_key_name(keyboard_target(cfg.keyboard, i));

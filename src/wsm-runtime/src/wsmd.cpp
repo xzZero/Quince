@@ -220,6 +220,11 @@ int main() {
         [&](wsm::desktop::HostEvents ev) -> std::unique_ptr<wsm::desktop::WindowSink> {
             const std::string name = wsm::desktop::resolve_wayland_display(std::getenv("WAYLAND_DISPLAY"), manager_environment, xdg_runtime);
             if (name.empty()) return nullptr;
+            // [experimental] (P6 N1b, N2a): off by default; read each time Quince connects to the desktop, before
+            // the host binds its globals (textInput off: no text-input object at all).
+            const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+            streamer_p->set_horizontal_scroll(cfg.experimental.horizontal_scroll);
+            streamer_p->set_text_input(cfg.experimental.text_input);
             streamer_p->bind_input(ev);   // W3: merged into LazyDesktop's events (its display_lost is kept)
             auto host = wsm::desktop::WaylandHost::connect(name, std::move(ev));
             if (!host) std::cerr << "[quinced] cannot connect to the Wayland display " << name << "\n";
@@ -448,12 +453,9 @@ int main() {
                     wsm::core::write_secret_file(hidden_file, text);
                 }
             }
-            for (const auto& [id, path] : plan.add) {
-                wsm::runtime::AppBundleInfo known;
-                bool have;
-                { std::lock_guard<std::mutex> lk(apps_mu); have = apps.find(id, known); }
-                if (!have && installer.start_builtin(path, false)) break;   // one at a time; the rest next round
-            }
+            // One at a time; the rest next round. Under apps_mu with hidden-apps.txt read again (L-105).
+            wsm::runtime::app_sync_start_next(plan, apps, apps_mu, hidden_file,
+                                              [&](const std::string& path) { return installer.start_builtin(path, false); });
         }
     }).detach();
 

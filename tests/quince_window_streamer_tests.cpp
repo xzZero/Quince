@@ -403,7 +403,7 @@ void test_vnc_frames_and_qmp_input() {
         {   // the same through the host's events: a key down, then the keyboard leaves the window
             wsm::desktop::HostEvents he;
             ws.bind_input(he);
-            he.key(WindowStreamer::kIdBase | 7, KEY_RIGHTCTRL, true);
+            he.key(WindowStreamer::kIdBase | 7, KEY_RIGHTCTRL, true, {});
             CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_r\""));
             he.focus(WindowStreamer::kIdBase | 7, false);
             CHECK(qmp_has("\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"meta_r\""));
@@ -426,6 +426,111 @@ void test_vnc_frames_and_qmp_input() {
         CHECK(scroll(0, -1.0f));
         CHECK(qmp_has("\"button\":\"wheel-up\""));   // natural: the Wayland sign as it comes
         ws.set_natural_scroll(false);
+        // N1b ([experimental] horizontalScroll): a horizontal step goes as Shift + the vertical
+        // button (the usb-tablet has no AC Pan); off (above), wheel-right as before.
+        ws.set_horizontal_scroll(true);
+        const auto order = [&](std::vector<std::string> want) {   // each piece in a later QMP line, in order
+            return wait_until([&] {
+                std::lock_guard<std::mutex> l(qmu);
+                size_t at = 0;
+                for (const auto& w : want) {
+                    while (at < qmp_lines.size() && qmp_lines[at].find(w) == std::string::npos) ++at;
+                    if (at++ >= qmp_lines.size()) return false;
+                }
+                return true;
+            }, 5000);
+        };
+        const std::string shift_down = "\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"";
+        const std::string shift_up = "\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"";
+        CHECK(scroll(1.0f, 0));
+        CHECK(order({shift_down, "\"button\":\"wheel-up\"", shift_up}));
+        {
+            std::lock_guard<std::mutex> l(qmu);
+            CHECK(std::none_of(qmp_lines.begin(), qmp_lines.end(), [](const std::string& s) { return s.find("wheel-right") != std::string::npos; }));
+        }
+        CHECK(scroll(-1.0f, 0));
+        CHECK(order({shift_down, "\"button\":\"wheel-down\"", shift_up}));
+        wsm::proto::InputKeyEvent sk{};   // Shift already held: no Shift of its own, and it stays down
+        sk.window_id = WindowStreamer::kIdBase | 7; sk.evdev_code = KEY_RIGHTSHIFT; sk.pressed = 1;
+        CHECK(ws.on_key(sk));
+        CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift_r\""));
+        CHECK(scroll(1.0f, 0));
+        CHECK(qmp_has("\"button\":\"wheel-up\""));
+        {
+            std::lock_guard<std::mutex> l(qmu);
+            CHECK(std::none_of(qmp_lines.begin(), qmp_lines.end(), [](const std::string& s) { return s.find("\"data\":\"shift") != std::string::npos; }));
+        }
+        sk.pressed = 0;
+        CHECK(ws.on_key(sk));
+        ws.set_horizontal_scroll(false);
+        // N2a ([experimental] textInput): a German layout's keys through KeyInfo (text_out_ seam until N2b).
+        {
+            const auto kq = [](const std::string& q, bool down) {
+                return std::string("\"down\":") + (down ? "true" : "false") + ",\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"";
+            };
+            const auto none = [&](const std::string& q) {
+                std::lock_guard<std::mutex> l(qmu);
+                return std::none_of(qmp_lines.begin(), qmp_lines.end(), [&](const std::string& s) { return s.find("\"data\":\"" + q + "\"") != std::string::npos; });
+            };
+            const auto clear = [&] { std::lock_guard<std::mutex> l(qmu); qmp_lines.clear(); };
+            std::vector<std::string> texts;   // the test thread calls on_key, so text_out_ runs here
+            wsm::proto::InputKeyEvent tk{};
+            tk.window_id = WindowStreamer::kIdBase | 7;
+            const auto key = [&](uint32_t code, bool down, const wsm::desktop::KeyInfo& info = {}) {
+                tk.evdev_code = code; tk.pressed = down;
+                return ws.on_key(tk, info);
+            };
+            const auto flushed = [&] {   // a marker key: everything queued before it has reached QMP
+                CHECK(key(KEY_B, true)); CHECK(key(KEY_B, false));
+                return qmp_has(kq("b", false));
+            };
+            wsm::desktop::KeyInfo de_y;   // German: the Y key types z
+            de_y.produced = U'z'; de_y.level1_sym = 'z';
+            // Off (the default): the positional key, exactly as before.
+            clear();
+            CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
+            CHECK(qmp_has(kq("y", true)) && qmp_has(kq("y", false)));
+            ws.set_text_input(true);   // on, but no text sink yet: still the positional key
+            clear();
+            CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
+            CHECK(qmp_has(kq("y", true)) && qmp_has(kq("y", false)));
+            ws.set_text_out([&](uint64_t id, std::string t) { if (id == (WindowStreamer::kIdBase | 7)) texts.push_back(std::move(t)); });
+            // text_key_release_swallowed: neither the press nor the release goes as a key; one text "z".
+            clear();
+            CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
+            CHECK(flushed());
+            CHECK(none("y") && none("z"));
+            CHECK(texts.size() == 1 && texts[0] == "z");
+            // US typing unchanged with the flag on.
+            wsm::desktop::KeyInfo us_a; us_a.produced = U'a'; us_a.level1_sym = 'a';
+            clear();
+            CHECK(key(KEY_A, true, us_a) && key(KEY_A, false, us_a));
+            CHECK(qmp_has(kq("a", true)) && qmp_has(kq("a", false)) && texts.size() == 1);
+            // shortcut_uses_layout_letter: Ctrl+Y on German is Command+Z (pc-style: Ctrl sends Command), and
+            // key_release_always_sent_for_pressed_key: Y's release after Ctrl's still releases z.
+            wsm::desktop::KeyInfo ctrl_y = de_y; ctrl_y.produced = U'\x1a'; ctrl_y.mods.ctrl = true;
+            clear();
+            CHECK(key(KEY_LEFTCTRL, true) && key(KEY_Y, true, ctrl_y) && key(KEY_LEFTCTRL, false) && key(KEY_Y, false, de_y));
+            CHECK(flushed());
+            CHECK(qmp_has(kq("meta_l", true)) && qmp_has(kq("z", true)) && qmp_has(kq("z", false)) && none("y"));
+            CHECK(texts.size() == 1);
+            // A dead key (German acute) is swallowed, press and release.
+            wsm::desktop::KeyInfo dead; dead.dead = true; dead.level1_sym = 0xfe51;
+            clear();
+            CHECK(key(KEY_EQUAL, true, dead) && key(KEY_EQUAL, false, dead));
+            CHECK(flushed());
+            CHECK(none("equal") && texts.size() == 1);
+            // HostEvents::text (IBus commits, compose results) goes to the same sink, only with the flag on.
+            wsm::desktop::HostEvents ht;
+            ws.bind_input(ht);
+            CHECK(ht.text_input_on && ht.text_input_on());
+            ht.text(WindowStreamer::kIdBase | 7, "\xc3\xa9");
+            CHECK(texts.size() == 2 && texts[1] == "\xc3\xa9");
+            ws.set_text_input(false);
+            CHECK(!ht.text_input_on());
+            ht.text(WindowStreamer::kIdBase | 7, "x");
+            CHECK(texts.size() == 2);
+        }
         // Through the host's pointer, button and scroll events, then hold a key and a button into stop().
         wsm::desktop::HostEvents hp;
         ws.bind_input(hp);
@@ -437,7 +542,7 @@ void test_vnc_frames_and_qmp_input() {
         hp.button(id7, "extra", true);   // a side button: ignored
         { std::lock_guard<std::mutex> l(qmu); qmp_lines.clear(); }
         hp.button(id7, "left", true);
-        hp.key(id7, KEY_LEFTSHIFT, true);
+        hp.key(id7, KEY_LEFTSHIFT, true, {});
         CHECK(qmp_has("\"down\":true,\"button\":\"left\""));
         CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\""));
         held_at_stop = true;
