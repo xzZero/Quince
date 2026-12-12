@@ -21,6 +21,7 @@
 #include "wsm/text_channel.hpp"
 #include "wsm/uri_list.hpp"
 #include "wsm/wayland_host.hpp"
+#include "wsm/window_pixels.hpp"
 #include "wsm/window_sink.hpp"
 
 #include <sys/types.h>
@@ -261,6 +262,8 @@ public:
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
     // [experimental] fractionalScale (P6 G2; off by default): the host binds wp_fractional_scale_v1 (read at connect).
     void set_fractional_scale(bool on) { fractional_scale_.store(on); }
+    // [experimental] dirtyWindowsOnly (P5 F2; off by default): capture_loop crops only the windows QEMU changed.
+    void set_dirty_windows_only(bool on) { dirty_windows_only_.store(on); }
     // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink (send_text by default);
     // with the sink set to nullptr every key stays a positional key, as with the flag off.
     void set_text_input(bool on) { text_input_.store(on); }
@@ -533,6 +536,7 @@ private:
     std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
     std::atomic<bool> fractional_scale_{false};    // set_fractional_scale; read when the host connects
+    std::atomic<bool> dirty_windows_only_{false};  // set_dirty_windows_only; read by capture_loop each round
     std::atomic<bool> text_input_{false};          // set_text_input; read on the Wayland thread
     std::function<void(uint64_t, std::string)> text_out_;   // set_text_out, before bind_input
     // P6 N2b: texts waiting for the pasteboard helper, each with the guest modifiers held when it came.
@@ -561,7 +565,9 @@ private:
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };
     std::mutex frame_mu_;
-    std::map<uint32_t, Frame> frames_by_win_;   // last presented pixels (BGRA) per window
+    // Last presented pixels (BGRA) per window: the capture loop diffs against them, hit_title and
+    // debug_dump_frame read them. Only capture_loop writes (under frame_mu_), so it reads unlocked.
+    std::map<uint32_t, Frame> last_frames_;
 
     // VNC framebuffer (BGRX) and the area changed since the capture loop last looked.
     std::atomic<bool> vnc_live_{false};
@@ -575,7 +581,7 @@ private:
     std::mutex vnc_write_mu_;
     std::vector<uint8_t> fb_;
     int fb_w_ = 0, fb_h_ = 0;
-    int dirty_x0_ = 0x7fffffff, dirty_y0_ = 0x7fffffff, dirty_x1_ = 0, dirty_y1_ = 0;
+    std::vector<PixelRect> dirty_;   // rects changed since the capture loop last looked (P5 F2)
     std::thread vnc_thread_;
 
     std::mutex cap_mu_;

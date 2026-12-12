@@ -71,7 +71,10 @@ inline bool caption_is_plain(const uint8_t* px, int w, int h, int x, int y) {
     return true;
 }
 
-struct PixelRect { int x0, y0, x1, y1; };   // frame pixels, x1 and y1 exclusive
+struct PixelRect {   // frame pixels, x1 and y1 exclusive
+    int x0, y0, x1, y1;
+    bool operator==(const PixelRect&) const = default;
+};
 
 // A window's own background: the most common colour of rows through its content (below the
 // title bar), skipping the parts other windows cover. Light grey when nothing of it is seen.

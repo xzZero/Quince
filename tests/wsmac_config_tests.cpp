@@ -273,7 +273,13 @@ int main() {
         const auto bad = parse_wsmac_config("[experimental]\ntextInput = yes\nhorizontalScroll = 1\nquietWatcher = on\n");
         CHECK(!bad.experimental.text_input && !bad.experimental.horizontal_scroll && !bad.experimental.quiet_watcher);
         CHECK(bad.warnings.size() == 3 && has_warning(bad.warnings, "experimental.textInput: 'yes' is not true or false"));
-        for (const char* key : {"experimental.textInput", "experimental.horizontalScroll", "experimental.quietWatcher", "experimental.fractionalScale"}) {
+        CHECK(!e0.dirty_windows_only);   // P5 F2
+        const auto dw = parse_wsmac_config("[experimental]\ndirtyWindowsOnly = true\n");
+        CHECK(dw.experimental.dirty_windows_only && !dw.experimental.quiet_watcher && dw.warnings.empty());
+        const auto dw_bad = parse_wsmac_config("[experimental]\ndirtyWindowsOnly = on\n");
+        CHECK(!dw_bad.experimental.dirty_windows_only && has_warning(dw_bad.warnings, "experimental.dirtyWindowsOnly: 'on' is not true or false"));
+        for (const char* key : {"experimental.textInput", "experimental.horizontalScroll", "experimental.quietWatcher", "experimental.fractionalScale",
+                                "experimental.dirtyWindowsOnly"}) {
             CHECK(wsm::runtime::find_settable_key(key) && !wsm::runtime::find_settable_key(key)->now);
             CHECK(wsmac_config_value_error(key, "true").empty() && wsmac_config_value_error(key, "false").empty());
             CHECK(!wsmac_config_value_error(key, "maybe").empty());

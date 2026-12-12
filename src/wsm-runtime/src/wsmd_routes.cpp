@@ -928,7 +928,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                     {"experimental.textInput", cfg.experimental.text_input},
                     {"experimental.horizontalScroll", cfg.experimental.horizontal_scroll},
                     {"experimental.quietWatcher", cfg.experimental.quiet_watcher},
-                    {"experimental.fractionalScale", cfg.experimental.fractional_scale}};
+                    {"experimental.fractionalScale", cfg.experimental.fractional_scale},
+                    {"experimental.dirtyWindowsOnly", cfg.experimental.dirty_windows_only}};
         for (int i = 0; i < 7; ++i) {
             values[std::string("keyboard.") + kKeyboardKeys[i]] = mac_key_name(cfg.keyboard.keys[i]);
             keyboard_map[kKeyboardKeys[i]] = mac_key_name(keyboard_target(cfg.keyboard, i));
