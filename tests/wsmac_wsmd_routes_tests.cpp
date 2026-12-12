@@ -1154,6 +1154,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
 // beside it. Its own root: storage can only be chosen while vms, installers and tmp are empty.
 static int storage_then_begin(const std::filesystem::path& base, const std::filesystem::path& fake_reims) {
     namespace fs = std::filesystem;
+    setenv("QUINCE_TEST_FREE_BYTES", "100000000000", 1);   // do not depend on the host disk
     const fs::path root_path = base / "root2";
     const std::string root = root_path.string();
     setenv(wsm::product::kRootEnvVar, root.c_str(), 1);
