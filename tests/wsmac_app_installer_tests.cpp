@@ -111,6 +111,8 @@ static int run(const fs::path& tmp) {
         CHECK(std::get<InstallSource>(check_install_source((S / "Xcode.xip").string(), true, shares, prot)).kind == InstallKind::Archive);
         CHECK(std::holds_alternative<std::string>(check_install_source((S / "setup.exe").string(), true, shares, prot)));
         CHECK(install_kind_of("/x/Tool.TGZ") == InstallKind::Archive && install_kind_of("a.xip") == InstallKind::Archive);   // install_kind_of
+        // L-112: packing a .app gets the copy's bound (it was 10 minutes against the copy's 2 hours).
+        static_assert(kInstallCopyTimeout >= std::chrono::hours(2));
         CHECK(install_kind_of("a.tar.bz2") == InstallKind::Archive && install_kind_of("A.MPKG") == InstallKind::Pkg && !install_kind_of("a.exe"));
         // Extra: a NUL, a missing file and a real .app folder (remote name gets ".tar").
         CHECK(std::holds_alternative<std::string>(check_install_source(S.string() + std::string("/x\0y.dmg", 8), true, shares, prot)));
@@ -123,6 +125,14 @@ static int run(const fs::path& tmp) {
         const auto prot_in = share_protected_paths(root, S / "Box.app" / "bin", tmp / "ui");
         CHECK(std::holds_alternative<std::string>(check_install_source((S / "Box.app").string(), true, shares, prot_in)));
         CHECK(std::holds_alternative<InstallSource>(check_install_source((S / "Box.app").string(), true, shares, prot)));
+        // L-106: a hard-linked file may be a protected one: refused as the source, and inside a .app.
+        fs::create_hard_link(home / ".ssh" / "x.dmg", S / "hl.dmg");
+        CHECK(std::holds_alternative<std::string>(check_install_source((S / "hl.dmg").string(), true, shares, prot)));
+        fs::create_directories(S / "Linked.app" / "Contents");
+        fs::create_hard_link(home / ".ssh" / "x.dmg", S / "Linked.app" / "Contents" / "key");
+        CHECK(std::holds_alternative<std::string>(check_install_source((S / "Linked.app").string(), true, shares, prot)));
+        fs::remove(S / "hl.dmg");
+        fs::remove_all(S / "Linked.app");
     }
 
     // The runtime: a vm.toml and a qemu.pid naming this process, whose exe is "Quince's QEMU".
@@ -258,6 +268,21 @@ static int run(const fs::path& tmp) {
         const std::string text = slurp(log);
         CHECK(text.find("cat > ~/Library/Caches/WSM/inbox/Real_App.app.tar") != std::string::npos);
         CHECK(text.find("Contents/Info.plist") != std::string::npos);   // the tar went over stdin
+        CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
+        // The pack keeps the folder's own name as its top entry (the guest installs that .app).
+        CHECK(text.find("./Real App.app/Contents/Info.plist") != std::string::npos);
+    }
+    {   // L-104: a .app folder swapped after its check is never packed: the pack reads the checked folder.
+        fs::remove(log);
+        fs::create_directories(S / "Swap.app" / "Contents");
+        std::ofstream(S / "Swap.app" / "Contents" / "Info.plist") << "plist";
+        const auto app = std::get<InstallSource>(check_install_source((S / "Swap.app").string(), false, shares, prot));
+        fs::rename(S / "Swap.app", S / "Checked.app");
+        fs::create_directories(S / "Swap.app" / "Contents");
+        std::ofstream(S / "Swap.app" / "Contents" / "Swapped-In.txt") << "unchecked";
+        CHECK(installer.start(app) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && slurp(log).find("Swapped-In") == std::string::npos);
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
     }
     {   // guest_copy_to refuses a remote path outside the allowed set; guest_copy_from keeps a bounded copy.

@@ -383,8 +383,9 @@ bool copy_bytes(int from, int to) {
 }
 
 // COPY of sdir/sname to ddir/dname (which must not exist): only real directories and regular
-// files; a symlink, device or FIFO anywhere fails the copy (it is never followed).
-bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dname) {
+// files; a symlink, device or FIFO anywhere fails the copy (it is never followed), and so does a
+// hard-linked file unless links_ok ([automount] allowHardLinks, L-106).
+bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dname, bool links_ok) {
     struct stat st{};
     if (!exists_at(sdir, sname, &st)) return false;
     if (S_ISREG(st.st_mode) && is_desktop_entry(dname)) return false;   // a COPY never makes one either
@@ -392,9 +393,9 @@ bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dn
         Fd s(openat(sdir, sname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (!s.ok() || mkdirat(ddir, dname.c_str(), 0755) != 0) return false;
         Fd d(openat(ddir, dname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        return d.ok() && for_each_entry(s.fd, [&](const std::string& n) { return copy_at(s.fd, n, d.fd, n); });
+        return d.ok() && for_each_entry(s.fd, [&](const std::string& n) { return copy_at(s.fd, n, d.fd, n, links_ok); });
     }
-    if (!S_ISREG(st.st_mode)) return false;
+    if (!S_ISREG(st.st_mode) || (st.st_nlink > 1 && !links_ok)) return false;   // L-106: a hard link may be a protected file
     Fd in(openat(sdir, sname.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (!in.ok()) return false;
     Fd out(openat(ddir, dname.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777));
@@ -742,9 +743,9 @@ void WebDavServer::serve(int s) {
                     for_each_entry(target.fd, [&](const std::string& n) {
                         struct stat cst{};
                         if (is_mac_litter(n) || is_put_temp(n) || fstatat(target.fd, n.c_str(), &cst, AT_SYMLINK_NOFOLLOW) != 0) return true;
-                        // Symlinks, devices and FIFOs are never served, so never listed; nor is a protected entry.
+                        // Symlinks, devices, FIFOs and hard-linked files are never served, so never listed; nor is a protected entry.
                         const bool d = S_ISDIR(cst.st_mode);
-                        if ((!d && !S_ISREG(cst.st_mode)) || path_is_protected(fs::path(dir_final) / n, guarded)) return true;
+                        if ((!d && (!S_ISREG(cst.st_mode) || (cst.st_nlink > 1 && !allow_hard_links()))) || path_is_protected(fs::path(dir_final) / n, guarded)) return true;
                         body += prop_entry(href + "/" + url_encode_segment(n) + (d ? "/" : ""), n, d,
                                            d ? 0 : static_cast<uint64_t>(cst.st_size), cst.st_mtime, 0, 0, false, d ? std::string() : mime_of(n));
                         return true;
@@ -778,7 +779,7 @@ void WebDavServer::serve(int s) {
                 out = status_response(code);
             } else if (S_ISDIR(st.st_mode)) {
                 out = response(200, "OK", "<html><body>Quince: Linux folders for macOS.</body></html>", "text/html");
-            } else if (!S_ISREG(st.st_mode)) {
+            } else if (!S_ISREG(st.st_mode) || (st.st_nlink > 1 && !allow_hard_links())) {   // L-106: a hard link may be a protected file
                 out = response(403, "Forbidden");
             } else {
                 const uint64_t size = static_cast<uint64_t>(st.st_size);
@@ -886,7 +887,7 @@ void WebDavServer::serve(int s) {
                 if (dest_existed && (r.method == "COPY" || S_ISDIR(dst.st_mode)) && !remove_tree(dp.parent.fd, dp.name)) ok = false;
                 else if (r.method == "MOVE")
                     ok = renameat2(pl.parent.fd, pl.name.c_str(), dp.parent.fd, dp.name.c_str(), overwrite ? 0 : RENAME_NOREPLACE) == 0;
-                else if (!(ok = copy_at(pl.parent.fd, pl.name, dp.parent.fd, dp.name)))
+                else if (!(ok = copy_at(pl.parent.fd, pl.name, dp.parent.fd, dp.name, allow_hard_links())))
                     remove_tree(dp.parent.fd, dp.name);   // what was copied before the failure
                 if (!ok) code = 409;
             }

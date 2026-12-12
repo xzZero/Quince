@@ -32,6 +32,10 @@ public:
     void stop();
     void set_enabled(bool on) { enabled_.store(on); }   // off: every request gets 403
     bool enabled() const { return enabled_.load(); }
+    // [automount] allowHardLinks (L-106): off, a regular file with more than one link is never
+    // served, copied or listed (it may be a protected file under another name). Applies at once.
+    void set_allow_hard_links(bool on) { allow_hard_links_.store(on); }
+    bool allow_hard_links() const { return allow_hard_links_.load(); }
     // Asked on every request, so a change in Settings applies at once. Without a policy nothing
     // is shared.
     void set_policy(std::function<std::vector<Share>()> provider);
@@ -57,7 +61,7 @@ private:
     uint16_t port_;
     std::string token_;
     int listen_ = -1, wake_ = -1;
-    std::atomic<bool> running_{false}, enabled_{true};
+    std::atomic<bool> running_{false}, enabled_{true}, allow_hard_links_{false};
     std::thread acceptor_;
     std::mutex clients_mu_;                  // the open client sockets; stop() shuts them down
     std::condition_variable clients_cv_;     // and waits until their threads are gone
