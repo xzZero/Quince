@@ -5,6 +5,10 @@
 > writing-plans) before code. Use superpowers:subagent-driven-development or
 > superpowers:executing-plans for that plan. Track state in `docs/roadmap/STATUS.md`.
 
+> **Update 2026-12-12:** beta.1 and beta.2 are published and the plan below is cut down. See sections 1 and 8.
+
+> **Update 2026-12-12:** beta.1 and beta.2 are published and the plan is cut down. See sections 1 and 8.
+
 **Goal:** after 0.1.0-alpha.1, the coordinator ships the next releases without more planning:
 0.1.0-alpha.2, alpha.N drops as phases land, 0.1.0-beta.1 (P4, P5, P6 complete), 0.1.0 (P8 rest, unsigned), then 0.2.0
 (iOS, USB/serial, Bluetooth). Every one of them is built and tested locally and published from the
@@ -36,7 +40,14 @@ PC is Windows 10 Home (no Windows containers).
 [alpha-notes.md](../../release/alpha-notes.md), issues #10 (Bluetooth) and #11 (USB, serial,
 hardware protocols), PR #9 (WHPX), `.github/workflows/*.yml`.
 
-## State on 2026-12-10 (verified)
+## State on 2026-12-12
+
+See section 1 for what shipped (beta.1 and beta.2, both 2026-12-12) and the remaining work. The
+text from here to the end of "Global Constraints" is the 2026-12-10 plan. It was written for the
+Windows product WSMac (alpha.1, a runner quota, `H:\` paths). Read it as history where it
+disagrees with section 1. The task format, the gates and the pin policy still apply.
+
+## State on 2026-12-10 (historical, WSMac era)
 
 - `main` = `c24d37e` (PR #15 Orchard style merged). Default branch `main`. Repository private
   (owner's decision).
@@ -164,15 +175,18 @@ time and blocks the whole host (both VM lanes).
 
 ## 1. Release train
 
-| Release | Theme | Entry | Content (task IDs) | Owner |
-|---|---|---|---|---|
-| **0.1.0-alpha.2** | alpha.1 follow-ups, built locally (QEMU unchanged, pin `45e34d4a`) | L-802 merged (no quota needed) | A2-1, A2-4 to A2-13 | Merge, publish the local build, L-802 sign-off, installer test method |
-| **Runner-only items** (no own release) | WHPX re-pin (if a fix exists), reims-ctl and reims-util from source (L-810) | Actions quota back (assumed early January 2027; the owner may switch accounts); Q-3/Q-4 merged | A2-2, A2-3, Q-1 to Q-5 | Re-pin merge; they ride on the first local release after the quota returns (0.1.0 if it is not cut yet) |
-| **0.1.0-alpha.N** (optional) | One drop per merged phase (P4, then P5/P6) | That phase's Z1 done | the phase | Decide per drop whether to ship (one VM day, no Actions minutes) |
-| **0.1.0-beta.1** | Feature-complete stage 1 | P3-Z, P4, P5, P6 merged | P3-Z, P4-*, P5-*, P6-*, B-1 to B-4 | Windows 11 coverage choice |
-| **0.1.0** | First non-prerelease | beta.1 gates passed and its testing found no open blocker (no fixed wait) | P8-4 to P8-7, R-5 | RTX 3080 test; repository visibility; legal re-sign |
-| **0.2.0-alpha.1** | iOS Simulator (P7) and USB/serial (#11) | 0.1.0 out; P7, H11 spikes done (they start during beta.1 testing) | P7-*, H11-* | Xcode sign-ins; devices connected |
-| **0.2.0-alpha.2** | Bluetooth (#10) | H11-1, H11-2 merged; H10 spike done | H10-* | Bluetooth adapter (connected) |
+What shipped, all on 2026-12-12 (the plan expected January). alpha.1 was never published.
+alpha.2 and alpha.3 were folded into beta.1. The releases are Linux AppImages built by
+`release.yml` on the runner. No other release exists.
+
+| Release | Theme | State | Notes |
+|---|---|---|---|
+| 0.1.0-alpha.1, alpha.2, alpha.3 | | **Not published.** Folded into beta.1 | |
+| **0.1.0-beta.1** | Whole first product: macOS Tahoe, Sequoia, Sonoma; Mac windows on GNOME; Manager; CLI; instances; shares; AppImage | **Published 2026-12-12 16:55 UTC (prerelease)** | Sequoia and Sonoma gates passed here |
+| **0.1.0-beta.2** | Experimental textInput and fractionalScale, USB passthrough, limit fixes, hardening, `[runtime] diskCache` | **Published 2026-12-12 18:12 UTC (prerelease)** | Gates in "What shipped" below |
+| QEMU pin | `qemu-pin-48933932501` prerelease; R-2 merged (PR #41) | **Done** | `release.yml` fetches QEMU from it. The 2027-03-12 artifact expiry no longer matters |
+| 0.1.0 | First non-prerelease | Not planned yet | Needs the beta.2 test period and the owner's call; GPG-signed `SHA256SUMS` (D-7) |
+| 0.2.0 | Not planned | Plan after P7 and P5 are done | Bluetooth, Pi, ESP32 and serial are out of scope |
 
 ### Standard release gates (every release)
 
@@ -204,117 +218,57 @@ All gates run on the **local** build (owner policy, through 0.2.0).
 
 Release-specific gates are listed per release below.
 
-### 0.1.0-alpha.2
+> The per-release sections of the old plan (alpha.2, runner-only items, alpha.N, 0.1.0, 0.2.0) and its dated January timeline are replaced by the two sections below.
 
-- **Entry:** L-802 (A2-1) merged. The Actions quota is **not** an entry criterion (local-first
-  policy).
-- **Contents:** L-802 full sources; the fix batch A2-4; window buttons per macOS version (A2-5);
-  Orchard leftovers (A2-6); CI minute savings (Q-CI); doc housekeeping (A2-10). QEMU stays the
-  pinned runner build `45e34d4a` (no QEMU change in a local-build release). reims-ctl and
-  reims-util stay the WSM 0.2.6 copies approved for local builds (L-811); the pinned-source build
-  (A2-3, L-810) needs its second runner build and rides on the first local release after the quota returns.
-- **Extra gates:** the Tahoe fresh install covers the open P3 checks (A2-8); the installer test
-  (R-1) and the storage-folder regression (L-04) run on the local installer; L-811 gets an entry
-  for alpha.2. L-224 stays a known issue in the notes ("the fix ships once its QEMU build is pinned
-  from the release runner").
-- **Owner:** approve the L-802 bundle; publish the local
-  build.
+### What shipped in beta.1 and beta.2 (2026-12-12)
 
-### Runner-only items (ride on the first local release after the quota returns)
+- **Fixes and features after the import:** Sonoma first-boot fix (the guest setup retries, PR #39);
+  the share folder is renamed Windows to Linux; Manager styles Pear, Graphite, Evergreen and High
+  contrast (Orchard stays the default); a new "Sunrise" icon; hard links refused by default, with
+  `[automount] allowHardLinks`; USB passthrough of cameras, audio and smart cards (generic only); a
+  disk cache setting (`[runtime] diskCache`); the AppImage token fix.
+- **beta.2 gates passed:** assets, verify, install, Tahoe (Metal, share, TextEdit, dmg and .app
+  install), USB webcam passthrough (the owner's Logitech C920e is seen by macOS), uninstall.
+- **Owner session passed:** 20 minutes, US and German typing with `experimental.textInput`, 150 %
+  with `experimental.fractionalScale`.
+- **Not re-run on beta.2:** the Sequoia and Sonoma gates. They passed on beta.1.
+- **Still to do by the owner:** GPG-sign `SHA256SUMS` (D-7).
 
-The quota returns next month (assumed early January 2027; the owner may switch accounts). There is
-no dedicated release for these items and nothing waits for them.
+### Timeline (reality, 2026-12-12)
 
-- **Items:** the WHPX fix (L-224) only if a fix with a root cause passed T2 on local builds; reims-ctl
-  and reims-util from the pinned runner build (L-810; closes L-803, L-804 and the WSM 0.2.6 copy in
-  L-811).
-- **Entry:** Q-3 or Q-4 merged (two identical runner builds, T2 on the runner artifact, re-pin,
-  artifacts backed up on `H:`).
-- **Release:** whichever local release is cut next (likely 0.1.0 or 0.2.0-alpha.1). That release
-  adds the full T2 on Tahoe, Sequoia and Sonoma (QEMU and reims-ctl changed) and, with WHPX, the
-  reboot test (10 guest reboots, no exit 4) on the shipped package.
+| Step | When | State |
+|---|---|---|
+| P3, P4, P6 (shortened), P8 merged; beta.1 built and gated | 2026-12-12 | done |
+| QEMU pin prerelease, R-2 (PR #41) | 2026-12-12 | done |
+| **beta.1 published** | 2026-12-12 16:55 UTC | done |
+| beta.2 gates, owner 20-minute session | 2026-12-12 | done |
+| **beta.2 published** | 2026-12-12 18:12 UTC | done |
+| Lane a lost to an `uninstall --purge` incident | 2026-12-12 13:51 | recorded |
+| P7 Simulator retry (3 h, 12 GB RAM, 6 vCPU, rebuilt VM) | now | **in progress** |
+| P5 measurement (H2, K1; about 8 h VM) | next | not run |
+| Storage-move tests on a quiet host | next | not run |
+| 0.2.0 planning | next | not started |
 
-### 0.1.0-alpha.N (optional drops)
+No dates for the remaining work. The January dates in earlier versions of this plan are void.
 
-- **Entry:** a phase (P4, then P5 and P6 together or apart) is merged with its Z1 report.
-- **Gates:** the standard gates. A drop with no pin change and no setup change needs only the smoke
-  runs in gate 5.
-- **Owner:** decide per drop; each drop costs about 120 billed Actions minutes and one VM day.
+### Remaining work
 
-### 0.1.0-beta.1
+1. P7 Simulator retry (running).
+2. P5 measurement: H2 = 2 runs x 6 scenarios; K1 = L0 vs L1 and default vs direct disk cache.
+3. `wsmac_storage_move_tests` and `wsmac_wsmd_routes_tests` on a quiet host.
+4. 0.2.0 planning.
+5. Owner: GPG-sign `SHA256SUMS` (D-7).
 
-- **Entry:** P3-Z, P4, P5 and P6 merged. L-224 does not block
-  beta.1 (shipped, or still a known issue with the automatic restart).
-- **In parallel with beta.1 testing (owner, 2026-12-10):** the 0.2.0 host work starts: P7-S1 prep
-  (`wsmac` Simulator helpers, streamer design notes), H11-1 and H10-1 spike prep (scripts, device
-  lists, the adapter's chipset ID read on Windows). Their T2 parts queue in the VM lane behind the
-  beta.1 gates.
-- **Contents:** everything in P4, P5, P6; the multi-instance fixes B-1 (L-302, L-317, L-319); the
-  fix-later limits marked "beta.1" in section 6; Windows 11 T1 coverage (B-3).
-- **Extra gates:** the P6 input matrix (N4) and the owner's T3 visual review of the Manager; the
-  P4 acceptance run (P4-A1); P5's before/after numbers in `reports/P5.md`.
-- **Owner:** Windows 11 option (R-3); T3 reviews; Xcode download for P4.
-
-### 0.1.0
-
-- **Entry:** as soon as its gates pass after beta.1 (owner, 2026-12-10: no fixed wait), with no
-  open blocker issue from beta.1 testing.
-- **Contents:** P8 rest without signing (owner, 2026-12-10: "skip this"): notices for maclator
-  and rebar (L-805), the long-paths decision (L-113), upstream offers; the winget manifest only if
-  the repository is public by then. Unsigned, updater off (L-115 accepted through 0.2.0).
-- **Extra gates:** the release notes document the SmartScreen warning ("Windows protected your
-  PC": More info > Run anyway) and the checksum check; **the owner's RTX 3080 installer test
-  (R-5)** on the 0.1.0 release candidate, with its evidence
-  reviewed. 0.1.0 is the first release after the post-alpha phases (P3-Z, P4, P5, P6, P8 rest),
-  so R-5 runs here (owner, 2026-12-10: "later after post alpha").
-- **Owner:** R-5; repository visibility (winget needs anonymous downloads); legal re-sign.
-
-### 0.2.0-alpha.1 and 0.2.0-alpha.2
-
-- **0.2.0-alpha.1:** P7 iOS Simulator path, plus #11 USB passthrough hardening, serial console and
-  ESP32 flashing and USB-JTAG (H11-1 to H11-4). Gate: the H11 T2 per device (section 5) and the
-  P7 acceptance on the Simulator.
-- **0.2.0-alpha.2:** #10 Bluetooth with the connected adapter: BLE scan, connect and pairing with
-  the ESP32 boards (H10). Can merge into 0.2.0-alpha.1 if both are ready together.
-
-### Timeline (dated, reworked 2026-12-10)
-
-Weeks start Thursday 2026-12-10. Assumptions: two VM lanes; local builds for every release; no
-wait between beta.1 and 0.1.0; the Actions quota returns in early January 2027. Items marked
-**[owner]** depend on an owner step and can slip their date. **Dec 24 to Jan 1: holidays may
-reduce the owner's availability** (merges, T3 reviews, clicks, purchases).
-
-| Week | Dates | Release (target) | Main work |
-|---|---|---|---|
-| 1 | Thu Dec 10 to Wed Dec 16 | **alpha.2 ~Dec 15 to 17** | A2-* fix batch, L-802, R-1, R-2 (lane 2), local release script, A2-8 Tahoe install; WHPX investigation (lane 1, background) |
-| 2 | Thu Dec 17 to Wed Dec 23 | | P3-Z; P4 start: D1/D2, X1 **[owner: Xcode download]**; P5 Q1/H1/H2 baseline; P6 U2/U4/N1/N3 host work; B-1 code |
-| 3 | Thu Dec 24 to Wed Dec 30 (holidays) | | P4 K1/V1/V2/E*; P5 F1-F3, D1/D2 (exclusive-host benchmark windows); P6 X0, N2, G1 |
-| 4 | Thu Dec 31 to Wed Jan 6 | **beta.1 ~Jan 4 to 7** | P4-A1, P5 W1-W4 setup run, P6 N4/G2/Z1 **[owner: T3 reviews]**; 0.2.0 host prep (P7, H11, H10 chipset ID) during beta testing |
-| 5 | Thu Jan 7 to Wed Jan 13 | **0.1.0 ~Jan 8 to 11**; runner-only items if the quota is back | Q-3/Q-4 re-pins (early January); P8-5/6/7 (host work done during beta); R-5 **[owner: RTX 3080 test]**; H11-1/H11-2 |
-| 6 | Thu Jan 14 to Wed Jan 20 | **0.2.0-alpha.1 ~Jan 18 to 21** | P7-S1, P7-A (lane 1); H11-3 Pi serial, H11-4 ESP32 (lane 2) |
-| 7 | Thu Jan 21 to Wed Jan 27 | **0.2.0-alpha.2 ~Jan 25 to 28** | H10-1 **[owner: Bluetooth adapter chipset; a kext needs a yes]**, H10-2, H10-3 BLE with the ESP32 boards (lane 2) |
-
-**Where this differs from the owner's targets, and why:**
-
-- **beta.1 Jan 4 to 7, not Dec 31.** P4, P5 and P6 rest need about 12 to 15 days of lane-1 T2
-  (P4's eight T2 tasks and acceptance run, P5's benchmark windows on an exclusive host, P6's input
-  and scaling runs), and lane 1 is free for them only after alpha.2 (Dec 17). With the holidays
-  that ends in the first week of January. Dec 31 is reachable only if P4-W0 and P6-W1 are cut.
-- **0.1.0 Jan 8 to 11, earlier than Jan 7 to 14's end:** with signing skipped (no purchase, no
-  P8-2, no updater test), 0.1.0 needs only P8-5/6/7 (small host tasks done during beta) and R-5,
-  so it can follow beta.1 within days. R-5 is the one owner step that can slip it.
-- **0.2.0-alpha.1 Jan 18 to 21** and **0.2.0-alpha.2 Jan 25 to 28** keep the owner's windows,
-  shifted by the beta.1 change; lane 2 carries the device tests, so they do not wait for lane 1.
-- **Runner-only items** have no slot: they ride on 0.1.0 if the quota is back by about Jan 6 (two
-  runner builds plus a T2 day), else on 0.2.0-alpha.1.
-
-**Risk:** P4, P5, P6 and P7 all need lane 1, and setups and benchmarks need the whole host. If
-lane 1 slips, cut scope (P6-W1, the IME part of P6-N2, P5-F3, H11-4 beyond the ESP32 boards)
-before moving dates; the owner decides.
+Dropped by the owner, not deferred: Bluetooth, the RTX 3080 test, Raspberry Pi, ESP32 and flashing,
+UART/COM/serial. In the backlog: P5 F3, H3, K2.
 
 ---
 
 ## 2. When the Actions quota resets
+
+> Void since 2026-12-12. Releases are built by `release.yml` on the runner, and QEMU comes from
+> the `qemu-pin-48933932501` prerelease (R-2, PR #41), so the artifact expiry of 2027-03-12 no
+> longer matters. Kept as history.
 
 Releases do not wait for this. The runner is needed only for runner-only pins (QEMU re-pins and
 the L-810 second build) and for PR CI. No release is rebuilt on the runner; `release.yml` is not
@@ -653,6 +607,10 @@ Apple constraints (section 10 of the spec).
 
 ### 4.3 P5 Performance (beta.1)
 
+**Status 2026-12-12: shortened by the owner, not run yet.** Only H2 (2 runs x 6 scenarios) and K1
+(L0 vs L1, and default vs direct disk cache) remain, about 8 h of VM time. F3, H3 and K2 moved to
+the backlog. D2 shipped as `[experimental] quietWatcher`. The table below is the old plan.
+
 Plan: [2026-12-08-P5-performance.md](2026-12-08-P5-performance.md). All tasks todo. Changes for
 today: the branch starts from `main` (not `phase/P5-P6-plans`); H2's baseline is taken on the
 alpha.2 build; benchmark runs need the whole host quiet (no other agent builds), so they are
@@ -674,6 +632,11 @@ scheduled as "exclusive host" windows in section 7.
 L-20, L-114 (input coalescing), L-229 resolved or measured and accepted.
 
 ### 4.4 P6 UI and input, rest (beta.1)
+
+**Status 2026-12-12: done.** P6 was shortened to one 20-minute owner session. It passed: US and
+German typing with `experimental.textInput`, and 150 % scaling with `experimental.fractionalScale`.
+Both stay experimental and off by default. X0 was dropped (the pasteboard plus Command+V design is
+the answer). The table below is the old plan.
 
 Plan: [2026-12-08-P6-ui-input.md](2026-12-08-P6-ui-input.md) and
 [2026-12-08-UI-settings.md](2026-12-08-UI-settings.md).
@@ -713,6 +676,11 @@ Plan: [2026-12-08-P6-ui-input.md](2026-12-08-P6-ui-input.md) and
 - **B-4 Beta notes and checklist.** Size: S.
 
 ### 4.6 P7 iOS development: Simulator path only (0.2.0-alpha.1)
+
+**Status 2026-12-12: in progress.** P7 was shortened to one 3 h Simulator retry with 12 GB RAM and
+6 vCPU on a rebuilt test VM, after Xcode 26.6 was reinstalled from the .xip. Lane a was lost on
+2026-12-12 13:51 to an `uninstall --purge` incident. The retry is running; the result is pending.
+The first try (S2.7) stayed in Data Migration for 46+ minutes. P7-A waits for this result.
 
 Owner (2026-12-10): the owner has an Apple ID, no iPhone. P7 is the Simulator path.
 
@@ -761,7 +729,12 @@ Owner (2026-12-10): the owner has an Apple ID, no iPhone. P7 is the Simulator pa
 
 ## 5. Feature tickets
 
-### #11 USB, serial and hardware protocols (0.2.0-alpha.1)
+**Scope cut by the owner, 2026-12-12.** Bluetooth (#10), the RTX 3080 test, Raspberry Pi, ESP32
+and flashing, and UART/COM/serial are dropped, not deferred. USB is generic passthrough only, and
+it shipped in beta.2 (cameras, audio, smart cards; hubs, disks, keyboards, mice, Bluetooth and
+network adapters are refused). The tickets below are kept as history. Do not start them.
+
+### #11 USB, serial and hardware protocols (DROPPED 2026-12-12; generic USB shipped in beta.2)
 
 **Owner's devices (2026-12-10):** a USB-to-TTL adapter, a Raspberry Pi, an ESP32-S3 and an
 ESP32-C6 (both with native USB: USB-serial and USB-JTAG), and a USB Bluetooth adapter (for #10).
@@ -798,7 +771,7 @@ ESP32-C6 (both with native USB: USB-serial and USB-JTAG), and a USB Bluetooth ad
 - Other protocol adapters (I2C/SPI/GPIO, CAN) wait for hardware; USB/IP (usbipd-win) stays out
   unless the owner asks.
 
-### #10 Bluetooth (0.2.0-alpha.2)
+### #10 Bluetooth (DROPPED 2026-12-12)
 
 **Devices:** the owner's USB Bluetooth adapter (already connected to this PC); the ESP32-S3 and
 ESP32-C6 as BLE peers (both have BLE 5; the C6 also has 802.15.4, not used here).
@@ -914,6 +887,9 @@ resolve = already fixed or covered, move to "Resolved" in A2-10.
 
 ## 7. Parallelism map
 
+> Legacy (Windows plan). Lanes are now the T2 lanes of `tests/t2/quince-t2-lane.sh`. The rule that
+> stands: a setup or a benchmark gets the whole host.
+
 **Lanes.** The coordinator runs at most 5 agents: host-only agents plus at most one agent per VM
 lane (lane 1 and lane 2, Global Constraints).
 
@@ -945,32 +921,31 @@ coordinator can compare); a P5 benchmark and any build.
 
 ---
 
-## 8. Execution order: the first tasks
+## 8. Remaining work (replaces "Execution order: the first tasks", 2026-12-12)
 
-Start now (before the quota resets):
+The first-task list was written for alpha.2 on Windows and is done or void. What is left, in
+this order. No dates: each item starts when the one before it is done or the host is free.
 
-1. A2-1 L-802 full sources: finish, verify locally, draft PR (host, in flight).
-2. A2-2 WHPX investigation continues with local QEMU builds (VM lane 1, in flight; ships
-   only through runner builds, on the first local release after the quota returns).
-3. Q-CI CI minute savings PR (host, S).
-4. Q-2 lock and archive liveness check (host, S).
-5. A2-4 fix batch (host, M).
-6. A2-6 Orchard leftovers, keyboard and Narrator (host, S).
-7. R-1 installer script (host now); its first run on alpha.1's local installer after A2-2 frees
-   the VM lane (M).
-8. R-2 file-access probe on Sequoia and Tahoe (VM lane after A2-2 pauses, owner clicks, S).
-9. A2-5 window buttons per macOS version (host code now; T2 in the VM lane, M).
-10. A2-7 security review of the changes since the last review (host, M).
+1. **P7 Simulator retry (running now).** One 3 h run with 12 GB RAM and 6 vCPU on a rebuilt test
+   VM, after Xcode 26.6 was reinstalled from the .xip. Lane a was lost on 2026-12-12 13:51 to an
+   `uninstall --purge` incident. Result pending.
+2. **P5 measurement (not run yet).** H2: 2 runs x 6 scenarios. K1: L0 vs L1, and default vs direct
+   disk cache. About 8 h of VM time on a quiet host.
+3. **Storage-move tests on a quiet host.** `wsmac_storage_move_tests` and
+   `wsmac_wsmd_routes_tests` timed out or failed under host load. Re-run them alone (owned by
+   P5-Z1).
+4. **0.2.0 planning.** After the P7 result and the P5 numbers. Scope is USB generic passthrough
+   plus whatever P7 allows. Bluetooth, Pi, ESP32 and serial are not in it.
+5. **Owner:** GPG-sign `SHA256SUMS` (D-7).
 
-Then: A2-10, the local alpha.2 build (A2-13), A2-9, A2-8, R-1 on the local installer, owner
-publishes alpha.2 (no quota needed). In early January, when the quota returns: Q-1, Q-3
-or Q-4, A2-3, Q-5; the new pins ride on the next local release. Meanwhile P3-Z and P4-S0 (P4 first: it is the
-owner's main use case), with P5 and P6 host work in parallel and their T2 runs queued behind P4's
-in the VM lane.
+Backlog (not scheduled): P5 F3, H3, K2.
 
 ---
 
 ## 9. After 0.2.0: repo move or going public
+
+> Not started. Unchanged by the 2026-12-12 release work, except that the releases are GPG-unsigned
+> until D-7 is done.
 
 The owner may move the project to a new GitHub account next month, or make it public after 0.2.0
 (owner, 2026-12-10). Either way, run this checklist first (task X-1; host only; Size M; owner does
@@ -1007,34 +982,24 @@ every step on GitHub):
 
 ## 10. Owner decisions and steps
 
-Needed for alpha.2:
+Updated 2026-12-12. The old list (Q-1, L-802, alpha.2, R-1, R-2, Windows 11, RTX 3080, hardware
+for #10 and #11) belonged to the Windows plan and is dropped.
 
-1. **Q-1:** the Actions reset date and plan.
-2. **L-802:** approve the full-source bundle (A2-1).
-3. **Installer test (R-1): decided 2026-12-10,** on this PC, installed on `H:`; the owner allows
-   stopping the dev `dist` WSMac and its VMs for the run.
-4. **alpha.1 assets:** kept as they are (no runner rebuild before 0.2.0).
-5. **Publish alpha.2 from the local build** (QEMU unchanged; WHPX and reims-ctl from source wait
-   for the first local release after the quota returns). At the quota reset: merge the re-pin (Q-4). No release is rebuilt on the runner before 0.2.0.
-6. **L-17: decided 2026-12-10,** remove the Discord link (A2-4).
-7. **R-2:** turn on the Full Disk Access switch in `sequoia-t` and `wsmac-default` when asked.
-8. **L-216:** look at the Windows Terminal profile and VS Code Remote-SSH on the installed build.
-9. **Merges, tag `v0.1.0-alpha.2`, publish.**
+Done:
 
-Needed for beta.1 and later:
+1. **beta.1 and beta.2 published** (2026-12-12). Both are prereleases.
+2. **QEMU pin prerelease** `qemu-pin-48933932501` published (D-1). R-2 is merged (PR #41).
+3. **Scope cuts (owner, 2026-12-12):** Bluetooth, the RTX 3080 test, Raspberry Pi, ESP32 and
+   flashing, and UART/COM/serial are dropped, not deferred. USB is generic passthrough only.
+4. **P6:** the owner's 20-minute session passed.
 
-10. **Xcode and Apple sign-ins:** download `Xcode.xip` for P4-X1 and P4-A1 (and P7-S1), and sign
-    in yourself in the VM if Xcode or the Simulator asks. Agents never see the credentials.
-11. **Signing: skipped (decided 2026-12-10);** unsigned through 0.2.0.
-12. **Windows 11 coverage (R-3).**
-13. **Repository visibility:** winget (P8-4) and later signing through SignPath need a public repository; while
-    the repository is private, testers need access to report bugs (alpha checklist item).
-14. **Hardware for #10 and #11 (decided 2026-12-10):** USB Bluetooth adapter (connected), Raspberry
-    Pi, ESP32-S3, ESP32-C6, USB-to-TTL adapter. Still needed: the UsbDk or WinUSB driver install
-    (administrator), the Pi's UART enabled and wired, plugging devices when asked.
-15. **P7 (decided 2026-12-10):** Simulator path only; no iPhone. Optional: a reference run on the
-    owner's MacBook, if there is one.
-16. **P6-X0:** if text input or window actions need an Accessibility grant, whether the owner
-    clicks "Allow" once per install (no TCC writes either way).
-17. **R-5 for 0.1.0:** run the RTX 3080 installer test on the release candidate and send the
-    evidence; tell the coordinator that PC's Windows version (step 11 runs only on Windows 11).
+Open:
+
+5. **D-7: GPG-sign `SHA256SUMS`** for the releases. Owner only.
+6. **P7 retry:** the owner reinstalled Xcode 26.6 from the .xip. Nothing more is needed while it
+   runs. Agents never see Apple credentials.
+7. **P5 and the storage-move tests:** the owner keeps the host quiet for them (no other VM, no
+   builds).
+8. **0.2.0:** scope and plan are the owner's call once the P7 result is in.
+9. **Still open from before:** repository visibility, and the GitHub private vulnerability
+   reporting switch (HUMAN-QUEUE).
