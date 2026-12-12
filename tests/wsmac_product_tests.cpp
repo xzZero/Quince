@@ -2,6 +2,7 @@
 // the XDG root resolver (no WSM/WSMac data picked up), the asset dir, the tool paths and the
 // dev/test port and lock overrides.
 #include "wsm/paths.hpp"
+#include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/version.hpp"
 #include "wsm/wsmac_config.hpp"
@@ -40,13 +41,15 @@ static std::string run(const std::string& cmd) {
 int main(int argc, char** argv) {
     // The copies below run these to report what they find from their own location.
     if (argc == 2 && std::string(argv[1]) == "--asset-dir") { std::cout << wsm::core::asset_dir().string() << "\n"; return 0; }
+    if (argc == 2 && std::string(argv[1]) == "--qemu-exe") { std::cout << wsm::runtime::runtime_qemu_executable("/nonexistent-root").string() << "\n"; return 0; }
+    if (argc == 2 && std::string(argv[1]) == "--qemu-exe") { std::cout << wsm::runtime::runtime_qemu_executable("/nonexistent-root").string() << "\n"; return 0; }
     if (argc == 3 && std::string(argv[1]) == "--tool-path") {
         std::cout << wsm::core::tool_path(argv[2], "/nonexistent-root").string() << "\n";
         return 0;
     }
 
     CHECK(wsm::product::kApiPort == 17621);
-    CHECK(std::string(wsm::kWsmVersion) == "0.1.0");
+    CHECK(std::string(wsm::kWsmVersion) == "0.1.0-alpha.1");
     CHECK(std::string(wsm::product::kUserCliExe) == "quince");
     CHECK(std::string(wsm::product::kDaemonExe) == "quinced");
     CHECK(std::string(wsm::product::kDaemonUnit) == "quinced.service");
@@ -130,6 +133,14 @@ int main(int argc, char** argv) {
     const std::string wrapped = run("'" + me + "' --tool-path qemu-img");
     CHECK(!wrapped.empty() && fs::equivalent(wrapped, app / "lib/quince/bin/qemu-img"));
     fs::remove(app / "lib/quince/bin/qemu-img");
+    // qemu_identity_appimage (A1 round 2): QEMU is identified by the real binary in runtime/bin, not its wrapper.
+    CHECK(run("'" + me + "' --qemu-exe") == "/nonexistent-root/runtime/reims-ctl/qemu/current/bin/qemu-system-x86_64");
+    for (const char* sub : {"lib/quince/bin", "lib/quince/runtime/bin"}) {
+        std::ofstream(app / sub / "qemu-system-x86_64") << "#!/bin/sh\n";
+        chmod((app / sub / "qemu-system-x86_64").c_str(), 0755);
+    }
+    const std::string qemu_exe = run("'" + me + "' --qemu-exe");
+    CHECK(!qemu_exe.empty() && fs::equivalent(qemu_exe, app / "lib/quince/runtime/bin/qemu-system-x86_64"));
     const std::string assets = run("'" + (app / "bin/wsmac_product_tests").string() + "' --asset-dir");
     CHECK(!assets.empty() && fs::path(assets).lexically_normal() == fs::path(assets) && fs::equivalent(assets, app / "share/quince"));
 

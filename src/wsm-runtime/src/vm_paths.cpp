@@ -79,6 +79,8 @@ std::optional<std::string> running_instance(const fs::path& root) {
         std::ifstream f(e.path() / "qemu.pid");
         pid_t pid = 0;
         if (!(f >> pid) || pid <= 0) continue;
+        // Liveness, not identity, on purpose: a stale pid only blocks (fails closed); RuntimeHost::pid() and the
+        // ssh first-connect check identify QEMU by file (runtime_qemu_executable, the wrapper's real binary).
         // EPERM: the process exists but is another user's.
         if (kill(pid, 0) == 0 || errno == EPERM) return e.path().filename().string();
     }

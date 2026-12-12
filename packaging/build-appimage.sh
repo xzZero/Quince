@@ -4,7 +4,7 @@
 #       [--tools <dir with appimagetool-x86_64.AppImage, runtime-x86_64, excludelist>] [--qemu-manifest <f>]
 #       [--dist <dir, default <repo>/dist>] [--dry-run]
 # Refuses (exit 1, before staging) a missing bundle or SOURCES.txt, a QEMU tree qemu-gate.sh rejects, a version
-# that does not start with the CMake version, and a tool whose SHA-256 differs from its pin below.
+# that is not the build's version (CMake VERSION plus QUINCE_VERSION_SUFFIX), and a tool whose SHA-256 differs from its pin below.
 # --dry-run stages only; --tools is then optional and QUINCE_EXCLUDELIST stands in for the upstream list.
 # Licence inputs (QUINCE_UBUNTU_LOCK, QUINCE_CARGO_MANIFEST, ...) pass through to copy-notices.sh.
 # Test hooks: QUINCE_LDD, QUINCE_READELF, QUINCE_FILE.
@@ -43,7 +43,8 @@ bash "$root/packaging/qemu-gate.sh" --dir "$qemu" --manifest "$manifest" >&2 || 
 [[ $ver =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "bad version '$ver'"
 cmv=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt" 2>/dev/null)
 [[ -n $cmv ]] || die "no CMAKE_PROJECT_VERSION in $build/CMakeCache.txt"
-[[ $ver == "$cmv" || $ver == "$cmv"[-+]* ]] || die "version $ver does not start with the CMake version $cmv"
+suffix=$(sed -n "s/^QUINCE_VERSION_SUFFIX:STRING=//p" "$build/CMakeCache.txt")
+[[ $ver == "$cmv$suffix" ]] || die "version $ver is not the build's version $cmv$suffix (project VERSION plus QUINCE_VERSION_SUFFIX)"
 pinned() { [[ $(sha256sum "$1" 2>/dev/null | cut -d' ' -f1) == "$2" ]] || die "SHA-256 of $1 differs from its pin"; }
 excludelist=${QUINCE_EXCLUDELIST:-}
 if [[ -n $tools ]]; then

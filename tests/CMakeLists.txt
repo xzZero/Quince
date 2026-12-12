@@ -187,7 +187,7 @@ add_executable(quince_manager_tests quince_manager_tests.cpp)
 target_link_libraries(quince_manager_tests PRIVATE quince-manager-logic)
 add_test(NAME quince_manager_tests COMMAND quince_manager_tests)
 add_test(NAME quince_manager_version COMMAND "${QUINCE_TEST_BASH}" -c [=[out=$("$1" --version) && [ "$out" = "$2" ]]=]
-    _ $<TARGET_FILE:quince-manager> "${PROJECT_VERSION}")
+    _ $<TARGET_FILE:quince-manager> "${QUINCE_VERSION}")
 add_test(NAME quince_manager_links COMMAND "${QUINCE_TEST_BASH}" -c
     [[l=$(ldd "$1") && grep -q 'libwebkitgtk-6\.0' <<<"$l" && grep -q 'libadwaita-1' <<<"$l"]] _ $<TARGET_FILE:quince-manager>)
 

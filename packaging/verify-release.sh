@@ -195,6 +195,8 @@ check_bundle; done_check "GPL source bundle"
 # File names (api-token, known_hosts, .quince-dev): checked everywhere in the tree. Content, by path:
 #   usr/lib/quince/runtime/lib/**  no content check (unmodified third-party Ubuntu libraries)
 #   usr/lib/quince/runtime/bin/**  token, api-token value, known_hosts line and .quince-dev only (no /home/, no PEM header)
+#   usr/lib/quince/runtime/share/qemu/**  no /home/ check: upstream firmware blobs built by others (pinned by the
+#                                  QEMU manifest, sources in the GPL bundle); every other check reads them
 #   everything else                all content checks (Quince's own ELFs, scripts, notices)
 check_secrets() {
   local f label pat scope rt=$tree/usr/lib/quince/runtime
@@ -206,7 +208,8 @@ check_secrets() {
   # strings it parses), so no content check reads it. runtime/bin holds QEMU and reims, whose paths B2 remaps and
   # whose PEM/TLS code carries the header strings, so /home/ and PEM skip it; token shapes still read it.
   while IFS='|' read -r scope label pat; do
-    local prune=(! -path "$rt/lib/*"); [[ $scope == own ]] && prune+=(! -path "$rt/bin/*")
+    local prune=(! -path "$rt/lib/*"); [[ $scope == own || $scope == home ]] && prune+=(! -path "$rt/bin/*")
+    [[ $scope == home ]] && prune+=(! -path "$rt/share/qemu/*")
     while IFS= read -r -d '' f; do no "${f#"$tree"/}: $label"; done \
       < <(find "$tree" -type f "${prune[@]}" -exec grep -laZE -e "$pat" {} + 2>/dev/null)
   done <<'PATTERNS'
@@ -215,7 +218,7 @@ all|token|(ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abp
 all|api-token value|api-token[]"' ]*[=:][ "']*[A-Za-z0-9+/_=-]{32,}
 all|known_hosts line|(^|[[:space:]])(ssh-(rsa|ed25519)|ecdsa-sha2-nistp[0-9]+) AAAA[A-Za-z0-9+/=]{40,}
 all|.quince-dev path|[.]quince-dev
-own|/home/ path|/home/
+home|/home/ path|/home/
 PATTERNS
 }
 check_secrets; done_check secrets

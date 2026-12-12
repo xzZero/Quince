@@ -148,6 +148,13 @@ else fail "real_bins: pass the built quince, quinced and quince-debug as argumen
 mkcase thirdparty_strings 'printf "\177ELF\0/home/x/a.svg\0-----BEGIN RSA PRIVATE KEY-----\0" >"$c/tree/usr/lib/quince/runtime/lib/libfoo.so.1"'; expect thirdparty_strings 0 "PASS secrets"
 mkcase planted_in_own_elf 'printf "\177ELF\0-----BEGIN RSA PRIVATE KEY-----\0" >"$c/tree/usr/bin/own"'; expect planted_in_own_elf 1 "FAIL secrets" "usr/bin/own"
 mkcase planted_token_beside_lib 'echo "ghp_0123456789abcdefghijklmnopqrstuvwxyz" >>"$c/tree/usr/lib/quince/runtime/lib/x.txt"; printf "ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$c/tree/usr/share/quince/t"'; expect planted_token_beside_lib 1 "FAIL secrets" "share/quince/t"
+# /home/: upstream firmware blobs in runtime/share/qemu are skipped; Quince's own files anywhere else still fail
+mkcase firmware_home 'mkdir -p "$c/tree/usr/lib/quince/runtime/share/qemu"; printf "OVMF\0/home/kraxel/Build/SecMain.dll\0" >"$c/tree/usr/lib/quince/runtime/share/qemu/edk2-x86_64-code.fd"'
+expect firmware_home 1 "FAIL package"; grep -q "^PASS secrets" <<<"$last" || fail "firmware_home: secrets did not pass: $last"
+mkcase home_in_own_script 'mkdir -p "$c/tree/usr/share/quince/guest/agent"; printf "#!/bin/sh\n# e.g. /home/u/Quince-share/a\n" >"$c/tree/usr/share/quince/guest/agent/x.sh"'
+expect home_in_own_script 1 "FAIL secrets" "guest/agent/x.sh"
+mkcase home_beside_firmware 'mkdir -p "$c/tree/usr/lib/quince/runtime/share/quince-own"; echo "/home/x" >"$c/tree/usr/lib/quince/runtime/share/quince-own/f"'
+expect home_beside_firmware 1 "FAIL secrets" "share/quince-own/f"
 mkcase tag_bad : ':'; TAG=v0.1.0-alpha.2 expect tag_bad 1 "FAIL"
 mkcase tag_syntax : ':'; TAG='../x' expect tag_syntax 2
 exit $rc
