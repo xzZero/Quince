@@ -1,7 +1,9 @@
 // P3 W2: WindowStreamer on Linux, against a FakeSink and fake VNC and QMP peers (no compositor, no VM).
 #include "wsm/guest_link.hpp"
+#include "wsm/keychain.hpp"
 #include "wsm/runtime_sockets.hpp"
 #include "wsm/ssh_tools.hpp"
+#include "wsm/text_channel.hpp"
 #include "wsm/window_streamer.hpp"
 
 #include "support/fake_sink.hpp"
@@ -220,8 +222,9 @@ void test_thread_names_and_stats() {
     WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
     ws.handle_watch_line("S 1440 900");
     ws.handle_watch_line("W 7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit");
-    sink.set_stats(WindowStreamer::kIdBase | 7, {5, 2});
+    sink.set_stats(WindowStreamer::kIdBase | 7, {5, 2, 1.25});
     const std::string body = ws.debug_json();
+    CHECK(body.find("\"host_scale\":1.25") != std::string::npos);   // P6 G2: /api/stream/windows, additive
     CHECK(body.find("\"presented\":5") != std::string::npos);
     CHECK(body.find("\"skipped\":2") != std::string::npos);
     CHECK(body.find("\"bundle\":\"com.apple.TextEdit\"") != std::string::npos);
@@ -463,7 +466,7 @@ void test_vnc_frames_and_qmp_input() {
         sk.pressed = 0;
         CHECK(ws.on_key(sk));
         ws.set_horizontal_scroll(false);
-        // N2a ([experimental] textInput): a German layout's keys through KeyInfo (text_out_ seam until N2b).
+        // N2a ([experimental] textInput): a German layout's keys through KeyInfo (text_out_ seam; N2b's channel is tested in test_text_channel).
         {
             const auto kq = [](const std::string& q, bool down) {
                 return std::string("\"down\":") + (down ? "true" : "false") + ",\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"";
@@ -490,7 +493,8 @@ void test_vnc_frames_and_qmp_input() {
             clear();
             CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
             CHECK(qmp_has(kq("y", true)) && qmp_has(kq("y", false)));
-            ws.set_text_input(true);   // on, but no text sink yet: still the positional key
+            ws.set_text_out(nullptr);
+            ws.set_text_input(true);   // on, but no text sink: still the positional key
             clear();
             CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
             CHECK(qmp_has(kq("y", true)) && qmp_has(kq("y", false)));
@@ -993,6 +997,11 @@ void test_title_bar_close_and_scale() {
     he.pointer(id, 150, 75);
     CHECK(screen->sent(abs_x(100, 400)) && screen->sent(abs_y(50, 300)));
     sink.scale = 1.0f;
+    // pointer_mapping_ignores_host_scale (P6 G2): GNOME at 150 % changes nothing; logical px / ui_scale only.
+    sink.set_stats(id, {0, 0, 1.5});
+    screen->clear();
+    he.pointer(id, 100, 50);
+    CHECK(screen->sent(abs_x(100, 400)) && screen->sent(abs_y(50, 300)));
 
     // Close (GNOME's button, Alt+F4): the red button at (close_x, btn_y), then a graceful quit.
     screen->clear();
@@ -1153,6 +1162,9 @@ void test_bind_input_clipboard() {
     h.display_lost = [&] { ++lost; };
     ws.bind_input(h);
     CHECK(h.host_selection && h.clipboard_on && h.pointer && h.display_lost);
+    CHECK(h.fractional_scale_on && !h.fractional_scale_on());   // P6 G2: off by default
+    ws.set_fractional_scale(true);
+    CHECK(h.fractional_scale_on());
     h.display_lost();
     CHECK(lost == 1);
     CHECK(h.clipboard_on());
@@ -1160,6 +1172,167 @@ void test_bind_input_clipboard() {
     CHECK(!h.clipboard_on());
     ws.set_clipboard_enabled(true);
     CHECK(h.clipboard_on());
+    fs::remove_all(root);
+}
+
+// P6 N2b: text through the pasteboard helper and Command+V, in order with keys, never in argv or a log.
+void test_text_channel() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("n2b");
+    const std::string dir = runtime_socket_dir(root.string());
+    CHECK(!dir.empty());
+    if (dir.empty()) return;
+    fs::create_directories(root / "logs");
+    const GuestSsh g = pinned_ssh(root);
+    auto screen = std::make_unique<FakeScreen>(dir, 400, 300);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    const fs::path glog = root / "helper.log";
+    std::mutex amu;
+    std::vector<std::string> argvs;
+    std::atomic<bool> mute{false};   // review I1: a helper that never answers (a wedged guest)
+    const size_t script_len = std::string(kTextHelperScript).size();
+    ws.set_spawn_for_tests([&](const std::vector<std::string>& a, int* out, int* in, bool merge) -> pid_t {
+        std::string all;
+        for (const auto& s : a) all += s + " ";
+        { std::lock_guard<std::mutex> l(amu); argvs.push_back(all); }
+        std::string sh = "true";
+        if (all.find("zsh -s") != std::string::npos) sh = "while IFS= read -r l; do echo \"__WSM_RC__ 0\"; done";
+        else if (all.find("dd bs=1 count=") != std::string::npos && mute.load())
+            sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; exec sleep 60";
+        else if (all.find("dd bs=1 count=") != std::string::npos)   // the helper: the script first, then one reply a command
+            sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; while IFS= read -r l; do "
+                 "printf '%s\\n' \"$l\" >> '" + glog.string() + "'; case \"$l\" in 'S RkFJTA==') echo err;; 'S RElF') exit 0;; R) if [ -e '" + (root / "r-err").string() + "' ]; then echo err; else echo ok; fi;; *) echo ok;; esac; done";
+        return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", sh}, out, in, merge);
+    });
+    wsm::desktop::HostEvents he;
+    ws.bind_input(he);
+    ws.start();
+    const uint64_t id = WindowStreamer::kIdBase | 7;
+    ws.handle_watch_line("S 400 300");
+    ws.handle_watch_line("W 7|42|0|0|0|400|300|TextEdit|com.apple.TextEdit");
+    const auto kq = [](const std::string& q, bool down) {
+        return std::string("\"down\":") + (down ? "true" : "false") + ",\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"";
+    };
+    const auto key = [&](uint32_t code, bool down, const wsm::desktop::KeyInfo& info = {}) {
+        wsm::proto::InputKeyEvent e{};
+        e.window_id = id; e.evdev_code = code; e.pressed = down;
+        return ws.on_key(e, info);
+    };
+    const auto all_qmp = [&] {
+        std::lock_guard<std::mutex> l(screen->mu);
+        std::string s;
+        for (const auto& x : screen->lines) s += x + "\n";
+        return s;
+    };
+    // Each part after the one before it, in QMP order.
+    const auto in_order = [&](const std::vector<std::string>& parts) {
+        const std::string s = all_qmp();
+        size_t at = 0;
+        for (const auto& p : parts) {
+            const size_t f = s.find(p, at);
+            if (f == std::string::npos) { std::cerr << "not in order: " << p << "\n"; return false; }
+            at = f + p.size();
+        }
+        return true;
+    };
+    const auto slurp = [](const fs::path& p) { std::ifstream f(p); std::stringstream s; s << f.rdbuf(); return s.str(); };
+    const auto helper_started = [&] {
+        std::lock_guard<std::mutex> l(amu);
+        return std::any_of(argvs.begin(), argvs.end(), [](const std::string& s) { return s.find("osascript") != std::string::npos; });
+    };
+    // textInput off (the default): German Y stays the positional key and no helper starts.
+    wsm::desktop::KeyInfo de_y; de_y.produced = U'z'; de_y.level1_sym = 'z';
+    CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
+    CHECK(screen->sent(kq("y", false)));
+    he.text(id, "x");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!helper_started() && !fs::exists(glog));
+    // On: Shift held, "Ö" as text, then b: Shift is lifted around Command+V and b waits for the paste.
+    ws.set_text_input(true);
+    screen->clear();
+    const std::string secret = "\xc3\x96pw";
+    CHECK(key(KEY_LEFTSHIFT, true));
+    he.text(id, secret);
+    CHECK(key(KEY_LEFTSHIFT, false) && key(KEY_B, true) && key(KEY_B, false));
+    CHECK(screen->sent(kq("b", false), 5000));
+    CHECK(in_order({kq("shift", true), kq("shift", false), kq("meta_l", true), kq("v", true), kq("v", false),
+                    kq("meta_l", false), kq("shift", true), kq("shift", false), kq("b", true), kq("b", false)}));
+    CHECK(wait_until([&] { return slurp(glog).find("\nR\n") != std::string::npos; }, 3000));
+    CHECK(slurp(glog) == "S " + wsm::runtime::base64_encode(secret) + "\nR\n");
+    // Review M4: one aggregate line a minute (count, max latency), never a line per paste.
+    CHECK(wait_until([&] { return slurp(root / "logs" / "window-stream.log").find("text: 1 paste(s), max ") != std::string::npos; }, 3000));
+    // A German key routed as text takes the same way.
+    screen->clear();
+    CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
+    CHECK(screen->sent(kq("v", true), 5000));
+    CHECK(wait_until([&] { return slurp(glog).find("S " + wsm::runtime::base64_encode("z") + "\nR\n") != std::string::npos; }, 3000));
+    // err from the helper: restored, dropped (logged by length only), and the keys after it still go.
+    screen->clear();
+    he.text(id, "FAIL");
+    CHECK(key(KEY_B, true) && key(KEY_B, false));
+    CHECK(screen->sent(kq("b", false), 5000));
+    CHECK(all_qmp().find(kq("meta_l", true)) == std::string::npos);
+    CHECK(slurp(glog).find("S RkFJTA==\nR\n") != std::string::npos);
+    CHECK(wait_until([&] { return slurp(root / "logs" / "window-stream.log").find("text: dropped 4 bytes (err)") != std::string::npos; }, 3000));
+    // Security review I1: invalid UTF-8 and text over the cap never reach the helper.
+    const std::string before = slurp(glog);
+    he.text(id, "\xff\xfe");
+    he.text(id, std::string(kTextMax + 1, 'a'));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(slurp(glog) == before);
+    CHECK(slurp(root / "logs" / "window-stream.log").find(" bytes in ") == std::string::npos);
+    // Review I1: the helper dies: the text is dropped, and for 5 s new text is dropped at once (no new helper,
+    // no held input). Then a helper that never answers: three queued texts free the input after one timeout.
+    const auto helpers = [&] {
+        std::lock_guard<std::mutex> l(amu);
+        return std::count_if(argvs.begin(), argvs.end(), [](const std::string& s) { return s.find("osascript") != std::string::npos; });
+    };
+    CHECK(helpers() == 1);   // one helper for every text so far (it lives on the worker thread: PDEATHSIG)
+    // Review N2: "err" to the restore means the helper is alive: no fail-fast, the next text is pasted.
+    std::ofstream(root / "r-err") << "1";
+    screen->clear();
+    he.text(id, "r1");
+    CHECK(screen->sent(kq("meta_l", true), 5000));
+    CHECK(wait_until([&] { return slurp(glog).find("S " + wsm::runtime::base64_encode("r1") + "\nR\n") != std::string::npos; }, 3000));
+    fs::remove(root / "r-err");
+    screen->clear();
+    he.text(id, "r2");
+    CHECK(screen->sent(kq("meta_l", true), 3000));
+    CHECK(wait_until([&] { return slurp(glog).find("S " + wsm::runtime::base64_encode("r2") + "\nR\n") != std::string::npos; }, 3000));
+    CHECK(helpers() == 1);
+    mute = true;
+    screen->clear();
+    he.text(id, "DIE");   // the running helper is told to exit below; it ends without a reply
+    CHECK(key(KEY_C, true) && key(KEY_C, false));
+    CHECK(screen->sent(kq("c", false), 3000));
+    const auto n0 = helpers();
+    screen->clear();
+    const auto t0 = std::chrono::steady_clock::now();
+    he.text(id, "q");
+    CHECK(key(KEY_D, true) && key(KEY_D, false));
+    CHECK(screen->sent(kq("d", false), 1000));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1) && helpers() == n0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+    screen->clear();
+    const auto t1 = std::chrono::steady_clock::now();
+    he.text(id, "1"); he.text(id, "2"); he.text(id, "3");
+    CHECK(key(KEY_E, true) && key(KEY_E, false));
+    CHECK(screen->sent(kq("e", false), 14000));
+    const auto waited = std::chrono::steady_clock::now() - t1;
+    CHECK(waited >= std::chrono::milliseconds(kTextHelperStartMs - 500) && waited < std::chrono::milliseconds(kTextHelperStartMs + 3000));
+    CHECK(helpers() == n0 + 1 && all_qmp().find(kq("meta_l", true)) == std::string::npos);
+    ws.stop();
+    // text_never_in_argv: no argv holds the text or its base64; the log holds no text.
+    {
+        std::lock_guard<std::mutex> l(amu);
+        for (const auto& a : argvs)
+            for (const std::string& t : {secret, wsm::runtime::base64_encode(secret), std::string("FAIL"), std::string("RkFJTA==")})
+                CHECK(a.find(t) == std::string::npos);
+    }
+    const std::string slog = slurp(root / "logs" / "window-stream.log");
+    CHECK(slog.find("FAIL") == std::string::npos && slog.find(secret) == std::string::npos);
+    screen.reset();
     fs::remove_all(root);
 }
 
@@ -1182,6 +1355,7 @@ int main() {
     test_parse_uri_list();
     test_drop_files();
     test_bind_input_clipboard();
+    test_text_channel();
     if (failures) { std::cerr << failures << " check(s) failed\n"; return 1; }
     std::cout << "ok\n";
     return 0;

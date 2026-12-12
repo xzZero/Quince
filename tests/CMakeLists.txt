@@ -188,6 +188,10 @@ add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
 add_executable(wsmac_text_route_tests wsmac_text_route_tests.cpp)
 target_link_libraries(wsmac_text_route_tests PRIVATE quince-wayland)
 add_test(NAME wsmac_text_route_tests COMMAND wsmac_text_route_tests)
+# P6 N2b: the text channel (chunks, input hold, Command+V, helper script, watcher transient check).
+add_executable(wsmac_text_channel_tests wsmac_text_channel_tests.cpp)
+target_link_libraries(wsmac_text_channel_tests PRIVATE quince-wayland)
+add_test(NAME wsmac_text_channel_tests COMMAND wsmac_text_channel_tests)
 # W2: the window streamer against a FakeSink and fake VNC/QMP peers; spawns go to a counting stub.
 add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)

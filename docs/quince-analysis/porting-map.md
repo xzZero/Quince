@@ -163,6 +163,8 @@ P7 iOS, P8 release and packaging.
 | `tests/quince-t2-lane-tests.sh` | builds | P4 | new in P4 T0: stub-based tests of quince-t2-lane.sh |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
 | `tests/wsmac_text_route_tests.cpp` | builds | P6 | new in P6 N2a |
+| `src/wsm-runtime/include/wsm/text_channel.hpp` | builds | P6 | new in P6 N2b: text through the guest pasteboard and Command+V (`text_chunks`, `InputHold`, `paste_keys`, `kTextHelperScript`) |
+| `tests/wsmac_text_channel_tests.cpp` | builds | P6 | new in P6 N2b |
 | `src/quince-manager/` | builds | P3 | new in P3 M1: `quince-manager` (WebKitGTK 6, libadwaita) and its display-free `quince-manager-logic`; replaces `wsm_manager_launcher.cpp` |
 | `tests/quince_manager_tests.cpp` | builds | P3 | new in P3 M1: proxy checks, navigation, bridge, L-326 quit marker and wait |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |

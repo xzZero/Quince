@@ -226,6 +226,7 @@ int main() {
             const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
             streamer_p->set_horizontal_scroll(cfg.experimental.horizontal_scroll);
             streamer_p->set_text_input(cfg.experimental.text_input);
+            streamer_p->set_fractional_scale(cfg.experimental.fractional_scale);   // P6 G2 (off: wp_fractional_scale not bound)
             streamer_p->bind_input(ev);   // W3: merged into LazyDesktop's events (its display_lost is kept)
             auto host = wsm::desktop::WaylandHost::connect(name, std::move(ev));
             if (!host) std::cerr << "[quinced] cannot connect to the Wayland display " << name << "\n";

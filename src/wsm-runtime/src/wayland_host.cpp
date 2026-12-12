@@ -3,6 +3,7 @@
 #include "wsm/clipboard_bridge.hpp"
 #include "wsm/window_streamer.hpp"
 
+#include "fractional-scale-v1-client-protocol.h"
 #include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -187,6 +188,8 @@ struct Surface {
     WinDesc d;
     uint64_t gen = 0;   // tells a re-created window with the same id apart
     Own<wl_surface, wl_surface_destroy> surf;
+    Own<wp_fractional_scale_v1, wp_fractional_scale_v1_destroy> fs;   // P6 G2: [experimental] fractionalScale only
+    double host_scale = 1.0;          // its preferred_scale (written under Impl::mu on the Wayland thread)
     // Under Impl::mu (present runs on the streamer's thread):
     ShmRing ring;
     std::map<int, Own<wl_buffer, wl_buffer_destroy>> bufs;   // ring id -> wl_buffer
@@ -226,6 +229,7 @@ struct WaylandHost::Impl {
     Own<xdg_wm_base, xdg_wm_base_destroy> wm;
     uint32_t wm_ver = 0;
     Own<wp_viewporter, wp_viewporter_destroy> vpr;
+    Own<wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1_destroy> fsm;   // P6 G2: bound only with fractionalScale on
     Own<xdg_activation_v1, xdg_activation_v1_destroy> act;
     Own<zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibit_manager_v1_destroy> inhm;
     Own<wl_seat, wl_seat_destroy> seat;
@@ -264,6 +268,10 @@ struct WaylandHost::Impl {
     Own<wl_cursor_theme, wl_cursor_theme_destroy> ctheme;
     Own<wl_surface, wl_surface_destroy> csurf;
     int chx = 0, chy = 0;
+    Own<wp_viewport, wp_viewport_destroy> cvp;   // P6 G2: the pointer image at its logical size (fsm only)
+    int cbase = 24;                // XCURSOR_SIZE or 24, logical px
+    double cscale = 1.0;           // the scale the pointer image was loaded for
+    uint32_t enter_serial = 0;
     std::thread th;
     std::atomic<bool> stop{false};
     // The Display setting (W7 set_ui_scale): written on the Wayland thread, read by ui_scale() anywhere.
@@ -298,6 +306,7 @@ struct WaylandHost::Impl {
     void send_input_region(Surface& s, bool always);
     void rescale_all(float k);
     void try_flush(Surface& s);
+    bool load_cursor(double k);   // P6 G2: the theme pointer at k (1 and no fsm: exactly as before G2)
     void set_inhibitor(Surface& s);
     void flush_scroll();
     bool spawn_worker(std::function<void()> fn);
@@ -383,6 +392,16 @@ const xdg_activation_token_v1_listener kToken = {[](void* data, xdg_activation_t
     h->tokens.remove_if([r](const TokenReq& t) { return &t == r; });   // destroys the token object
 }};
 
+// P6 G2: GNOME's scale for a window; the pointer follows the scale of the window under it.
+const wp_fractional_scale_v1_listener kFractional = {[](void* data, wp_fractional_scale_v1*, uint32_t v120) {
+    auto* s = static_cast<Surface*>(data);
+    Impl* h = s->host;
+    const double k = scale_from_v120(v120);
+    { std::lock_guard<std::mutex> l(h->mu); s->host_scale = k; }
+    if (h->ptr_focus == s->d.id && k != h->cscale && h->load_cursor(k) && h->ptr)
+        wl_pointer_set_cursor(h->ptr.get(), h->enter_serial, h->csurf.get(), h->chx, h->chy);
+}};
+
 wl_pointer_listener make_pointer_listener() {
     wl_pointer_listener p{};
     p.enter = [](void* data, wl_pointer* ptr, uint32_t serial, wl_surface* surf, wl_fixed_t x, wl_fixed_t y) {
@@ -390,6 +409,8 @@ wl_pointer_listener make_pointer_listener() {
         Surface* s = of(surf);
         if (!s) return;
         h->ptr_focus = s->d.id;
+        h->enter_serial = serial;
+        if (h->fsm && s->host_scale != h->cscale) h->load_cursor(s->host_scale);
         if (h->csurf) wl_pointer_set_cursor(ptr, serial, h->csurf.get(), h->chx, h->chy);
         h->ptr_x = wl_fixed_to_double(x); h->ptr_y = wl_fixed_to_double(y);
         if (h->ev.pointer) h->ev.pointer(s->d.id, wl_fixed_to_double(x), wl_fixed_to_double(y));
@@ -645,6 +666,9 @@ const wl_registry_listener kRegistry = {
         else if (i == zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name && !h->inhm)
             h->inhm.reset(bind<zwp_keyboard_shortcuts_inhibit_manager_v1>(
                 reg, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
+        // [experimental] fractionalScale off: never bound; windows and the pointer stay as before G2.
+        else if (i == wp_fractional_scale_manager_v1_interface.name && !h->fsm && h->ev.fractional_scale_on && h->ev.fractional_scale_on())
+            h->fsm.reset(bind<wp_fractional_scale_manager_v1>(reg, name, &wp_fractional_scale_manager_v1_interface, 1));
     },
     [](void*, wl_registry*, uint32_t) {},
 };
@@ -956,6 +980,10 @@ void Impl::do_upsert(const WinDesc& d) {
     s->d = d;
     s->surf.reset(wl_compositor_create_surface(comp.get()));
     wl_surface_set_user_data(s->surf.get(), s.get());
+    if (fsm) {
+        s->fs.reset(wp_fractional_scale_manager_v1_get_fractional_scale(fsm.get(), s->surf.get()));
+        wp_fractional_scale_v1_add_listener(s->fs.get(), &kFractional, s.get());
+    }
     s->vp.reset(wp_viewporter_get_viewport(vpr.get(), s->surf.get()));
     wp_viewport_set_destination(s->vp.get(), lp(d.w_pt), lp(d.h_pt));
     s->xs.reset(xdg_wm_base_get_xdg_surface(wm.get(), s->surf.get()));
@@ -1144,21 +1172,42 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
     // The theme's "default" pointer (L-335: not macOS's cursor shape).
     const char* size_env = std::getenv("XCURSOR_SIZE");
     int size = size_env ? std::atoi(size_env) : 0;
-    im->ctheme.reset(wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), size > 0 && size <= 256 ? size : 24, im->shm.get()));
-    wl_cursor* c = im->ctheme ? wl_cursor_theme_get_cursor(im->ctheme.get(), "default") : nullptr;
-    if (im->ctheme && !c) c = wl_cursor_theme_get_cursor(im->ctheme.get(), "left_ptr");
-    if (c && c->image_count > 0) {
-        wl_cursor_image* img = c->images[0];
-        im->csurf.reset(wl_compositor_create_surface(im->comp.get()));
-        wl_surface_attach(im->csurf.get(), wl_cursor_image_get_buffer(img), 0, 0);
-        wl_surface_damage_buffer(im->csurf.get(), 0, 0, int32_t(img->width), int32_t(img->height));
-        wl_surface_commit(im->csurf.get());
-        im->chx = int(img->hotspot_x);
-        im->chy = int(img->hotspot_y);
-    }
+    im->cbase = size > 0 && size <= 256 ? size : 24;
+    im->load_cursor(1.0);
     Impl* raw = im.get();
     im->th = std::thread([raw] { raw->run(); });
     return std::unique_ptr<WaylandHost>(new WaylandHost(std::move(im)));
+}
+
+int cursor_buffer_px(int logical, double host_scale) {
+    return int(std::clamp<long>(std::lround(logical * host_scale), 16, 256));
+}
+
+// The theme's "default" pointer (L-335: not macOS's cursor shape). With fsm it is loaded at the
+// host scale and shown at its logical size through a viewport, so it is sharp at 125-200 % (G2).
+// false: no theme or pointer at that size; the one shown stays.
+bool WaylandHost::Impl::load_cursor(double k) {
+    const bool scaled = fsm && vpr;
+    if (!scaled) k = 1.0;
+    Own<wl_cursor_theme, wl_cursor_theme_destroy> t(
+        wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), scaled ? cursor_buffer_px(cbase, k) : cbase, shm.get()));
+    wl_cursor* c = t ? wl_cursor_theme_get_cursor(t.get(), "default") : nullptr;
+    if (t && !c) c = wl_cursor_theme_get_cursor(t.get(), "left_ptr");
+    if (!c || c->image_count == 0) return false;
+    wl_cursor_image* img = c->images[0];
+    if (!csurf) csurf.reset(wl_compositor_create_surface(comp.get()));
+    if (scaled) {
+        if (!cvp) cvp.reset(wp_viewporter_get_viewport(vpr.get(), csurf.get()));
+        wp_viewport_set_destination(cvp.get(), std::max(1, int(std::lround(img->width / k))), std::max(1, int(std::lround(img->height / k))));
+    }
+    wl_surface_attach(csurf.get(), wl_cursor_image_get_buffer(img), 0, 0);
+    wl_surface_damage_buffer(csurf.get(), 0, 0, int32_t(img->width), int32_t(img->height));
+    wl_surface_commit(csurf.get());
+    chx = int(std::lround(img->hotspot_x / k));   // surface-local, logical px
+    chy = int(std::lround(img->hotspot_y / k));
+    ctheme = std::move(t);   // after the new buffer is committed: the old theme's buffers go now
+    cscale = k;
+    return true;
 }
 
 void WaylandHost::upsert(const WinDesc& d) {
@@ -1270,7 +1319,10 @@ void WaylandHost::inhibit_shortcuts(bool on) {
 WindowSink::Stats WaylandHost::stats(uint64_t id) const {
     std::lock_guard<std::mutex> l(impl_->mu);
     auto it = impl_->wins.find(id);
-    return it == impl_->wins.end() ? Stats{} : it->second->q.stats();
+    if (it == impl_->wins.end()) return Stats{};
+    Stats st = it->second->q.stats();
+    st.host_scale = it->second->host_scale;
+    return st;
 }
 
 // ---- LazyDesktop (W7) ----

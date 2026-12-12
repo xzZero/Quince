@@ -244,17 +244,20 @@ int main() {
 
     {   // [experimental]: off by default; each key parses; bad value warns and stays false; settable, next start.
         const auto e0 = parse_wsmac_config("").experimental;
-        CHECK(!e0.text_input && !e0.horizontal_scroll && !e0.quiet_watcher);
+        CHECK(!e0.text_input && !e0.horizontal_scroll && !e0.quiet_watcher && !e0.fractional_scale);
         const auto on = parse_wsmac_config("[experimental]\ntextInput = true\nhorizontalScroll = true\nquietWatcher = true\n");
         CHECK(on.experimental.text_input && on.experimental.horizontal_scroll && on.experimental.quiet_watcher && on.warnings.empty());
         const auto off = parse_wsmac_config("[experimental]\ntextInput = false\nhorizontalScroll = false\nquietWatcher = false\n");
         CHECK(!off.experimental.text_input && !off.experimental.horizontal_scroll && !off.experimental.quiet_watcher && off.warnings.empty());
         const auto one = parse_wsmac_config("[experimental]\nhorizontalScroll = true\n").experimental;
         CHECK(!one.text_input && one.horizontal_scroll && !one.quiet_watcher);
+        const auto fs = parse_wsmac_config("[experimental]\nfractionalScale = true\n");
+        CHECK(fs.experimental.fractional_scale && !fs.experimental.text_input && fs.warnings.empty());
+        CHECK(!parse_wsmac_config("[experimental]\nfractionalScale = 2\n").experimental.fractional_scale);
         const auto bad = parse_wsmac_config("[experimental]\ntextInput = yes\nhorizontalScroll = 1\nquietWatcher = on\n");
         CHECK(!bad.experimental.text_input && !bad.experimental.horizontal_scroll && !bad.experimental.quiet_watcher);
         CHECK(bad.warnings.size() == 3 && has_warning(bad.warnings, "experimental.textInput: 'yes' is not true or false"));
-        for (const char* key : {"experimental.textInput", "experimental.horizontalScroll", "experimental.quietWatcher"}) {
+        for (const char* key : {"experimental.textInput", "experimental.horizontalScroll", "experimental.quietWatcher", "experimental.fractionalScale"}) {
             CHECK(wsm::runtime::find_settable_key(key) && !wsm::runtime::find_settable_key(key)->now);
             CHECK(wsmac_config_value_error(key, "true").empty() && wsmac_config_value_error(key, "false").empty());
             CHECK(!wsmac_config_value_error(key, "maybe").empty());

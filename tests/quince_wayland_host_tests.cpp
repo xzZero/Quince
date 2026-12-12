@@ -649,7 +649,7 @@ static void german_key_info() {
 // P6 N2a review: with [experimental] textInput off the host never binds zwp_text_input_manager_v3 (so it
 // never creates a zwp_text_input_v3), and mutter/IBus see the same client as before. The peer advertises
 // the manager and a seat, then records everything the client sends.
-static std::string client_requests(bool text_on) {
+static std::string client_requests(bool text_on, bool frac_on = false) {
     int sv[2];
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return {}; }
     int client = ::fcntl(sv[0], F_DUPFD, 3);
@@ -665,6 +665,7 @@ static std::string client_requests(bool text_on) {
         put(m, 2, 0, global(4, "wp_viewporter", 1));
         put(m, 2, 0, global(5, "wl_seat", 5));
         put(m, 2, 0, global(6, "zwp_text_input_manager_v3", 1));
+        put(m, 2, 0, global(7, "wp_fractional_scale_manager_v1", 1));
         put(m, 3, 0, {1});   // wl_callback.done
         put(m, 1, 1, {3});   // wl_display.delete_id
         if (::write(fd, m.data(), m.size() * 4) < 0) std::perror("peer write");
@@ -680,6 +681,7 @@ static std::string client_requests(bool text_on) {
     });
     HostEvents ev;
     ev.text_input_on = [text_on] { return text_on; };
+    ev.fractional_scale_on = [frac_on] { return frac_on; };
     auto host = WaylandHost::connect("wayland-quince-test", ev);
     peer.join();
     ::unsetenv("WAYLAND_SOCKET");
@@ -692,6 +694,18 @@ static void text_input_only_when_on() {
     CHECK(off.find("wl_seat") != std::string::npos);                          // the peer saw the binds
     CHECK(off.find("zwp_text_input_manager_v3") == std::string::npos);        // off: no text-input object at all
     CHECK(on.find("zwp_text_input_manager_v3") != std::string::npos);         // on: bound (the test sees binds)
+}
+
+// P6 G2: [experimental] fractionalScale off (the default): wp_fractional_scale_manager_v1 is never bound,
+// so windows and the pointer stay as before. On: bound.
+static void fractional_scale_only_when_on() {
+    const std::string off = client_requests(false, false), on = client_requests(false, true);
+    CHECK(off.find("wl_seat") != std::string::npos);
+    CHECK(off.find("wp_fractional_scale_manager_v1") == std::string::npos);
+    CHECK(on.find("wp_fractional_scale_manager_v1") != std::string::npos);
+    CHECK(scale_from_v120(150) == 1.25 && scale_from_v120(0) == 1.0 && scale_from_v120(120) == 1.0 && scale_from_v120(180) == 1.5);
+    CHECK(cursor_buffer_px(24, 1.5) == 36 && cursor_buffer_px(24, 20) == 256 && cursor_buffer_px(24, 1.0) == 24);
+    CHECK(cursor_buffer_px(8, 1.0) == 16 && cursor_buffer_px(24, 1.25) == 30);
 }
 
 int main() {
@@ -711,6 +725,7 @@ int main() {
     lazy_desktop();
     german_key_info();
     text_input_only_when_on();
+    fractional_scale_only_when_on();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }
