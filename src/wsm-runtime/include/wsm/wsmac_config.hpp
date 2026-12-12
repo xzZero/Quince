@@ -62,6 +62,7 @@ struct WsmacConfig {
     std::string runtime_graphics = "reims-vgpu";   // runtime.graphics: reims-vgpu, or vmware-svga for the CLI-only mode (ruling 11)
     std::string runtime_disk_cache = "writeback";   // runtime.diskCache: writeback (QEMU default) or direct (O_DIRECT, P5 K1); file only
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
+    bool scroll_natural = false;               // input.scrollDirection: WSMac B-6, traditional (false) or natural
     Experimental experimental;                 // [experimental]
     std::vector<std::string> warnings;
 };
@@ -230,6 +231,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         } else if (key == "runtime.diskCache") {
             if (value == "writeback" || value == "direct") cfg.runtime_disk_cache = value;
             else warn("'" + value + "' is not writeback or direct; writeback used");
+        } else if (key == "input.scrollDirection") {
+            if (value == "traditional" || value == "natural") cfg.scroll_natural = value == "natural";
+            else warn("'" + value + "' is not traditional or natural; default kept");
         } else if (key == "keyboard.preset") {
             if (value == "pc-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not pc-style or mac-style; default kept");
@@ -284,6 +288,7 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"keyboard.capsLock", true},
     {"keyboard.translateShortcuts", true},
     {"keyboard.captureSystemKeys", true},
+    {"input.scrollDirection", true},       // WSMac B-6: given to the wheel path when saved
     {"experimental.textInput", false},     // textInput, horizontalScroll: read when Quince connects to the desktop
     {"experimental.horizontalScroll", false},
     {"experimental.quietWatcher", false},

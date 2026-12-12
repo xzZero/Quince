@@ -61,6 +61,7 @@ struct WsmdContext {
         // default: spawn_detached({"/usr/bin/xdg-open", path}); false without WAYLAND_DISPLAY/DISPLAY
     std::function<void()> remount_share;                    // replaces streamer.set_share
     std::function<void(const KeyboardMap&)> apply_keyboard; // beta.1 import; default empty (nothing applied until P3's key path)
+    std::function<void(bool)> apply_scroll;                 // WSMac B-6: a saved [input] scrollDirection (true = natural) at once; default empty
     std::function<void()> request_quit;                     // beta.1 import; quinced: raise its own SIGTERM (A5b's one exit path)
     std::function<int(const std::vector<std::string>& args, std::string* out)> gsettings;
     std::string gsettings_bin;   // default /usr/bin/gsettings; tests point it at a fake script

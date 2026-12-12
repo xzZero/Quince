@@ -895,6 +895,18 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"key":"keyboard.preset","value":"pc-style"})").status == 200);
         CHECK(get().at("values").at("keyboard.captureSystemKeys") == true && applied.back().capture_system_keys);
         ctx.apply_keyboard = nullptr;
+        // WSMac B-6 [input] scrollDirection: shown, saved and given to the wheel path at once.
+        std::vector<bool> scroll;
+        ctx.apply_scroll = [&](bool natural) { scroll.push_back(natural); };
+        g = get();
+        CHECK(g.at("values").at("input.scrollDirection") == "traditional" && g.at("applies").at("input.scrollDirection") == "now");
+        ok = post(R"({"key":"input.scrollDirection","value":"natural"})");
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
+        CHECK(scroll == std::vector<bool>{true} && get().at("values").at("input.scrollDirection") == "natural");
+        CHECK(post(R"({"key":"input.scrollDirection","value":"up"})").status == 400 && scroll.size() == 1);
+        CHECK(post(R"({"key":"input.scrollDirection","value":"traditional"})").status == 200 && scroll == std::vector<bool>({true, false}));
+        CHECK(post(R"({"key":"user.default","value":"kb2"})").status == 200 && scroll.size() == 2);   // other keys do not touch it
+        ctx.apply_scroll = nullptr;
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;

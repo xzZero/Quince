@@ -254,8 +254,8 @@ public:
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
     // Also turns the sink's shortcuts inhibitor on or off (keyboard.captureSystemKeys).
     void set_keyboard(const KeyboardMap& map);
-    // Natural (true) or traditional (false, the default) vertical wheel direction from now on. Nothing calls it yet: the
-    // config key and the Manager select (beta.1 B-6) are not ported; the owner decides whether they come.
+    // Natural (true) or traditional (false, the default) vertical wheel direction from now on: [input] scrollDirection
+    // (WSMac B-6), given at each desktop connect and when Settings saves it.
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     // [experimental] horizontalScroll (P6 N1b; off by default): horizontal steps as Shift + vertical wheel.
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }

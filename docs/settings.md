@@ -66,6 +66,14 @@ what setup types (L-18, L-19). Settings > Keyboard also has a "Press a key" box 
 macOS gets for a key or shortcut with the current settings. Keys that GNOME keeps for itself may not
 reach the box.
 
+### Mouse
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| `[input] scrollDirection` | Settings > Keyboard ("Mouse", "Scroll direction"), `quince.conf` | `traditional` | `traditional`: the mouse wheel scrolls Mac apps as on most Linux desktops (wheel down moves the page down). `natural`: the macOS default direction, the other way round. Quince reverses the wheel on the Linux side, so macOS's own "Natural scrolling" setting is never changed. With `[experimental] horizontalScroll` on, sideways scrolling follows the same choice. Same for every instance. A change from Settings applies at once; a change in the file applies the next time Quince connects to the desktop. |
+
+Setup and Recovery never use the mouse wheel, so this setting does not change them.
+
 ## Network and ports
 
 | Setting | Where | Default | Effect |
@@ -213,6 +221,9 @@ maxDiskSize = 2T
 preset = mac-style
 capsLock = escape
 translateShortcuts = true
+
+[input]
+scrollDirection = traditional
 
 # Not tested on a real VM yet; all off by default.
 # [experimental]
