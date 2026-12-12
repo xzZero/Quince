@@ -18,6 +18,7 @@
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/text_channel.hpp"
 #include "wsm/uri_list.hpp"
 #include "wsm/wayland_host.hpp"
 #include "wsm/window_sink.hpp"
@@ -258,11 +259,15 @@ public:
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     // [experimental] horizontalScroll (P6 N1b; off by default): horizontal steps as Shift + vertical wheel.
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
-    // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink; with none set
-    // (N2b's channel is not in yet) every key stays a positional key, as with the flag off.
+    // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink (send_text by default);
+    // with the sink set to nullptr every key stays a positional key, as with the flag off.
     void set_text_input(bool on) { text_input_.store(on); }
-    // T1 seam until N2b's send_text: where text goes (id, UTF-8). Set before bind_input.
+    // Tests: where text goes (id, UTF-8) instead of send_text. Set before bind_input.
     void set_text_out(std::function<void(uint64_t, std::string)> f) { text_out_ = std::move(f); }
+    // P6 N2b: valid UTF-8 up to kTextMax bytes reaches the focused Mac app through the guest pasteboard and
+    // Command+V (text_channel.hpp; no TCC grant). Never blocks: a helper thread pastes, and the input queued
+    // meanwhile waits for it. Anything else is dropped; it is never typed as positional keys.
+    void send_text(uint64_t id, std::string utf8);
     // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
     // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
     // nothing here waits on the guest (input is queued, guest commands run on helpers).
@@ -527,6 +532,20 @@ private:
     std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
     std::atomic<bool> text_input_{false};          // set_text_input; read on the Wayland thread
     std::function<void(uint64_t, std::string)> text_out_;   // set_text_out, before bind_input
+    // P6 N2b: texts waiting for the pasteboard helper, each with the guest modifiers held when it came.
+    struct TextJob { std::string text; std::vector<std::string> mods; };
+    std::mutex text_mu_;
+    std::deque<TextJob> text_q_;    // (text_mu_)
+    bool text_busy_ = false;        // (text_mu_) a worker helper is running
+    // The helper process: only the one worker (text_busy_) or stop(), after the helpers are joined.
+    pid_t th_pid_ = -1;
+    int th_in_ = -1, th_out_ = -1;
+    bool th_fresh_ = false;         // started, no reply yet: the first reply may take kTextHelperStartMs
+    int64_t text_log_ms_ = 0;       // the last "text: dropped" line (at most one a minute)
+    void text_worker();
+    bool text_cmd(const std::string& line, std::string& why);   // true on "ok"
+    void close_text_helper();
+    void push_input(std::string events_json);   // to QMP now, past InputHold (the paste keys, released input)
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
@@ -556,6 +575,7 @@ private:
     std::mutex in_mu_;
     std::condition_variable in_cv_;
     std::deque<std::string> in_q_;
+    InputHold hold_;   // (in_mu_) P6 N2b: input that waits for a text paste
 
     pid_t watch_pid_ = -1;   // the watch ssh process (handle_mu_); signalled by kick() and stop(), reaped only by watch_loop
     std::vector<GuestWinInfo> last_list_;   // the last W line (the thread calling handle_watch_line)

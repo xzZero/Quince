@@ -147,9 +147,9 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
 | P6 | U2 | Instance name on the library page | todo | - | 2026-12-12 |
 | P6 | N1b | Horizontal scroll as Shift + vertical wheel (experimental, off by default; `WindowStreamer::set_horizontal_scroll`, wired to `[experimental] horizontalScroll` in quinced; T2 in N4) | done (T1; not verified on a real VM) | b07886d | 2026-12-12 |
-| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` in quinced; inert until N2b gives a text sink; libxkbcommon0 is a host prerequisite of the AppImage) | done (T1; not verified on a real VM) | c6329f1 | 2026-12-12 |
-| P6 | N2b | Text channel (pasteboard helper, ordered queue) | todo | - | 2026-12-12 |
-| P6 | X0 | [T2] Text channel spike | todo | - | 2026-12-12 |
+| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` in quinced; text sink from N2b; libxkbcommon0 is a host prerequisite of the AppImage) | done (T1; not verified on a real VM) | c6329f1 | 2026-12-12 |
+| P6 | N2b | Text channel: pasteboard helper (transient, concealed, restored) and Command+V through QMP, input held in order during a paste, held modifiers lifted; text valid UTF-8 and <= 4096 bytes (security review I1); `text: pasted <n> bytes in <ms> ms` latency line (X0 dropped, owner 2026-12-12); experimental, `[experimental] textInput` off by default (L-603) | done (T1; not verified on a real VM; T2 pending (queued): one owner session) | (this commit) | 2026-12-12 |
+| P6 | X0 | [T2] Text channel spike | dropped (owner 2026-12-12: N2b is the design; latency from its log line in the owner session) | - | 2026-12-12 |
 | P6 | G2 | Fractional scaling (Mac windows, cursor, Manager) | todo | - | 2026-12-12 |
 | P6 | UI-9 | Keyboard-only pass of the Manager | todo | - | 2026-12-12 |
 | P6 | N4 | [T2/T3] Input matrix (US, German) | todo | - | 2026-12-12 |

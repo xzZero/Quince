@@ -20,6 +20,7 @@
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_setup.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/text_channel.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -59,6 +60,9 @@ namespace fs = std::filesystem;
 
 // logs/window-stream.log, a local-time stamp on each line: without it the lines could not be
 // matched to a boot (bug found 2026-12-09).
+// Security review I1: every text for the guest (a key, an IBus commit) is valid UTF-8 within kTextMax.
+bool text_ok(const std::string& s) { return !s.empty() && s.size() <= kTextMax && valid_utf8(s); }
+
 std::ofstream stream_log(const std::string& root) {
     std::ofstream o(fs::path(root) / "logs" / "window-stream.log", std::ios::app);
     const std::time_t now = std::time(nullptr);
@@ -382,11 +386,13 @@ var last = "", n = 0, lastSetup = null;
 // by its length and hash, a few times a second.
 var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
+// P6 N2b: text Quince is typing (transient) never goes to the host; pbKey stays, so the restore sends nothing either.
+function pbTransient() { var ty = pb.types; return !!(ty && !ty.isNil() && ty.containsObject("org.nspasteboard.TransientType")); }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
 while (true) {
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
-    if (key != pbKey) {                           // the app copied something: send it to Windows
+    if (key != pbKey && !pbTransient()) {                         // the app copied something: send it to Windows
       pbKey = key;
       var d = (t && t.length > 0) ? t.dataUsingEncoding($.NSUTF8StringEncoding) : null;
       if (d && d.length > 0 && d.length <= 1000000)   // the host's cap, in UTF-8 bytes (kClipboardMax)
@@ -445,6 +451,7 @@ WindowStreamer::WindowStreamer(desktop::WindowSink& sink, std::string wsm_root, 
     // so frame captures don't compete with macOS's own disk reads).
     const std::string dir = runtime_socket_dir(root_);
     ppm_path_ = dir.empty() ? std::string() : dir + "/wsm-cap.ppm";
+    text_out_ = [this](uint64_t id, std::string t) { send_text(id, std::move(t)); };   // P6 N2b
 }
 
 WindowStreamer::~WindowStreamer() { stop(); }
@@ -632,6 +639,125 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         }
     });
     if (!started) { std::lock_guard<std::mutex> l(paste_mu_); paste_busy_ = false; }   // stopping: no worker
+}
+
+// P6 N2b. Called on the Wayland thread: it only queues. The input from now on waits (InputHold)
+// until this text is pasted, so "aöb" arrives as a, ö, b.
+void WindowStreamer::send_text(uint64_t id, std::string utf8) {
+    if ((id & kIdBase) == 0 || !text_ok(utf8)) return;
+    std::vector<std::string> mods;   // held in macOS when the text came: lifted around Command+V
+    {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        for (const auto& [q, code] : held_keys_) if (is_modifier_qcode(q)) mods.push_back(q);
+    }
+    { std::lock_guard<std::mutex> lk(in_mu_); hold_.begin_text(); }
+    {
+        std::lock_guard<std::mutex> lk(text_mu_);
+        text_q_.push_back({std::move(utf8), std::move(mods)});
+        if (text_busy_) return;   // the running worker takes it next
+        text_busy_ = true;
+    }
+    if (!helper([this] { text_worker(); })) {   // stopping: nothing is pasted, and no input waits for it
+        { std::lock_guard<std::mutex> lk(text_mu_); text_q_.clear(); text_busy_ = false; }
+        std::lock_guard<std::mutex> lk(in_mu_);
+        hold_ = InputHold{};
+    }
+}
+
+void WindowStreamer::text_worker() {
+    for (;;) {
+        TextJob job;
+        {
+            std::lock_guard<std::mutex> lk(text_mu_);
+            if (text_q_.empty()) { text_busy_ = false; return; }
+            job = std::move(text_q_.front());
+            text_q_.pop_front();
+        }
+        std::string why;
+        size_t left = job.text.size();
+        const int64_t t0 = now_ms();
+        for (const auto& chunk : text_chunks(job.text)) {
+            if (!text_cmd("S " + b64_encode(chunk), why)) {
+                std::string ignored;
+                if (th_pid_ > 0) text_cmd("R", ignored);   // it may have saved the pasteboard already
+                break;
+            }
+            for (const auto& [q, down] : paste_keys(job.mods))
+                push_input(std::string("E{\"type\":\"key\",\"data\":{\"down\":") + (down ? "true" : "false") +
+                           ",\"key\":{\"type\":\"qcode\",\"data\":\"" + q + "\"}}}");
+            idle(kPasteSettleMs);
+            left -= chunk.size();
+            if (!text_cmd("R", why)) { why = "restore: " + why; break; }   // the helper restores at its EOF too
+        }
+        // Latency for the owner session (X0 dropped): queue wait not included. Lengths and times only.
+        if (why.empty()) stream_log(root_) << "text: pasted " << job.text.size() << " bytes in " << now_ms() - t0 << " ms\n";
+        // Never typed as positional keys instead: they could type other characters. Lengths only, never the text.
+        if (!why.empty() && now_ms() - text_log_ms_ >= 60000) {
+            text_log_ms_ = now_ms();
+            stream_log(root_) << "text: dropped " << left << " bytes (" << why << ")\n";
+        }
+        std::vector<std::string> later;
+        {
+            std::lock_guard<std::mutex> lk(in_mu_);
+            hold_.end_text();
+            later = hold_.release();
+            for (auto& e : later) in_q_.push_back(std::move(e));
+        }
+        in_cv_.notify_one();
+    }
+}
+
+// One command to the helper (started on first use and again after it ended); true on "ok".
+bool WindowStreamer::text_cmd(const std::string& line, std::string& why) {
+    if (th_pid_ > 0 && wait_owned(th_pid_, std::chrono::milliseconds(0))) {   // it ended (now reaped)
+        untrack(th_pid_);
+        th_pid_ = -1;
+        close_text_helper();
+    }
+    if (th_pid_ <= 0) {
+        const auto g = ssh_();
+        const auto argv = g ? detail::guest_argv(*g, text_helper_command(), false) : std::nullopt;
+        if (!argv) { why = "no guest"; return false; }
+        int in = -1, o = -1;
+        const pid_t pid = spawn_tracked(*argv, &o, &in, false);
+        if (pid <= 0) { why = "no helper"; return false; }
+        th_pid_ = pid; th_in_ = in; th_out_ = o; th_fresh_ = true;
+        if (!write_all(th_in_, kTextHelperScript)) { close_text_helper(); why = "helper ended"; return false; }
+    }
+    // The text is on stdin only (base64), never in argv or a shell line.
+    if (!write_all(th_in_, line + "\n")) { close_text_helper(); why = "helper ended"; return false; }
+    std::string reply;
+    const int64_t deadline = now_ms() + (th_fresh_ ? kTextHelperStartMs : kTextReplyMs);
+    for (;;) {
+        if (const size_t nl = reply.find('\n'); nl != std::string::npos) {
+            th_fresh_ = false;
+            if (reply.compare(0, nl, "ok") == 0 && nl == 2) return true;
+            why = "err";
+            return false;
+        }
+        const int64_t left = deadline - now_ms();
+        if (left <= 0 || reply.size() > 64) { close_text_helper(); why = "timeout"; return false; }   // out of step: start over
+        pollfd p{th_out_, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(std::min<int64_t>(left, 100)));
+        if (r < 0 && errno != EINTR) { close_text_helper(); why = "helper ended"; return false; }
+        if (r <= 0) continue;
+        char tmp[64];
+        const ssize_t n = read(th_out_, tmp, sizeof tmp);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { close_text_helper(); why = "helper ended"; return false; }
+        reply.append(tmp, static_cast<size_t>(n));
+    }
+}
+
+void WindowStreamer::close_text_helper() {
+    if (th_in_ >= 0) ::close(th_in_);   // stdin EOF first: the helper restores the pasteboard
+    if (th_out_ >= 0) ::close(th_out_);
+    th_in_ = th_out_ = -1;
+    if (th_pid_ > 0) {
+        kill_owned(th_pid_, std::chrono::milliseconds(200));
+        untrack(th_pid_);
+        th_pid_ = -1;
+    }
 }
 
 bool WindowStreamer::launch_app(const std::string& app, std::string& err, const std::string& activation_token) {
@@ -992,6 +1118,7 @@ void WindowStreamer::stop() {
         if (hs.empty()) break;
         for (auto& h : hs) h.thread.join();
     }
+    close_text_helper();   // no text worker is left
     std::lock_guard<std::mutex> lk(sh_mu_);
     close_shell();
 }
@@ -2037,8 +2164,15 @@ void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {
     }
     {
         std::lock_guard<std::mutex> lk(in_mu_);
-        in_q_.push_back(events_json);
+        std::string e = events_json;
+        if (hold_.hold(std::move(e))) return;   // P6 N2b: after the text paste running now
+        in_q_.push_back(std::move(e));
     }
+    in_cv_.notify_one();
+}
+
+void WindowStreamer::push_input(std::string events_json) {
+    { std::lock_guard<std::mutex> lk(in_mu_); in_q_.push_back(std::move(events_json)); }
     in_cv_.notify_one();
 }
 
@@ -2287,7 +2421,7 @@ bool WindowStreamer::on_key(const proto::InputKeyEvent& ev, const desktop::KeyIn
         }
     }
     if (!text.empty()) {
-        text_out_(ev.window_id, std::move(text));
+        if (text_ok(text)) text_out_(ev.window_id, std::move(text));   // security review I1
         return true;
     }
     for (const auto& e : events)
@@ -2334,7 +2468,7 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
     };
     // N2a: IBus commits and xkb compose results, only with [experimental] textInput on and a text sink.
     h.text = [this](uint64_t id, std::string t) {
-        if (text_input_.load() && text_out_ && (id & kIdBase) != 0) text_out_(id, std::move(t));
+        if (text_input_.load() && text_out_ && (id & kIdBase) != 0 && text_ok(t)) text_out_(id, std::move(t));
     };
     h.text_input_on = [this] { return text_input_.load() && text_out_ != nullptr; };
     // Focus in: the window is raised in macOS (beta.1 focus_guest_window: queued input or a helper,
