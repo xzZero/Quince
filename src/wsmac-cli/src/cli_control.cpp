@@ -114,14 +114,16 @@ constexpr const char* kUsage =
 // The JSON reply of a call, or nothing after printing why to err.
 bool g_unreachable = false;   // the last call() got no reply: exit 255
 int g_status = 0;               // its HTTP status
-int call_failed() { return g_unreachable ? 255 : g_status == 503 ? 5 : 1; }
+std::string g_error;            // its error text: a busy 409 exits 5 (final review I2)
 // One exit-code rule (dynamic-resources design): 5 only for "Busy, try again." on 409 or any 503.
 int refused_code(int status, const std::string& why) { return (status == 409 && why == "Busy, try again.") || status == 503 ? 5 : 1; }
+int call_failed() { return g_unreachable ? 255 : refused_code(g_status, g_error); }
 std::optional<json> call(const std::string& method, const std::string& path, const std::string& token, uint16_t port,
                          uint32_t timeout_ms, std::ostream& err, const std::string& body = {}) {
     const auto reply = wsm::api::request(method, path, token, body, timeout_ms, port);
     g_unreachable = reply.status == 0;
     g_status = reply.status;
+    g_error.clear();
     if (reply.status == 0) {
         err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n";
         return std::nullopt;
@@ -135,6 +137,7 @@ std::optional<json> call(const std::string& method, const std::string& path, con
         const std::string why = j.is_object() && j.contains("error") && j["error"].is_string()
                                     ? j["error"].get<std::string>()
                                     : "HTTP " + std::to_string(reply.status);
+        g_error = why;
         err << "quince: " << path << " failed: " << why << "\n";
         return std::nullopt;
     }

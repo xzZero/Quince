@@ -183,6 +183,7 @@ static int run() {
         record(r);
         default_body = j.dump();
         if (j.value("name", "") == "nope") return json_response(404, {{"ok", false}, {"error", "No instance named nope."}});
+        if (j.value("name", "") == "busy-2") return json_response(409, {{"ok", false}, {"error", "Busy, try again."}});
         return json_response(200, {{"ok", true}});
     }});
     router.add({"POST", "/api/vm/terminate", [&](const HttpRequest& r, const nlohmann::json&) {
@@ -408,6 +409,8 @@ static int run() {
         CHECK(sd.rc == 0 && default_body == R"({"name":"sonoma-2"})");
         auto nope = ctl({"--set-default", "nope"}, tok, port);
         CHECK(nope.rc == 1 && has(nope.err, "No instance named nope."));
+        auto busy_sd = ctl({"--set-default", "busy-2"}, tok, port);   // final review I2: 409 busy exits 5, as everywhere
+        CHECK(busy_sd.rc == 5 && has(busy_sd.err, "Busy, try again."));
     }
 
     {   // P3 H2: quince --install drives /api/setup/begin and /api/setup/progress.
