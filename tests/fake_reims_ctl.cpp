@@ -10,7 +10,7 @@
 //   env            prints XDG_DATA_HOME, XDG_CACHE_HOME, QUINCE_REIMS_KERNEL_70 and, when set, WAYLAND_DISPLAY
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
-//   list --json, gpus   reims-ctl's output shapes; list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1);
+//   list --json, gpus   reims-ctl's output shapes; gpus prints "No Vulkan GPU found" while no-vulkan is beside this exe (L-111); list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1);
 //                  like reims-ctl, list fails ("duplicate key") on a top-level vm = ... beside a [[vm]] table (L-810)
 //   delete <vm> ...  drops its [[vm]] table from that vms.toml and saves the rest, "vm = []" once none is
 //                  left, as reims-ctl's Registry::save does (L-810); without --keep-files its folder goes
@@ -191,6 +191,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), as tests/fixtures/reims-gpus-linux.txt.
+    if (verb == "gpus" && exists(self_dir() + "no-vulkan")) {   // reims-ctl on a host without Vulkan: exit 0 (L-111)
+        std::printf("No Vulkan GPU found (is the Vulkan loader, vulkan-1.dll, installed with your GPU's driver?)\n");
+        return 0;
+    }
     if (verb == "gpus") {
         std::printf("By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated one.\n"
                     " 1. Quadro M2200  [10de:1436]  /usr/share/vulkan/icd.d/nvidia_icd.json\n"

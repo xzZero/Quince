@@ -236,6 +236,11 @@ int main(int argc, char** argv) {
         CHECK(c.ok && c.online && c.calls.find("--installer ") != std::string::npos && c.calls.find("--offline") == std::string::npos);
         CHECK(c.calls.find("--graphics reims-vgpu") != std::string::npos && c.calls.find("--network true") != std::string::npos);
     }
+    {   // L-111: reims-ctl gpus says "No Vulkan GPU found" (and exits 0): refused before any download or create
+        const auto c = create("tahoe", [](const fs::path& r) { std::ofstream(r / "cache/cargo/bin/no-vulkan"); });
+        CHECK(!c.ok && c.error.rfind("This PC's graphics driver has no Vulkan support", 0) == 0);
+        CHECK(c.calls.find("create") == std::string::npos);
+    }
     {   // installer-path.txt naming a Sonoma dmg outside the installers folder
         fs::path dmg;
         const auto c = create("sonoma", [&](const fs::path& r) {
