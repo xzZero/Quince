@@ -27,7 +27,8 @@ struct ReimsRun {
 // the output so far after each chunk (on the calling thread).
 ReimsRun run_reims(const std::string& exe, const std::string& root, const std::string& args,
                    std::chrono::milliseconds timeout, const CancelToken* cancel = nullptr,
-                   const std::function<void(const std::string& output_so_far)>& on_output = {});
+                   const std::function<void(const std::string& output_so_far)>& on_output = {},
+                   const std::vector<std::string>& unset_env = {});   // also removed from the child's environment
 
 // By the command's first word: create 6 h (includes the macOS download), start 10 min,
 // stop 3 min, anything else 2 min.

@@ -157,6 +157,17 @@ static int run(const fs::path& root) {
     CHECK(!export_instance(vm, "tahoe", tar, copy, err) && err == "The file already exists.");
     CHECK(!export_instance(vm, "tahoe", root / "out.zip", copy, err));
     CHECK(!export_instance(vm, "tahoe", root / "missing" / "x.tar", copy, err));
+    // The export is 0600 from its first byte (tar writes into Quince's own .part), and a .part
+    // planted as a symlink is refused, its target untouched and the link left alone.
+    CHECK(mode_of(tar) == 0600);
+    {
+        const fs::path planted = root / "planted.tar", target = root / "planted-target.txt";
+        std::ofstream(target, std::ios::binary) << "keep";
+        fs::create_symlink(target, planted.string() + ".part");
+        CHECK(!export_instance(vm, "tahoe", planted, copy, err));
+        CHECK(slurp(target) == "keep" && fs::is_symlink(planted.string() + ".part") && !fs::exists(planted));
+        fs::remove(planted.string() + ".part");
+    }
     CHECK(!fs::exists(root / (".quince-export-" + std::to_string(getpid()) + "-src-1")));
 
     // Import it as copy-1: a fresh vm.toml from Quince's template; only range-checked cpus and memory
@@ -266,6 +277,25 @@ static int run(const fs::path& root) {
     const fs::path dir2 = root / "vms" / "copy-2";
     CHECK(!import_instance(tar2, "copy-2", dir2, fake_info, 54300, err, kMax) && err == "This export needs a newer Quince.");
     CHECK(!fs::exists(dir2));
+
+    // Not a tar: a gzip file (no "ustar" at 257) and a FIFO (which would block the job) are refused
+    // before tar reads them.
+    {
+        const fs::path gz = root / "x.tar.gz";
+        // copy-1 holds sha256 sums, so the gzip is longer than one 512-byte block.
+        CHECK(run_tar({"-czf", gz.string(), "-C", (root / "vms" / "copy-1").string(), "disk.qcow2", "opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd",
+                       "vm.toml", "wsmac-instance.json"}, err));
+        CHECK(!import_instance(gz, "gz-1", root / "vms/gz-1", fake_info, 54300, err, kMax) && err == "This isn't a Quince or WSMac export.");
+        CHECK(!fs::exists(root / "vms/gz-1"));
+        const fs::path fifo = root / "fifo.tar";
+        CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+        CHECK(!import_instance(fifo, "ff-1", root / "vms/ff-1", fake_info, 54300, err, kMax) && !fs::exists(root / "vms/ff-1"));
+        const fs::path link = root / "link.tar";
+        fs::create_symlink(good, link);
+        CHECK(!import_instance(link, "ln-1", root / "vms/ln-1", fake_info, 54300, err, kMax) && !fs::exists(root / "vms/ln-1"));
+    }
+    // The import folder is made private.
+    CHECK(mode_of(root / "vms" / "ok-1") == 0700);
 
     // An unexpected member is refused before anything is extracted.
     std::ofstream(stage / "extra.txt", std::ios::binary) << "x";
