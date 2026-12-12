@@ -279,6 +279,7 @@ P7 iOS, P8 release and packaging.
 | `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |
 | `tests/appimage-apprun-tests.sh` | builds | P8 | tests `packaging/appimage/AppRun` on a fake APPDIR; added by P8 A2 |
 | `tests/verify-release-tests.sh` | builds | P8 | tests `packaging/verify-release.sh` on fake drafts; added by P8 V1 |
+| `tests/appimage-build-tests.sh` | builds | P8 | tests `packaging/build-appimage.sh --dry-run` on fake inputs; added by P8 A1 |
 | `tests/packaging-checklist-tests.sh` | builds | P8 | greps the release checklist (gates 1-9) and the notes template; added by P8 D1 |
 | `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
@@ -405,6 +406,9 @@ P7 iOS, P8 release and packaging.
 | `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
 | `packaging/qemu-gate.sh` | builds | P8 | ship gate: only the pinned QEMU build is packaged; added by P8 B3 |
 | `packaging/appimage/AppRun` | builds | P8 | AppImage entry: dispatch, kernel rule, install, uninstall, check; added by P8 A2 |
+| `packaging/build-appimage.sh` | builds | P8 | builds the AppImage: gate, stage, library closure, licences, appimagetool; added by P8 A1 |
+| `packaging/appimage/quince.desktop` | builds | P8 | the AppImage desktop entry; added by P8 A1 |
+| `packaging/appimage/excludelist.local` | builds | P8 | system prerequisites never bundled (decision 3); added by P8 A1 |
 | `packaging/verify-release.sh` | builds | P8 | verifies a downloaded draft: SHA256SUMS, gate, runtime, GPL bundle, secrets, version, notices, glibc, no updater; added by P8 V1 |
 | `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
