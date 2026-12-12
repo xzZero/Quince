@@ -3,7 +3,11 @@
 # Every tool is exec'd (no fork, nothing left running): the CLI accepts quinced's listener only when
 # its pid is quinced.service's MainPID. Test hooks: QUINCE_TEST_UNAME, QUINCE_TEST_SYSFS, QUINCE_TEST_DEV.
 set -u
-APPDIR=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+# M9: an inherited APPDIR counts only when it is this AppRun's own directory (the runtime sets it so).
+# APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode) and so reach the
+# host tools it starts; none of them reads them (L-805).
+self=$(dirname "$(readlink -f "$0")")
+[[ -n ${APPDIR:-} && $APPDIR -ef $self ]] || APPDIR=$self
 export APPDIR
 # The wrapper (A1): it gives QEMU, and the qemu-img reims-ctl finds beside it, the bundled libraries.
 export REIMS_CTL_QEMU=$APPDIR/usr/lib/quince/bin/qemu-system-x86_64
@@ -59,12 +63,23 @@ do_check() {
   chk_lib libvulkan.so.1 libvulkan1
   chk_lib libwebkitgtk-6.0.so.4 libwebkitgtk-6.0-4
   chk_lib libadwaita-1.so.0 libadwaita-1-0
+  # I1: every other host library the bundle needs (build-appimage.sh lists them); a missing one stops QEMU loading.
+  local n
+  while read -r n; do
+    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0) continue ;; esac
+    grep -qF -- "$n (" <<<"$libs" || row MISSING "$n (a host library the bundle needs: install your distribution's package for it)"
+  done < <(cat "$APPDIR/usr/share/quince/host-libs.txt" 2>/dev/null)
   if [[ -x /usr/bin/ssh ]]; then row OK /usr/bin/ssh; else row MISSING /usr/bin/ssh; pkgs+=(openssh-client); fi
   if [[ ${QUINCE_REIMS_KERNEL_70:-} == 1 ]]; then row OK "kernel $kernel (kernel-7.0 workaround on)"; else row OK "kernel $kernel (kernel-7.0 workaround off)"; fi
   if kernel_below_72 && has_amd_gpu; then row MISSING "AMD GPU found: Quince needs Linux 7.2 or later with it (L-804)"; fi
   (( ${#pkgs[@]} )) && echo "sudo apt install ${pkgs[*]}"
   if (( kvm_bad )) && [[ -e $devroot/kvm ]]; then echo "sudo usermod -aG kvm \"\$USER\""; fi
   return "$kvm_bad"
+}
+
+# I3: FUSE missing (or this run already extracts itself): the unit must start quinced the same way.
+fuse_ok() {
+  [[ ${APPIMAGE_EXTRACT_AND_RUN:-} != 1 && -e $devroot/fuse ]] && { command -v fusermount3 || command -v fusermount; } >/dev/null
 }
 
 # A path goes into a unit's ExecStart and a desktop Exec line: refuse what needs quoting.
@@ -96,7 +111,10 @@ do_install() {
     ln -s "$dest" "$bindir/$n" || rc=1
   done
   { while IFS= read -r line || [[ -n $line ]]; do   # literal split on the token: no pattern replacement, so no &
-      if [[ $line == *@QUINCED_PATH@* ]]; then printf '%s\n' "${line%%@QUINCED_PATH@*}$dest quinced${line#*@QUINCED_PATH@}"; else printf '%s\n' "$line"; fi
+      if [[ $line == *@QUINCED_PATH@* ]]; then
+        printf '%s\n' "${line%%@QUINCED_PATH@*}$dest quinced${line#*@QUINCED_PATH@}"
+        fuse_ok || echo "Environment=APPIMAGE_EXTRACT_AND_RUN=1"
+      else printf '%s\n' "$line"; fi
     done <"$tpl"; } >"$unit_file" || { bail; return 1; }
   printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || { bail; return 1; }
   for f in "$APPDIR"/usr/share/icons/hicolor/*/apps/quince.png; do
@@ -117,15 +135,26 @@ do_uninstall() {
   for a in "$@"; do
     case $a in --purge) purge=1 ;; --yes) yes=1 ;; *) usage; return 2 ;; esac
   done
+  # M6: the data root quinced used: QUINCE_ROOT when set (absolute), else the default.
+  local droot=$data_home/quince
+  if [[ -n ${QUINCE_ROOT:-} ]]; then
+    [[ $QUINCE_ROOT == /* && $QUINCE_ROOT != / && ! $QUINCE_ROOT -ef ${HOME:-/} ]] || { echo "quince: refusing QUINCE_ROOT=$QUINCE_ROOT" >&2; return 1; }
+    droot=$QUINCE_ROOT
+  fi
   if (( purge && !yes )); then
     if [[ -t 0 ]]; then
-      read -r -p "This deletes every VM and secret under $data_home/quince. Type DELETE to confirm: " ans
+      read -r -p "This deletes every VM and secret under $droot. Type DELETE to confirm: " ans
       [[ $ans == DELETE ]] || { echo "quince: not confirmed; nothing was removed" >&2; return 1; }
     else
       echo "quince: --purge without a terminal needs --yes; nothing was removed" >&2; return 1
     fi
   fi
   sctl stop "$unit" 2>/dev/null; sctl disable "$unit" 2>/dev/null
+  # M6: the ssh entry and shell launcher (`quince --integrate`), then the launchers quinced wrote (they carry its marker).
+  "$APPDIR/usr/bin/quince" --integrate --remove || echo "quince: could not remove the ssh entry; run 'quince --integrate --remove'" >&2
+  for n in "$data_home"/applications/quince.*.desktop "$data_home"/applications/quince-install.desktop "$data_home"/applications/io.github.xzzero.Quince.desktop; do
+    [[ -f $n && ! -L $n ]] && grep -q '^X-Quince-Bundle=' "$n" && rm -f "$n" && echo "removed $n"
+  done
   for n in $links; do
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
@@ -135,10 +164,10 @@ do_uninstall() {
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload
   if (( purge )); then
-    [[ -n $data_home && $data_home == /* ]] || { echo "quince: refusing to purge: bad data directory" >&2; return 1; }
-    rm -rf -- "$data_home/quince" && echo "removed $data_home/quince (VMs and secrets)"
+    [[ $droot == /?* ]] || { echo "quince: refusing to purge: bad data directory" >&2; return 1; }
+    rm -rf -- "$droot" && echo "removed $droot (VMs and secrets)"
   else
-    echo "kept $data_home/quince (VMs and secrets); use 'uninstall --purge' to delete them"
+    echo "kept $droot (VMs and secrets); use 'uninstall --purge' to delete them"
   fi
 }
 

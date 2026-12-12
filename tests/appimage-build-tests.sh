@@ -116,6 +116,9 @@ done
 # appimage_no_excluded_libs, and the walk: libbaz (through libfoo) is bundled, libonlyvk (only through libvulkan) is not.
 for l in libfoo.so.1 libbaz.so.1; do [[ -f $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l not staged"; done
 for l in libc.so.6 libvulkan.so.1 libonlyvk.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
+# appimage_host_libs (I1): the excluded libraries bundled ELFs need, for AppRun `check`; never a bundled one.
+[[ $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ") == "libc.so.6 libglib-2.0.so.0 libgtk-4.so.1 libstdc++.so.6 libvulkan.so.1 libwebkitgtk-6.0.so.4 " ]] \
+  || fail "appimage_host_libs: $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ")"
 # appimage_lib_wrapper: QEMU's tools (qemu-img beside QEMU for reims-ctl) and any ELF loading bundled libraries get one; it adds runtime/lib and execs the real binary.
 w=$st/usr/lib/quince/bin
 [[ -x $w/qemu-system-x86_64 && -x $w/qemu-img && ! -e $w/reims-ctl && ! -e $w/reims-util ]] || fail "appimage_lib_wrapper: wrappers $(ls "$w" 2>/dev/null | tr '\n' ' ')"

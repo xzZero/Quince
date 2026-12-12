@@ -82,10 +82,11 @@ cp "$root/packaging/systemd/quinced.service.in" "$sq/"
 excl=()
 while read -r n _; do [[ -z $n || $n == \#* ]] || excl+=("$n"); done < <(cat "$excludelist" "$root/packaging/appimage/excludelist.local")
 excluded() { local p; for p in "${excl[@]}"; do [[ $1 == $p ]] && return 0; done; return 1; }   # local entries are globs
+declare -A hostlibs=()   # every excluded library some bundled ELF needs: AppRun `check` looks for each (I1)
 is_elf() { [[ $(head -c4 "$1" | od -An -c | tr -d ' \n') == 177ELF ]]; }
 dyn() { "$READELF" -d "$1" | sed -n "s/.*($2).*\[\(.*\)\]/\1/p"; }
 for f in "$stage"/usr/bin/*; do
-  for n in $(dyn "$f" NEEDED); do excluded "$n" || die "usr/bin/${f##*/} needs $n, which is neither excluded nor a system prerequisite"; done
+  for n in $(dyn "$f" NEEDED); do hostlibs[$n]=1; excluded "$n" || die "usr/bin/${f##*/} needs $n, which is neither excluded nor a system prerequisite"; done
 done
 # A runtime ELF's closure walks DT_NEEDED from the ELF and stops at excluded libraries, so a library reached
 # only through a host one (libsystemd's libcap, ...) is not bundled. ldd gives each name's path.
@@ -105,7 +106,7 @@ for f in "$rt"/bin/*; do
     n=${todo[0]}; todo=("${todo[@]:1}")
     [[ -z ${seen[$n]:-} ]] || continue
     seen[$n]=1
-    excluded "$n" && continue
+    excluded "$n" && { hostlibs[$n]=1; continue; }
     [[ -n ${where[$n]:-} ]] || die "$rel needs $n, which ldd did not resolve"
     [[ -e $rt/lib/$n ]] || cp -L "${where[$n]}" "$rt/lib/$n"
     bundled=1
@@ -130,6 +131,7 @@ for f in "$rt"/bin/*; do
   done < <(LD_LIBRARY_PATH=$rt/lib "$LDD" "$f")
 done
 
+printf '%s\n' "${!hostlibs[@]}" | LC_ALL=C sort >"$sq/host-libs.txt"
 bash "$root/packaging/copy-notices.sh" "$stage" "$ver"
 if [[ -n $dry ]]; then echo "build-appimage: staged $stage (dry run)"; exit 0; fi
 

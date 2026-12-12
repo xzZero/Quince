@@ -16,6 +16,8 @@ for n in quince quinced quince-manager quince-launch quince-debug; do
   chmod +x "$A/usr/bin/$n"
 done
 cp "$root/packaging/systemd/quinced.service.in" "$A/usr/share/quince/"
+# M9: AppRun runs from inside the AppDir, as in the image (an inherited APPDIR elsewhere is ignored).
+cp "$AR" "$A/AppRun"; AR=$A/AppRun
 echo png >"$A/usr/share/icons/hicolor/48x48/apps/quince.png"
 cat >"$t/bin/systemctl" <<'SC'
 #!/bin/sh
@@ -56,6 +58,8 @@ has "$(ar ARGV0=Quince.AppImage --)" "STUB quince-manager" dispatch-none
 has "$(ar ARGV0=Quince.AppImage -- --version)" "STUB quince --version" dispatch-version
 out=$(ar ARGV0=Quince.AppImage -- bogus); code=$?
 [[ $code == 2 ]] || fail "dispatch bogus: exit $code"; has "$out" "sage" dispatch-usage
+# apprun_appdir_inherited (M9): a foreign APPDIR does not redirect the tools.
+has "$(ar ARGV0=quince APPDIR="$t" -- x)" "STUB quince x" appdir-inherited
 # apprun_execs: the stub is the same process AppRun was started as (a fork would leave pid != MainPID).
 env ARGV0=quince PIDFILE="$t/pid" APPDIR="$A" "$AR" >/dev/null 2>&1 & p=$!; wait "$p"
 [[ $(cat "$t/pid" 2>/dev/null) == "$p" ]] || fail "apprun_execs: stub pid $(cat "$t/pid" 2>/dev/null) != AppRun pid $p"
@@ -81,6 +85,12 @@ mkdir -p "$(dirname "$DEST")"; echo old >"$DEST";
 [[ $code == 0 ]] || fail "install exit $code: $out"
 U=$H/.config/systemd/user/quinced.service
 grep -qx "ExecStart=$DEST quinced" "$U" || fail "ExecStart: $(grep ExecStart "$U")"
+# install_no_fuse (I3): no /dev/fuse, so the unit extracts and runs; with FUSE it does not.
+grep -qx "Environment=APPIMAGE_EXTRACT_AND_RUN=1" "$U" || fail "no-FUSE unit lacks APPIMAGE_EXTRACT_AND_RUN"
+: >"$t/dev/fuse"; printf '#!/bin/sh\n' >"$t/bin/fusermount3"; chmod +x "$t/bin/fusermount3"
+ar -- install >/dev/null; grep -q APPIMAGE_EXTRACT_AND_RUN "$U" && fail "FUSE unit sets APPIMAGE_EXTRACT_AND_RUN"
+ar APPIMAGE_EXTRACT_AND_RUN=1 -- install >/dev/null; grep -qx "Environment=APPIMAGE_EXTRACT_AND_RUN=1" "$U" || fail "extract-and-run install lacks the unit variable"
+rm -f "$t/dev/fuse" "$t/bin/fusermount3"; ar -- install >/dev/null
 for n in quince quince-debug quince-launch quince-manager; do [[ $(readlink "$H/.local/bin/$n") == "$DEST" ]] || fail "symlink $n"; done
 grep -q "Exec=$DEST quince-manager" "$H/.local/share/applications/quince-manager.desktop" || fail desktop
 [[ -f $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail icon
@@ -121,6 +131,10 @@ ar -- install >/dev/null
 # uninstall_leaves_foreign_links / uninstall_keeps_data / purge
 mkdir -p "$H/.local/share/quince/vms"; echo v >"$H/.local/share/quince/vms/x"
 rm "$H/.local/bin/quince"; ln -s /elsewhere "$H/.local/bin/quince"
+mkdir -p "$H/.local/share/applications"
+printf '[Desktop Entry]\nX-Quince-Bundle=com.a\n' >"$H/.local/share/applications/quince.com.a.desktop"
+printf '[Desktop Entry]\nX-Quince-Bundle=quince-install\n' >"$H/.local/share/applications/quince-install.desktop"
+printf '[Desktop Entry]\nName=foreign\n' >"$H/.local/share/applications/quince.foreign.desktop"
 : >"$t/syslog"; out=$(ar -- uninstall); code=$?
 [[ $code == 0 ]] || fail "uninstall exit $code: $out"
 [[ -e $H/.local/share/quince/vms/x ]] || fail "uninstall removed data"
@@ -128,6 +142,18 @@ rm "$H/.local/bin/quince"; ln -s /elsewhere "$H/.local/bin/quince"
 [[ ! -e $H/.local/bin/quince-manager && ! -e $DEST && ! -e $U && ! -e $H/.local/share/applications/quince-manager.desktop && ! -e $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail "uninstall left files"
 grep -q "disable" "$t/syslog" && grep -q "daemon-reload" "$t/syslog" || fail "uninstall systemctl calls"
 has "$out" "kept" uninstall-reports
+# uninstall_integrate_remove (M6): the ssh entry goes, and the launchers quinced wrote; a foreign file stays.
+has "$out" "STUB quince --integrate --remove" uninstall-integrate
+[[ ! -e $H/.local/share/applications/quince.com.a.desktop && ! -e $H/.local/share/applications/quince-install.desktop ]] || fail "uninstall left quinced's launchers"
+[[ -e $H/.local/share/applications/quince.foreign.desktop ]] || fail "uninstall removed a foreign launcher"
+# purge_quince_root (M6): --purge deletes QUINCE_ROOT, not the default root; a bad QUINCE_ROOT is refused.
+mkdir -p "$t/altroot/vms"
+out=$(ar QUINCE_ROOT="$t/altroot" -- uninstall --purge --yes); code=$?
+[[ $code == 0 && ! -e $t/altroot && -e $H/.local/share/quince/vms/x ]] || fail "purge QUINCE_ROOT: exit $code: $out"
+for bad in rel / "$H"; do
+  out=$(ar QUINCE_ROOT="$bad" -- uninstall --purge --yes); code=$?
+  [[ $code == 1 && -e $H/.local/share/quince/vms/x ]] || fail "purge QUINCE_ROOT=$bad: exit $code"
+done
 out=$(ar -- uninstall --purge); code=$?
 [[ $code == 1 && -e $H/.local/share/quince/vms/x ]] || fail "purge without --yes: exit $code"
 out=$(ar -- uninstall --purge --yes); code=$?
@@ -138,6 +164,12 @@ printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64
 out=$(ar -- check); code=$?
 has "$out" "sudo apt install .*libwebkitgtk-6.0-4" check-apt; has "$out" "MISSING.*libwebkitgtk-6.0.so.4" check-missing
 grep -q wl-clipboard <<<"$out" && fail "check names wl-clipboard"
+# check_host_libs (I1): every host library the bundle lists is checked; only the missing one is reported.
+printf 'libz.so.1\nlibquincetest.so.9\nlibvulkan.so.1\n' >"$A/usr/share/quince/host-libs.txt"
+printf '\tlibz.so.1 (libc6,x86-64) => /x\n' >>"$t/ldconf"
+out=$(ar -- check); has "$out" "MISSING  libquincetest.so.9" check-host-lib
+grep -q "MISSING.*libz.so.1" <<<"$out" && fail "check reports a present host lib"
+[[ $(grep -c "libvulkan.so.1" <<<"$out") == 1 ]] || fail "check reports libvulkan twice"
 [[ $code == 0 ]] || fail "check with only desktop libs missing: exit $code"
 chmod 000 "$t/dev/kvm"; ar -- check >/dev/null; [[ $? == 1 ]] || fail "check without kvm should exit 1"
 has "$(ar -- check)" "sudo usermod -aG kvm" check-usermod

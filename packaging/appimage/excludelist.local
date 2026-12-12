@@ -15,10 +15,10 @@ libgobject-2.0.so.0
 libgio-2.0.so.0
 libgmodule-2.0.so.0
 libsoup-3.0.so.0
-# Host-system libraries that must match the running host (pulled in through libpulse):
+# Host-system libraries that must match the running host (pulled in through libpulse). libapparmor is bundled:
+# a userspace parser that every distribution may lack (Fedora, Arch), and libpulsecommon needs it.
 libsystemd.so.0       # talks to the host's systemd and journald; must match them
 libudev.so.1          # reads the host's udev database; must match the host's systemd-udevd
-libapparmor.so.1      # applies the host kernel's AppArmor policy
 libdbus-1.so.3        # talks to the host's D-Bus daemon
 libgcrypt.so.20       # host crypto library, FIPS mode and updates come from the host
 libgpg-error.so.0     # libgcrypt's error library: goes with the host's libgcrypt
