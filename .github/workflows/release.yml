@@ -147,9 +147,11 @@ jobs:
 
       - name: Unpack the pinned QEMU build
         run: |
-          [[ $(ls qemu-dl | wc -l) == 1 ]] || { echo "the pinned run has not exactly one qemu-reims artifact"; ls qemu-dl; exit 1; }
+          # A single matched artifact is unpacked straight into qemu-dl/ (no per-artifact folder) by download-artifact v8.
+          mapfile -t tars < <(find qemu-dl -name qemu-reims.tar)
+          [[ ${#tars[@]} == 1 ]] || { echo "the pinned run has not exactly one qemu-reims.tar"; find qemu-dl; exit 1; }
           mkdir -p build   # Configure runs later (after the GUI packages): build/ may not exist yet
-          tar --no-same-owner -xf qemu-dl/*/qemu-reims.tar -C build
+          tar --no-same-owner -xf "${tars[0]}" -C build
 
       # A tree that differs from the manifest fails the release: the artifact is not the pinned one.
       - name: QEMU ship gate
@@ -206,8 +208,11 @@ jobs:
           if (( rc )); then tail -n1 "$RUNNER_TEMP/lock-stage.err" | grep -q '^copy-notices: ' || exit 1; fi
           libs=$RUNNER_TEMP/lock-stage/stage/usr/lib/quince/runtime/lib
           echo "LIBS=$libs" >>"$GITHUB_ENV"
-          printf 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/%s noble noble-updates noble-backports noble-security main universe restricted multiverse\n' \
-            "$UBUNTU_SNAPSHOT" >"$RUNNER_TEMP/deb-src.list"
+          # One-line format takes one suite per line; extra suites would be read as components.
+          for s in noble noble-updates noble-backports noble-security; do
+            printf 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/%s %s main universe restricted multiverse\n' \
+              "$UBUNTU_SNAPSHOT" "$s"
+          done >"$RUNNER_TEMP/deb-src.list"
           lock=$RUNNER_TEMP/ubuntu-sources-runner.lock
           QUINCE_LOCK_DEBSRC=$RUNNER_TEMP/deb-src.list packaging/lock-ubuntu-sources.sh "$libs" >"$lock"
           bad=$(awk -v p="https://snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT/pool/" 'index($5, p) != 1' "$lock")
