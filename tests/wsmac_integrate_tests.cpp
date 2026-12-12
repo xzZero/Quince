@@ -56,9 +56,10 @@ static int quote_tests() {
     CHECK(wsmac::ssh_config_quote("/a b/$x`y'z%") == std::optional<std::string>("'/a b/$x`y'\\''z%%'"));
     CHECK(!wsmac::ssh_config_quote("/a\nb"));
     CHECK(!wsmac::ssh_config_quote("/a\"b"));
-    CHECK(wsm::runtime::desktop_exec_quote("/a b/$x\"%") == "\"/a b/\\$x\\\"%%\"");
-    CHECK(wsm::runtime::desktop_exec_quote("/a`b") == "\"/a\\`b\"");
-    CHECK(wsm::runtime::desktop_exec_quote("/a\\b") == "\"/a\\\\\\\\b\"");   // string-level escape, then the quoting rule
+    // final review M5: the string escape (\\ -> \) runs before the quoting rule (\" -> "), so each needs both.
+    CHECK(wsm::runtime::desktop_exec_quote("/a b/$x\"%") == R"("/a b/\\$x\\"%%")");
+    CHECK(wsm::runtime::desktop_exec_quote("/a`b") == R"("/a\\`b")");
+    CHECK(wsm::runtime::desktop_exec_quote("/a\\b") == R"("/a\\\\b")");   // string-level escape, then the quoting rule
     return 0;
 }
 

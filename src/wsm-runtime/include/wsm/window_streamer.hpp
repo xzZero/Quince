@@ -165,6 +165,7 @@ struct GuestWin {
     int zoom_x = 72, zoom_y = 26;
     bool buttons_seen = false;   // its frames showed them; until then hit_title takes both profile layouts
     bool created = false;
+    uint64_t host_parent = 0;    // the parent its host popup was last made under (sync_host_window)
     int missing = 0;             // consecutive window lists without it (activation blips)
     bool menubar_child = false;   // a menu opened from the menu bar popup: placed under it
     bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
@@ -226,8 +227,8 @@ public:
     WindowStreamer(const WindowStreamer&) = delete;
     WindowStreamer& operator=(const WindowStreamer&) = delete;
 
-    void start();
-    void stop();   // joins every thread it started, helpers included; no guest command starts after it
+    void start();  // no-op once stop() ran (final review M1: a late host connection during quit)
+    void stop();   // joins every thread it started, helpers included; no guest command or start() after it
 
     // One reporter line, as the watch session reads it (public for tests). Returns its kind.
     WatchEvent::Kind handle_watch_line(std::string_view line);
@@ -358,6 +359,9 @@ private:
     // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by
     // dragging its title bar there; its Windows window stays where it is.
     std::set<uint32_t> fitted_;   // (mu_)
+    // Windows whose host surface is new (a new host connection, a popup made again under another parent):
+    // capture_loop presents them whole even if their pixels did not change (mu_).
+    std::set<uint32_t> repaint_;
     void fit_offscreen_windows();
     // Setup Assistant (MiniBuddy after an update) showing a screen WSM doesn't click through by
     // itself: its window and the app windows are shown instead of hidden, so the user can answer.
@@ -397,6 +401,8 @@ private:
     WindowGeometry geometry_;   // the running instance's macOS (L-313); guarded by mu_
 
     std::atomic<bool> running_{false};
+    std::mutex life_mu_;     // start() and stop() never overlap (a start() mid-stop() would assign joinable threads)
+    bool stopped_ = false;   // (life_mu_) stop() ran
     std::atomic<bool> watching_{false};
     std::atomic<bool> setup_active_{false};
     std::atomic<bool> setup_detection_known_{false};
@@ -494,8 +500,10 @@ private:
     std::string guest_path_of_host(const std::string& path) const;   // "" outside every share
     std::atomic<bool> clip_on_{true};
     ClipboardEcho clip_echo_;
-    std::atomic<uint64_t> paste_seq_{0};   // W5 review I1: guest pastes run one at a time, a newer one skips the older
+    // W5 review I1 / final review M3: one paste worker at a time; a newer text replaces one still waiting.
     std::mutex paste_mu_;
+    std::string paste_text_;    // (paste_mu_) the next text for the guest, "" when none
+    bool paste_busy_ = false;   // (paste_mu_) a worker helper is running
     std::mutex sh_mu_;
     std::atomic<pid_t> sh_pid_{-1};   // persistent ssh + zsh -s (sh_mu_; stop() signals it without the lock)
     int sh_in_ = -1, sh_out_ = -1;    // (sh_mu_)

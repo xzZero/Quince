@@ -9,6 +9,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -146,12 +147,13 @@ bool unlink_regular(const fs::path& f) {
 }
 bool write_part_rename(const fs::path& dest, const std::string& bytes) {
     std::string tmpl = (dest.parent_path() / ("." + dest.filename().string() + ".XXXXXX")).string();   // unique per write
-    const int fd = ::mkstemp(tmpl.data());
+    const int fd = ::mkostemp(tmpl.data(), O_CLOEXEC);   // never inherited by a child spawned meanwhile
     if (fd < 0) return false;
     ::fchmod(fd, 0644);
     bool ok = true;
     for (size_t done = 0; ok && done < bytes.size();) {
         const ssize_t n = ::write(fd, bytes.data() + done, bytes.size() - done);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) ok = false; else done += static_cast<size_t>(n);
     }
     ::close(fd);

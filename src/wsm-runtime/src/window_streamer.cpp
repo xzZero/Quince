@@ -589,21 +589,33 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
 void WindowStreamer::set_guest_clipboard(const std::string& text) {
     if (!clip_on_.load() || text.empty() || text.size() > kClipboardMax || !valid_utf8(text) || !watching_.load()) return;
     if (!clip_echo_.to_guest(text)) return;   // came from the guest
-    const uint64_t seq = ++paste_seq_;
-    helper([this, text, seq] {
-        std::lock_guard<std::mutex> one(paste_mu_);   // one paste at a time, in order
-        if (seq != paste_seq_.load()) return;          // a newer text is waiting
-        // The text goes on stdin, never into argv or a shell line.
-        const auto g = ssh_();
-        if (!g) return;
-        pid_t mine = -1;
-        const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
-            return mine = spawn_tracked(argv, o, i, merge);
-        };
-        const int rc = detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &text, true, -1, &spawn);
-        if (rc != 0) stream_log(root_) << "clipboard: paste into the guest failed (exit " << rc << ")\n";
-        if (mine > 0) untrack(mine);
+    {
+        std::lock_guard<std::mutex> l(paste_mu_);
+        paste_text_ = text;
+        if (paste_busy_) return;   // the running worker takes it next
+        paste_busy_ = true;
+    }
+    const bool started = helper([this] {
+        for (;;) {
+            std::string next;
+            {
+                std::lock_guard<std::mutex> l(paste_mu_);
+                if (paste_text_.empty()) { paste_busy_ = false; return; }
+                next.swap(paste_text_);
+            }
+            // The text goes on stdin, never into argv or a shell line.
+            const auto g = ssh_();
+            if (!g) continue;
+            pid_t mine = -1;
+            const GuestSpawn spawn = [&](const std::vector<std::string>& argv, int* o, int* i, bool merge) {
+                return mine = spawn_tracked(argv, o, i, merge);
+            };
+            const int rc = detail::guest_run(*g, kGuestPasteCommand, 5000, nullptr, &next, true, -1, &spawn);
+            if (rc != 0) stream_log(root_) << "clipboard: paste into the guest failed (exit " << rc << ")\n";
+            if (mine > 0) untrack(mine);
+        }
     });
+    if (!started) { std::lock_guard<std::mutex> l(paste_mu_); paste_busy_ = false; }   // stopping: no worker
 }
 
 bool WindowStreamer::launch_app(const std::string& app, std::string& err, const std::string& activation_token) {
@@ -904,7 +916,8 @@ void WindowStreamer::wait_for_quiet_guest(const char* job) {
 }
 
 void WindowStreamer::start() {
-    if (running_.exchange(true)) return;
+    std::lock_guard<std::mutex> life(life_mu_);
+    if (stopped_ || running_.exchange(true)) return;
     stopping_.store(false);
     std::error_code ec;
     fs::create_directories(fs::path(root_) / "cache" / "tmp", ec);
@@ -932,6 +945,8 @@ void WindowStreamer::start() {
 }
 
 void WindowStreamer::stop() {
+    std::lock_guard<std::mutex> life(life_mu_);
+    stopped_ = true;
     {
         std::lock_guard<std::mutex> lk(stop_mu_);
         running_.store(false);
@@ -1519,6 +1534,9 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             if (w.pid == g.pid && w.layer == 0 && !w.toolbar_popup && w.created && (!front || w.z > front->z)) front = &w;
         if (front) d.parent = kIdBase | front->wid;
     }
+    // The host makes a popup again under a new parent (WaylandHost::upsert): its pixels must come again.
+    if (d.popup && g.created && g.host_parent != d.parent) repaint_.insert(g.wid);
+    g.host_parent = d.parent;
     sink_.upsert(d);
     g.created = true;
 }
@@ -1741,12 +1759,15 @@ void WindowStreamer::capture_loop() {
         std::vector<GuestWin> list;
         uint64_t resizing = 0;
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
+        std::set<uint32_t> again;  // new host surfaces: present whole (I1)
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& [wid, g] : wins_) list.push_back(g);
             resizing = resize_window_;
             for (auto& [wid, saved] : host_fullscreen_) full.insert(wid);
+            again.swap(repaint_);
         }
+        for (const uint32_t wid : again) { prev.erase(wid); prev_geom.erase(wid); }
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
         for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
@@ -1941,13 +1962,10 @@ void WindowStreamer::capture_loop() {
                 if (o.y0 == o.ph) continue;  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
-            // Premultiplied BGRA (round_window_pixels); dirty = the changed rows. false: not shown
-            // yet (no surface, or both buffers busy); the next change presents it again.
+            // Premultiplied BGRA (round_window_pixels); dirty = the changed rows.
             const desktop::Rect dirty = o.full ? desktop::Rect{0, 0, o.pw, o.ph} : desktop::Rect{0, o.y0, o.pw, o.y1 - o.y0 + 1};
-            if (!sink_.present(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(), dirty)) continue;
-            frames_.fetch_add(1);   // P5's latency ends here: the frame is reserved for a commit ("latency_end":"commit")
-            if (diag_wait_.exchange(false)) { diag_lat_ms_.store(now_ms() - last_input_ms_.load()); diag_lat_samples_.fetch_add(1); }
-            // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
+            // The frame and its title-bar buttons are known before present() (final review I2): a host event
+            // that follows the shown frame (hit_title) finds them. The yellow/green buttons (BGRA) are top left.
             if (o.full || o.y0 < 56) {
                 const ButtonCentres b = find_title_buttons(o.px.data(), o.pw, o.ph, 1.0);
                 std::lock_guard<std::mutex> lk2(mu_);
@@ -1964,6 +1982,14 @@ void WindowStreamer::capture_loop() {
                 Frame& fr = frames_by_win_[o.wid];
                 fr.w = o.pw; fr.h = o.ph; fr.px = o.px;
             }
+            // false: not shown yet (no surface, or both buffers busy). Never shown: forget it, so the
+            // next round presents it whole even if nothing in it changes.
+            if (!sink_.present(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(), dirty)) {
+                if (last.empty()) { prev.erase(o.wid); prev_geom.erase(o.wid); }
+                continue;
+            }
+            frames_.fetch_add(1);   // P5's latency ends here: the frame is reserved for a commit ("latency_end":"commit")
+            if (diag_wait_.exchange(false)) { diag_lat_ms_.store(now_ms() - last_input_ms_.load()); diag_lat_samples_.fetch_add(1); }
             last = std::move(o.px);
         }
 
@@ -2017,7 +2043,6 @@ void WindowStreamer::input_loop() {
     // Its own QMP connection, kept open: every key and click paid a connect and handshake.
     const std::string dir = runtime_socket_dir(root_);
     wsm::core::QmpSession qmp(dir.empty() ? std::string() : dir + "/in.sock", active_vm(root_).qmp_sock().string());
-    std::set<std::string> held_keys;
     InputCadence cadence;
     while (running_.load()) {
         std::deque<std::string> batch;
@@ -2031,8 +2056,6 @@ void WindowStreamer::input_loop() {
             const auto delay = cadence.wait_ms(events, now_ms());
             if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));   // pacing: a few ms
             std::string resp;
-            const auto key = input_key_code(events);
-            if (!key.empty() && events.find("\"down\":true") != std::string::npos) held_keys.insert(key);
             // QEMU's main loop can stall for a moment (disk I/O on a slow drive, a busy guest):
             // wait longer for the acknowledgement and try again. The rest of the batch is never
             // dropped: it used to be (break), together with the key releases queued in it, so
@@ -2048,7 +2071,6 @@ void WindowStreamer::input_loop() {
                     << "input-send-event not acknowledged after retries: " << resp.substr(0, 200) << "\n";
                 continue;   // a key release follows in the queue; nothing is thrown away
             }
-            if (!key.empty() && events.find("\"down\":false") != std::string::npos) held_keys.erase(key);
             cadence.delivered(events, now_ms());
             if (events.find("\"down\"") != std::string::npos) {
                 // Capture after delivery, not before QEMU receives the click/key.
@@ -2330,7 +2352,24 @@ void WindowStreamer::on_configure(uint64_t window_id, int w_px, int h_px, deskto
 // refreshed the viewports, popup positions and input regions itself, W7).
 void WindowStreamer::rescale() {
     std::lock_guard<std::mutex> lk(mu_);
-    for (auto& [wid, g] : wins_) if (g.created) sync_host_window(g);
+    // Parents first (final review I1): the host drops a popup whose parent it has not made yet, so
+    // toplevels, then modal panels, then the menu bar, then menus and popovers (lowest first).
+    std::vector<GuestWin*> order;
+    for (auto& [wid, g] : wins_) if (g.created) order.push_back(&g);
+    const auto rank = [](const GuestWin& g) {
+        if (g.wid == kMenuBarWid) return 2;
+        if (g.menubar_child || !app_layer(g.layer)) return 3;
+        return g.layer == 8 ? 1 : 0;
+    };
+    std::stable_sort(order.begin(), order.end(), [&](const GuestWin* a, const GuestWin* b) {
+        return std::make_pair(rank(*a), a->z) < std::make_pair(rank(*b), b->z);
+    });
+    for (GuestWin* g : order) {
+        sync_host_window(*g);
+        repaint_.insert(g->wid);   // a new host has none of their pixels, changed or not
+    }
+    cap_kick_.store(true);
+    cap_cv_.notify_all();
 }
 
 // macOS's yellow button minimizes the desktop window (in the runtime it would hide the window in

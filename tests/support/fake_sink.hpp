@@ -2,6 +2,7 @@
 // P3 W1: a WindowSink that records every call as one line, for the streamer tests (W2 to W7).
 #include <wsm/window_sink.hpp>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -12,7 +13,7 @@ namespace wsm::desktop {
 class FakeSink final : public WindowSink {
 public:
     bool present_result = true;   // what present() answers
-    float scale = 1.0f;
+    std::atomic<float> scale{1.0f};   // set_ui_scale runs on the streamer's threads
 
     void upsert(const WinDesc& d) override {
         log("upsert " + std::to_string(d.id) + " " + d.app_id + " " + std::to_string(d.w_pt) + "x" + std::to_string(d.h_pt));

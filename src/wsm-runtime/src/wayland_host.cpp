@@ -420,7 +420,8 @@ wl_keyboard_listener make_keyboard_listener() {
         if (!s) return;
         h->kbd_focus = s->d.id;
         h->last_serial = serial;
-        if (h->pending_text) h->offer_text(std::exchange(*h->pending_text, std::string()));
+        // Final review M2: a text held while unfocused is dropped if sharing was turned off meanwhile.
+        if (h->pending_text && (!h->ev.clipboard_on || h->ev.clipboard_on())) h->offer_text(std::exchange(*h->pending_text, std::string()));
         h->pending_text.reset();
         if (h->ev.focus) h->ev.focus(s->d.id, true);
     };

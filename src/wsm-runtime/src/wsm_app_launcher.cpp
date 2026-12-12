@@ -12,6 +12,7 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/interop.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/uri_list.hpp"
 
 #include <sys/stat.h>
@@ -131,7 +132,7 @@ std::string api_token() {
     const std::string root = wsm::core::resolve_wsm_root();
     for (int i = 0; i < 50; ++i) {
         if (auto token = wsm::core::read_api_token(root);
-            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::product::kApiPort))
+            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::core::api_port()))
             return *token;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -219,7 +220,7 @@ int run_launcher(const LaunchArgs& a, const LauncherDeps& d) {
 
 LauncherDeps default_launcher_deps() {
     LauncherDeps d;
-    d.port = wsm::product::kApiPort;
+    d.port = wsm::core::api_port();
     d.exe_dir = wsm::core::exe_dir();
     d.ensure = [](const fs::path& dir, uint16_t port) { return wsm::api::ensure_service(dir, port); };
     d.token = api_token;
