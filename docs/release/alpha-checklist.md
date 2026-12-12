@@ -11,24 +11,25 @@ whose result the owner checks. Agents never tag, publish or dispatch workflows.
 
 This is the only list of owner steps; the gates below refer to it. Agents never merge, dispatch, tag or publish.
 
-1. **Merge** the P3, P4 and P8 PRs. `workflow_dispatch` works only once `qemu-build.yml` is on the default branch, so
-   either the P8 PR is merged first, or a workflow-only PR goes first. That PR carries `.github/workflows/qemu-build.yml`,
-   `scripts/reims-pins.env`, `scripts/build-qemu-reims.sh`, `scripts/check-apt-snapshot.sh` and `packaging/build-deps-apt.txt`.
-2. **Dispatch `qemu-build.yml` twice and pin the result.**
-   1. Dispatch twice on the same commit: `gh workflow run qemu-build.yml --ref <branch>` (or Actions tab, Quince QEMU build,
-      Run workflow). Each run takes up to about 5 h. List the run ids with `gh run list --workflow qemu-build.yml -L 2`.
-   2. `UBUNTU_SNAPSHOT` in `scripts/reims-pins.env` is provisional. If a run fails at the apt step because the snapshot does
-      not exist, pick a real timestamp (`YYYYMMDDTHHMMSSZ`, from snapshot.ubuntu.com, on or before the run date), commit it,
-      and dispatch again. Dispatch the two pin runs only after the value works; both must use the final value.
-   3. Download both: `gh run download <id> -D ~/Working_2/.quince-dev/cache/p8/qemu-<id>`. Each holds `qemu-reims.tar`; extract it.
-      The two `SHA256SUMS` must be identical (if not, stop and record it).
-   4. Fill `packaging/qemu-manifest.json`: `provenance: runner`, `source_runs: ["<id1>","<id2>"]`, `stripped_sha256` = the hash of
-      `bin/qemu-system-x86_64` from `SHA256SUMS`, `files` = every other `SHA256SUMS` line as `path: sha256`.
-      `packaging/qemu-gate.sh --dir <extracted qemu-reims>` must print `qemu-gate: ok`.
-   5. Guest-test that QEMU (gate 4's setup stick and audio checks).
-3. **Merge the pin** (commit `build(qemu): pin the reproducible runner build`, with the run ids and hashes in the body).
+1. **Merge** the P3, P4 and P8 PRs. `qemu-build.yml` is already on the default branch (PR #10), so `workflow_dispatch` works.
+   A workflow-only PR, if one is ever needed again, carries `.github/workflows/qemu-build.yml`, `scripts/reims-pins.env`,
+   `scripts/build-qemu-reims.sh`, `scripts/check-apt-snapshot.sh`, `scripts/build-deps-apt.txt`, `scripts/cmake-sdl-wrapper.sh`
+   and `packaging/patches/`.
+2. **Dispatch `qemu-build.yml` twice and pin the result: done.** Runs 48919732081 and 48919740992 on 422999d gave identical
+   `SHA256SUMS`; `packaging/qemu-manifest.json` pins them (927f8a4) and `packaging/qemu-gate.sh` prints `qemu-gate: ok` on the
+   extracted tree. `UBUNTU_SNAPSHOT` in `scripts/reims-pins.env` is final (`20261211T000000Z`) and must not change: a new
+   value means two new runs and a new pin. A new pin only if a pinned input changes: dispatch twice on one commit
+   (`gh workflow run qemu-build.yml --ref <branch>`; each run takes about 15 min), download both with
+   `gh run download <id> -D ~/Working_2/.quince-dev/cache/p8/qemu-<id>`, check the two `SHA256SUMS` are identical, fill the
+   manifest (`provenance: runner`, `source_runs`, `stripped_sha256`, `files`), and guest-test that QEMU (gate 4).
+3. **Merge the pin**: it is on the P8 branch (927f8a4) and merges with step 1.
 4. **Tag** `v0.1.0-alpha.1` on the merged commit and push the tag.
-5. **`release.yml` makes the draft** (three assets). Nothing to do but wait; a failed run is gate 2's finding.
+5. **`release.yml` makes the draft** (three assets). The first run WILL attach a fourth, `ubuntu-sources-runner.lock`, with a
+   warning, because the committed lock comes from a local host (HUMAN-QUEUE P8-R1). Then: commit that file as
+   `packaging/ubuntu-sources.lock`; delete the draft and its extra asset (`gh release delete v<v>`); delete the tag and push it
+   again on the new commit (`git push --delete origin v<v>`, `git tag -f v<v> <commit>`, `git push origin v<v>`); the run starts
+   again and must attach no fourth asset. Delete every stale draft before a re-run, and publish only the newest one. Any
+   other failed run is gate 2's finding.
 6. **Agent gates on the draft** (gates 2-8, Z2). The owner frees the GPU, the VM and the disk when asked.
 7. **Owner reviews and publishes** (gate 9): approves the notes, signs off `docs/LEGAL.md` if it changed, confirms notices
    if a pin changed, and publishes the draft.
@@ -44,7 +45,7 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
    - Evidence: CI green on the release commit (run URL); full `ctest` passes; every `quince_packaging_*` test
      passes (`patches`, `notices`, `qemu_gate`, `apprun`, `verify_release`, `checklist`); `scripts/porting-map-check.sh` exits 0.
    - `tests/notices-tests.sh` is executable (`+x`) in git, and `common-licenses/GPL-2` is copied into the bundle (N1).
-   - `-ffile-prefix-map` is still in the CI build flags of `release.yml` (V1).
+   - `-ffile-prefix-map` is still in the top-level `CMakeLists.txt` (line 15), which `release.yml`'s Release build uses (V1).
 
 2. [ ] **Assets.** Agent (lists; the tag and the draft are owner steps 4-5), Owner (confirms).
    - Evidence: the draft release from `release.yml` on the owner's tag has exactly three assets with their SHA-256:
@@ -52,7 +53,10 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
 
 3. [ ] **`verify-release.sh` on the downloaded draft.** Agent (runs), Owner (confirms).
    - Evidence: `gh release download v<v> -R xzZero/Quince -D <empty dir under ~/Working_2/.quince-dev/tmp>`, then from a
-     checkout of the release commit `packaging/verify-release.sh --dir <dir> --tag v<v>`: every check PASS. Record the output.
+     checkout of the release commit `packaging/verify-release.sh --dir <dir> --tag v<v> --excludelist <excludelist>`: every
+     check PASS. The excludelist is pkg2appimage's at the commit `build-appimage.sh` names
+     (`https://raw.githubusercontent.com/AppImage/pkg2appimage/<commit>/excludelist`, into the same tmp folder); verify-release
+     checks it against `EXCLUDELIST_SHA256`. Record the output.
    - Parked items checked here, on the real AppImage (not the test hook `QUINCE_VERIFY_EXTRACTED`):
      - the real `--appimage-extract` path runs and the tree checks pass (V1);
      - `.upd_info` is absent or all zero (no updater: `verify-release.sh` "no updater");
@@ -85,11 +89,11 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
 8. [ ] **Notes match the release.** Agent (updates), Owner (approves).
    - Evidence: [0.1.0-alpha.1-notes.md](0.1.0-alpha.1-notes.md) (copied for each version) has no `TODO`, the final version and
      file names, the T2 results above and the open known issues. It keeps: the SHA256SUMS check (unsigned, L-802); the
-     prerequisites line (L-803); the kernel-7.0 note (L-801, L-804); the macOS versions line (L-312, L-403); the FUSE
+     prerequisites line (L-803); the kernel-7.0 note (L-801, L-804); the macOS versions line (L-340, L-403); the FUSE
      fallback (`--appimage-extract-and-run`); and "no automatic updates". Re-diff its Known issues against `limitation.md` at release time. The draft body is replaced with it.
 
 9. [ ] **Review and publish (owner step 7).** Owner.
-   - Evidence: owner steps 1-6 done; notes approved; `docs/LEGAL.md` signed off if it changed since the last sign-off (state the date); notices confirmed if a pin changed (`packaging/copy-notices.sh` output reviewed); draft published (the last action).
+   - Evidence: owner steps 1-6 done; notes approved; `docs/LEGAL.md` signed off if it changed since the last sign-off (state the date); notices confirmed if a pin changed (`packaging/copy-notices.sh` output reviewed); every crate `rust-crates.txt` lists as `UNKNOWN` (copy-notices warns) has its licence looked up and recorded, or the release waits; draft published (the last action).
 
 ## Release text
 

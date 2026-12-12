@@ -5,7 +5,7 @@
 set -u
 # M9: an inherited APPDIR counts only when it is this AppRun's own directory (the runtime sets it so).
 # APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode) and so reach the
-# host tools it starts; none of them reads them (L-805).
+# host tools it starts; none of them reads them (L-806).
 self=$(dirname "$(readlink -f "$0")")
 [[ -n ${APPDIR:-} && $APPDIR -ef $self ]] || APPDIR=$self
 export APPDIR

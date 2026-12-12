@@ -33,11 +33,16 @@ want 1 notices-tests.sh; want 1 GPL-2; want 1 file-prefix-map
 for t in musl squashfuse libfuse zstd --appimage-extract .upd_info RUNTIME_SHA256 ubuntu-sources.lock; do want 3 "$t"; done
 want 4 vvfat; want 4 audible; want 5 MainPID; want 6 --appimage-extract-and-run; want 9 'step 7'
 g8=$(gate 8)
-for t in SHA256SUMS L-802 L-803 L-801 L-804 L-312 L-403 --appimage-extract-and-run 'no automatic updates'; do has "${g8,,}" "${t,,}" || fail "gate 8 lacks '$t'"; done
+for t in SHA256SUMS L-802 L-803 L-801 L-804 L-340 L-403 --appimage-extract-and-run 'no automatic updates'; do has "${g8,,}" "${t,,}" || fail "gate 8 lacks '$t'"; done
 for s in 'SHA256SUMS' 'L-802' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
-         'Tahoe' 'Sequoia' 'Sonoma' 'L-312' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator: not supported yet' \
+         'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator: not supported yet' \
          '## What' '## Install' '## Known issues' '## Source'; do
   grep -qF -- "$s" "$n" || fail "notes lack '$s'"
+done
+# Every limit the notes and the checklist cite is an open entry of limitation.md (not a resolved or missing number).
+lim=$root/docs/roadmap/limitation.md
+for l in $(grep -ohE 'L-[0-9]{3}' "$n" "$c" | sort -u); do
+  sed '/^## Resolved/q' "$lim" | grep -qF -- "**$l " || fail "$l is cited but is no open entry of limitation.md"
 done
 bad=$(awk '/^## /{s=$0} /TODO/ && s !~ /What.s new/ {print}' "$n")
 [[ -z $bad ]] || fail "TODO outside What's new"
