@@ -12,7 +12,7 @@ elf() { mkdir -p "${1%/*}"; printf '\177ELF %s\n' "$1" >"$1"; chmod 755 "$1"; }
 
 # A fake build dir: the five tools and the real staged share/quince.
 b=$t/build; mkdir -p "$b/share"
-printf 'CMAKE_PROJECT_VERSION:STATIC=0.1.0\nQUINCE_VERSION_SUFFIX:STRING=-alpha.1\n' >"$b/CMakeCache.txt"
+printf 'CMAKE_PROJECT_VERSION:STATIC=0.1.0\nQUINCE_VERSION_SUFFIX:STRING=-beta.1\n' >"$b/CMakeCache.txt"
 for n in quince quinced quince-manager quince-launch quince-debug; do elf "$b/bin/$n"; done
 cp -rL "$share" "$b/share/quince"
 
@@ -67,7 +67,7 @@ d=$t/dist; st=$d/stage
 run() { # extra args after the defaults; SOURCES, VER override
   QUINCE_LDD=$s/ldd QUINCE_READELF=$s/readelf QUINCE_FILE=$s/file QUINCE_EXCLUDELIST=$t/excludelist \
   QUINCE_UBUNTU_LOCK=$t/lock QUINCE_DOC_DIR=$t/doc QUINCE_COMMON_LICENSES=$t/common QUINCE_CARGO_METADATA_JSON=$t/meta.json \
-    bash "$root/packaging/build-appimage.sh" "${VER:-0.1.0-alpha.1}" --build "$b" --qemu "$q" --sources "${SOURCES:-$t/bundle}" \
+    bash "$root/packaging/build-appimage.sh" "${VER:-0.1.0-beta.1}" --build "$b" --qemu "$q" --sources "${SOURCES:-$t/bundle}" \
     --qemu-manifest "$t/manifest.json" --dist "$d" --dry-run "$@" >"$t/out" 2>&1
 }
 expect() { # name, rc, needle
