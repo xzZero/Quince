@@ -28,24 +28,29 @@ bool valid_instance_name(std::string_view name) {
 }
 
 namespace {
-// L-810: the folder Quince recorded for vm (instance_dir_mark), if any. An in-place mark from before
-// that record ("1") falls back to reims-ctl's registry entry, only when absolute; *unknown is then
-// set when the registry exists but can't be read. An unmarked registry entry is never followed.
-std::optional<fs::path> recorded_dir(const VmPaths& vm, bool* unknown = nullptr) {
+// L-810: the folder Quince recorded for vm (instance_dir_mark), if any. Without a usable record (none,
+// empty or relative), an in-place mark from before it ("1") falls back to reims-ctl's registry entry,
+// only when absolute; *unknown is then set when the registry exists but can't be read. An unmarked
+// registry entry is never followed. cache, when given, holds the registry's text read once per caller.
+std::optional<fs::path> recorded_dir(const VmPaths& vm, bool* unknown = nullptr, std::optional<std::string>* cache = nullptr) {
     std::error_code ec;
     if (std::ifstream f(instance_dir_mark(vm)); f) {
         std::string line;
         std::getline(f, line);
-        const fs::path p(line);
-        return p.is_absolute() ? std::optional<fs::path>(p) : std::nullopt;
+        if (const fs::path p(line); p.is_absolute()) return p;
     }
     if (!fs::exists(in_place_mark(vm), ec)) return std::nullopt;
-    std::string text, err;
-    if (!read_registry(reims_registry_file(), text, err)) {
-        if (unknown) *unknown = true;
-        return std::nullopt;
+    std::optional<std::string> own;
+    auto& text = cache ? *cache : own;
+    if (!text) {
+        std::string t, err;
+        if (!read_registry(reims_registry_file(), t, err)) {
+            if (unknown) *unknown = true;
+            return std::nullopt;
+        }
+        text = std::move(t);
     }
-    for (const auto& [n, dir] : registry_vms_text(text))
+    for (const auto& [n, dir] : registry_vms_text(*text))
         if (n == vm.name && dir.is_absolute()) return dir;
     return std::nullopt;
 }
@@ -127,12 +132,13 @@ std::optional<std::string> running_instance(const fs::path& root) {
     // L-810: and each of this root's instances with a folder of its own (Quince's config folders
     // name them). Fail closed: an old in-place mark whose registry can't be read counts as running.
     std::vector<std::string> names = {wsm::product::kVmName};
+    std::optional<std::string> registry;   // read at most once, for old in-place marks only
     for (const auto& e : fs::directory_iterator(root / "runtime" / "config" / "instances", ec)) names.push_back(e.path().filename().string());
     for (const auto& name : names) {
         const auto vm = vm_paths(root, name);
         if (!vm) continue;
         bool unknown = false;
-        const auto dir = recorded_dir(*vm, &unknown);
+        const auto dir = recorded_dir(*vm, &unknown, &registry);
         if (unknown) return name;
         if (!dir) continue;
         std::ifstream f(*dir / "qemu.pid");

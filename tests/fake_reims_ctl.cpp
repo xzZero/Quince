@@ -15,6 +15,7 @@
 //   delete <vm> ...  drops its [[vm]] table from that vms.toml and saves the rest, "vm = []" once none is
 //                  left, as reims-ctl's Registry::save does (L-810); without --keep-files its folder goes
 //                  when it holds a vm.toml; logged to calls.log when that file exists
+//                  list fails, after making $REIMS_CTL_CONFIG_DIR read-only, once vms.toml names the VM list-locks names
 //   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
 //                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
 //                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
@@ -141,6 +142,15 @@ int main(int argc, char** argv) {
     }
     // list --json: reims-ctl's shape (docs/reims-ctl-contract.md), two stopped VMs (P3 L1).
     if (verb == "list" && argc > 2 && std::strcmp(argv[2], "--json") == 0) {
+        // Once the registry names the VM that list-locks (beside this exe) names: makes the registry's folder
+        // read-only, then fails (a registration reims-ctl doesn't list, whose rollback can't be written).
+        char lock[64] = "";
+        if (FILE* lf = std::fopen((self_dir() + "list-locks").c_str(), "rb")) { if (!std::fgets(lock, sizeof lock, lf)) lock[0] = 0; std::fclose(lf); }
+        lock[std::strcspn(lock, "\n")] = 0;
+        if (lock[0] && registry_text().find("name = \"" + std::string(lock) + "\"") != std::string::npos) {
+            if (const char* reg = std::getenv("REIMS_CTL_CONFIG_DIR")) chmod(reg, 0555);
+            return 1;
+        }
         const std::string text = "\n" + registry_text();
         if (text.find("\n[[vm]]") != std::string::npos && text.find("\nvm =") != std::string::npos) {
             std::fprintf(stderr, "Error: parse %s: duplicate key `vm`\n", registry_path().c_str());

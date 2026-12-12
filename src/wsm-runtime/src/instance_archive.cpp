@@ -242,8 +242,8 @@ bool mark_in_place(const VmPaths& vm, std::string& err) {
 bool record_instance_dir(const VmPaths& vm, const fs::path& dir, std::string& err) {
     std::error_code ec;
     fs::create_directories(vm.config_dir(), ec);
-    std::ofstream f(instance_dir_mark(vm), std::ios::binary | std::ios::trunc);
-    if (!dir.is_absolute() || !(f << dir.string() << "\n").flush()) {
+    // write_registry's temp file and rename: a crash never leaves a half-written record.
+    if (!dir.is_absolute() || !write_registry(instance_dir_mark(vm), dir.string() + "\n", err)) {
         err = "Quince couldn't record " + vm.name + "'s folder.";
         return false;
     }

@@ -229,8 +229,9 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string before, err;
         if (!wsm::runtime::read_registry(reg, before, err) || !wsm::runtime::register_vm(reg, name, dir, err)) return json{{"ok", false}, {"error", err}};
         if (!known(name).listed) {
-            wsm::runtime::write_registry(reg, before, err);   // atomic, as register_vm wrote it
-            return json{{"ok", false}, {"error", "reims-ctl didn't accept the imported instance."}};
+            const bool restored = wsm::runtime::write_registry(reg, before, err);   // atomic, as register_vm wrote it
+            return json{{"ok", false}, {"error", std::string("reims-ctl didn't accept the imported instance.") +
+                                                 (restored ? "" : " " + err + " Its entry for " + name + " is still there.")}};
         }
         return json{{"ok", true}, {"hint", "Run \"quince --repair " + name + "\" to set up its macOS account for Quince."}};
     };
@@ -317,6 +318,10 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return [&ctx, known, fail_with, name_of, path_of, in_place, move_wait,
                 job = serial_job(ctx, fixed_kind("instance"), [&ctx, in_place, path_of, register_checked](const HttpRequest& req, const json& j) {
                     const std::string name = j.at("name").get<std::string>();
+                    // L-810: the name isn't registered (checked before), so a folder record left by a crash is stale:
+                    // it must not become this import's default folder.
+                    std::error_code dec;
+                    std::filesystem::remove(wsm::runtime::instance_dir_mark(*wsm::runtime::vm_paths(ctx.root, name)), dec);
                     const auto dir = path_of(j, "dir").value_or(wsm::runtime::vm_paths(ctx.root, name)->vm_dir());
                     std::string err;
                     const RunTool tool = qemu_img_tool(ctx, std::chrono::minutes(2));

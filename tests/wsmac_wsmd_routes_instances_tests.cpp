@@ -463,6 +463,22 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(!fs::exists(wsm::runtime::instance_dir_mark(impc)) && !fs::exists(wsm::runtime::instance_dir_mark(inp)));
         CHECK(job_ok(post("/api/instances/import-in-place", json{{"name", "inp-1"}, {"dir", dir.string()}}.dump())));
         CHECK(wsm::runtime::vm_paths(root_path, "inp-1")->vm_dir() == dir);
+        // Follow-up 1: a folder record left by a crash never becomes a new import's folder.
+        const auto impd = *wsm::runtime::vm_paths(root_path, "imp-d");
+        CHECK(wsm::runtime::record_instance_dir(impd, base / "stale", err));
+        CHECK(job_ok(post("/api/instances/import", json{{"name", "imp-d"}, {"file", e_tar.string()}}.dump())));
+        CHECK(impd.vm_dir() == vms / "imp-d" && fs::exists(vms / "imp-d" / "vm.toml") && !fs::exists(wsm::runtime::instance_dir_mark(impd)));
+        // Follow-up 3: a registration reims-ctl doesn't list, whose rollback can't be written, says so.
+        if (::getuid() != 0) {
+            std::ofstream(bin / "list-locks") << "inp-lk\n";
+            const fs::path lk = base / "in-place-lk";
+            make_vm(lk, "inp-lk", 54401);
+            const auto r = post("/api/instances/import-in-place", json{{"name", "inp-lk"}, {"dir", lk.string()}}.dump());
+            const std::string why = r.status == 202 ? wait_for(r).at("result").value("error", "") : "";
+            fs::permissions(rc, fs::perms::owner_all);
+            fs::remove(bin / "list-locks");
+            CHECK(why.find("reims-ctl didn't accept") != std::string::npos && why.find("Its entry for inp-lk is still there.") != std::string::npos);
+        }
     }
     return 0;
 }

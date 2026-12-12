@@ -132,11 +132,17 @@ static int run(const fs::path& root) {
         CHECK(mark_in_place(old1, err) && mark_in_place(old2, err));   // marks from before the folder record ("1")
         CHECK(old1.vm_dir() == elsewhere && instance_dir_conflict(old1).empty());   // falls back to an absolute entry
         CHECK(old2.vm_dir() == root / "runtime/reims-ctl/vms/old-2");   // never a relative one
+        for (const char* bad : {"", "relative/dir\n"}) {   // an empty or relative record: as if there were none
+            std::ofstream(instance_dir_mark(old1), std::ios::trunc) << bad;
+            CHECK(old1.vm_dir() == elsewhere);
+        }
+        fs::remove(instance_dir_mark(old1));
         const auto rec = *vm_paths(root, "rec-1");
         CHECK(record_instance_dir(rec, elsewhere, err) && rec.vm_dir() == elsewhere && instance_dir_conflict(rec).empty());
         CHECK(record_instance_dir(rec, root / "mine", err) && rec.vm_dir() == root / "mine");
         CHECK(instance_dir_conflict(rec).find("Quince recorded " + (root / "mine").string()) != std::string::npos);   // mismatch: refused
-        CHECK(!record_instance_dir(rec, "relative", err));
+        CHECK(!record_instance_dir(rec, "relative", err) && rec.vm_dir() == root / "mine");
+        for (const auto& e : fs::directory_iterator(rec.config_dir())) CHECK(e.path().filename().string().find(".quince-") == std::string::npos);   // temp + rename
         // Minor 6: an old mark whose registry can't be read counts as running (fail closed).
         CHECK(!running_instance(root));
         if (::getuid() != 0) {
