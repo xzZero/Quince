@@ -219,6 +219,7 @@ std::map<pid_t, ThreadTicks> thread_ticks(pid_t pid) {
 
 // Percent of one core per thread over the window. Threads of the process's own comm are unnamed:
 // for QEMU (no debug-threads=on) they are summed as "qemu-other" and the 4 busiest listed by tid.
+// For quinced the main thread (tid == pid) is "main": it keeps the process name, never renamed.
 json thread_cpu(pid_t pid, const std::map<pid_t, ThreadTicks>& a, const std::map<pid_t, ThreadTicks>& b, double seconds,
                 bool qemu) {
     const long hz = sysconf(_SC_CLK_TCK);
@@ -228,7 +229,7 @@ json thread_cpu(pid_t pid, const std::map<pid_t, ThreadTicks>& a, const std::map
     for (const auto& [tid, t] : b) {
         const uint64_t d = t.ticks - (a.count(tid) ? std::min(a.at(tid).ticks, t.ticks) : 0);
         if (qemu && t.comm == own) { by_name["qemu-other"] += d; unnamed.push_back({d, tid}); }
-        else by_name[t.comm] += d;
+        else by_name[!qemu && tid == pid ? std::string("main") : t.comm] += d;
     }
     json out = {{"by_name", json::object()}};
     for (const auto& [n, d] : by_name) out["by_name"][n] = cpu_percent(d, seconds, hz);

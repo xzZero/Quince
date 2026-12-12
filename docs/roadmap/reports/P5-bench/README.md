@@ -92,10 +92,11 @@ leaves out the compositor (about one display refresh) and can be shortened by an
 - `/api/stream/latency`: `input_samples` (count of stored `input_to_frame_ms` values).
 - `/api/stream/windows`: each entry's `presented` (commits) and `skipped` (frames replaced before a
   commit).
-- Thread names (`pthread_setname_np`, at most 15 bytes): `wsmac-main` (also the process comm, so
-  `ps` shows `quinced` as `wsmac-main`), `wsmac-supervise`, `wsmac-appsync`, `wsmac-watch`,
+- Thread names (`pthread_setname_np`, at most 15 bytes): `wsmac-supervise`, `wsmac-appsync`, `wsmac-watch`,
   `wsmac-capture`, `wsmac-menubar`, `wsmac-dump`, `wsmac-vnc`, `wsmac-input`, `wsmac-setupgrd`,
-  `wsmac-wayland`. Other threads carry the name of the thread that created them. WSMac's
+  `wsmac-wayland`. `quinced`'s main thread is not renamed (that would rename the process for
+  `ps`, `pgrep` and the journal): the bench reports the thread whose tid is the pid as `main`. Other
+  threads carry the name of the thread that created them. WSMac's
   `wsmac-hide-poll` and `wsmac-winevent` are Windows-only and gone.
 - QEMU's threads are unnamed (no `debug-threads=on`); vCPU threads are found through K2's script.
 
