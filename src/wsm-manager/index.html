@@ -558,6 +558,14 @@
           <p class="row-sub" id="instances-note" hidden></p>
           <p class="row-sub">Create, import, export and remove instances with the wsmac command: wsmac --install, --import, --export and --unregister.</p>
           <div class="row stacked"><div class="row-title">macOS versions</div><div id="versions-list" class="row-sub">—</div><p class="row-sub" id="version-note" hidden></p></div>
+          <form class="row stacked" id="new-instance">
+            <div class="row-title">New instance</div>
+            <label class="row-sub">Instance name <input type="text" id="new-instance-name" maxlength="32" autocomplete="off" /></label>
+            <label class="row-sub">macOS version <select id="new-instance-version"></select></label>
+            <label class="row-sub"><input type="checkbox" id="new-instance-licence" /> I accept the <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.</label>
+            <p class="row-sub" id="new-instance-error" role="alert"></p>
+            <button type="button" class="btn primary" id="new-instance-start">Start setup</button>
+          </form>
           <div class="row stacked" id="macos-account-settings" hidden>
             <div class="password-settings">
               <div class="row-title">Runtime password</div>

@@ -104,7 +104,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
 | P4 | S0 | Phase start, inputs, owner queue (waiver: P3 not merged into main, owner wants the release 2026-12-11; P4 branches from P3 head 47a9243) | done | see git log | 2026-12-11 |
-| P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
+| P4 | V3 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | done | | 2026-12-12 |
 | P4 | R1 | Instance routes on Linux (P3 I3, L1, L2; P4 V1, V2 routes) | done | 5b7c997 | 2026-12-12 |
 | P4 | V2 (plan) | Per-instance macOS version and GPU mode: `graphics` on `/api/instances`, the fallback log line, clone keeps its macOS (L-403) | done | d756a36 | 2026-12-12 |
 

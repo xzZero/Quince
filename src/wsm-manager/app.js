@@ -1319,6 +1319,7 @@ $("rule-form").addEventListener("submit", (e) => { e.preventDefault(); return ad
 // One row per instance: wsmacd's macOS name and version, its state, the Default badge, and "In use"
 // on the instance wsmacd runs now (/api/vm/status "instance") when that is not the default.
 // focusName puts focus on that instance's row after the list is drawn again.
+let knownVersions = [];
 const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused", broken: "Needs repair" };
 async function refreshInstances(focusName) {
   let r, v;
@@ -1336,6 +1337,10 @@ async function refreshInstances(focusName) {
       return row;
     }));
   } else $("versions-list").textContent = "—";
+  knownVersions = versions.filter((x) => x && typeof x.slug === "string");
+  const sel = $("new-instance-version"), chosen = sel.value;
+  sel.replaceChildren(...knownVersions.map((x) => { const o = document.createElement("option"); o.value = x.slug; o.textContent = x.name; return o; }));
+  if (chosen) sel.value = chosen;
   const list = $("instances-list");
   if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
   // The default can change only while no macOS runs (wsmacd answers 409 otherwise).
@@ -1375,11 +1380,35 @@ async function refreshInstances(focusName) {
   if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
 }
 
-// Picking a version shows its Metal note (L-312) before anything else; setting up a new instance is P4 V2.
+// Picking a version shows its Metal note (L-312) and selects it in the new-instance form.
 function pickVersion(x) {
+  $("new-instance-version").value = x.slug;
   $("version-note").hidden = x.graphics !== "vmware-svga";
   $("version-note").textContent = NO_METAL;
 }
+
+// New instance (P4 V3): POST /api/setup/begin. The name follows quinced's valid_instance_name and must
+// not be in GET /api/instances; the licence tick is cleared after every submit, win or lose.
+async function newInstance() {
+  const name = $("new-instance-name").value, slug = $("new-instance-version").value, accepted = $("new-instance-licence").checked;
+  const fail = (m) => { $("new-instance-error").textContent = m; };
+  fail("");
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name)) return fail("Name the instance with up to 32 lowercase letters, digits or hyphens, starting with a letter or digit.");
+  const ver = knownVersions.find((x) => x.slug === slug);
+  if (!ver) return fail("Choose a macOS version.");
+  if (!accepted) return fail("Accept the macOS licence to set up macOS.");
+  const b = $("new-instance-start"); b.disabled = true;
+  try {
+    let list; try { list = await api("/api/instances"); } catch { list = null; }
+    if (!list || !Array.isArray(list.instances)) return fail("Couldn't check the existing instances.");
+    if (list.instances.some((i) => i.name === name)) return fail(`An instance named ${name} already exists.`);
+    let r; try { r = await api("/api/setup/begin", { method: "POST", json: { instance: name, macos: slug, license_accepted: true, via: "setup wizard", allow_unsupported: !ver.supported } }); } catch { r = null; }
+    if (r && r.ok !== false) { toast(`Setting up ${name}.`); $("new-instance-name").value = ""; refreshInstances(); }
+    else fail((r && r.error) || "Couldn't start the setup.");
+  } finally { b.disabled = false; $("new-instance-licence").checked = false; }
+}
+$("new-instance").addEventListener("submit", (e) => { e.preventDefault(); return newInstance(); });
+$("new-instance-start").onclick = newInstance;
 
 // File access for wsmac (C0, L-314): Quince opens the pane in macOS and reads the result; the user
 // turns Full Disk Access for sshd-keygen-wrapper on or off there.
