@@ -65,11 +65,11 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script; P2 done P2-L114 (online mode) |
 | `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6; P3 done D1 (Undo move offered while switching) |
-| `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks |
+| `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks; P3 done |
 | `src/wsm-manager/setup.html` | builds | P0 | |
-| `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0 |
-| `src/wsm-manager/styles.css` | port | P3 | Segoe UI Variable → Cantarell/Adwaita Sans (spec 5.4) |
-| `src/wsm-manager/wsm.png` | replace | P3 | done in M2: `src/wsm-manager/quince.png` (128 px export of `assets/icons/quince.svg`) |
+| `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0; P3 done |
+| `src/wsm-manager/styles.css` | port | P3 | Segoe UI Variable → Cantarell/Adwaita Sans (spec 5.4); P3 done |
+| `src/wsm-manager/wsm.png` | replace | P3 | done in M2: `src/wsm-manager/quince.png` (128 px export of `assets/icons/quince.svg`); P3 done |
 | `src/wsm-manager/quince.png` | builds | P3 | new in M2: the Quince icon, 128 px |
 | `tools/render-icons.cpp` | builds | P3 | new in M2: `quince-render-icons <svg> <out dir>` (CMake target, `EXCLUDE_FROM_ALL`, gdk-pixbuf), run by hand when `assets/icons/quince.svg` changes |
 | `assets/icons/` | builds | P3 | new in M2: `quince.svg` and its `hicolor/<n>x<n>/apps/quince.png` exports (16 to 512 px), committed |
@@ -136,8 +136,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/setup_payload.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/setup_resume.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/share_policy.hpp` | port | P1 | Windows final paths, drive letters → `~/Quince-share` (spec 9). Compiles now; P1 done E1 |
-| `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2); app library API from P1 A6 |
-| `src/wsm-runtime/include/wsm/integrate.hpp` | port | P3 | declarations moved out of `wsmac/cli.hpp` (N3) |
+| `src/wsm-runtime/include/wsm/shell_integration.hpp` | port | P3 | `.lnk`, HKCU, `.ico` → `.desktop`, hicolor PNG, `xdg-mime` (spec 5.2); app library API from P1 A6; P3 done |
+| `src/wsm-runtime/include/wsm/integrate.hpp` | port | P3 | declarations moved out of `wsmac/cli.hpp` (N3); P3 done |
 | `src/wsm-runtime/include/wsm/sleep_ledger.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/ssh_port.hpp` | port | P1 | POSIX probes; E3 tests them (`wsmac_ssh_tests`); P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
@@ -195,7 +195,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/setup_assistant.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/setup_assistant_templates.inc` | builds | P0 | included by `setup_assistant.cpp` |
 | `src/wsm-runtime/src/share_policy.cpp` | port | P1 | P1 done E1; P3 done D1 (move_protected_paths in share_protected_paths) |
-| `src/wsm-runtime/src/shell_integration.cpp` | port | P3 | see `shell_integration.hpp` |
+| `src/wsm-runtime/src/shell_integration.cpp` | port | P3 | see `shell_integration.hpp`; P3 done |
 | `src/wsm-runtime/src/storage_move.cpp` | port | P3 | moved from P4 to P3 (P3 ruling 3); P3 done D1 (POSIX copy with SHA-256 verify, atomic symlink switch via rename/RENAME_EXCHANGE, statfs/statvfs/sysfs `MoveEnv`, Linux destination rules) |
 | `src/wsm-runtime/src/updater.cpp` | delete | P0 | updater removed (non-goal) |
 | `src/wsm-runtime/src/vm_paths.cpp` | port | P1 | P1 done K1 |
@@ -203,7 +203,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
 | `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops); P3 done D1 (mark_move_proven at the first sign-in) |
-| `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch`; P3 L4 done (notifications via gdbus, xdg-activation token, --install) |
+| `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch`; P3 L4 done (notifications via gdbus, xdg-activation token, --install); P3 done |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block moves to P4 with `wsmd_routes_instances.cpp`, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done W7 (WindowStreamer, LazyDesktop lazy Wayland connect, register_desktop_routes, clipboard and ui-scale wiring, portal pickers, shutdown order); P3 done M1 (L-326 quit marker); P3 done D1 (mark_move_proven when the guest link comes up) |
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp); P2 done P2SYNC (L-603 capture_turned_on); P3 done W7 (`open_windows`, `display` in /api/vm/status; ui_scale_setting, portal_pick); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed); P3 done D1 (move_block_reason restored in /api/setup/begin, /api/vm/start, move_wait in resources and gpu; register_storage_routes) |
@@ -259,7 +259,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/settings_keyboard_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_nav_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_pages_test.js` | builds | P0 | passes under node on Linux; P3 done D1 (Linux storage paths, location, Free up space) |
-| `tests/js/ssh_page_test.js` | port | P3 | the SSH settings page (N3) |
+| `tests/js/ssh_page_test.js` | port | P3 | the SSH settings page (N3); P3 done |
 | `tests/js/settings_sync_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/setup_access_test.js` | builds | P0 | passes under node on Linux |
@@ -267,7 +267,7 @@ P7 iOS, P8 release and packaging.
 | `tests/porting-map-check-tests.sh` | builds | P0 | tests `scripts/porting-map-check.sh` |
 | `tests/quince-icon-tests.sh` | builds | P3 | new in M2: every hicolor PNG is n x n |
 | `tests/js/theme_tokens_test.js` | builds | P3 | new in M2: resolved theme tokens equal the snapshot |
-| `tests/js/version_badge_test.js` | port | P3 | B1: the macOS version and GPU badge |
+| `tests/js/version_badge_test.js` | port | P3 | B1: the macOS version and GPU badge; P3 done |
 | `tests/js/linux_wording_test.js` | builds | P3 | new in M3: no Windows or WSMac wording in the Manager pages outside the About credits |
 | `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
