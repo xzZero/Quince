@@ -86,6 +86,11 @@ WSMac history: see upstream.
 
 - **L-404 A clone keeps its source's macOS host name and serial.** `clone_instance` copies the disk and the OpenCore image as they are, so both instances have the same macOS computer name and the same SMBIOS serial (WSMac D-5). The MAC and the SSH port are new. Two of them on the same network show the same name, and Apple services may treat them as one Mac. Workaround: in the clone, change System Settings > General > Sharing > Local hostname, and do not sign both into the same Apple Account. Fix: not planned for P4.
 
+- **L-406 The free-space check before an export or clone undercounts a disk with a backing file.** It counts `qemu-img info` `actual-size` of `disk.qcow2` itself, but the copy is flattened. For an overlay (T2 lanes, or a user's own overlay imported in place) the check passes and the copy can then run out of space part-way (the job fails and removes its files). Workaround: keep twice the backing image's size free. Fix: use `qemu-img measure` (P4 T2 finding).
+
+- **L-407 A damaged export is found only after the whole tar is extracted.** Checksums are checked after extraction, so a damaged 27 GB export takes about 28 minutes on an HDD (and needs the space) before "The export is damaged" (P4 T2, Sequoia). Nothing is left behind. Fix: hash while extracting (not planned for beta.1).
+
+- **L-408 `quince -l -v` does not show whether an instance is ready.** An imported instance that needs `quince --repair` shows as `Stopped` like any other; only `--import`'s message and `/api/instances` (`"ready":false`) say so. Workaround: `quince --repair <name>` after an import. Fix: a READY column (P4 T2 finding, follow-up).
 ### P6
 
 Numbered from L-601 (P6 plan, Global Constraints).

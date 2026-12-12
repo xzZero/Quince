@@ -140,6 +140,8 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P4 | X1 | Resource-change checks on Linux | done | c584959 | 2026-12-12 |
 | P4 | T0 | T2 harness: golden images and parallel lanes (`tests/t2/quince-t2-lane.sh`) | done | 00c23d8, fix 879d771 | 2026-12-12 |
 | P4 | C1 | CLI instance verbs (snapshot, restore, clone), GPU column, one exit-code rule | done | 0f3da74, fix 246ce28 | 2026-12-12 |
+| P4 | T2 | [T2] Instance and CLI suites, version matrix (lanes b/c, headless): Sequoia Steps 1-5, 7-11 PASS (6 partial: boot reached the progress screen, login window not confirmed in 10 min); Sonoma 1-3, 10, 11 PASS; Tahoe (fallback display) 1-3, 8, 10, 11 PASS; Step 12 crash runner PASS. Not run on Sonoma (4-9) and Tahoe (4-7, 9, repair): same code path PASS on Sequoia (owner cut for beta.1). Pending owner/lane a: Tahoe [gpu] Step 2, Step 8 share check, `--integrate`, GNOME streaming. Fixes 3748be1 (clone space check without vms/), de1a909 (lane script). See reports/P4.md | done | 3748be1, de1a909 | 2026-12-12 |
+| P4 | T2-FU | Follow-ups from T2: L-406 (`qemu-img measure` for the space check), L-407 (hash while extracting), L-408 (READY column in `quince -l -v`) | todo | | 2026-12-12 |
 | P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
 | P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
 | P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
