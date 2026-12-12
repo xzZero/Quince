@@ -77,22 +77,48 @@ RunTool qemu_img_tool(WsmdContext& ctx, std::chrono::milliseconds limit) {
     };
 }
 
-// P4 R1: export and clone write a full copy of vm's disk into dir: its allocated size (qemu-img info
-// actual-size) + 1 GiB must fit there, or 409 with A1's text. Before the job starts.
-std::optional<HttpResponse> space_refusal(WsmdContext& ctx, const VmPaths& vm, const std::filesystem::path& dir) {
+// P4 R1: export and clone write copies of vm's disk into dir: copies x its allocated size (qemu-img
+// info actual-size) + 1 GiB must fit there, or 409 with A1's text. Before the job starts. Export
+// needs 2 (the compacted disk is staged beside the tar while the tar is written), clone 1.
+std::optional<HttpResponse> space_refusal(WsmdContext& ctx, const VmPaths& vm, const std::filesystem::path& dir, uint64_t copies) {
     std::string out;
     const int rc = qemu_img_tool(ctx, std::chrono::minutes(2))("info --output=json \"" + (vm.vm_dir() / "disk.qcow2").string() + "\"", out);
     const auto at = out.find('{');
     const json info = rc == 0 && at != std::string::npos ? json::parse(out.substr(at), nullptr, false) : json();
     if (!info.is_object() || !info.contains("actual-size") || !info["actual-size"].is_number_unsigned())
         return wsm::http::json_response(500, json{{"ok", false}, {"error", "qemu-img couldn't check disk.qcow2: " + out}});
-    const uint64_t need = info["actual-size"].get<uint64_t>() + (1ull << 30);
+    const uint64_t need = copies * info["actual-size"].get<uint64_t>() + (1ull << 30);
     struct statvfs v{};
     const uint64_t have = ::statvfs(dir.c_str(), &v) == 0 ? static_cast<uint64_t>(v.f_bavail) * v.f_frsize : 0;
     if (need <= have) return std::nullopt;
     constexpr uint64_t gb = 1000000000ull;
     return wsm::http::json_response(409, json{{"ok", false}, {"error", "Not enough free space in " + dir.string() + ": " +
         std::to_string((need + gb - 1) / gb) + " GB needed, " + std::to_string(have / gb) + " GB free."}});
+}
+
+// M2: an import's folder is outside the root's VM folders, or exactly the instance's own one
+// (symlinks resolved), so an import never writes into, or registers, another instance's folder.
+bool folder_allowed(WsmdContext& ctx, const std::string& name, const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto own = wsm::runtime::vm_paths(ctx.root, name)->vm_dir();
+    const auto vms = std::filesystem::weakly_canonical(own.parent_path(), ec);
+    const auto d = std::filesystem::weakly_canonical(dir, ec);
+    if (ec) return false;
+    if (d == std::filesystem::weakly_canonical(own, ec)) return true;
+    const auto rel = d.lexically_relative(vms);
+    return rel.empty() || *rel.begin() == "..";
+}
+
+// M4: vm.toml's top-level key `name` is exactly name (not a substring such as hostname = "...").
+bool toml_names(const std::filesystem::path& file, const std::string& name) {
+    std::ifstream f(file, std::ios::binary);
+    for (std::string line; std::getline(f, line);) {
+        std::string s;
+        for (const char c : line) if (c != ' ' && c != '\t' && c != '\r') s += c;
+        if (!s.empty() && s[0] == '[') return false;   // past the top-level keys
+        if (s == "name=\"" + name + "\"" || s == "name='" + name + "'") return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -185,8 +211,11 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto f = j.find(key);
         if (f == j.end() || !f->is_string() || f->get<std::string>().empty()) return std::nullopt;
         const std::filesystem::path p(f->get<std::string>());
-        // run_reims splits qemu-img and tar arguments at '"' (split_reims_args): no path may hold one.
-        if (!p.is_absolute() || f->get<std::string>().find('"') != std::string::npos) return std::nullopt;
+        // run_reims splits qemu-img and tar arguments at '"' (split_reims_args): no path may hold one,
+        // nor NUL or another control character (M1).
+        for (const unsigned char c : f->get<std::string>())
+            if (c == '"' || c < 0x20 || c == 0x7f) return std::nullopt;
+        if (!p.is_absolute()) return std::nullopt;
         return p;
     };
     // Appends the [[vm]] table, then reims-ctl must list it; otherwise the registry gets its old bytes back.
@@ -273,7 +302,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!known(*name).listed) return fail_with(404, "Not Found", "No instance named " + *name + ".");
         if (wsm::runtime::running_instance(ctx.root) == name) return fail_with(409, "Conflict", "Stop " + *name + " first.");
         if (setup_busy(ctx, *wsm::runtime::vm_paths(ctx.root, *name))) return fail_with(409, "Conflict", "macOS is still being set up.");
-        if (auto full = space_refusal(ctx, *wsm::runtime::vm_paths(ctx.root, *name), file->parent_path())) return *full;
+        if (auto full = space_refusal(ctx, *wsm::runtime::vm_paths(ctx.root, *name), file->parent_path(), 2)) return *full;
         return job(req, j);
     }, kDefault, true, false});
 
@@ -307,7 +336,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         std::ofstream(vm.config_dir() / "macos") << macos << "\n";
                     }
                     json result = register_checked(name, dir);
-                    if (!result.value("ok", false)) {   // M7 (A1 review): nothing of the failed import stays
+                    if (!result.value("ok", false)) {   // M7 (A1 review): nothing of the failed import stays (I1: nor its config folder)
                         std::error_code ec;
                         std::filesystem::remove(vm.config_dir() / "macos", ec);
                         if (in_place) {
@@ -317,6 +346,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                 std::filesystem::remove(dir / n, ec);
                             std::filesystem::remove(dir, ec);
                         }
+                        if (!vm.is_default()) std::filesystem::remove(vm.config_dir(), ec);   // only when now empty
                     }
                     return wsm::http::json_response(200, result);
                 })](const HttpRequest& req, const json& j) {
@@ -325,12 +355,14 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto name = name_of(j);
             if (!name) return fail_with(400, "Bad Request", "Invalid instance name.");
             if (known(*name).listed) return fail_with(409, "Conflict", "An instance named " + *name + " already exists.");
+            // M2: "dir" (required in place, optional for a tar) is absolute and never another folder
+            // under the root's VM folders.
+            const auto dir = path_of(j, "dir");
+            if ((in_place || j.contains("dir")) && !dir) return fail_with(400, "Bad Request", "Give the full path of the instance's folder.");
+            if (dir && !folder_allowed(ctx, *name, *dir))
+                return fail_with(400, "Bad Request", "The instance's folder can't be another instance's folder in Quince's data folder.");
             if (in_place) {
-                const auto dir = path_of(j, "dir");
-                if (!dir) return fail_with(400, "Bad Request", "Give the full path of the instance's folder.");
-                std::string toml;
-                { std::ifstream f(*dir / "vm.toml", std::ios::binary); toml.assign(std::istreambuf_iterator<char>(f), {}); }
-                if (toml.find("name = \"" + *name + "\"") == std::string::npos)
+                if (!toml_names(*dir / "vm.toml", *name))
                     return fail_with(400, "Bad Request", "The folder's vm.toml must name the instance " + *name + ".");
             } else if (!path_of(j, "file")) {
                 return fail_with(400, "Bad Request", "Give the full path of the .tar file.");
@@ -343,7 +375,8 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     // P4 V1 (decision D-4): offline snapshots of a stopped instance with the bundled qemu-img.
     const auto qemu_img_tool = [&ctx] { return wsm::runtime::qemu_img_tool(ctx, std::chrono::hours(2)); };
-    r.add({"GET", "/api/instances/snapshots", [&ctx, known, fail_with, qemu_img_tool](const HttpRequest& req, const json& j) {
+    r.add({"GET", "/api/instances/snapshots", [&ctx, known, fail_with, qemu_img_tool, move_wait](const HttpRequest& req, const json& j) {
+        if (auto w = move_wait()) return *w;
         const auto name = wsm::http::query_param(req.query, "name");
         if (!name || !wsm::runtime::valid_instance_name(*name)) return fail_with(400, "Bad Request", "Give an instance name.");
         if (!known(*name).listed) return fail_with(404, "Not Found", "No instance named " + *name + ".");
@@ -419,8 +452,9 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::error_code ec;
         if (known(new_name).listed || std::filesystem::exists(wsm::runtime::vm_paths(ctx.root, new_name)->vm_dir(), ec))
             return fail_with(409, "Conflict", "An instance named " + new_name + " exists.");
+        if (ctx.jobs.serial_busy()) return busy_response();   // M3: before qemu-img info
         const auto src = *wsm::runtime::vm_paths(ctx.root, *name);
-        if (auto full = space_refusal(ctx, src, wsm::runtime::vm_paths(ctx.root, new_name)->vm_dir().parent_path())) return *full;
+        if (auto full = space_refusal(ctx, src, wsm::runtime::vm_paths(ctx.root, new_name)->vm_dir().parent_path(), 1)) return *full;
         return job(req, j);
     }, kDefault, true, false});
 }

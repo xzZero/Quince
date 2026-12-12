@@ -17,6 +17,7 @@
 #include "wsm/vm_toml.hpp"
 #include "wsm/wsmd_routes.hpp"
 
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -218,10 +219,12 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
                  {"/api/instances/export", json{{"name", "quince-default"}, {"file", e_tar.string()}}.dump()},
                  {"/api/instances/clone", R"({"name":"quince-default","new_name":"c-1"})"},
                  {"/api/instances/snapshot", R"({"name":"quince-default","snapshot":"s","action":"create"})"},
+                 {"/api/instances/snapshot", R"({"name":"quince-default","snapshot":"s","action":"restore"})"},
+                 {"/api/instances/snapshot", R"({"name":"quince-default","snapshot":"s","action":"delete"})"},
                  {"/api/instances/unregister", R"({"name":"quince-default"})"}}) {
             const auto r = post(path, body);
             if (r.status != 409) std::cerr << path << ": " << r.status << " " << r.body << "\n";
-            CHECK(r.status == 409);
+            CHECK(r.status == 409 && error_of(r) == "Stop quince-default first.");
         }
         CHECK(!fs::exists(e_tar) && slurp(rc / "vms.toml") == registry_before && slurp(bin / "calls.log") == calls_before);
         CHECK(!fs::exists(qbin / "qemu-img.log"));
@@ -231,6 +234,7 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         const auto journal = wsm::runtime::move_journal_path(root_path);
         fs::create_directories(journal.parent_path());
         std::ofstream(journal) << R"({"state":"copying","to":"/x/Quince-Runtime","src":[],"files":[],"dirs":[]})";
+        const std::string registry_before = slurp(rc / "vms.toml");
         for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
                  {"/api/instances/unregister", R"({"name":"sonoma"})"},
                  {"/api/instances/import", R"({"name":"new-1","file":"/x.tar"})"},
@@ -243,6 +247,9 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
             if (blocked.status != 409) std::cerr << path << ": " << blocked.status << " " << blocked.body << "\n";
             CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         }
+        const auto snaps = router.dispatch(req("GET", "/api/instances/snapshots?name=sonoma", H));
+        CHECK(snaps.status == 409 && error_of(snaps) == wsm::runtime::kMoveUnfinished);
+        CHECK(slurp(rc / "vms.toml") == registry_before);
         fs::remove(journal);
         CHECK(wsm::runtime::default_instance(root_path) == "quince-default" && !fs::exists(qbin / "qemu-img.log"));
     }
@@ -304,6 +311,21 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(r.status == 409 && error_of(r).rfind("Not enough free space in " + base.string() + ": ", 0) == 0);
         const auto c = post("/api/instances/clone", R"({"name":"sonoma","new_name":"c-big"})");
         CHECK(c.status == 409 && error_of(c).rfind("Not enough free space in " + vms.string() + ": ", 0) == 0);
+        // I2: export stages the compacted disk beside the tar, so it needs 2 x actual + 1 GiB. A disk of
+        // half the free space fits a clone (actual + 1 GiB) but not an export.
+        struct statvfs v{};
+        CHECK(::statvfs(base.c_str(), &v) == 0);
+        const uint64_t half = static_cast<uint64_t>(v.f_bavail) * v.f_frsize / 2;
+        // A stand-in qemu-img that reports that size and copies nothing, should free space grow meanwhile.
+        ctx.qemu_img = [half](const std::string& args, std::string& out) {
+            out = "{\"actual-size\": " + std::to_string(half) + "}";
+            return args.rfind("info ", 0) == 0 ? 0 : 1;
+        };
+        const auto r2 = post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "big.tar").string()}}.dump());
+        if (r2.status == 202) wait_for(r2);
+        ctx.qemu_img = nullptr;
+        const uint64_t need = 2 * half + (1ull << 30), gb = 1000000000ull;
+        CHECK(r2.status == 409 && error_of(r2).find(": " + std::to_string((need + gb - 1) / gb) + " GB needed, ") != std::string::npos);
         std::ofstream(disk, std::ios::binary | std::ios::trunc) << kept;
         CHECK(!fs::exists(base / "big.tar") && !fs::exists(vms / "c-big"));
     }
@@ -317,7 +339,26 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(r.status == 202 && wait_for(r).at("result").value("ok", true) == false);
         setenv("REIMS_CTL_CONFIG_DIR", rc.c_str(), 1);
         const auto bad = wsm::runtime::vm_paths(root_path, "imp-bad");
-        CHECK(!fs::exists(bad->vm_dir()) && !fs::exists(bad->config_dir() / "macos"));
+        CHECK(!fs::exists(bad->vm_dir()) && !fs::exists(bad->config_dir()));   // I1: no empty config folder either
+        // In place: register_vm refuses a dir holding '; the user's files stay, Quince's folder goes.
+        const fs::path user_dir = base / "it's";
+        make_vm(user_dir, "inp-bad", 54300);
+        const auto p = post("/api/instances/import-in-place", json{{"name", "inp-bad"}, {"dir", user_dir.string()}}.dump());
+        CHECK(p.status == 202 && wait_for(p).at("result").value("ok", true) == false);
+        CHECK(fs::exists(user_dir / "vm.toml") && fs::exists(user_dir / "disk.qcow2") && fs::exists(user_dir / "OVMF_VARS.fd"));
+        CHECK(!fs::exists(wsm::runtime::vm_paths(root_path, "inp-bad")->config_dir()));
+    }
+    {   // M1, M2, M4: bad paths and names answer 400 before a job.
+        CHECK(post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "a\nb.tar").string()}}.dump()).status == 400);
+        CHECK(post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "a\x7f.tar").string()}}.dump()).status == 400);
+        CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", "rel/dir"}}.dump()).status == 400);
+        CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", (vms / "sonoma").string()}}.dump()).status == 400);
+        CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", (vms / "imp-y").string()}}.dump()).status == 400);
+        const fs::path host_only = base / "host-only";
+        fs::create_directories(host_only);
+        std::ofstream(host_only / "vm.toml") << "hostname = \"inp-x\"\n";
+        CHECK(post("/api/instances/import-in-place", json{{"name", "inp-x"}, {"dir", host_only.string()}}.dump()).status == 400);
+        CHECK(!fs::exists(vms / "imp-x") && !fs::exists(vms / "imp-y"));
     }
     int imp_port = 0;
     {   // ssh_port_range: the instances name 54222 and 54223, so an import takes the next free one (54224 on a quiet host).
