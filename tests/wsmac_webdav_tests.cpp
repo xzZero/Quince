@@ -296,6 +296,12 @@ int main() {
         CHECK(status(put("/t/Quince-share/" + url, "x")) == 403 && !fs::exists(tmpA / name));
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop%20.")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(put("/t/Quince-share/notes.desktop.txt", "x")) == 201);
+    // L3: NTFS alternate data streams: "x.desktop::$DATA" and "x.desktop:foo" land in x.desktop.
+    for (const char* n : {"x.desktop::$DATA", "x.desktop:foo", "X.DESKTOP:foo.", "y.desktop::%24DATA"})
+        CHECK(status(put(std::string("/t/Quince-share/") + n, "x")) == 403);
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop::$DATA")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop:foo")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(put("/t/Quince-share/a:b.txt", "x")) != 403);   // a colon alone is not a desktop entry
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(req("COPY", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && !fs::exists(tmpA / "p.desktop"));
     CHECK(status(req("LOCK", "/t/Quince-share/new.desktop")) == 403 && !fs::exists(tmpA / "new.desktop"));
