@@ -1401,7 +1401,7 @@ static int storage_then_begin(const std::filesystem::path& base, const std::file
         std::this_thread::sleep_for(100ms);
     }
     CHECK(st.at("state") == "done" && st.at("result").at("ok") == true);
-    CHECK(wsm::runtime::runtime_storage_path(root_path) == picked / "WSMac-Runtime");
+    CHECK(wsm::runtime::runtime_storage_path(root_path) == picked / "Quince-Runtime");   // FU-1: new setups
     // storage_then_begin_starts_setup: no restart in between.
     auto started = begin();
     CHECK(started.status == 200 && nlohmann::json::parse(started.body).at("ok") == true);

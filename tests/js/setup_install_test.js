@@ -15,7 +15,7 @@ async function wizard({ begin, storage = { ok: true }, plan = {} }) {
   const fetch = async (url, init = {}) => {
     const path = url.replace(/^https?:\/\/[^/]+/, "");
     if (path === "/api/setup/progress") return reply({ state: "idle" });
-    if (path === "/api/setup/plan") return reply({ free_bytes: 500e9, disk_needed_bytes: 40e9, storage_path: calls.storage ? "H:\\New\\WSMac-Runtime" : "", ...plan });
+    if (path === "/api/setup/plan") return reply({ free_bytes: 500e9, disk_needed_bytes: 40e9, storage_path: calls.storage ? "H:\\New\\Quince-Runtime" : "", ...plan });
     if (path === "/api/setup/storage") { calls.storage++; return reply({ ok: true, job: 7 }, 202); }
     if (path === "/api/jobs?id=7") return reply({ id: 7, state: "done", result: storage });
     if (path === "/api/setup/begin") { calls.begin++; return begin(calls.begin, JSON.parse(init.body)); }
