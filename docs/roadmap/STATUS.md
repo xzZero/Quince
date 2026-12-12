@@ -133,8 +133,8 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
 | P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
 | P6 | U2 | Instance name on the library page | todo | - | 2026-12-12 |
-| P6 | N1b | Horizontal scroll as Shift + vertical wheel (experimental, off by default; `WindowStreamer::set_horizontal_scroll`, wired to `[experimental] horizontalScroll` after the experimental-flags merge; T2 in N4) | done (T1; not verified on a real VM) | b07886d | 2026-12-12 |
-| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` after the experimental-flags merge; inert until N2b gives a text sink) | done (T1; not verified on a real VM) | (this commit) | 2026-12-12 |
+| P6 | N1b | Horizontal scroll as Shift + vertical wheel (experimental, off by default; `WindowStreamer::set_horizontal_scroll`, wired to `[experimental] horizontalScroll` in quinced; T2 in N4) | done (T1; not verified on a real VM) | b07886d | 2026-12-12 |
+| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` in quinced; inert until N2b gives a text sink; libxkbcommon0 is a host prerequisite of the AppImage) | done (T1; not verified on a real VM) | c6329f1 | 2026-12-12 |
 | P6 | N2b | Text channel (pasteboard helper, ordered queue) | todo | - | 2026-12-12 |
 | P6 | X0 | [T2] Text channel spike | todo | - | 2026-12-12 |
 | P6 | G2 | Fractional scaling (Mac windows, cursor, Manager) | todo | - | 2026-12-12 |

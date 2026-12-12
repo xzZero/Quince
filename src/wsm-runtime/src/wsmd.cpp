@@ -228,7 +228,11 @@ int main() {
         owner_events,
         [&] {   // a new host: the keyboard setting's shortcut inhibitor, then every open window on it
             if (quitting.load()) return;
-            streamer_p->set_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
+            const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+            streamer_p->set_keyboard(cfg.keyboard);
+            // [experimental] (P6 N1b, N2a): off by default; read here, at the next start.
+            streamer_p->set_horizontal_scroll(cfg.experimental.horizontal_scroll);
+            streamer_p->set_text_input(cfg.experimental.text_input);
             streamer_p->start();
             streamer_p->rescale();
         });
