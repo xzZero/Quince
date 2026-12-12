@@ -204,8 +204,11 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
     if (on) {
         // Migration: earlier installs mounted the share at ~/Windows: unmount that (only a webdav mount), then remove the
         // mountpoint with rmdir, which fails on a folder that holds anything, so no file of the user is touched.
+        // Only when nothing is mounted there any more, Finder's own .DS_Store (a regular file) is removed first,
+        // so it cannot keep the empty folder alive; on a still-mounted share it would be the user's file.
         out.push_back("if mount | grep -q \" on $HOME/Windows (webdav\"; then umount ~/Windows; fi; "
-                      "[ -d ~/Windows ] && [ ! -L ~/Windows ] && rmdir ~/Windows 2>/dev/null; "
+                      "if ! mount | grep -q \" on $HOME/Windows \" && [ -d ~/Windows ] && [ ! -L ~/Windows ]; then "
+                      "[ -f ~/Windows/.DS_Store ] && [ ! -L ~/Windows/.DS_Store ] && rm -f ~/Windows/.DS_Store; rmdir ~/Windows 2>/dev/null; fi; "
                       "mkdir -p ~/Linux; mount | grep -q \" on $HOME/Linux \" || /sbin/mount_webdav -S -v Quince '" + url +
                       "' ~/Linux");
         // Your Linux Desktop, Documents and Downloads next to the Mac ones: links in the home

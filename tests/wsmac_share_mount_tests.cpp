@@ -3,6 +3,9 @@
 #include "wsm/host_proxy.hpp"
 #include "wsm/window_streamer.hpp"   // plan_drop and drop_open_command stay WindowStreamer's (P3)
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -25,7 +28,7 @@ int main() {
     CHECK(on[0].find("mount | grep -q \" on $HOME/Linux \"") != std::string::npos);
     // Migration from the old ~/Windows mountpoint: unmount a webdav mount there, rmdir only (fails on a non-empty folder).
     CHECK(on[0].find("grep -q \" on $HOME/Windows (webdav\"; then umount ~/Windows; fi") != std::string::npos);
-    CHECK(on[0].find("[ ! -L ~/Windows ] && rmdir ~/Windows") != std::string::npos && on[0].find("rm -r") == std::string::npos);
+    CHECK(on[0].find("rmdir ~/Windows") != std::string::npos && on[0].find("rm -r") == std::string::npos);
     CHECK(on[2].find(".finder-sidebar-linux") != std::string::npos);
     CHECK(on[1].find("ln -sfn \"$HOME/Linux/WSMac-share/Desktop\" \"$HOME/Linux Desktop\"") != std::string::npos);
     CHECK(on[1].find("\"$HOME/Linux Documents\"") != std::string::npos && on[1].find("\"$HOME/Linux Downloads\"") != std::string::npos);
@@ -34,6 +37,27 @@ int main() {
     const auto off = wsm::runtime::share_mount_commands(false, url, "", "", "");
     CHECK(off.size() == 1 && off[0].find("umount \"$HOME/$m\"") != std::string::npos && off[0].find("for m in Linux Windows") != std::string::npos && off[0].find("mount_webdav") == std::string::npos &&
           off[0].find("/Volumes") == std::string::npos);
+
+    // Run the migration part for real in a throwaway HOME (mount shows no webdav mount on this host).
+    {
+        namespace fs = std::filesystem;
+        const char* td = std::getenv("TMPDIR");
+        const fs::path h = fs::path(td ? td : ".") / "share-mount-migrate-home";
+        fs::remove_all(h);
+        const std::string head = on[0].substr(0, on[0].find("mkdir -p ~/Linux"));
+        const auto run = [&] { return std::system(("HOME='" + h.string() + "' sh -c '" + head + "true'").c_str()); };
+        // Old folder with only Finder's .DS_Store: both go.
+        fs::create_directories(h / "Windows"); std::ofstream(h / "Windows" / ".DS_Store") << "x";
+        CHECK(run() == 0 && !fs::exists(h / "Windows"));
+        // User files stay: the folder, the .DS_Store and the file are not removed.
+        fs::create_directories(h / "Windows"); std::ofstream(h / "Windows" / "mine.txt") << "x";
+        CHECK(run() == 0 && fs::exists(h / "Windows" / "mine.txt"));
+        fs::remove_all(h);
+        // A .DS_Store link is not a regular file: the link is left, so the folder stays.
+        fs::create_directories(h / "Windows"); fs::create_symlink("/nonexistent", h / "Windows" / ".DS_Store");
+        CHECK(run() == 0 && fs::is_symlink(h / "Windows" / ".DS_Store"));
+        fs::remove_all(h);
+    }
 
     // L-110 drops: inside a share opened in place (files and folders), outside copied to
     // ~/Downloads/WSM under a safe name first; a folder outside every share is skipped.
