@@ -453,12 +453,9 @@ int main() {
                     wsm::core::write_secret_file(hidden_file, text);
                 }
             }
-            for (const auto& [id, path] : plan.add) {
-                wsm::runtime::AppBundleInfo known;
-                bool have;
-                { std::lock_guard<std::mutex> lk(apps_mu); have = apps.find(id, known); }
-                if (!have && installer.start_builtin(path, false)) break;   // one at a time; the rest next round
-            }
+            // One at a time; the rest next round. Under apps_mu with hidden-apps.txt read again (L-105).
+            wsm::runtime::app_sync_start_next(plan, apps, apps_mu, hidden_file,
+                                              [&](const std::string& path) { return installer.start_builtin(path, false); });
         }
     }).detach();
 

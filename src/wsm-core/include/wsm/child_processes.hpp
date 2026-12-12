@@ -3,7 +3,7 @@
 //
 // Before fork, spawn_owned builds everything the child needs: argv, envp (environ, then the `env`
 // overrides, then every `unset_env` name removed; the child's whole environment is that envp), the
-// cwd string and the fd numbers. plan() reads environ without a lock: quinced does no setenv/putenv
+// cwd string and the fd numbers. APPIMAGE, APPDIR, ARGV0 and OWD are always removed (L-806). plan() reads environ without a lock: quinced does no setenv/putenv
 // after startup (pass per-child values in `env` instead). Between fork and execve the child calls only async-signal-safe
 // functions (quinced is multi-threaded). In the child, in order:
 //   1. setpgid(0, 0) when own_process_group;
@@ -101,6 +101,9 @@ inline bool plan(ExecPlan& p, const std::vector<std::string>& argv,
     };
     for (const auto& [k, v] : env) { drop(k); p.env_s.push_back(k + "=" + v); }
     for (const auto& n : unset) drop(n);
+    // L-806: the AppImage runtime's variables are quinced's own (APPIMAGE marks AppImage mode); no child
+    // inherits them, whatever env sets.
+    for (const char* n : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"}) drop(n);
     for (auto& s : p.argv_s) p.argv.push_back(s.data());
     p.argv.push_back(nullptr);
     for (auto& s : p.env_s) p.envp.push_back(s.data());
