@@ -694,7 +694,7 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
     if (watching_.load()) helper([this] { mount_share(); });
 }
 
-// /home/u/file.txt -> $HOME/Windows/<share>/... when a share covers it (as the WebDAV share
+// /home/u/file.txt -> $HOME/Linux/<share>/... when a share covers it (as the WebDAV share
 // mounts it); "" otherwise.
 std::string WindowStreamer::guest_path_of_host(const std::string& path) const {
     std::function<std::vector<Share>()> list;
@@ -704,7 +704,7 @@ std::string WindowStreamer::guest_path_of_host(const std::string& path) const {
 
 void WindowStreamer::reveal_windows_drives() {
     mount_share();
-    quick("mkdir -p ~/Windows; open ~/Windows", nullptr, 15000);
+    quick("mkdir -p ~/Linux; open ~/Linux", nullptr, 15000);
 }
 
 void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths) {

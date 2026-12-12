@@ -14,7 +14,7 @@ cat > "$work/readlink" <<'EOF2'
 case $1 in /Volumes/*) ;; *) exit 1 ;; esac
 n=${1#/Volumes/}
 case ",${STUB_REAL_VOLUMES-}," in *",$n,"*) exit 1 ;; esac
-printf '/Users/wsm/Windows/%s\n' "$n"
+printf '/Users/wsm/Linux/%s\n' "$n"
 EOF2
 chmod +x "$work/readlink"
 export PATH="$work:$PATH" STUB_REAL_VOLUMES=
@@ -46,13 +46,13 @@ check "nested inner" "$(WSMAC_SHARES=$work/nested run /s/in/x)" /Volumes/inner/x
 check "nested outer" "$(WSMAC_SHARES=$work/nested run /s/inx)" /Volumes/outer/inx
 check "nested back" "$(WSMAC_SHARES=$work/nested run -l /Volumes/outer/y)" /s/y
 # L-215: a real macOS volume named like a share is not the share. -l refuses it (the share stays
-# reachable as ~/Windows/<name>); -g gives the share's folder instead of the clashing /Volumes name.
+# reachable as ~/Linux/<name>); -g gives the share's folder instead of the clashing /Volumes name.
 export STUB_REAL_VOLUMES=data,Quince-share
 out=$(run -l /Volumes/data/x 2>&1); rc=$?
 check "clash -l exit" $rc 1
-case $out in *"/Volumes/data is a macOS volume, not the Quince share; use ~/Windows/data"*) ;; *) echo "FAIL clash -l message [$out]"; fail=1 ;; esac
-check "clash ~/Windows" "$(run -l '~/Windows/data/x')" /mnt/data/x
-check "clash -g" "$(run -g /mnt/data/x)" /Users/wsm/Windows/data/x
+case $out in *"/Volumes/data is a macOS volume, not the Quince share; use ~/Linux/data"*) ;; *) echo "FAIL clash -l message [$out]"; fail=1 ;; esac
+check "clash ~/Linux" "$(run -l '~/Linux/data/x')" /mnt/data/x
+check "clash -g" "$(run -g /mnt/data/x)" /Users/wsm/Linux/data/x
 check "clash -g other share" "$(run -g '/home/u/Code/proj b/y')" '/Volumes/proj b/y'
 check "clash -l other share" "$(run -l '/Volumes/proj b/z')" '/home/u/Code/proj b/z'
 export STUB_REAL_VOLUMES=

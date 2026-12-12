@@ -10,8 +10,8 @@ g	relative/x	!
 g	/etc/passwd	!
 g	/home/u/Quince-share/a:b	/Volumes/Quince-share/a:b
 l	/Volumes/Quince-share/x	/home/u/Quince-share/x
-l	/Users/wsm/Windows/data/x	/mnt/data/x
-l	~/Windows/data/x	/mnt/data/x
+l	/Users/wsm/Linux/data/x	/mnt/data/x
+l	~/Linux/data/x	/mnt/data/x
 l	/Volumes/Other/x	!
 l	/etc	!
 l	/Volumes/Quince-share/a/../../b	!

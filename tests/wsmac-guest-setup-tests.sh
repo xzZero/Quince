@@ -20,7 +20,12 @@ echo old > "$base/usr/local/wsmac/bin/wsmacpath"
 echo old > "$base/usr/local/wsmac/interop/code.exe"
 ln -s "$base/decoy" "$base/usr/local/wsmac/interop/explorer.exe"
 ln -s /elsewhere "$base/Volumes/X"
-ln -s /Users/wsm/Windows/Q "$base/Volumes/Macintosh HD"   # not a letter link: kept
+# A0 install (mounted at ~/Windows): its links for a current share move, one for a gone share is removed,
+# and a link named like a share but pointing elsewhere in Windows/ is not ours.
+ln -s /Users/wsm/Windows/data "$base/Volumes/data"
+ln -s /Users/wsm/Windows/gone "$base/Volumes/gone"
+ln -s /Users/wsm/Windows/other "$base/Volumes/Windows-other"
+ln -s /Users/wsm/Linux/Q "$base/Volumes/Macintosh HD"   # not a letter link: kept
 fail=0
 check() { "$@" || { echo "FAIL: $*"; fail=1; }; }
 # networksetup stub: one enabled service with a space in its name, one disabled; logs every call.
@@ -51,10 +56,13 @@ check test "$(cat "$base/home/.gitconfig")" = "$(cat "$base/gitconfig.orig"; pri
 sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run again"; fail=1; }
 check test "$(grep -c '^# >>> wsmac >>>$' "$base/home/.gitconfig")" = 1
 check test "$(grep -c 'git-credential-wsmac' "$base/home/.gitconfig")" = 1
-check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Windows/Quince-share
-check test "$(readlink "$base/Volumes/data")" = /Users/wsm/Windows/data
-check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
-check test "$(readlink "$base/Volumes/.dot")" = /Users/wsm/Windows/.dot
+check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Linux/Quince-share
+check test "$(readlink "$base/Volumes/data")" = /Users/wsm/Linux/data
+check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Linux/proj b"
+check test "$(readlink "$base/Volumes/.dot")" = /Users/wsm/Linux/.dot
+check test ! -e "$base/Volumes/gone" -a ! -L "$base/Volumes/gone"   # migration: old-mount link of a gone share removed
+check test "$(readlink "$base/Volumes/Windows-other")" = /Users/wsm/Windows/other   # not named like its target: kept
+check test -z "$(find "$base/Volumes" -type l -lname "/Users/wsm/Windows/*" ! -name Windows-other)"   # no stale Windows link left
 check grep -qxF "proj b	/home/u/Code/proj b" "$base/usr/local/wsmac/shares"
 check test -x "$base/usr/local/wsmac/bin/wsmac-sim"
 check grep -q '^# wsmac-sim (P7)' "$base/usr/local/wsmac/bin/wsmac-sim"
@@ -108,14 +116,14 @@ check test ! -e "$base/usr/local/wsmac/proxy"
 : > "$base/ns.log"
 sh -s < "$second" > /dev/null 2>&1 || { echo "FAIL third run"; fail=1; }
 check test ! -s "$base/ns.log"
-check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Windows/Quince-share
+check test "$(readlink "$base/Volumes/Quince-share")" = /Users/wsm/Linux/Quince-share
 check test ! -e "$base/Volumes/data" -a ! -L "$base/Volumes/data"
 check test ! -e "$base/Volumes/proj b" -a ! -L "$base/Volumes/proj b"
 check test ! -e "$base/Volumes/.dot" -a ! -L "$base/Volumes/.dot"                  # L3: dot names too
 check test "$(cat "$base/usr/local/wsmac/shares")" = "$(printf 'Quince-share\t/home/u/Quince-share')"
 check test -d "$base/Volumes/Installer"
 check test "$(readlink "$base/Volumes/X")" = /elsewhere
-check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Windows/Q
+check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Linux/Q
 check test "$(cat "$base/etc/paths.d/wsmac")" = /usr/local/wsmac/bin
 
 # A bad token stops the script before it changes anything.

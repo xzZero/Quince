@@ -649,7 +649,7 @@ static int run() {
     CHECK(pg2.rc == 0 && pg2.out == "/Volumes/data/a/b\n");
     auto pl = ctl({"--path", "-l", "/Volumes/Quince-share/a/b"}, {}, port);
     CHECK(pl.rc == 0 && pl.out == "/home/u/Quince-share/a/b\n");
-    auto pl2 = ctl({"--path", "-l", "~/Windows/data/x"}, {}, port);
+    auto pl2 = ctl({"--path", "-l", "~/Linux/data/x"}, {}, port);
     CHECK(pl2.rc == 0 && pl2.out == "/mnt/data/x\n");
     auto pbad = ctl({"--path", "-l", "/etc"}, {}, port);
     CHECK(pbad.rc == 1 && has(pbad.err, "quince --path: /etc: not in a shared folder\n") && pbad.out.empty());

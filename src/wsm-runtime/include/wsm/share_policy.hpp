@@ -2,7 +2,7 @@
 // What macOS sees of Linux, and how (TD-06; owner's policy of 2026-12-07, spec 9). By default one
 // dedicated folder, ~/Quince-share, is shared read-write (default_share_folder); any other folder
 // is shared only when the user adds it, $HOME itself only by explicit opt-in. Each share is a
-// folder with a mode, and appears in macOS as ~/Windows/<name> (and /Volumes/<name>).
+// folder with a mode, and appears in macOS as ~/Linux/<name> (and /Volumes/<name>).
 // The list lives in <root>/runtime/config/shares, one line per share:
 // "off|ro|rw<TAB><path><TAB><name>" (UTF-8; files without the name field still load).
 #include <filesystem>
@@ -22,7 +22,7 @@ struct ShareEntry {
     std::string name = {};        // its name in macOS, kept in the config once chosen ("" = not yet)
 };
 
-// A share as macOS sees it: ~/Windows/<name>. Folders are named by their own name, made unique
+// A share as macOS sees it: ~/Linux/<name>. Folders are named by their own name, made unique
 // with "-2", "-3"...
 struct Share {
     std::string name;             // UTF-8, one path segment
@@ -57,7 +57,7 @@ void assign_share_names(std::vector<ShareEntry>& entries);
 // The shares macOS sees: off entries, missing and no longer valid folders left out (re-validated
 // on the canonical root on every call); names from the entries.
 std::vector<Share> effective_shares(const std::vector<ShareEntry>& entries);
-// "$HOME/Windows/<name>/<rest>" for a host path inside a share (by component, case-sensitive;
+// "$HOME/Linux/<name>/<rest>" for a host path inside a share (by component, case-sensitive;
 // with nested shares the deepest one wins); "" for a path outside every share.
 std::string share_guest_path(const std::vector<Share>& shares, const std::filesystem::path& host_path);
 
