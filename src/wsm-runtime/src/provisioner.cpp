@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/product.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/secret_file.hpp"
@@ -404,6 +405,18 @@ static std::string start_failure_text(const std::string& out, const std::string&
 }
 
 int Provisioner::reims(const std::string& args, std::string* out) const {
+    // C1: setup and repair start QEMU here: never during a storage move, and under the move lock
+    // (shared) from the check to the spawn.
+    std::optional<MoveLock> move_lock;
+    if (args.rfind("start ", 0) == 0) {
+        move_lock.emplace(fs::path(root_), false);
+        const std::string why = move_lock->ok() ? move_block_reason(fs::path(root_)) : "Quince couldn't check for a storage move.";
+        if (!why.empty()) {
+            log(why);
+            if (out) *out = why;
+            return 1;
+        }
+    }
     // Before any start: another program on the SSH port would make QEMU's forward fail (setup
     // then waited 20 minutes at 96% for a sign-in that could never connect).
     if (args.rfind("start ", 0) == 0 && !vm_running()) {

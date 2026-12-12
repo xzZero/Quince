@@ -841,7 +841,7 @@ async function refreshStorage() {
     $("storage-cleanup").textContent = typeof m.old_copy_bytes === "number" ? `Delete old copy (${gbOf(m.old_copy_bytes)} GB)` : "Delete old copy";
   }
   $("storage-resume-row").hidden = !(m && ["copying", "copied", "switching"].includes(m.state)) || storageJobId !== null;
-  $("storage-rollback").hidden = !(m && ["copying", "copied"].includes(m.state));
+  $("storage-rollback").hidden = !(m && ["copying", "copied", "switching"].includes(m.state));
 }
 async function runStorageJob(path, doneText) {
   storageJobId = 0;

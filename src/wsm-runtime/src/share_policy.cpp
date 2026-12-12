@@ -3,6 +3,7 @@
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_storage.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/vm_paths.hpp"
 
 #include <fcntl.h>
@@ -234,6 +235,8 @@ std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path
         // share and interop tokens, the runtime password and the guest ssh key.
         add(wsm::core::api_token_path(root.string()).parent_path());
         add(root / "runtime" / "config");
+        // A storage move's old and new copies (the old one is no longer behind the links).
+        for (const auto& p : move_protected_paths(root)) add(p);
         if (const auto vm = vm_paths(root, default_instance(root))) add(vm->guest_dir());
     }
     add(bin_dir);

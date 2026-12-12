@@ -14,6 +14,7 @@
 #include "wsm/wsmac_config.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/storage_move.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -186,8 +187,11 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     };
     if (in_maintenance()) return false;
     if (st.state == RtState::Running || st.state == RtState::Starting) return done();
-    // The storage-move guard (move_block_reason) is deferred with storage_move.cpp: P3 D1 restores it
-    // here, in set_resources and in grow_disk (ruling 8; no P1 route starts a move).
+    // C1: held from this check to the spawn below, so a move that begins meanwhile waits for it
+    // (and then sees its QEMU), and a start never begins on half-moved files.
+    const MoveLock move_lock(root_, false);
+    if (!move_lock.ok()) { err = "Quince couldn't check for a storage move."; return false; }
+    if (err = move_block_reason(root_); !err.empty()) return false;
     if (st.state == RtState::Paused) {
         if (!resume(err)) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -265,6 +269,7 @@ bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err)
     if (!fs::exists((fs::path(vm_dir()) / "vm.toml").string())) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }
     std::lock_guard<std::mutex> l(mu_);
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     if (reims("set " + vm_name() + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSMac couldn't save the runtime's resources."; return false;
     }
@@ -397,6 +402,7 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
 
 bool RuntimeHost::grow_disk(uint64_t new_bytes, std::string& err) {
     std::lock_guard<std::mutex> l(mu_);
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     // Checked under mu_, so no start slips in between; qemu-img's own locks are not relied on.
     if (pid() || running_instance(root_) == vm_name()) { err = "Stop macOS first, or let WSMac restart it."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }

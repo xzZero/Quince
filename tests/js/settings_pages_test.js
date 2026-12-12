@@ -49,8 +49,9 @@ function world(over = {}) {
     if (path === "/api/settings/disk" && init.method === "POST") return job({ ok: true, applies: "now", warn_overcommit: true });
     if (path === "/api/settings/disk") return s.disk ? reply(s.disk) : reply("Not Found", 404);
     if (path === "/api/settings/storage/move")
-      return s.holdMove ? job({ ok: false, error: "Cancelled." }, { hold: true }) : job({ ok: true, path: "D:\\WSMac-Runtime", same_volume: false });
+      return s.holdMove ? job({ ok: false, error: "Cancelled." }, { hold: true }) : job({ ok: true, path: "/mnt/data/Quince-Runtime", same_volume: false });
     if (path === "/api/settings/storage/cleanup") return job({ ok: true, freed_bytes: 30 * GiB });
+    if (path === "/api/vm/compact") return reply({ ok: true, scheduled: true });
     if (path === "/api/settings/resources" && init.method === "POST") {
       if (s.failRestart && body.restart) return job({ ok: false, error: "Windows has 3 GB of memory free for macOS, which needs 8 GB. Close programs, or choose less memory. macOS was started again with its previous settings.", restored: true });
       return job({ ok: true, restart_needed: s.vm === "ready" && !body.restart, applies: body.restart ? "now" : "next-start" });
@@ -229,7 +230,7 @@ function world(over = {}) {
   // ---- storage and disk with the API ----
   s = world({
     vm: "stopped",
-    storage: { path: "C:\\WSMac\\runtime", used_bytes: 60 * GiB, free_bytes: 200 * GiB, fs: "NTFS", move: null, not_moved: [] },
+    storage: { path: "/home/u/.local/share/quince/runtime/reims-ctl", used_bytes: 60 * GiB, free_bytes: 200 * GiB, fs: "ext4", move: null, not_moved: [] },
     disk: { ok: true, instance: "wsmac-default", virtual_bytes: 64 * GiB, file_bytes: 41 * GiB, used_bytes: 52 * GiB, used_source: "guest",
             nearly_full: true, host_free_bytes: 200 * GiB, max_bytes: 2048 * GiB, running: false, grow_pending: false, grow_failed: false },
   });
@@ -239,6 +240,7 @@ function world(over = {}) {
   $ = (id) => w.document.getElementById(id);
   await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshStorage(); await w.ctx.refreshDisk(); await settle();
   check($("storage-unavailable").hidden === true && $("storage-move").disabled === false, "move available while stopped");
+  check($("storage-path").textContent.startsWith("/home/u/.local/share/quince/runtime/reims-ctl · 60 GB used · 200 GB free on this drive"), "location shown: " + $("storage-path").textContent);
   const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
   check(/id="storage-move-note">[^<]*another internal drive[^<]*The old copy stays until you delete it/.test(html), "move note states the owner's rules");
   check($("disk-warning").hidden === false && /80 %/.test($("disk-warning").textContent), "80 % warning from nearly_full");
@@ -269,15 +271,18 @@ function world(over = {}) {
   s.holdMove = false;
   await $("storage-move").click(); await settle();
   check(s.posts.some((p) => p.path === "/api/settings/storage/move"), "move started");
-  check(/Storage moved to D:\\WSMac-Runtime/.test($("toast").textContent), "move done: " + $("toast").textContent);
-  s.storage.move = { state: "switched", from: "C:\\WSMac\\runtime", to: "D:\\WSMac-Runtime", proven: false, old_copy_bytes: 30 * GiB };
+  check(/Storage moved to \/mnt\/data\/Quince-Runtime\./.test($("toast").textContent), "move done: " + $("toast").textContent);
+  s.storage.move = { state: "switched", from: "/home/u/.local/share/quince/runtime/reims-ctl", to: "/mnt/data/Quince-Runtime", proven: false, old_copy_bytes: 30 * GiB };
   await w.ctx.refreshStorage(); await settle();
   check($("storage-old-row").hidden === false && $("storage-cleanup").disabled === true && /Start macOS/.test($("storage-old-note").textContent), "delete waits for a good start: " + $("storage-old-note").textContent);
   s.storage.move.proven = true;
   await w.ctx.refreshStorage(); await settle();
-  check($("storage-cleanup").disabled === false && $("storage-cleanup").textContent === "Delete old copy (30 GB)" && /C:\\WSMac\\runtime/.test($("storage-old-note").textContent), "old copy kept and offered");
+  check($("storage-cleanup").disabled === false && $("storage-cleanup").textContent === "Delete old copy (30 GB)" && /\/home\/u\/.local\/share\/quince\/runtime\/reims-ctl/.test($("storage-old-note").textContent), "old copy kept and offered");
   await $("storage-cleanup").click(); await settle();
   check(asks.some((m) => /can't be undone/.test(m)) && s.posts.some((p) => p.path === "/api/settings/storage/cleanup"), "delete asks, then cleans up");
+  // Free up space: scheduled with wsmacd for the next idle time.
+  await $("free-space").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/vm/compact") && /free up space the next time no Mac app is open/.test($("toast").textContent), "free up space scheduled: " + $("toast").textContent);
   // disk_running_from_route: the selected instance runs although the Manager has not polled yet.
   s.disk.running = true;
   await w.ctx.refreshDisk(); await settle();
