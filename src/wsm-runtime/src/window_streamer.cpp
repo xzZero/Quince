@@ -2103,13 +2103,7 @@ void WindowStreamer::capture_loop() {
             Out o{g.wid, pw, ph, 0, ph - 1, true, {}};
             o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
             o.px.resize(static_cast<size_t>(pw) * ph * 4);
-            const size_t stride = static_cast<size_t>(pw) * 4;
-            for (int row = 0; row < ph; ++row) {
-                const uint8_t* r = src + (static_cast<size_t>(py + row) * fw + px) * bpp;
-                if (bpp == 4) { std::memcpy(&o.px[row * stride], r, stride); continue; }
-                uint8_t* d = &o.px[row * stride];
-                for (int c = 0; c < pw; ++c, r += 3, d += 4) { d[0] = r[2]; d[1] = r[1]; d[2] = r[0]; d[3] = 255; }
-            }
+            crop_opaque_bgra(o.px.data(), src, fw, bpp, px, py, pw, ph);   // opaque here, so no later alpha pass (P5 F3)
             if (!cover.empty()) {
                 // Keep this window's own last pixels there; never seen yet: its own background
                 // (most common colour of a row through its uncovered content).
@@ -2133,7 +2127,6 @@ void WindowStreamer::capture_loop() {
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
-            if (bpp == 4) for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
             round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
             // Only upload the rows that changed since the last frame of this window.
             auto& last = prev[o.wid];

@@ -1,10 +1,12 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <utility>
@@ -88,6 +90,26 @@ inline std::array<uint8_t, 4> background_fill(const uint8_t* px, int w, int h, c
     for (const auto& [k, n] : hist)
         if (n > best) { best = n; fill[0] = k & 255; fill[1] = (k >> 8) & 255; fill[2] = (k >> 16) & 255; }
     return fill;
+}
+
+// The capture loop's crop (P5 F3, TD-27): w x h pixels at (x, y) of a frame src_w pixels wide,
+// with bpp 4 (QEMU's VNC framebuffer: B,G,R,X) or 3 (a screendump: R,G,B), into opaque BGRA rows of
+// w * 4 bytes, the byte order of wl_shm ARGB8888. VNC's X byte is undefined, so alpha is set here,
+// in the same pass as the copy. The caller keeps the rectangle inside the frame.
+inline void crop_opaque_bgra(uint8_t* dst, const uint8_t* src, int src_w, int bpp, int x, int y, int w, int h) {
+    for (int row = 0; row < h; ++row) {
+        const uint8_t* s = src + (static_cast<size_t>(y + row) * src_w + x) * bpp;
+        uint8_t* d = dst + static_cast<size_t>(row) * w * 4;
+        if (bpp == 4)   // whole words: GCC vectorizes this, not the byte-wise form (3x slower, P5.md F3)
+            for (int c = 0; c < w; ++c) {
+                uint32_t p;
+                std::memcpy(&p, s + c * 4, 4);
+                p |= std::endian::native == std::endian::little ? 0xFF000000u : 0xFFu;   // byte 3
+                std::memcpy(d + c * 4, &p, 4);
+            }
+        else
+            for (int c = 0; c < w; ++c, s += 3, d += 4) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255; }
+    }
 }
 
 // Clip premultiplied BGRA geometrically. The pixels outside a Mac window can
