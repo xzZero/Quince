@@ -91,7 +91,9 @@ WSMac history: see upstream.
 ### P8
 
 - **L-801 Kernel-7.0 workaround is tested on 7.0.0-34 and 7.0.0-44 only.** With `QUINCE_REIMS_KERNEL_70=1` the shipped patches (`qemu-reims-kernel70.patch`, `reims-ctl-kernel70.patch`) keep guest RAM on 4 KiB pages and accept Linux below 7.2 (L-001). Below 7.0 it is unknown. Workaround: use kernel 7.0.0-34 or -44, or 7.2 or later. Fix: retest on other kernels as hosts report them.
+- **L-802 The release is unsigned.** Assets carry no signature; users check them against `SHA256SUMS-<version>.txt` (published with the draft release; `packaging/verify-release.sh` checks a downloaded set). Workaround: compare the SHA-256 sums. Fix: sign the assets when a signing key exists.
 - **L-804 An AMD GPU needs Linux 7.2 or later.** `AppRun` sets `QUINCE_REIMS_KERNEL_70=1` (the 4 KiB-page workaround, L-801) only when the kernel is below 7.2 and no AMD GPU (vendor `0x1002`) is present, because the workaround is not tested with AMD. With an AMD GPU on a kernel below 7.2 the variable stays unset, reims-ctl refuses the host (L-001), and `AppRun check` prints "AMD GPU found: Quince needs Linux 7.2 or later with it (L-804)". Workaround: use Linux 7.2 or later, or select a non-AMD GPU. Fix: retest the workaround on AMD hosts as they report.
+- **L-805 The release fetches appimagetool and the AppImage runtime from "continuous" URLs.** `release.yml` downloads `appimagetool-x86_64.AppImage` and `runtime-x86_64` from the AppImage projects' `continuous` releases and checks them against the SHA-256 pins in `packaging/build-appimage.sh`. Upstream replaces those assets without notice; the release then fails at "Fetch pinned AppImage tools" until the pins are re-verified or the tools are hosted elsewhere. Workaround: re-pin after checking the new assets. Fix: host the pinned files (owner decision, HUMAN-QUEUE P8-W1).
 
 ## Resolved
 

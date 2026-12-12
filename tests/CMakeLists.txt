@@ -213,6 +213,7 @@ target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
 target_compile_definitions(quince_clipboard_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(quince_clipboard_tests wsmac_fake_ssh)
 add_test(NAME quince_clipboard_tests COMMAND quince_clipboard_tests)
+add_test(NAME quince_packaging_release_workflow COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-tests.sh" "${PROJECT_SOURCE_DIR}")
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)
@@ -222,6 +223,7 @@ target_compile_definitions(wsmac_paths_tests PRIVATE WSMAC_PATHS_VECTORS="${CMAK
 add_test(NAME wsmac_paths_tests COMMAND wsmac_paths_tests)
 list(APPEND _sh_registered wsmacpath-tests.sh quince-debug-tests.sh)
 list(APPEND _sh_registered packaging-patches-tests.sh notices-tests.sh qemu-gate-tests.sh appimage-apprun-tests.sh verify-release-tests.sh packaging-checklist-tests.sh appimage-build-tests.sh source-bundle-tests.sh)
+list(APPEND _sh_registered release-workflow-tests.sh)
 add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmacpath-tests.sh"
     "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmacpath.sh" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
