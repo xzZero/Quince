@@ -232,10 +232,12 @@ int main() {
     CHECK(status(get("/t/Quince-share/hl")) == 403 && status(req("HEAD", "/t/Quince-share/hl")) == 403);
     CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) >= 403 && !fs::exists(tmpA / "hl2"));
     CHECK(propfind_names("/t/Quince-share/").count("hl") == 0 && propfind_names("/t/Quince-share/").count("plain.txt") == 1);
+    CHECK(status(req("PROPFIND", "/t/Quince-share/hl", "Depth: 0")) == 403);   // no size/mtime of a hard link
     // [automount] allowHardLinks on: served, copied and listed as before L-106; off again: refused.
     CHECK(!server.allow_hard_links());
     server.set_allow_hard_links(true);
     CHECK(get("/t/Quince-share/hl").find("PRIVATE KEY") != std::string::npos && propfind_names("/t/Quince-share/").count("hl") == 1);
+    CHECK(status(req("PROPFIND", "/t/Quince-share/hl", "Depth: 0")) == 207);
     CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) == 201 && fs::exists(tmpA / "hl2"));
     server.set_allow_hard_links(false);
     CHECK(status(get("/t/Quince-share/hl")) == 403);

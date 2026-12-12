@@ -22,6 +22,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -38,6 +39,10 @@ enum class InstallKind { Dmg, Pkg, Archive, App };   // Archive: .zip .tar .tar.
 // The one extension list (round 6, I6): lower-cased match on the name only, no file check.
 // check_install_source uses it; P3's quince-launch --install and the Open With handler call it too.
 std::optional<InstallKind> install_kind_of(const std::filesystem::path& p);
+
+// L-104: every entry under the held folder fd as relative path -> "dev:ino", walked by openat/fstatat
+// (no path, symlinks never followed). False if a regular file has nlink > 1, or on any error.
+bool snapshot_tree(int dirfd, std::map<std::string, std::string>& out, const std::string& prefix = "");
 
 struct InstallSource {
     std::filesystem::path canonical;   // realpath of the request path

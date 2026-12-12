@@ -326,7 +326,11 @@ int main() {
     // forward holds off the idle pause, and /api/forwards lists the ports.
     wsm::runtime::PortForwarder forwarder(
         guest_ssh, wsm::runtime::spawn_owned_ssh, [&] { return guest_link.connected(); },
-        [] { return wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()); },
+        [&] {   // the forwarder reads this every loop, so a hand edit of allowHardLinks lands within a few seconds while it runs, otherwise at next start
+            auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+            share.set_allow_hard_links(cfg.automount_allow_hard_links);
+            return cfg;
+        },
         [&](const std::string& s) { wsm::runtime::append_log(runtime_log, "forward: " + s + "\n"); });
     ctx.forwarded_ports = [&] { return forwarder.forwarded(); };
     ctx.extra_busy = [&] { return forwarder.active(); };
