@@ -1234,18 +1234,23 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // #rrggbb), as lines in runtime/config/theme. Per-user UI state, so not a quince.conf key. The colour style is one of
     // five names (styles.css data-style; orchard is the default); any other value, such as an old "fluent", reads as orchard.
     const auto theme_file = std::filesystem::path(ctx.root) / "runtime/config/theme";
-    const auto valid_style = [](std::string v) {
+    const auto lower = [](std::string v) {
         for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return v;
+    };
+    const auto valid_style = [lower](const std::string& s) {
+        const auto v = lower(s);
         return v == "orchard" || v == "pear" || v == "graphite" || v == "evergreen" || v == "high-contrast";
     };
-    const auto read_theme = [theme_file, valid_style] {
+    const auto read_theme = [theme_file, valid_style, lower] {
         json t{{"theme", "system"}, {"accent", "system"}, {"style", "orchard"}};
         std::ifstream in(theme_file);
         for (std::string line; std::getline(in, line);) {
             const auto eq = line.find('=');
             if (eq == std::string::npos) continue;
             const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent" || (k == "style" && valid_style(v))) t[k] = v;
+            if (k == "theme" || k == "accent") t[k] = v;
+            if (k == "style" && valid_style(v)) t[k] = lower(v);   // a hand-edited "Pear" reads as "pear"
         }
         return t;
     };

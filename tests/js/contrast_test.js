@@ -16,6 +16,14 @@ function tokens(selector) {
   for (const m of body.matchAll(/(--[\w-]+):\s*(#[0-9a-fA-F]{6})\b/g)) out[m[1]] = m[2].toLowerCase();
   return out;
 }
+// A style block holds #rrggbb colours only (and --bw): any other value would be skipped above and Orchard's checked instead.
+const nonHex = (body) => [...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].filter((m) => m[1] !== "--bw" && !/^#[0-9a-fA-F]{6}$/.test(m[2].trim())).map((m) => m[1] + ": " + m[2]);
+check(JSON.stringify(nonHex(":root[data-style=\"x\"] {\n  --ink: #ccc; --ink-2: grey; --bg: rgb(0, 0, 0); --card: #ffffff80; --bw: 2px; --layer: #ffffff;\n}")) ===
+  JSON.stringify(["--ink: #ccc", "--ink-2: grey", "--bg: rgb(0, 0, 0)", "--card: #ffffff80"]), "nonHex finds every non-#rrggbb value");
+const styleBlocks = [...css.matchAll(/\n(:root\[data-style="[^"]+"\][^{]*) \{([^}]*)\}/g)];
+check(styleBlocks.length === 8, "eight style blocks (four styles, light and dark): " + styleBlocks.length);
+for (const m of styleBlocks)
+  check(nonHex(m[2]).length === 0, `${m[1]}: only #rrggbb values: ${nonHex(m[2])}`);
 const STYLES = ["orchard", "pear", "graphite", "evergreen", "high-contrast"];
 const root = tokens(":root"), rootDark = tokens(':root[data-theme="dark"]');
 // The cascade: a style's light block has the dark block's specificity and comes after it, so its dark block must set

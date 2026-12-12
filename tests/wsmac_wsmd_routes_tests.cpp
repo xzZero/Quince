@@ -1266,6 +1266,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(theme().at("style") == "orchard" && theme().at("accent") == "#3fb6ff");
         std::ofstream(fs::path(ctx.root) / "runtime/config/theme") << "theme=dark\naccent=system\nstyle=fluent\n";
         CHECK(theme().at("style") == "orchard" && theme().at("theme") == "dark");
+        std::ofstream(fs::path(ctx.root) / "runtime/config/theme") << "theme=dark\naccent=system\nstyle=Pear\n";
+        CHECK(theme().at("style") == "pear");   // a hand-edited name in any case reads lowercased
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light","accent":"#3fb6ff"})")).status == 200);
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
         for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
