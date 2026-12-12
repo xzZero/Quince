@@ -18,6 +18,7 @@
 #include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/window_pixels.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -38,6 +40,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <vector>
 
@@ -475,6 +478,42 @@ uint64_t image_bytes(const fs::path& disk) {
     return chain.empty() ? 0 : chain[0].value("actual-size", 0ull);
 }
 
+// P5 F3: the capture loop's per-window crop on this host, offline (no VM, no API), ms per crop.
+// "two_pass" is the VNC crop before F3 (row memcpy, then a second pass over the window setting
+// alpha); "fused" is crop_opaque_bgra (one pass); "rgb" is the screendump (R,G,B) crop; "memcpy"
+// is the floor (rows copied, alpha left as is). Source: a 2880x1800 guest framebuffer.
+json pixel_bench(int reps) {
+    const int fw = 2880, fh = 1800;
+    std::vector<uint8_t> fb(static_cast<size_t>(fw) * fh * 4), rgb(static_cast<size_t>(fw) * fh * 3);
+    for (size_t i = 0; i < fb.size(); ++i) fb[i] = static_cast<uint8_t>(i * 31);
+    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<uint8_t>(i * 17);
+    volatile uint8_t sink = 0;   // keeps the compiler from dropping a crop
+    json out;
+    for (const auto& [label, w, h] : {std::tuple{"full_2880x1800", 2880, 1800}, {"window_1600x1000", 1600, 1000}, {"window_641x479", 641, 479}}) {
+        const int x = fw - w, y = fh - h;
+        const size_t stride = static_cast<size_t>(w) * 4;
+        std::vector<uint8_t> px(stride * h);
+        auto time = [&](auto&& crop) {
+            std::vector<double> ms;
+            for (int r = 0; r < reps; ++r) {
+                const auto t = Clock::now();
+                crop();
+                ms.push_back(ms_since(t));
+                sink = sink + px[px.size() - 1];
+            }
+            return summary_json(summarize(ms));
+        };
+        const auto memcpy_rows = [&] {
+            for (int row = 0; row < h; ++row) std::memcpy(&px[row * stride], &fb[((static_cast<size_t>(y) + row) * fw + x) * 4], stride);
+        };
+        out[label] = {{"memcpy", time(memcpy_rows)},
+                      {"two_pass", time([&] { memcpy_rows(); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255; })},
+                      {"fused", time([&] { wsm::runtime::crop_opaque_bgra(px.data(), fb.data(), fw, 4, x, y, w, h); })},
+                      {"rgb", time([&] { wsm::runtime::crop_opaque_bgra(px.data(), rgb.data(), fw, 3, x, y, w, h); })}};
+    }
+    return out;
+}
+
 json run_scenario(const std::string& name, const std::vector<std::string>& a, const Install& in) {
     if (name == "api") {
         std::vector<double> health, status;
@@ -615,7 +654,7 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
 int main(int argc, char** argv) {
     std::vector<std::string> a(argv + 1, argv + argc);
     if (a.empty() || a[0] == "--help") {
-        std::cout << "usage: quince-bench <idle|frames|keys|launch|api|trace|setup-phases|boot|disk> [options] [--label <text>] [--out <file>]\n"
+        std::cout << "usage: quince-bench <idle|frames|keys|launch|api|trace|setup-phases|pixels|boot|disk> [options] [--label <text>] [--out <file>]\n"
                      "See docs/roadmap/reports/P5-bench/README.md.\n";
         return a.empty() ? 2 : 0;
     }
@@ -629,6 +668,8 @@ int main(int argc, char** argv) {
         double total = 0;
         for (const auto& [k, v] : phases) total += v;
         result["metrics"] = {{"seconds", phases}, {"total_s", total}};
+    } else if (scenario == "pixels") {
+        result["metrics"] = pixel_bench(static_cast<int>(num(a, "--reps", 50)));   // offline: no API, no env
     } else {
         g_root = wsm::core::resolve_wsm_root();
         const auto token = g_root.empty() ? std::nullopt : wsm::core::read_api_token(g_root);

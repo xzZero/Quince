@@ -133,6 +133,39 @@ int main() {
         CHECK(f[0] == 236 && f[1] == 236 && f[2] == 236 && f[3] == 255);
     }
 
+    // P5 F3 (TD-27): crop_opaque_bgra, the capture loop's crop. Source pixel i has the bytes
+    // i*4+0..3 (VNC: B,G,R,X with X never 255) or i*3+0..2 (screendump: R,G,B).
+    {
+        const int fw = 7, fh = 5;                           // odd width; a crop leaves row padding
+        std::vector<uint8_t> bgrx(static_cast<size_t>(fw) * fh * 4), rgb(static_cast<size_t>(fw) * fh * 3);
+        for (size_t i = 0; i < bgrx.size(); ++i) bgrx[i] = static_cast<uint8_t>(i % 4 == 3 ? i % 255 / 2 : i);
+        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = static_cast<uint8_t>(i * 7 + 1);
+        const int x = 1, y = 2, w = 5, h = 3;              // odd crop width, inside the frame
+        std::vector<uint8_t> out(static_cast<size_t>(w) * h * 4, 0xAA);
+        crop_opaque_bgra(out.data(), bgrx.data(), fw, 4, x, y, w, h);
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c) {
+                const uint8_t* s = &bgrx[((static_cast<size_t>(y + r)) * fw + x + c) * 4];
+                const uint8_t* d = &out[(static_cast<size_t>(r) * w + c) * 4];
+                CHECK(d[0] == s[0] && d[1] == s[1] && d[2] == s[2] && d[3] == 255);   // X dropped, opaque
+            }
+        std::fill(out.begin(), out.end(), 0xAA);
+        crop_opaque_bgra(out.data(), rgb.data(), fw, 3, x, y, w, h);
+        for (int r = 0; r < h; ++r)
+            for (int c = 0; c < w; ++c) {
+                const uint8_t* s = &rgb[((static_cast<size_t>(y + r)) * fw + x + c) * 3];
+                const uint8_t* d = &out[(static_cast<size_t>(r) * w + c) * 4];
+                CHECK(d[0] == s[2] && d[1] == s[1] && d[2] == s[0] && d[3] == 255);   // R,G,B -> B,G,R,A
+            }
+        // A 1-pixel crop at the last column and row: no read or write past either buffer.
+        std::vector<uint8_t> one(4, 0);
+        crop_opaque_bgra(one.data(), bgrx.data(), fw, 4, fw - 1, fh - 1, 1, 1);
+        const uint8_t* last = &bgrx[bgrx.size() - 4];
+        CHECK(one[0] == last[0] && one[1] == last[1] && one[2] == last[2] && one[3] == 255);
+        crop_opaque_bgra(one.data(), rgb.data(), fw, 3, fw - 1, fh - 1, 1, 1);
+        CHECK(one[0] == rgb[rgb.size() - 1] && one[1] == rgb[rgb.size() - 2] && one[2] == rgb[rgb.size() - 3] && one[3] == 255);
+    }
+
     std::cout << "window_pixels tests passed\n";
     return 0;
 }
