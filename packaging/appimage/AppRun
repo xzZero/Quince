@@ -5,7 +5,8 @@
 set -u
 APPDIR=${APPDIR:-$(dirname "$(readlink -f "$0")")}
 export APPDIR
-export REIMS_CTL_QEMU=$APPDIR/usr/lib/quince/runtime/bin/qemu-system-x86_64
+# The wrapper (A1): it gives QEMU, and the qemu-img reims-ctl finds beside it, the bundled libraries.
+export REIMS_CTL_QEMU=$APPDIR/usr/lib/quince/bin/qemu-system-x86_64
 tools="quince quinced quince-manager quince-launch quince-debug"
 unit=quinced.service
 

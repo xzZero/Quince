@@ -97,6 +97,18 @@ mkcase no_copyright 'rm "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1/copyri
 mkcase no_notice 'rm "$c/tree/usr/share/quince/licenses/NOTICE"'; expect no_notice 1 "FAIL notices"
 mkcase updater 'printf "\177ELF\0https://api.github.com/repos/x/y/releases/latest\0" >"$c/tree/usr/bin/u"'; expect updater 1 "FAIL no updater"
 mkcase bad_runtime : 'echo other >"$c/dir/$APP"; ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )'; expect bad_runtime 1 "FAIL runtime"
+# appimagetool_runtime: a real-shaped runtime (ELF with .digest_md5 and .upd_info). appimagetool fills .digest_md5,
+# so the pin is compared with it zeroed; an all-zero .upd_info (several dump lines) is no update information.
+rtpost() { # UPD: .upd_info content file
+  head -c 16 /dev/zero >"$t/d0"; printf '0123456789abcdef' >"$t/d1"; head -c 1024 /dev/zero >"$t/u0"
+  objcopy --add-section .digest_md5="$t/d0" --add-section .upd_info="${UPD:-$t/u0}" "$(type -P true)" "$t/rt"
+  echo "RUNTIME_SHA256=$(h "$t/rt")" >"$c/root/packaging/build-appimage.sh"
+  objcopy --update-section .digest_md5="$t/d1" "$t/rt" "$c/dir/$APP"
+  ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )
+}
+mkcase appimagetool_runtime : rtpost; expect appimagetool_runtime 0 "PASS runtime" "PASS no updater"
+{ printf 'https://x/y.zsync'; head -c 1007 /dev/zero; } >"$t/u1"
+UPD=$t/u1 mkcase runtime_upd_info : rtpost; expect runtime_upd_info 1 "FAIL no updater"
 mkcase version_mismatch 'sed -i "s/alpha.1/alpha.2/" "$c/tree/usr/bin/quince"'; expect version_mismatch 1 "FAIL version"
 mkcase cmake_mismatch 'echo "project(Quince VERSION 0.2.0 LANGUAGES C)" >"$c/root/CMakeLists.txt"'; expect cmake_mismatch 1 "FAIL version"
 mkcase gate_fail 'echo changed >"$c/tree/usr/lib/quince/runtime/bin/qemu-img"'; expect gate_fail 1 "FAIL package"

@@ -144,8 +144,9 @@ inline std::filesystem::path stable_tool_path(std::string_view tool) {
     return std::filesystem::equivalent(link, image, ec) && !ec ? link : std::filesystem::path();
 }
 
-// reims-ctl, reims-util or qemu-img: the AppImage's bundled copy (<exe_dir>/../lib/quince/runtime/bin)
-// when it is an executable file, else the root's dev path. Empty for any other name.
+// reims-ctl, reims-util or qemu-img: the AppImage's bundled copy when it is an executable file, else the
+// root's dev path. Empty for any other name. The bundled copy is <exe_dir>/../lib/quince/bin/<name>, the
+// wrapper that gives a tool the bundled libraries (P8 A1), or else <exe_dir>/../lib/quince/runtime/bin/<name>.
 inline std::filesystem::path tool_path(std::string_view name, const std::filesystem::path& root) {
     std::filesystem::path dev;
     if (name == "reims-ctl" || name == "reims-util") dev = root / "cache/cargo/bin" / name;
@@ -153,9 +154,11 @@ inline std::filesystem::path tool_path(std::string_view name, const std::filesys
     else return {};
     const auto dir = exe_dir();
     if (!dir.empty()) {
-        const auto bundled = dir.parent_path() / "lib" / wsm::product::kDataDirName / "runtime/bin" / name;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(bundled, ec) && access(bundled.c_str(), X_OK) == 0) return bundled;
+        for (const char* sub : {"bin", "runtime/bin"}) {
+            const auto bundled = dir.parent_path() / "lib" / wsm::product::kDataDirName / sub / name;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(bundled, ec) && access(bundled.c_str(), X_OK) == 0) return bundled;
+        }
     }
     return dev;
 }

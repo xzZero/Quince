@@ -123,6 +123,13 @@ int main(int argc, char** argv) {
     chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0644);
     CHECK(run("'" + me + "' --tool-path qemu-img") == "/nonexistent-root/runtime/reims-ctl/qemu/current/bin/qemu-img");
     chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0755);
+    // tool_path_wrapper (P8 A1): the library wrapper in lib/quince/bin wins over the real binary.
+    fs::create_directories(app / "lib/quince/bin");
+    std::ofstream(app / "lib/quince/bin/qemu-img") << "#!/bin/sh\n";
+    chmod((app / "lib/quince/bin/qemu-img").c_str(), 0755);
+    const std::string wrapped = run("'" + me + "' --tool-path qemu-img");
+    CHECK(!wrapped.empty() && fs::equivalent(wrapped, app / "lib/quince/bin/qemu-img"));
+    fs::remove(app / "lib/quince/bin/qemu-img");
     const std::string assets = run("'" + (app / "bin/wsmac_product_tests").string() + "' --asset-dir");
     CHECK(!assets.empty() && fs::path(assets).lexically_normal() == fs::path(assets) && fs::equivalent(assets, app / "share/quince"));
 

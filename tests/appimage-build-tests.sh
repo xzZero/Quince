@@ -31,20 +31,31 @@ mkdir -p "$t/bundle"; echo src >"$t/bundle/SOURCES.txt"
 
 # Stubs: ldd and readelf answer from fixtures named after the file; file answers for the runtime.
 fx=$t/fx; s=$t/stub; mkdir -p "$fx" "$s" "$t/lib"
-printf '#!/bin/bash\ncat "%s/${1##*/}.ldd" 2>/dev/null; exit 0\n' "$fx" >"$s/ldd"
+# The ldd stub honours LD_LIBRARY_PATH (its first entry) like the loader does, unless FAKE_NOLD is set.
+cat >"$s/ldd" <<S
+#!/bin/bash
+l=\${LD_LIBRARY_PATH%%:*}
+while read -r n a p rest; do
+  [[ \$a == '=>' && -n \$l && -z \${FAKE_NOLD:-} && -e \$l/\$n ]] && p=\$l/\$n
+  printf '\t%s %s %s %s\n' "\$n" "\$a" "\$p" "\$rest"
+done < <(cat "$fx/\${1##*/}.ldd" 2>/dev/null)
+S
 printf '#!/bin/bash\ncat "%s/${2##*/}.dyn" 2>/dev/null; exit 0\n' "$fx" >"$s/readelf"
 printf '#!/bin/bash\ncat "%s/runtime.file"\n' "$fx" >"$s/file"
 chmod 755 "$s"/*
-for l in libc.so.6 libvulkan.so.1 libfoo.so.1 libstdc++.so.6; do echo "$l" >"$t/lib/$l"; done
+for l in libc.so.6 libvulkan.so.1 libfoo.so.1 libbaz.so.1 libonlyvk.so.1 libstdc++.so.6; do echo "$l" >"$t/lib/$l"; done
 ldd_line() { printf '\t%s => %s (0x00007f0000000000)\n' "$1" "$t/lib/$1"; }
-{ printf '\tlinux-vdso.so.1 (0x00007ffd00000000)\n'; ldd_line libc.so.6; ldd_line libvulkan.so.1; ldd_line libfoo.so.1
+need() { local o=$1; shift; printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' "$@" >>"$fx/$o.dyn"; }
+# qemu-system-x86_64 -> libfoo (bundled) -> libbaz (bundled, indirect); libvulkan (excluded) -> libonlyvk (not bundled).
+{ printf '\tlinux-vdso.so.1 (0x00007ffd00000000)\n'; for l in libc.so.6 libvulkan.so.1 libfoo.so.1 libbaz.so.1 libonlyvk.so.1; do ldd_line $l; done
   printf '\t/lib64/ld-linux-x86-64.so.2 (0x00007f0000000000)\n'; } >"$fx/qemu-system-x86_64.ldd"
-ldd_line libc.so.6 >"$fx/reims-ctl.ldd"   # only excluded libraries: no RUNPATH needed
 echo ' 0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN/../lib]' >"$fx/qemu-system-x86_64.dyn"
-for n in quince quinced quince-launch quince-debug; do
-  printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' libstdc++.so.6 libc.so.6 >"$fx/$n.dyn"
-done
-printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\n' libwebkitgtk-6.0.so.4 libgtk-4.so.1 libglib-2.0.so.0 >"$fx/quince-manager.dyn"
+need qemu-system-x86_64 libc.so.6 libvulkan.so.1 libfoo.so.1
+need libfoo.so.1 libbaz.so.1 libc.so.6
+need libvulkan.so.1 libonlyvk.so.1
+ldd_line libc.so.6 >"$fx/reims-ctl.ldd"; need reims-ctl libc.so.6   # only excluded libraries: no RUNPATH, no wrapper
+for n in quince quinced quince-launch quince-debug; do need $n libstdc++.so.6 libc.so.6; done
+need quince-manager libwebkitgtk-6.0.so.4 libgtk-4.so.1 libglib-2.0.so.0
 printf '# upstream excludelist\nlibc.so.6\n\nlibstdc++.so.6\n' >"$t/excludelist"
 
 # Licence inputs for copy-notices.sh (as in notices-tests.sh).
@@ -101,9 +112,22 @@ for p in AppRun quince.desktop quince.png usr/bin/quince usr/bin/quinced usr/bin
   [[ -e $st/$p ]] || fail "dry_ok: stage lacks $p"
 done
 [[ -x $st/AppRun ]] || fail "dry_ok: AppRun not executable"
-# appimage_no_excluded_libs
-[[ -f $st/usr/lib/quince/runtime/lib/libfoo.so.1 ]] || fail "appimage_no_excluded_libs: libfoo.so.1 not staged"
-for l in libc.so.6 libvulkan.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
+# appimage_no_excluded_libs, and the walk: libbaz (through libfoo) is bundled, libonlyvk (only through libvulkan) is not.
+for l in libfoo.so.1 libbaz.so.1; do [[ -f $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l not staged"; done
+for l in libc.so.6 libvulkan.so.1 libonlyvk.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
+# appimage_lib_wrapper: QEMU's tools (qemu-img beside QEMU for reims-ctl) and any ELF loading bundled libraries get one; it adds runtime/lib and execs the real binary.
+w=$st/usr/lib/quince/bin
+[[ -x $w/qemu-system-x86_64 && -x $w/qemu-img && ! -e $w/reims-ctl && ! -e $w/reims-util ]] || fail "appimage_lib_wrapper: wrappers $(ls "$w" 2>/dev/null | tr '\n' ' ')"
+grep -q LD_LIBRARY_PATH "$st/AppRun" && fail "appimage_lib_wrapper: AppRun mentions LD_LIBRARY_PATH"
+if [[ -x $w/qemu-system-x86_64 ]]; then
+  real=$st/usr/lib/quince/runtime/bin/qemu-system-x86_64; cp "$real" "$t/real.bak"
+  printf '#!/bin/sh\necho "LD=$LD_LIBRARY_PATH ARGS=$*"\n' >"$real"
+  got=$(LD_LIBRARY_PATH=/host/x sh "$w/qemu-system-x86_64" -a 'b c')
+  [[ $got == "LD=$(readlink -f "$w")/../runtime/lib:/host/x ARGS=-a b c" ]] || fail "appimage_lib_wrapper: got '$got'"
+  got=$(env -u LD_LIBRARY_PATH sh "$w/qemu-system-x86_64")
+  [[ $got == "LD=$(readlink -f "$w")/../runtime/lib ARGS=" ]] || fail "appimage_lib_wrapper (no LD_LIBRARY_PATH): got '$got'"
+  cp "$t/real.bak" "$real"
+fi
 # appimage_asset_tree
 for sub in guest manager icons; do
   diff -r "$b/share/quince/$sub" "$st/usr/share/quince/$sub" >/dev/null || fail "appimage_asset_tree: $sub differs from the build"
@@ -114,9 +138,11 @@ bash "$root/tests/quince-asset-tree-tests.sh" "$st/usr/share/quince" "$root/test
 
 # appimage_runpath: a runtime ELF that pulls a bundled library without $ORIGIN/../lib, and a usr/bin stub
 # that needs a library that is not excluded.
-ldd_line libfoo.so.1 >"$fx/qemu-img.ldd"
+ldd_line libfoo.so.1 >"$fx/qemu-img.ldd"; need qemu-img libfoo.so.1
 expect runpath_missing 1 "qemu-img"
-rm "$fx/qemu-img.ldd"
+rm "$fx/qemu-img.ldd" "$fx/qemu-img.dyn"
+# appimage_libs_in_bundle: under the wrapper's LD_LIBRARY_PATH a bundled library still loads from the host -> 1.
+FAKE_NOLD=1 expect libs_not_in_bundle 1 "not the bundle"
 printf ' 0x0000000000000001 (NEEDED)             Shared library: [libfoo.so.1]\n' >>"$fx/quince-launch.dyn"
 expect usr_bin_needs 1 "quince-launch.*libfoo.so.1"
 exit $rc

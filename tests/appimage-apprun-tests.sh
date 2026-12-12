@@ -73,7 +73,7 @@ out=$(ar QUINCE_TEST_UNAME=7.2.0-1 -- check); grep -q L-804 <<<"$out" && fail "a
 rm -rf "$t/sys/class/drm/card2"
 # apprun_no_ld_library_path
 has "$(ar ARGV0=quince -- )" "LD=unset" no-ld
-has "$(ar ARGV0=quince -- )" "QEMU=$A/usr/lib/quince/runtime/bin/qemu-system-x86_64" qemu-env
+has "$(ar ARGV0=quince -- )" "QEMU=$A/usr/lib/quince/bin/qemu-system-x86_64" qemu-env
 
 # install_unit_execstart
 mkdir -p "$(dirname "$DEST")"; echo old >"$DEST"; 

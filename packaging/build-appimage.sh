@@ -86,20 +86,47 @@ dyn() { "$READELF" -d "$1" | sed -n "s/.*($2).*\[\(.*\)\]/\1/p"; }
 for f in "$stage"/usr/bin/*; do
   for n in $(dyn "$f" NEEDED); do excluded "$n" || die "usr/bin/${f##*/} needs $n, which is neither excluded nor a system prerequisite"; done
 done
+# A runtime ELF's closure walks DT_NEEDED from the ELF and stops at excluded libraries, so a library reached
+# only through a host one (libsystemd's libcap, ...) is not bundled. ldd gives each name's path.
+wrap=$stage/usr/lib/quince/bin
 for f in "$rt"/bin/*; do
   is_elf "$f" || continue
-  out=$("$LDD" "$f") || die "ldd ${f#"$stage"/} failed"
-  bundled=
+  rel=${f#"$stage"/}
+  out=$(env -u LD_LIBRARY_PATH "$LDD" "$f") || die "ldd $rel failed"
+  unset where seen; declare -A where=() seen=()
   while read -r n arrow p _; do
     [[ $arrow == '=>' ]] || continue
-    [[ $p == not ]] && die "${f#"$stage"/} needs $n: not found"
-    excluded "$n" && continue
-    [[ -e $rt/lib/$n ]] || cp -L "$p" "$rt/lib/$n"
-    bundled=1
+    [[ $p == not ]] && die "$rel needs $n: not found"
+    where[$n]=$p
   done <<<"$out"
-  # Only an ELF that loads bundled libraries needs the RUNPATH (the Rust tools link only excluded ones).
-  [[ -z $bundled ]] || [[ ":$(dyn "$f" RUNPATH):" == *':$ORIGIN/../lib:'* ]] \
-    || die "${f#"$stage"/} loads bundled libraries but its RUNPATH lacks \$ORIGIN/../lib"
+  todo=($(dyn "$f" NEEDED)) bundled=
+  while (( ${#todo[@]} )); do
+    n=${todo[0]}; todo=("${todo[@]:1}")
+    [[ -z ${seen[$n]:-} ]] || continue
+    seen[$n]=1
+    excluded "$n" && continue
+    [[ -n ${where[$n]:-} ]] || die "$rel needs $n, which ldd did not resolve"
+    [[ -e $rt/lib/$n ]] || cp -L "${where[$n]}" "$rt/lib/$n"
+    bundled=1
+    todo+=($(dyn "$rt/lib/$n" NEEDED))
+  done
+  [[ -z $bundled ]] || [[ ":$(dyn "$f" RUNPATH):" == *':$ORIGIN/../lib:'* ]] || die "$rel loads bundled libraries but its RUNPATH lacks \$ORIGIN/../lib"
+  # QEMU's own tools are all wrapped: reims-ctl takes qemu-img from beside REIMS_CTL_QEMU (the wrapper dir).
+  # The Rust tools link only excluded libraries and stay unwrapped (reims-ctl's host children must not see the bundle).
+  [[ -n $bundled || ${f##*/} == qemu-* ]] || continue
+  # RUNPATH reaches only direct dependencies: the wrapper's LD_LIBRARY_PATH reaches the rest, for this process
+  # tree alone (never AppRun: quinced's host tools must not load bundled libraries).
+  mkdir -p "$wrap"
+  printf '%s\n' '#!/bin/sh' "# Quince: runs the bundled ${f##*/} with the bundle's libraries (P8 A1)." \
+    'here=$(dirname "$(readlink -f "$0")")' \
+    'LD_LIBRARY_PATH="$here/../runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' 'export LD_LIBRARY_PATH' \
+    "exec \"\$here/../runtime/bin/${f##*/}\" \"\$@\"" >"$wrap/${f##*/}"
+  chmod 755 "$wrap/${f##*/}"
+  # With that LD_LIBRARY_PATH, every bundled library must load from the bundle.
+  while read -r n arrow p _; do
+    [[ $arrow == '=>' && -n ${seen[$n]:-} ]] || continue
+    excluded "$n" || [[ $p == "$rt/lib/$n" ]] || die "$rel: $n loads from $p, not the bundle, under the wrapper"
+  done < <(LD_LIBRARY_PATH=$rt/lib "$LDD" "$f")
 done
 
 bash "$root/packaging/copy-notices.sh" "$stage" "$ver"

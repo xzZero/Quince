@@ -106,7 +106,7 @@ done_check package
 upd_info() { # FILE: reasons if it has update information
   local f=$1 dump
   readelf -S "$f" 2>/dev/null | grep -q '[.]upd_info' || return 0
-  dump=$(readelf -x .upd_info "$f" 2>/dev/null | grep -E '^ +0x' | cut -c14-48 | tr -d ' ')
+  dump=$(readelf -x .upd_info "$f" 2>/dev/null | grep -E '^ +0x' | cut -c14-48 | tr -d ' \n')
   [[ -z ${dump//0/} ]] || no "$app has update information (.upd_info)"
 }
 
@@ -121,8 +121,12 @@ check_runtime() {
   pin=${pins[0]}
   (( have_tree )) || { no "no runtime to check"; return; }
   [[ ${rtlen:-0} =~ ^[0-9]+$ && $rtlen -gt 0 ]] || { no "runtime size unknown"; return; }
-  [[ $(head -c "$rtlen" -- "$dir/$app" | sha256sum | cut -d' ' -f1) == "$pin" ]] || no "the runtime of $app is not the pinned type2-runtime"
   head -c "$rtlen" -- "$dir/$app" >"$work/runtime"
+  # appimagetool writes the image's MD5 into the runtime's .digest_md5 section: zero it before comparing with the pin.
+  local off size
+  read -r off size < <(readelf -S -W "$work/runtime" 2>/dev/null | sed -nE 's/.*[.]digest_md5 +[A-Z]+ +[0-9a-f]+ +([0-9a-f]+) +([0-9a-f]+) .*/\1 \2/p')
+  [[ -z ${off:-} ]] || head -c $((16#$size)) /dev/zero | dd of="$work/runtime" bs=1 seek=$((16#$off)) conv=notrunc status=none
+  [[ $(sha256sum <"$work/runtime" | cut -d' ' -f1) == "$pin" ]] || no "the runtime of $app is not the pinned type2-runtime"
   upd_info "$work/runtime"
 }
 check_runtime; done_check runtime
