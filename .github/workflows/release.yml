@@ -147,9 +147,11 @@ jobs:
 
       - name: Unpack the pinned QEMU build
         run: |
-          [[ $(ls qemu-dl | wc -l) == 1 ]] || { echo "the pinned run has not exactly one qemu-reims artifact"; ls qemu-dl; exit 1; }
+          # A single matched artifact is unpacked straight into qemu-dl/ (no per-artifact folder) by download-artifact v8.
+          mapfile -t tars < <(find qemu-dl -name qemu-reims.tar)
+          [[ ${#tars[@]} == 1 ]] || { echo "the pinned run has not exactly one qemu-reims.tar"; find qemu-dl; exit 1; }
           mkdir -p build   # Configure runs later (after the GUI packages): build/ may not exist yet
-          tar --no-same-owner -xf qemu-dl/*/qemu-reims.tar -C build
+          tar --no-same-owner -xf "${tars[0]}" -C build
 
       # A tree that differs from the manifest fails the release: the artifact is not the pinned one.
       - name: QEMU ship gate
