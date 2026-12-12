@@ -15,6 +15,8 @@ inline constexpr size_t kTextMax = 4096;         // bytes of one text (a key, an
 inline constexpr int kPasteSettleMs = 150;       // Command+V to the restore (X0 measures it)
 inline constexpr int kTextReplyMs = 500;         // the helper's "ok"
 inline constexpr int kTextHelperStartMs = 10000;   // the first reply of a new helper: SSH connect and osascript start
+inline constexpr int kTextFailFastMs = 5000;      // after a helper failure: text is dropped at once, no new helper (review I1)
+inline constexpr size_t kTextQueueMax = 64;      // texts waiting for the helper; more are dropped
 
 // Splits valid UTF-8 on code-point boundaries, at most max_cp code points a chunk.
 inline std::vector<std::string> text_chunks(std::string_view utf8, size_t max_cp = 256) {

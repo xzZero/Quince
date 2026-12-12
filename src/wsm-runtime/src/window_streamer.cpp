@@ -386,13 +386,11 @@ var last = "", n = 0, lastSetup = null;
 // by its length and hash, a few times a second.
 var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
-// P6 N2b: text Quince is typing (transient) never goes to the host; pbKey stays, so the restore sends nothing either.
-function pbTransient() { var ty = pb.types; return !!(ty && !ty.isNil() && ty.containsObject("org.nspasteboard.TransientType")); }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
 while (true) {
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
-    if (key != pbKey && !pbTransient()) {                         // the app copied something: send it to Windows
+    if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
       var d = (t && t.length > 0) ? t.dataUsingEncoding($.NSUTF8StringEncoding) : null;
       if (d && d.length > 0 && d.length <= 1000000)   // the host's cap, in UTF-8 bytes (kClipboardMax)
@@ -432,8 +430,12 @@ void replace_once(std::string& s, std::string_view from, std::string_view to) {
 
 } // namespace
 
-std::string window_script(bool quiet) {
+std::string window_script(bool quiet, bool skip_transient) {
     std::string s = kWindowScript;
+    if (skip_transient) {   // P6 N2b: Quince's own typed text is never sent; pbKey stays, so the restore sends nothing either
+        replace_once(s, "while (true) {", "function pbTransient() { var ty = pb.types; return !!(ty && !ty.isNil() && ty.containsObject(\"org.nspasteboard.TransientType\")); }\nwhile (true) {");
+        replace_once(s, "if (key != pbKey) {", "if (key != pbKey && !pbTransient()) {");
+    }
     if (!quiet) return s;
     replace_once(s, "pbKey = null, pbTick = 0;", "pbKey = null, pbLast = 0, changedAt = 0;");
     replace_once(s, "if (++pbTick % 6 == 0) {", "var now = Date.now();\n  if (now - pbLast >= 300 || now < pbLast) {\n    pbLast = now;");
@@ -645,6 +647,11 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
 // until this text is pasted, so "aöb" arrives as a, ö, b.
 void WindowStreamer::send_text(uint64_t id, std::string utf8) {
     if ((id & kIdBase) == 0 || !text_ok(utf8)) return;
+    // Review I1: right after a helper failure, or with the queue full, the text is dropped at once and
+    // no input waits for it.
+    bool full;
+    { std::lock_guard<std::mutex> lk(text_mu_); full = text_q_.size() >= kTextQueueMax; }
+    if (full || now_ms() < text_fail_until_ms_.load()) { text_dropped(utf8.size(), full ? "queue full" : "helper failed"); return; }
     std::vector<std::string> mods;   // held in macOS when the text came: lifted around Command+V
     {
         std::lock_guard<std::mutex> lk(held_mu_);
@@ -653,30 +660,42 @@ void WindowStreamer::send_text(uint64_t id, std::string utf8) {
     { std::lock_guard<std::mutex> lk(in_mu_); hold_.begin_text(); }
     {
         std::lock_guard<std::mutex> lk(text_mu_);
-        text_q_.push_back({std::move(utf8), std::move(mods)});
-        if (text_busy_) return;   // the running worker takes it next
-        text_busy_ = true;
+        if (!text_stop_) {
+            text_q_.push_back({std::move(utf8), std::move(mods)});
+            if (!text_thread_.joinable()) text_thread_ = std::thread([this] { text_worker(); });
+            text_cv_.notify_one();
+            return;
+        }
     }
-    if (!helper([this] { text_worker(); })) {   // stopping: nothing is pasted, and no input waits for it
-        { std::lock_guard<std::mutex> lk(text_mu_); text_q_.clear(); text_busy_ = false; }
-        std::lock_guard<std::mutex> lk(in_mu_);
-        hold_ = InputHold{};
+    std::lock_guard<std::mutex> lk(in_mu_);   // stopping: nothing is pasted, and no input waits for it
+    hold_ = InputHold{};
+}
+
+// Lengths only, never the text; at most one line a minute.
+void WindowStreamer::text_dropped(size_t bytes, const std::string& why) {
+    {
+        std::lock_guard<std::mutex> lk(text_mu_);
+        if (now_ms() - text_log_ms_ < 60000) return;
+        text_log_ms_ = now_ms();
     }
+    stream_log(root_) << "text: dropped " << bytes << " bytes (" << why << ")\n";
 }
 
 void WindowStreamer::text_worker() {
     for (;;) {
         TextJob job;
         {
-            std::lock_guard<std::mutex> lk(text_mu_);
-            if (text_q_.empty()) { text_busy_ = false; return; }
+            std::unique_lock<std::mutex> lk(text_mu_);
+            text_cv_.wait(lk, [this] { return text_stop_ || !text_q_.empty(); });
+            if (text_stop_) return;
             job = std::move(text_q_.front());
             text_q_.pop_front();
         }
         std::string why;
-        size_t left = job.text.size();
+        size_t left = job.text.size(), ends = 1;
         const int64_t t0 = now_ms();
-        for (const auto& chunk : text_chunks(job.text)) {
+        if (t0 < text_fail_until_ms_.load()) why = "helper failed";   // queued before the failure
+        else for (const auto& chunk : text_chunks(job.text)) {
             if (!text_cmd("S " + b64_encode(chunk), why)) {
                 std::string ignored;
                 if (th_pid_ > 0) text_cmd("R", ignored);   // it may have saved the pasteboard already
@@ -689,17 +708,28 @@ void WindowStreamer::text_worker() {
             left -= chunk.size();
             if (!text_cmd("R", why)) { why = "restore: " + why; break; }   // the helper restores at its EOF too
         }
-        // Latency for the owner session (X0 dropped): queue wait not included. Lengths and times only.
-        if (why.empty()) stream_log(root_) << "text: pasted " << job.text.size() << " bytes in " << now_ms() - t0 << " ms\n";
-        // Never typed as positional keys instead: they could type other characters. Lengths only, never the text.
-        if (!why.empty() && now_ms() - text_log_ms_ >= 60000) {
-            text_log_ms_ = now_ms();
-            stream_log(root_) << "text: dropped " << left << " bytes (" << why << ")\n";
+        if (why.empty()) {   // review M4: one aggregate line a minute (latency for the owner session), no line per paste
+            ++text_pastes_;
+            text_max_ms_ = std::max(text_max_ms_, now_ms() - t0);
+            if (now_ms() - text_stat_ms_ >= 60000) {
+                stream_log(root_) << "text: " << text_pastes_ << " paste(s), max " << text_max_ms_ << " ms\n";
+                text_pastes_ = 0; text_max_ms_ = 0; text_stat_ms_ = now_ms();
+            }
+        } else {
+            // Never typed as positional keys instead: they could type other characters.
+            if (why != "err") {   // the helper failed (review I1): drop every waiting text, fail fast for a while
+                text_fail_until_ms_.store(now_ms() + kTextFailFastMs);
+                std::deque<TextJob> rest;
+                { std::lock_guard<std::mutex> lk(text_mu_); rest.swap(text_q_); }
+                for (const auto& r : rest) left += r.text.size();
+                ends += rest.size();
+            }
+            text_dropped(left, why);
         }
         std::vector<std::string> later;
         {
             std::lock_guard<std::mutex> lk(in_mu_);
-            hold_.end_text();
+            for (size_t i = 0; i < ends; ++i) hold_.end_text();
             later = hold_.release();
             for (auto& e : later) in_q_.push_back(std::move(e));
         }
@@ -1118,7 +1148,13 @@ void WindowStreamer::stop() {
         if (hs.empty()) break;
         for (auto& h : hs) h.thread.join();
     }
-    close_text_helper();   // no text worker is left
+    {
+        std::lock_guard<std::mutex> lk(text_mu_);
+        text_stop_ = true;
+    }
+    text_cv_.notify_all();
+    if (text_thread_.joinable()) text_thread_.join();   // its helper ssh was signalled with the others above
+    close_text_helper();
     std::lock_guard<std::mutex> lk(sh_mu_);
     close_shell();
 }
@@ -1313,7 +1349,8 @@ void WindowStreamer::watch_loop() {
             watch_pid_ = pid;
         }
         if (pid <= 0) { idle(2000); continue; }
-        write_all(in_fd, window_script(load_wsmac_config(wsmac_config_path()).experimental.quiet_watcher));
+        const auto cfg = load_wsmac_config(wsmac_config_path());   // quietWatcher; textInput: skip Quince's own typed text
+        write_all(in_fd, window_script(cfg.experimental.quiet_watcher, cfg.experimental.text_input));
         ::close(in_fd);
 
         std::string acc;

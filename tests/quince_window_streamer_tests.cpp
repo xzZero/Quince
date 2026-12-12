@@ -1190,6 +1190,7 @@ void test_text_channel() {
     const fs::path glog = root / "helper.log";
     std::mutex amu;
     std::vector<std::string> argvs;
+    std::atomic<bool> mute{false};   // review I1: a helper that never answers (a wedged guest)
     const size_t script_len = std::string(kTextHelperScript).size();
     ws.set_spawn_for_tests([&](const std::vector<std::string>& a, int* out, int* in, bool merge) -> pid_t {
         std::string all;
@@ -1197,9 +1198,11 @@ void test_text_channel() {
         { std::lock_guard<std::mutex> l(amu); argvs.push_back(all); }
         std::string sh = "true";
         if (all.find("zsh -s") != std::string::npos) sh = "while IFS= read -r l; do echo \"__WSM_RC__ 0\"; done";
+        else if (all.find("dd bs=1 count=") != std::string::npos && mute.load())
+            sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; exec sleep 60";
         else if (all.find("dd bs=1 count=") != std::string::npos)   // the helper: the script first, then one reply a command
             sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; while IFS= read -r l; do "
-                 "printf '%s\\n' \"$l\" >> '" + glog.string() + "'; case \"$l\" in 'S RkFJTA==') echo err;; *) echo ok;; esac; done";
+                 "printf '%s\\n' \"$l\" >> '" + glog.string() + "'; case \"$l\" in 'S RkFJTA==') echo err;; 'S RElF') exit 0;; *) echo ok;; esac; done";
         return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", sh}, out, in, merge);
     });
     wsm::desktop::HostEvents he;
@@ -1257,7 +1260,8 @@ void test_text_channel() {
                     kq("meta_l", false), kq("shift", true), kq("shift", false), kq("b", true), kq("b", false)}));
     CHECK(wait_until([&] { return slurp(glog).find("\nR\n") != std::string::npos; }, 3000));
     CHECK(slurp(glog) == "S " + wsm::runtime::base64_encode(secret) + "\nR\n");
-    CHECK(wait_until([&] { return slurp(root / "logs" / "window-stream.log").find("text: pasted 4 bytes in ") != std::string::npos; }, 3000));
+    // Review M4: one aggregate line a minute (count, max latency), never a line per paste.
+    CHECK(wait_until([&] { return slurp(root / "logs" / "window-stream.log").find("text: 1 paste(s), max ") != std::string::npos; }, 3000));
     // A German key routed as text takes the same way.
     screen->clear();
     CHECK(key(KEY_Y, true, de_y) && key(KEY_Y, false, de_y));
@@ -1277,6 +1281,35 @@ void test_text_channel() {
     he.text(id, std::string(kTextMax + 1, 'a'));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(slurp(glog) == before);
+    CHECK(slurp(root / "logs" / "window-stream.log").find(" bytes in ") == std::string::npos);
+    // Review I1: the helper dies: the text is dropped, and for 5 s new text is dropped at once (no new helper,
+    // no held input). Then a helper that never answers: three queued texts free the input after one timeout.
+    const auto helpers = [&] {
+        std::lock_guard<std::mutex> l(amu);
+        return std::count_if(argvs.begin(), argvs.end(), [](const std::string& s) { return s.find("osascript") != std::string::npos; });
+    };
+    CHECK(helpers() == 1);   // one helper for every text so far (it lives on the worker thread: PDEATHSIG)
+    mute = true;
+    screen->clear();
+    he.text(id, "DIE");   // the running helper is told to exit below; it ends without a reply
+    CHECK(key(KEY_C, true) && key(KEY_C, false));
+    CHECK(screen->sent(kq("c", false), 3000));
+    const auto n0 = helpers();
+    screen->clear();
+    const auto t0 = std::chrono::steady_clock::now();
+    he.text(id, "q");
+    CHECK(key(KEY_D, true) && key(KEY_D, false));
+    CHECK(screen->sent(kq("d", false), 1000));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1) && helpers() == n0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+    screen->clear();
+    const auto t1 = std::chrono::steady_clock::now();
+    he.text(id, "1"); he.text(id, "2"); he.text(id, "3");
+    CHECK(key(KEY_E, true) && key(KEY_E, false));
+    CHECK(screen->sent(kq("e", false), 14000));
+    const auto waited = std::chrono::steady_clock::now() - t1;
+    CHECK(waited >= std::chrono::milliseconds(kTextHelperStartMs - 500) && waited < std::chrono::milliseconds(kTextHelperStartMs + 3000));
+    CHECK(helpers() == n0 + 1 && all_qmp().find(kq("meta_l", true)) == std::string::npos);
     ws.stop();
     // text_never_in_argv: no argv holds the text or its base64; the log holds no text.
     {

@@ -56,12 +56,12 @@ static int keys_after_text_wait() {
 }
 
 static int paste_releases_held_modifiers() {
-    const auto k = paste_keys({"shift_l", "alt_r"});
+    const auto k = paste_keys({"shift", "alt_r"});
     using P = std::pair<std::string, bool>;
     CHECK(k.size() == 8);
-    CHECK(k[0] == P("shift_l", false) && k[1] == P("alt_r", false));
+    CHECK(k[0] == P("shift", false) && k[1] == P("alt_r", false));
     CHECK(k[2] == P("meta_l", true) && k[3] == P("v", true) && k[4] == P("v", false) && k[5] == P("meta_l", false));
-    CHECK(k[6] == P("shift_l", true) && k[7] == P("alt_r", true));
+    CHECK(k[6] == P("shift", true) && k[7] == P("alt_r", true));
     CHECK(paste_keys({}).size() == 4);
     CHECK(is_modifier_qcode("alt_r") && is_modifier_qcode("shift") && !is_modifier_qcode("caps_lock") && !is_modifier_qcode("v"));
     return 0;
@@ -81,9 +81,10 @@ static int helper_script_marks_transient() {
 
 static int watcher_skips_transient() {
     for (bool quiet : {false, true}) {
-        const std::string w = window_script(quiet);
+        const std::string w = window_script(quiet, true);   // textInput on
         const auto t = w.find("org.nspasteboard.TransientType"), k = w.find("pbKey = key");
         CHECK(t != std::string::npos && k != std::string::npos && t < k);
+        CHECK(window_script(quiet).find("TransientType") == std::string::npos);   // off: as before N2b (review M1)
     }
     return 0;
 }

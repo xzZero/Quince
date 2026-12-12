@@ -539,12 +539,19 @@ private:
     struct TextJob { std::string text; std::vector<std::string> mods; };
     std::mutex text_mu_;
     std::deque<TextJob> text_q_;    // (text_mu_)
-    bool text_busy_ = false;        // (text_mu_) a worker helper is running
-    // The helper process: only the one worker (text_busy_) or stop(), after the helpers are joined.
+    // One long-lived worker thread: the helper ssh dies with the thread that started it (PDEATHSIG).
+    std::condition_variable text_cv_;
+    std::thread text_thread_;       // started on the first text (text_mu_), joined by stop()
+    bool text_stop_ = false;        // (text_mu_) set by stop()
+    // The helper process: only text_thread_, or stop() after joining it.
     pid_t th_pid_ = -1;
     int th_in_ = -1, th_out_ = -1;
     bool th_fresh_ = false;         // started, no reply yet: the first reply may take kTextHelperStartMs
-    int64_t text_log_ms_ = 0;       // the last "text: dropped" line (at most one a minute)
+    int64_t text_log_ms_ = 0;       // (text_mu_) the last "text: dropped" line (at most one a minute)
+    std::atomic<int64_t> text_fail_until_ms_{0};   // review I1: no helper and no hold until then
+    int text_pastes_ = 0;           // worker only: pastes and their max latency since the last aggregate line
+    int64_t text_max_ms_ = 0, text_stat_ms_ = 0;
+    void text_dropped(size_t bytes, const std::string& why);
     void text_worker();
     bool text_cmd(const std::string& line, std::string& why);   // true on "ok"
     void close_text_helper();
