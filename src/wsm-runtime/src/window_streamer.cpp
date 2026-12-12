@@ -418,7 +418,23 @@ while (true) {
 }
 )JXA";
 
+void replace_once(std::string& s, std::string_view from, std::string_view to) {
+    const auto at = s.find(from);
+    if (at == std::string::npos) std::abort();   // kWindowScript changed: update window_script(true)
+    s.replace(at, from.size(), to);
+}
+
 } // namespace
+
+std::string window_script(bool quiet) {
+    std::string s = kWindowScript;
+    if (!quiet) return s;
+    replace_once(s, "pbKey = null, pbTick = 0;", "pbKey = null, pbLast = 0, changedAt = 0;");
+    replace_once(s, "if (++pbTick % 6 == 0) {", "var now = Date.now();\n  if (now - pbLast >= 300 || now < pbLast) {\n    pbLast = now;");
+    replace_once(s, "  if (s != last || ++n % 80 == 0)", "  if (s != last) changedAt = now;\n  if (s != last || ++n % 80 == 0)");
+    replace_once(s, "  delay(0.05);\n}", "  if (now - changedAt < 2000) delay(0.05); else delay(0.25);\n}");
+    return s;
+}
 
 WindowStreamer::WindowStreamer(desktop::WindowSink& sink, std::string wsm_root, std::function<std::optional<GuestSsh>()> ssh,
                                GuestLink& link)
@@ -1170,7 +1186,7 @@ void WindowStreamer::watch_loop() {
             watch_pid_ = pid;
         }
         if (pid <= 0) { idle(2000); continue; }
-        write_all(in_fd, kWindowScript);
+        write_all(in_fd, window_script(load_wsmac_config(wsmac_config_path()).experimental.quiet_watcher));
         ::close(in_fd);
 
         std::string acc;
