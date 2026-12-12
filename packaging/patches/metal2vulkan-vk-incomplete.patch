@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's and metal2vulkan's terms)
 --- a/crates/metal2vulkan-runtime/src/instance.rs
 +++ b/crates/metal2vulkan-runtime/src/instance.rs
 @@ -150,9 +150,7 @@

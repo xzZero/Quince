@@ -602,6 +602,21 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"enabled":false})").status == 200);
         CHECK(slurp(ssh_config.string()) == original);
         CHECK(nlohmann::json::parse(get().body).at("enabled") == false);
+        {   // P8 C2: in an AppImage the ProxyCommand names the installed link, never the per-run mount.
+            const fs::path image = home / "Quince.AppImage";
+            std::ofstream(image) << "image";
+            setenv("APPIMAGE", image.c_str(), 1);
+            auto refused = post(R"({"enabled":true})");
+            CHECK(refused.status == 409 && refused.body.find("install` first") != std::string::npos);
+            CHECK(slurp(ssh_config.string()) == original);
+            fs::create_directories(home / ".local/bin");
+            fs::create_symlink(image, home / ".local/bin/quince");
+            CHECK(post(R"({"enabled":true})").status == 200);
+            CHECK(slurp((base / "config/quince/ssh_config").string()).find((home / ".local/bin/quince").string()) != std::string::npos);
+            CHECK(post(R"({"enabled":false})").status == 200 && slurp(ssh_config.string()) == original);
+            unsetenv("APPIMAGE");
+            fs::remove(home / ".local/bin/quince");
+        }
         // The port: Settings map 1024..65535, not Quince's own, not a ports.rules host port, free now.
         const fs::path calls = root_path / "cache" / "cargo" / "bin" / "calls.log";
         std::ofstream(calls).close();

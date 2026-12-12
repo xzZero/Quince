@@ -48,6 +48,14 @@ static int scroll_direction() {
     CHECK(b(true, 1, true) == "wheel-up" && b(true, -3, true) == "wheel-down");
     for (bool natural : {false, true})
         CHECK(b(false, 2, natural) == "wheel-right" && b(false, -1, natural) == "wheel-left");
+    // N1b: the usb-tablet has no AC Pan, so a horizontal step goes as Shift + the vertical button;
+    // right scrolls the way down does in each mode.
+    for (bool natural : {false, true}) {
+        const WheelPress r = horizontal_wheel(1, natural), l = horizontal_wheel(-1, natural);
+        CHECK(r.shift && l.shift);
+        CHECK(std::string(r.button) == wheel_button(true, -1, natural) && std::string(l.button) == wheel_button(true, 1, natural));
+    }
+    CHECK(std::string(horizontal_wheel(1, false).button) == "wheel-up" && std::string(horizontal_wheel(-1, true).button) == "wheel-up");
     return 0;
 }
 

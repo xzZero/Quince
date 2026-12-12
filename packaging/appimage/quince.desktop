@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Quince
+Comment=macOS virtual machines
+Exec=quince-manager
+Icon=quince
+Terminal=false
+Categories=System;Emulator;

@@ -8,10 +8,14 @@
 #include <string>
 #include <vector>
 
+#include "wsm/paths.hpp"
+
 namespace wsm::runtime {
 
-// The QEMU this install runs.
+// The QEMU this install runs, as /proc/<pid>/exe names it: the AppImage's real binary in runtime/bin (never the
+// lib/quince/bin wrapper, which execs it), else the root's. Every QEMU identity check uses this (P8 A1 round 2).
 inline std::filesystem::path runtime_qemu_executable(const std::filesystem::path& root) {
+    if (auto f = wsm::core::bundled_file("runtime/bin", "qemu-system-x86_64"); !f.empty()) return f;
     return root / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64";
 }
 

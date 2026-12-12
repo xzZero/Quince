@@ -1,0 +1,53 @@
+Quince P8: with REIMS_CTL_SCOPE=off, reims-ctl starts QEMU as a plain child of the caller, in its cgroup, and not through systemd-run --user --scope (the AppImage's QEMU runs from quinced's FUSE mount, which must not outlive quinced). Anything else keeps today's behaviour. Applies to steelbrain/reims-vgpu 3731afd after reims-ctl-kernel70.patch. SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms).
+
+diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
+index 407e881..7f1fcfa 100644
+--- a/crates/reims-ctl/src/runtime.rs
++++ b/crates/reims-ctl/src/runtime.rs
+@@ -825,6 +825,11 @@ pub enum Launch {
+     Plain(Option<&'static str>),
+ }
+ 
++/// `REIMS_CTL_SCOPE=off` in the environment asks `launch` for no scope of its own: QEMU stays a descendant of the
++/// caller, in the caller's cgroup, and ends with it. Quince's AppImage sets it, because its QEMU runs from the
++/// AppImage's FUSE mount, which ends with quinced. Anything else is the behaviour below.
++pub const SCOPE_ENV: &str = "REIMS_CTL_SCOPE";
++
+ /// How a start runs `name`'s QEMU on a host whose user manager is `m`. On Linux, in a systemd
+ /// user scope of its own ([`scope_unit`]), so the cgroup v2 CPU controller weighs the VM against
+ /// other cgroups, not against the processes of the cgroup that started it: there, a build at
+@@ -837,7 +842,11 @@ pub enum Launch {
+ /// console login) and the manager does not linger: that manager stops its units when the user's
+ /// last session ends, which would end a VM the login started.
+ pub fn launch(name: &str, m: UserManager) -> Launch {
+-    if !cfg!(target_os = "linux") {
++    launch_with(name, m, std::env::var_os(SCOPE_ENV).is_some_and(|v| v == "off"))
++}
++
++fn launch_with(name: &str, m: UserManager, scope_off: bool) -> Launch {
++    if !cfg!(target_os = "linux") || scope_off {
+         Launch::Plain(None)
+     } else if !m.answers {
+         Launch::Plain(Some("no systemd user manager answers"))
+@@ -1741,6 +1750,21 @@ mod tests {
+         }
+     }
+ 
++    /// `REIMS_CTL_SCOPE=off` is a plain launch, with no warning, whatever the user manager says.
++    #[test]
++    fn scope_off_is_a_plain_launch() {
++        let m = UserManager {
++            answers: true,
++            caller_inside: true,
++            lingers: true,
++        };
++        assert_eq!(launch_with("kv-26", m, true), Launch::Plain(None));
++        assert_eq!(launch_note("kv-26", &launch_with("kv-26", m, true)), None);
++        if cfg!(target_os = "linux") {
++            assert_eq!(launch_with("kv-26", m, false), Launch::Scope("reims-ctl-kv-26.scope".to_owned()));
++        }
++    }
++
+     /// What [`test_qemu`] runs as a QEMU on Windows: this test binary, which writes its pid to
+     /// the file `REIMS_CTL_TEST_QEMU_PIDFILE` names and runs on; in a run of the tests, nothing.
+     #[cfg(windows)]

@@ -73,11 +73,36 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | FW | Final whole-branch review fix wave | done | e15b511..3689387 | 2026-12-11 |
 | P2 | G1 | Xcode in the guest (owner) | done | Xcode 26.6 (17F113), /Applications/Xcode.app 4.8G (`quince du -sh`), Tahoe 26.7.3, T2 lane a | 2026-12-11 |
 | P2 | G2 | [T2] xcodebuild sample app (conformance case 14) | done | lane a, case 14 PASS, 32.9 s | 2026-12-11 |
-| P2 | G3 | [T2 spike] iOS Simulator | blocked | owner approval of the ~8 GB iOS platform download (HUMAN-QUEUE P2 (i)); preflight: Metal 3 on the reims GPU, 100 GiB free, no runtime installed | 2026-12-11 |
+| P2 | G3 | [T2 spike] iOS Simulator | done | verdict "does not boot" (time-boxed): iOS 26.5 (23F77) runtime installed (10.6 GB download, ~21 min), device boots to the Apple logo but `bootstatus` stays at Data Migration (CloudTabsMigrator) for 46+ min; no home screen. Report reports/S2.7-ios-simulator.md | 2026-12-11 |
 | P2 | Z1 | [T2] P2 conformance (lane a 11P/0F/4S, lane b 11P/0F; B3 idle FAIL -> L-205), review, report, PR (#8) | done | c9fa11d | 2026-12-11 |
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 37c6fee, 83ff0ae..952ee21 | 2026-12-11 |
 | P2 | P2-JOBS | API jobs and route-driven guest commands count as busy, so quinced does not idle-pause mid-job; app-sync flag is RAII | done | (this commit) | 2026-12-11 |
 | P2 | P2-L114 | Online (Recovery) installer route: `WSM_INSTALL_ONLINE=1` staging, Recovery's `startosinstall` downloads macOS in the guest (L-114 resolved; T2 lane c: Sequoia from the online DMG alone to "macOS is ready", 3 h 8 min; conformance 1-11 on lane c, see P2 report) | done | 947241f.. | 2026-12-11 |
+| P8 | S0 | Phase start, inputs, owner questions | done | 37c6fee..2a3e4e4 | 2026-12-12 |
+| P8 | B1 | Kernel-7.0 patches and the SDL helper become shipped files | done | f98e3d3..5254059 | 2026-12-12 |
+| P8 | B2 | Reproducible Linux build of QEMU, reims-ctl and reims-util | done | 4d3e3d5..934925c | 2026-12-12 |
+| P8 | B3 | QEMU build workflow, pin manifest and ship gate | done | 934925c..927f8a4 | 2026-12-12 |
+| P8 | G1 | GPL source bundle | done | d05d864..93479ed | 2026-12-12 |
+| P8 | N1 | Notices, licences and LEGAL.md | done | 5bf3a56..2714e8c | 2026-12-12 |
+| P8 | A1 | AppImage build | done | 051ba28..7eea4b4 | 2026-12-12 |
+| P8 | A2 | AppRun: dispatch, kernel rule, install and uninstall | done | 4ec1a4d..6638988 | 2026-12-12 |
+| P8 | A3 | Stable paths in AppImage mode | done | f039ba3..d0075f6 | 2026-12-12 |
+| P8 | V1 | verify-release.sh | done | 6638988..dcf0b5a | 2026-12-12 |
+| P8 | W1 | Release workflow | done | 927f8a4..927e881 | 2026-12-12 |
+| P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
+| P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
+| P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
+| P5 | S0 | Phase start, inputs checked | done (T1), except wsmac_storage_move_tests and wsmac_wsmd_routes_tests: timed out or failed under host load 17, re-run on a quiet host owned by P5-Z1 | 6706aed | 2026-12-12 |
+| P5 | Q1 | Quit verb and `POST /api/quit` (ported in P1/P2, T1 done; T2 in H1 Step 7 and Z1) | T1 pending the same re-run (Z1) | 6706aed | 2026-12-12 |
+| P5 | W1 | Sleep ledger (ported in P1, T1 done; T2 in W2 Step 8, deferred) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | W3 | `first_run_work_may_start` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | W4 | `should_relaunch` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | H1 | Linux quince-bench, P1-c T2 re-check (Step 7), main-thread label (`main`, by tid; quinced not renamed), `env.latency_end` | done (T1); Step 7 T2 pending (queued behind the alpha); wsmac_storage_move_tests deferred to a quiet host (Z1) | e579e1b | 2026-12-12 |
+| P5 | H2 | Baseline benchmark (T2, alone) | todo | - | 2026-12-12 |
+| P5 | K1 | Disk layout, cache and aio on the HDD | todo | - | 2026-12-12 |
+| P5 | D2 | Idle CPU of the guest watcher, behind `[experimental] quietWatcher` (off by default) | done (T1); Step 5 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | cfe4c3d | 2026-12-12 |
+| P5 | Z1 | Phase close, report, PR | todo | - | 2026-12-12 |
+| P5 | H3, W2, K2, F1, F2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
@@ -119,6 +144,18 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P4 | T2-FU | Follow-ups from T2: L-406 (`qemu-img measure` for the space check), L-407 (hash while extracting), L-408 (READY column in `quince -l -v`) | todo | | 2026-12-12 |
 | P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
 | P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
+| P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
+| P6 | U2 | Instance name on the library page | todo | - | 2026-12-12 |
+| P6 | N1b | Horizontal scroll as Shift + vertical wheel (experimental, off by default; `WindowStreamer::set_horizontal_scroll`, wired to `[experimental] horizontalScroll` in quinced; T2 in N4) | done (T1; not verified on a real VM) | b07886d | 2026-12-12 |
+| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` in quinced; inert until N2b gives a text sink; libxkbcommon0 is a host prerequisite of the AppImage) | done (T1; not verified on a real VM) | c6329f1 | 2026-12-12 |
+| P6 | N2b | Text channel (pasteboard helper, ordered queue) | todo | - | 2026-12-12 |
+| P6 | X0 | [T2] Text channel spike | todo | - | 2026-12-12 |
+| P6 | G2 | Fractional scaling (Mac windows, cursor, Manager) | todo | - | 2026-12-12 |
+| P6 | UI-9 | Keyboard-only pass of the Manager | todo | - | 2026-12-12 |
+| P6 | N4 | [T2/T3] Input matrix (US, German) | todo | - | 2026-12-12 |
+| P6 | Z1 | Report, PR | todo | - | 2026-12-12 |
+| P6 | U4 | Setup error, diagnostics export | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
+| P6 | U5 | Force quit | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
 
 P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
 
@@ -128,6 +165,8 @@ P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (
 P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
 
 P3 start (S0, 2026-12-11): branch `phase/P3-desktop` at 37c6fee (the last reviewed P2 commit). P2 is NOT merged into main yet (PR xzZero/Quince#8 open), so the "P1 and P2 merged" prerequisite is waived by controller ruling. `git merge-base HEAD upstream/main` fails. Real names (J1-J25, K1-K8) were recorded from this branch's code; `origin/phase/P2-cli` already has one newer commit (947241f, online installer L-114) and may gain more (long-job idle fix), so re-check J/K names that touch setup or idle at the next sync. J22 (golden image and lane script) and J23 (api_port, per-root sockets) both exist, so V1, D1 and D2 keep their lane tags. Owner queue: HUMAN-QUEUE "P3 (a)-(e)".
+
+P6 start (S0, 2026-12-12): branch `phase/P6-ui-input` at 3cda2c3 (the P6 plan on `phase/P8-release` 79cffac); `git merge-base HEAD upstream/main` fails. Build dir `~/Working_2/.quince-dev/tmp/p6-build`, TMPDIR `~/Working_2/.quince-dev/tmp/p6-tmp` (both ledgered). Inputs I1-I6 re-checked with the plan's grep: unchanged (`keymap` closes the fd at `wayland_host.cpp:416`, `wl_cursor_theme_load` at :1007, `kGuestPasteCommand` in `clipboard_bridge.hpp:24`, `wheel-left` in `input_map.hpp:38`, `rt-version` in the Manager). Guest input source: no source sets one (`git grep "HIToolbox\|AppleSelectedInputSources\|InputSource" -- src` finds nothing), so the guest keeps whatever input source macOS setup chose (not checked on a real guest: T2 pending (queued)); N2's positional keys assume ABC/US (O-1: owner accepted 2026-12-12, the guest input source stays ABC/US). Manager tasks U2 and UI-9 run in `Quince-P6M` (`feature/P6-manager`).
 
 ## Phase assignments from the beta.1 import
 

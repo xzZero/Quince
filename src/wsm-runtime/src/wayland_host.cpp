@@ -4,12 +4,15 @@
 #include "wsm/window_streamer.hpp"
 
 #include "keyboard-shortcuts-inhibit-unstable-v1-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
 
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
@@ -228,6 +231,20 @@ struct WaylandHost::Impl {
     uint32_t seat_ver = 0;
     Own<wl_pointer, wl_pointer_destroy> ptr;
     Own<wl_keyboard, wl_keyboard_destroy> kbd;
+    // P6 N2a: the compositor's keymap (Wayland thread). Declared after kbd: freed before it.
+    Own<xkb_context, xkb_context_unref> xctx;
+    Own<xkb_keymap, xkb_keymap_unref> xmap;
+    Own<xkb_state, xkb_state_unref> xstate;
+    Own<xkb_compose_table, xkb_compose_table_unref> xctable;
+    Own<xkb_compose_state, xkb_compose_state_unref> xcompose;
+    bool bad_keymap_logged = false, surrounding_logged = false;
+    // zwp_text_input_v3 (bound at v1, one per seat): enabled while it is on one of our surfaces.
+    Own<zwp_text_input_manager_v3, zwp_text_input_manager_v3_destroy> tim;
+    Own<zwp_text_input_v3, zwp_text_input_v3_destroy> ti;
+    uint64_t ti_focus = 0;
+    bool ti_enabled = false;
+    wsm::runtime::TextInputBatch ti_batch;
+    double ptr_x = 0, ptr_y = 0;   // the last pointer point in its surface (the IME window goes near it)
     // W5 clipboard (Wayland thread only, except the workers). Declared after seat: destroyed before it.
     Own<wl_data_device_manager, wl_data_device_manager_destroy> ddm;
     Own<wl_data_device, wl_data_device_release> ddev;
@@ -373,6 +390,7 @@ wl_pointer_listener make_pointer_listener() {
         if (!s) return;
         h->ptr_focus = s->d.id;
         if (h->csurf) wl_pointer_set_cursor(ptr, serial, h->csurf.get(), h->chx, h->chy);
+        h->ptr_x = wl_fixed_to_double(x); h->ptr_y = wl_fixed_to_double(y);
         if (h->ev.pointer) h->ev.pointer(s->d.id, wl_fixed_to_double(x), wl_fixed_to_double(y));
     };
     p.leave = [](void* data, wl_pointer*, uint32_t, wl_surface*) {
@@ -382,6 +400,7 @@ wl_pointer_listener make_pointer_listener() {
     };
     p.motion = [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
         auto* h = static_cast<Impl*>(data);
+        h->ptr_x = wl_fixed_to_double(x); h->ptr_y = wl_fixed_to_double(y);
         if (h->ptr_focus && h->ev.pointer) h->ev.pointer(h->ptr_focus, wl_fixed_to_double(x), wl_fixed_to_double(y));
     };
     p.button = [](void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t button, uint32_t state) {
@@ -413,7 +432,36 @@ const wl_pointer_listener kPointer = make_pointer_listener();
 
 wl_keyboard_listener make_keyboard_listener() {
     wl_keyboard_listener k{};
-    k.keymap = [](void*, wl_keyboard*, uint32_t, int32_t fd, uint32_t) { ::close(fd); };   // keys go as evdev codes
+    // N2a: the keymap goes into xkb, so a key carries what the host layout makes (KeyInfo). A bad
+    // keymap keeps the old state.
+    k.keymap = [](void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
+        auto* h = static_cast<Impl*>(data);
+        UniqueFd owned(fd);
+        void* map = format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0 ? ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+        xkb_keymap* km = nullptr;
+        if (map != MAP_FAILED) {
+            if (!h->xctx) h->xctx.reset(xkb_context_new(XKB_CONTEXT_NO_FLAGS));
+            if (h->xctx) km = xkb_keymap_new_from_buffer(h->xctx.get(), static_cast<const char*>(map), ::strnlen(static_cast<const char*>(map), size),
+                                                         XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+            ::munmap(map, size);
+        }
+        xkb_state* st = km ? xkb_state_new(km) : nullptr;
+        if (!st) {
+            if (km) xkb_keymap_unref(km);
+            if (!std::exchange(h->bad_keymap_logged, true)) std::fprintf(stderr, "keyboard: the compositor's keymap was not usable; keys go as positional keys\n");
+            return;
+        }
+        h->xmap.reset(km);
+        h->xstate.reset(st);
+        if (!h->xctable) {   // dead keys and Compose without IBus (the locale's Compose table)
+            const char* loc = std::getenv("LC_ALL");
+            if (!loc || !*loc) loc = std::getenv("LC_CTYPE");
+            if (!loc || !*loc) loc = std::getenv("LANG");
+            h->xctable.reset(xkb_compose_table_new_from_locale(h->xctx.get(), loc && *loc ? loc : "C", XKB_COMPOSE_COMPILE_NO_FLAGS));
+            if (h->xctable) h->xcompose.reset(xkb_compose_state_new(h->xctable.get(), XKB_COMPOSE_STATE_NO_FLAGS));
+        }
+        if (h->xcompose) xkb_compose_state_reset(h->xcompose.get());
+    };
     k.enter = [](void* data, wl_keyboard*, uint32_t serial, wl_surface* surf, wl_array*) {
         auto* h = static_cast<Impl*>(data);
         Surface* s = of(surf);
@@ -429,18 +477,64 @@ wl_keyboard_listener make_keyboard_listener() {
         auto* h = static_cast<Impl*>(data);
         uint64_t id = h->kbd_focus;
         h->kbd_focus = 0;
+        if (h->xcompose) xkb_compose_state_reset(h->xcompose.get());
         if (id && h->ev.focus) h->ev.focus(id, false);
     };
     k.key = [](void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t key, uint32_t state) {
         auto* h = static_cast<Impl*>(data);
         h->last_serial = serial;
-        if (h->kbd_focus && h->ev.key) h->ev.key(h->kbd_focus, key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
+        if (!h->kbd_focus || !h->ev.key) return;
+        const bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+        std::string composed;
+        const KeyInfo info = xkb_key_info(h->xstate.get(), h->xcompose.get(), key, down, &composed);
+        if (!composed.empty() && h->ev.text) h->ev.text(h->kbd_focus, std::move(composed));
+        h->ev.key(h->kbd_focus, key, down, info);
     };
-    k.modifiers = [](void*, wl_keyboard*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {};
-    k.repeat_info = [](void*, wl_keyboard*, int32_t, int32_t) {};   // macOS repeats a held key itself
+    k.modifiers = [](void* data, wl_keyboard*, uint32_t, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t group) {
+        auto* h = static_cast<Impl*>(data);
+        if (h->xstate) xkb_state_update_mask(h->xstate.get(), dep, lat, lock, 0, 0, group);
+    };
+    // macOS repeats a held key itself. shortcut: text keys do not repeat; add wl_keyboard repeat for text keys if N4 shows it matters (L-601).
+    k.repeat_info = [](void*, wl_keyboard*, int32_t, int32_t) {};
     return k;
 }
 const wl_keyboard_listener kKeyboard = make_keyboard_listener();
+
+// N2a: IBus results (dead keys, compose, IMEs) reach a Wayland client as zwp_text_input_v3 commits.
+// Enabled only while it is on one of our surfaces and [experimental] textInput is on.
+const zwp_text_input_v3_listener kTextInput = {
+    [](void* data, zwp_text_input_v3* ti, wl_surface* surf) {   // enter
+        auto* h = static_cast<Impl*>(data);
+        Surface* s = of(surf);
+        h->ti_focus = s ? s->d.id : 0;
+        if (!s || !h->ev.text_input_on || !h->ev.text_input_on()) return;
+        zwp_text_input_v3_enable(ti);
+        zwp_text_input_v3_set_content_type(ti, ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL);
+        const bool here = h->ptr_focus == s->d.id;
+        zwp_text_input_v3_set_cursor_rectangle(ti, here ? int(h->ptr_x) : 0, here ? int(h->ptr_y) : 0, 1, 16);
+        zwp_text_input_v3_commit(ti);
+        h->ti_enabled = true;
+    },
+    [](void* data, zwp_text_input_v3* ti, wl_surface*) {   // leave
+        auto* h = static_cast<Impl*>(data);
+        h->ti_focus = 0;
+        h->ti_batch.commit.clear();
+        if (!std::exchange(h->ti_enabled, false)) return;
+        zwp_text_input_v3_disable(ti);
+        zwp_text_input_v3_commit(ti);
+    },
+    [](void*, zwp_text_input_v3*, const char*, int32_t, int32_t) {},   // preedit_string: not drawn (L-602)
+    [](void* data, zwp_text_input_v3*, const char* text) { static_cast<Impl*>(data)->ti_batch.on_commit(text); },
+    [](void* data, zwp_text_input_v3*, uint32_t, uint32_t) {   // delete_surrounding_text: Quince sends no surrounding text
+        auto* h = static_cast<Impl*>(data);
+        if (!std::exchange(h->surrounding_logged, true)) std::fprintf(stderr, "text input: delete_surrounding_text ignored (no surrounding text)\n");
+    },
+    [](void* data, zwp_text_input_v3*, uint32_t) {   // done
+        auto* h = static_cast<Impl*>(data);
+        auto t = h->ti_batch.done();
+        if (t && h->ti_enabled && h->ti_focus && h->ev.text) h->ev.text(h->ti_focus, std::move(*t));
+    },
+};
 
 const wl_data_offer_listener kOffer = {
     [](void* data, wl_data_offer* o, const char* mime) {
@@ -538,6 +632,9 @@ const wl_registry_listener kRegistry = {
             h->act.reset(bind<xdg_activation_v1>(reg, name, &xdg_activation_v1_interface, 1));
         else if (i == wl_data_device_manager_interface.name && ver >= 3 && !h->ddm)
             h->ddm.reset(bind<wl_data_device_manager>(reg, name, &wl_data_device_manager_interface, 3));
+        // [experimental] textInput off: the manager is never bound, so the compositor and IBus see no text-input client.
+        else if (i == zwp_text_input_manager_v3_interface.name && !h->tim && h->ev.text_input_on && h->ev.text_input_on())
+            h->tim.reset(bind<zwp_text_input_manager_v3>(reg, name, &zwp_text_input_manager_v3_interface, 1));
         else if (i == zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name && !h->inhm)
             h->inhm.reset(bind<zwp_keyboard_shortcuts_inhibit_manager_v1>(
                 reg, name, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1));
@@ -546,6 +643,38 @@ const wl_registry_listener kRegistry = {
 };
 
 } // namespace
+
+KeyInfo xkb_key_info(xkb_state* st, xkb_compose_state* cs, uint32_t evdev, bool down, std::string* composed) {
+    KeyInfo k;
+    if (!st) return k;   // no keymap yet: a positional key, as before N2a
+    const xkb_keycode_t kc = evdev + 8;   // xkb keycodes are evdev + 8
+    const auto on = [&](const char* mod) { return xkb_state_mod_name_is_active(st, mod, XKB_STATE_MODS_EFFECTIVE) > 0; };
+    k.mods.shift = on(XKB_MOD_NAME_SHIFT);
+    k.mods.ctrl = on(XKB_MOD_NAME_CTRL);
+    k.mods.alt = on(XKB_MOD_NAME_ALT);
+    k.mods.super = on(XKB_MOD_NAME_LOGO);
+    k.mods.altgr = on("Mod5");   // ISO_Level3_Shift
+    k.produced = xkb_state_key_get_utf32(st, kc);
+    const xkb_keysym_t sym = xkb_state_key_get_one_sym(st, kc);
+    k.dead = sym >= XKB_KEY_dead_grave && sym <= XKB_KEY_dead_greek;
+    const xkb_keysym_t* syms = nullptr;
+    if (xkb_keymap_key_get_syms_by_level(xkb_state_get_keymap(st), kc, xkb_state_key_get_layout(st, kc), 0, &syms) > 0) k.level1_sym = syms[0];
+    if (!down || !cs || k.mods.ctrl || k.mods.super || xkb_compose_state_feed(cs, sym) != XKB_COMPOSE_FEED_ACCEPTED) return k;
+    switch (xkb_compose_state_get_status(cs)) {
+        case XKB_COMPOSE_COMPOSING: k.dead = true; break;
+        case XKB_COMPOSE_COMPOSED: {
+            char buf[64];
+            const int n = xkb_compose_state_get_utf8(cs, buf, sizeof buf);
+            if (n > 0 && size_t(n) < sizeof buf && composed) composed->assign(buf, size_t(n));
+            k.dead = true;
+            xkb_compose_state_reset(cs);
+            break;
+        }
+        case XKB_COMPOSE_CANCELLED: k.dead = true; xkb_compose_state_reset(cs); break;   // the sequence and this key are dropped
+        default: break;
+    }
+    return k;
+}
 
 // ---- Impl ----
 
@@ -998,6 +1127,10 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
     if (im->ddm && im->seat) {   // no data device: the clipboard stays off, the windows still work
         im->ddev.reset(wl_data_device_manager_get_data_device(im->ddm.get(), im->seat.get()));
         wl_data_device_add_listener(im->ddev.get(), &kDataDevice, im.get());
+    }
+    if (im->tim && im->seat) {   // N2a: only with textInput on (tim unbound otherwise); without it dead keys go through xkb compose only
+        im->ti.reset(zwp_text_input_manager_v3_get_text_input(im->tim.get(), im->seat.get()));
+        zwp_text_input_v3_add_listener(im->ti.get(), &kTextInput, im.get());
     }
     im->efd = UniqueFd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     if (im->efd.v < 0) return nullptr;

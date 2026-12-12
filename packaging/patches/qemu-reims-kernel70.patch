@@ -1,0 +1,48 @@
+Quince L-001: with QUINCE_REIMS_KERNEL_70=1, guest RAM stays on 4 KiB pages (MADV_NOHUGEPAGE, no collapse) and reims-graphics-pci accepts Linux below 7.2. Applies to steelbrain/qemu-reims-vgpu 4571bc5. SPDX-License-Identifier: GPL-2.0-or-later (QEMU's terms for backends/hostmem.c, system/physmem.c, hw/display/reims-graphics-pci.c).
+
+diff --git a/backends/hostmem.c b/backends/hostmem.c
+index d5fa574..35c9b74 100644
+--- a/backends/hostmem.c
++++ b/backends/hostmem.c
+@@ -364,6 +364,10 @@ static void host_memory_backend_collapse(HostMemoryBackend *backend,
+     int64_t t0;
+     int err = 0;
+ 
++    /* Quince: QUINCE_REIMS_KERNEL_70=1 keeps guest RAM on 4 KiB pages. */
++    if (getenv("QUINCE_REIMS_KERNEL_70")) {
++        return;
++    }
+     /* A 2 MiB page is a huge page only over 4 KiB base pages. */
+     if (!backend->prealloc || !backend->share ||
+         (async && backend->prealloc_context) ||
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index db10858..96814b9 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -2465,7 +2465,9 @@ static bool reims_graphics_linux_floor(Error **errp)
+     if (uname(&uts) != 0) {
+         pstrcpy(uts.release, sizeof(uts.release), "unknown");
+     }
+-    if (!qemu_linux_release_meets_floor(uts.release)) {
++    /* Quince: ctl refuses AMD GPUs under this variable; RAM is 4 KiB-only. */
++    if (!getenv("QUINCE_REIMS_KERNEL_70") &&
++        !qemu_linux_release_meets_floor(uts.release)) {
+         error_setg(errp, "%s: this host runs Linux %s, and the device needs "
+                    "Linux 7.2 or later: before 7.2 a udmabuf over large pages "
+                    "is malformed, and an AMD GPU is bound to the wrong pages "
+diff --git a/system/physmem.c b/system/physmem.c
+index b83c014..09f0d05 100644
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -2427,7 +2427,10 @@ static void ram_block_add(RAMBlock *new_block, Error **errp)
+ 
+     if (new_block->host) {
+         qemu_ram_setup_dump(new_block->host, new_block->max_length);
+-        qemu_madvise(new_block->host, new_block->max_length, QEMU_MADV_HUGEPAGE);
++        /* Quince: QUINCE_REIMS_KERNEL_70=1 keeps RAM on 4 KiB pages. */
++        qemu_madvise(new_block->host, new_block->max_length,
++                     getenv("QUINCE_REIMS_KERNEL_70") ? QEMU_MADV_NOHUGEPAGE
++                                                      : QEMU_MADV_HUGEPAGE);
+         /*
+          * MADV_DONTFORK is also needed by KVM in absence of synchronous MMU
+          * Configure it unless the machine is a qtest server, in which case

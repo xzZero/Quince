@@ -290,6 +290,12 @@ int main() {
     // LOCK on a new name, inside a copied tree).
     CHECK(status(put("/t/Quince-share/app.desktop", "[Desktop Entry]")) == 403 && !fs::exists(tmpA / "app.desktop"));
     CHECK(status(put("/t/Quince-share/App.DESKTOP", "x")) == 403 && !fs::exists(tmpA / "App.DESKTOP"));
+    // L-109: vfat and exFAT drop trailing dots and spaces, so "x.desktop." would land as x.desktop there.
+    for (const auto& [url, name] : std::vector<std::pair<std::string, std::string>>{
+             {"t1.desktop.", "t1.desktop."}, {"t2.desktop%20", "t2.desktop "}, {"t3.desktop.%20.", "t3.desktop. ."}, {"t4.DESKTOP..", "t4.DESKTOP.."}})
+        CHECK(status(put("/t/Quince-share/" + url, "x")) == 403 && !fs::exists(tmpA / name));
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop%20.")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(put("/t/Quince-share/notes.desktop.txt", "x")) == 201);
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(req("COPY", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && !fs::exists(tmpA / "p.desktop"));
     CHECK(status(req("LOCK", "/t/Quince-share/new.desktop")) == 403 && !fs::exists(tmpA / "new.desktop"));

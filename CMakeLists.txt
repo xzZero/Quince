@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
 project(Quince VERSION 0.1.0 LANGUAGES C CXX)
+# The version every binary reports (quince --version, the Manager, /api/health): the project version plus the
+# pre-release suffix. Empty the suffix for a final release; build-appimage.sh and verify-release.sh check it.
+set(QUINCE_VERSION_SUFFIX "-alpha.1" CACHE STRING "Pre-release suffix of the version, with its leading -")
+set(QUINCE_VERSION "${PROJECT_VERSION}${QUINCE_VERSION_SUFFIX}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,6 +11,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Werror=return-type -Wno-missing-field-initializers -pipe)
+    # Source and build paths must not reach the binaries (assert and __FILE__ strings): verify-release.sh rejects /home/ in them.
+    add_compile_options(-ffile-prefix-map=${PROJECT_SOURCE_DIR}=/quince-src -ffile-prefix-map=${CMAKE_BINARY_DIR}=/quince-build)
 endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -48,6 +54,7 @@ add_custom_target(quince-assets ALL
 add_subdirectory(src/wsm-runtime)
 add_subdirectory(src/wsmac-cli)
 add_subdirectory(src/quince-manager)
+add_subdirectory(src/wsmac-bench)
 
 enable_testing()
 add_subdirectory(tests)

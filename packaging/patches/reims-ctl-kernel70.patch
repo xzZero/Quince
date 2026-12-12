@@ -1,0 +1,67 @@
+Quince L-001: with QUINCE_REIMS_KERNEL_70=1, reims-ctl accepts Linux below 7.2 for a non-AMD GPU and says so in doctor. Applies to steelbrain/reims-vgpu 3731afd. SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms).
+
+diff --git a/crates/reims-ctl/src/cli.rs b/crates/reims-ctl/src/cli.rs
+index 905ddaea5..49f2d5eec 100644
+--- a/crates/reims-ctl/src/cli.rs
++++ b/crates/reims-ctl/src/cli.rs
+@@ -1907,11 +1907,18 @@ fn doctor_on(
+     if host.os == crate::host::Os::Linux
+         && let Some(v) = kernel()
+     {
+-        let problem = runtime::kernel_problem(v);
++        let problem = runtime::kernel_problem_for(v, None);
++        let overridden = problem.is_none() && v < runtime::MIN_LINUX;
+         line(
+             problem.is_none(),
+             "kernel",
+-            problem.unwrap_or_else(|| format!("Linux {}.{}", v.0, v.1)),
++            problem.unwrap_or_else(|| {
++                if overridden {
++                    format!("Linux {}.{}, below {}.{}: {} is on (4 KiB guest RAM, no AMD GPU)", v.0, v.1, runtime::MIN_LINUX.0, runtime::MIN_LINUX.1, runtime::KERNEL70_ENV)
++                } else {
++                    format!("Linux {}.{}", v.0, v.1)
++                }
++            }),
+         );
+     }
+     match host.os {
+diff --git a/crates/reims-ctl/src/runtime.rs b/crates/reims-ctl/src/runtime.rs
+index d49195354..407e8810f 100644
+--- a/crates/reims-ctl/src/runtime.rs
++++ b/crates/reims-ctl/src/runtime.rs
+@@ -140,7 +140,8 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
+     }
+     if host.os == Os::Linux
+         && c.graphics() == Graphics::ReimsVgpu
+-        && let Some(problem) = kernel().and_then(kernel_problem)
++        && let Some(problem) = kernel()
++            .and_then(|v| kernel_problem_for(v, c.gpu.selected().ok().flatten()))
+     {
+         bail!("{problem}");
+     }
+@@ -181,6 +182,25 @@ pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
+     })
+ }
+ 
++/// Quince, local: `QUINCE_REIMS_KERNEL_70=1` skips [`MIN_LINUX`] when no AMD GPU (vendor 0x1002)
++/// is selected, and the same variable makes our QEMU keep guest RAM on 4 KiB pages (no
++/// MADV_HUGEPAGE, no MADV_COLLAPSE; src/patches/qemu-reims-kernel70.patch). With no GPU selected,
++/// any AMD GPU on the host refuses it.
++pub const KERNEL70_ENV: &str = "QUINCE_REIMS_KERNEL_70";
++
++/// [`kernel_problem`], with the Quince override applied for the GPU `selected` (vendor, device).
++pub fn kernel_problem_for(v: (u32, u32), selected: Option<(u32, u32)>) -> Option<String> {
++    let problem = kernel_problem(v)?;
++    if std::env::var_os(KERNEL70_ENV).is_none_or(|x| x != "1") {
++        return Some(problem);
++    }
++    let amd = match selected {
++        Some((vendor, _)) => vendor == 0x1002,
++        None => crate::gpu::list().iter().any(|g| g.vendor_id == 0x1002),
++    };
++    amd.then(|| format!("{KERNEL70_ENV}=1 is refused with an AMD GPU (vendor 0x1002): {problem}"))
++}
++
+ /// The host's `vm.max_map_count` (Linux).
+ pub fn host_max_map_count() -> Option<u64> {
+     std::fs::read_to_string("/proc/sys/vm/max_map_count")

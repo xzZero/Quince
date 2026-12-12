@@ -1,7 +1,7 @@
 #!/bin/sh
 # quincepath [-g|-l] <path>: maps Linux host paths inside Quince's shares to guest paths and back.
 # (WSL's wslpath -u/-w/-m describe Windows forms; Quince has none.)
-#   -g  host to guest (default): /home/u/Quince-share/a -> /Volumes/Quince-share/a;
+#   -g  host to guest (default): $HOME/Quince-share/a -> /Volumes/Quince-share/a;
 #       /Users/wsm/Windows/<share>/a when /Volumes/<share> is not C2's link (a real macOS volume of
 #       that name, L-215)
 #   -l  guest to host: /Volumes/<share>/a, ~/Windows/<share>/a, /Users/wsm/Windows/<share>/a

@@ -1,0 +1,27 @@
+# Quince's additions to the AppImage project's excludelist (P8 A1, decision 3): system prerequisites, never bundled.
+# Entries are shell globs on the soname.
+libvulkan.so.1
+libwebkitgtk-6.0.so.4
+libjavascriptcoregtk-6.0.so.1
+libgtk-4.so.1
+libadwaita-1.so.0
+libwayland-*
+libxkbcommon.so.0     # P6 N2a: quinced reads the compositor's keymap; must match the host's xkb data (libxkbcommon0)
+libEGL*
+libGL*
+# Installed with WebKitGTK 6, and linked directly by quince-manager: GLib and libsoup come from the system too
+# (the excludelist warns that a private GLib can clash with the host's).
+libglib-2.0.so.0
+libgobject-2.0.so.0
+libgio-2.0.so.0
+libgmodule-2.0.so.0
+libsoup-3.0.so.0
+# Host-system libraries that must match the running host (pulled in through libpulse). libapparmor is bundled:
+# a userspace parser that every distribution may lack (Fedora, Arch), and libpulsecommon needs it.
+libsystemd.so.0       # talks to the host's systemd and journald; must match them
+libudev.so.1          # reads the host's udev database; must match the host's systemd-udevd
+libdbus-1.so.3        # talks to the host's D-Bus daemon
+libgcrypt.so.20       # host crypto library, FIPS mode and updates come from the host
+libgpg-error.so.0     # libgcrypt's error library: goes with the host's libgcrypt
+libXau.so.6           # X authority: reads the host's Xauthority
+libXdmcp.so.6         # X display manager protocol: goes with the host's libxcb

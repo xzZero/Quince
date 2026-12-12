@@ -3,31 +3,56 @@ Compatibility patches reproduced from Nwflower/Reims-Go tag runtime-3731afd-p3:
 https://github.com/Nwflower/Reims-Go/tree/runtime-3731afd-p3/patches
 
 Applied in this order (SHA-256 of each file in packaging/patches; tests/qemu-scripts-tests.sh checks them):
-qemu-vnc-60hz-refresh.patch f5440e28340ea0605501a6e46a1271c25071cadb94ade64d285732b7e861b69d
+qemu-vnc-60hz-refresh.patch e0167ba14a93289fd56f59c21a6fc480b0ded228f265f653e5031a47125078e8
   (WSM: the VNC server checks for changes every 16 ms and backs off
   to at most 100 ms when idle, instead of 30 ms up to 3 s; WSM streams app windows from it,
   so animations and scrolling arrive at ~57 fps instead of ~31)
-qemu-display-latency.patch 485653e22fc9af2ce0febbb8b403df2fe3f129b66fd875ee4c60b08434bfc671
+qemu-display-latency.patch 9f62a75ebc4705593a591ff3b2012ba69157edc0cfe3d6c4cf00c58ac9bc33f9
   (WSM, after the one above: a frame the guest shows is read about
   2 ms after the GPU interrupt that completes it and sent as soon as it is read, instead of
   at the next VNC refresh, up to 100 ms on a quiet screen, and the one after it; VNC returns
   to its fast interval at once. A key's echo: ~200 ms -> ~30 ms)
-qemu-usb-kbd-1ms.patch 5017f743440b8975316403ae4359ef15630829b8d8b6869fe82aec82990e3266
+qemu-usb-kbd-1ms.patch 67eecd3b880e84e075195879951e2bb7be57cb1e4caf1e5a1954b41fc082a283
   (WSM: usb-kbd's high-speed endpoint is polled every 1 ms, as the tablet's, instead of 8 ms)
+qemu-reims-kernel70.patch f7afcc7948e876bd62be26d39f598c26e6c24f90c1ef29320d1d11d8fdc1e8f4
+  (Quince L-001: with QUINCE_REIMS_KERNEL_70=1, guest RAM stays on 4 KiB pages (MADV_NOHUGEPAGE, no collapse) and
+  reims-graphics-pci accepts Linux below 7.2. Applies to steelbrain/qemu-reims-vgpu 4571bc5.
+  SPDX-License-Identifier: GPL-2.0-or-later (QEMU's terms for backends/hostmem.c, system/physmem.c,
+  hw/display/reims-graphics-pci.c))
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
 
 Also linked into this QEMU (reims-vgpu's library, built by cargo xtask dist), applied in this order
 to steelbrain/metal2vulkan at 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699:
-metal2vulkan-vk-incomplete.patch 959a7fc841b998cee5e50327e6a7f211163d2c743ca0bdeb123b40fc0b0d2505
+metal2vulkan-vk-incomplete.patch e1cfd1a49656569870cd8e15bca31534f2510d40ce980720c022b270307116ca
   (vkEnumeratePhysicalDevices taking VK_INCOMPLETE from the count query: hybrid AMD + NVIDIA
   laptops, WSM issue #161)
-metal2vulkan-pascal.patch d442d2bc1a6c71be46fa1b92e1c98e293ca98b74bcd28efe97ffad2f92ac86b9
+metal2vulkan-pascal.patch bd26dba48e9afef40c1b04839a0e866cc909e1cfc48f76c51c926fc7ca1444e2
   (WSMac P3 M3.6, L-01: NVIDIA 560.94 on Pascal (GTX 1050 Ti) lists VK_KHR_shader_quad_control
   without VK_KHR_shader_maximal_reconvergence, which it requires; with the patch, quad control is
   taken only beside maximal reconvergence)
-reims-vgpu-use-patched-metal2vulkan.patch ce123186eeb62d80c2edcd1e8207d75e4b8c7b50ff9edb9ee3f9dce986804e1b
+reims-vgpu-use-patched-metal2vulkan.patch 765774416cd2068580786bdc1db9180431124f32b8d134120edd7f05b6666a3a
   (a Cargo [patch] in reims-vgpu to that local copy)
 The library is linked statically into qemu-system-x86_64. Built by scripts/build-qemu-reims.sh
 from the pins in scripts/reims-pins.env.
+
+reims-ctl (built from reims-vgpu 3731afd): reims-ctl-kernel70.patch
+  reims-ctl-kernel70.patch 91e858d2c71ee2dce7f461f01dbb642b1c54fd53b59c029068ea49aeae7a53b8
+  (Quince L-001: with QUINCE_REIMS_KERNEL_70=1, reims-ctl accepts Linux below 7.2 for a non-AMD GPU and
+  says so in doctor. SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms))
+  reims-ctl-scope-off.patch 239b6cf4feb486cad6d4699eb1bd0ca880a5ab1735888288e71c5b3f0158bad3
+  (Quince P8: with REIMS_CTL_SCOPE=off, reims-ctl starts QEMU as a plain child of the caller, not in a systemd user
+  scope: the AppImage's QEMU runs from quinced's FUSE mount and must end with quinced. SPDX-License-Identifier:
+  GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms))
+
+Build helpers (part of the corresponding source): scripts/cmake-sdl-wrapper.sh: SDL3's configure gets
+-DSDL_X11_XTEST=OFF (QEMU does not use SDL's X11 window; no libxtst-dev needed). SPDX-License-Identifier: Apache-2.0
+
+Build path: scripts/build-qemu-reims.sh must build at one fixed WORK path to give the same binaries
+(Cargo hashes the absolute path of path dependencies outside its workspace, such as metal2vulkan-wsm);
+on CI the script accepts only CI_WORK from scripts/reims-pins.env. Its QEMU features are fixed
+(--without-default-features plus the listed --enable-* options), and reims-ctl is built without the
+arm64 Ambrosia module, so the result does not depend on the build host's other packages.
+Display: this QEMU has no SDL or GTK window. A reims-ctl run on its own with vmware-svga on a desktop
+therefore shows no window of its own; Quince streams the guest over VNC and is not affected.

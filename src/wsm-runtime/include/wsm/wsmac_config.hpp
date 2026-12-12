@@ -34,6 +34,14 @@ struct PortRule {
 };
 inline constexpr size_t kMaxPortRules = 64;   // each rule is a QEMU listener; keep them bounded
 
+// [experimental] (beta): features not tested on a real VM yet; all off by default. textInput and horizontalScroll
+// are read when Quince connects to the desktop (wsmd.cpp), quietWatcher at the next macOS start.
+struct Experimental {
+    bool text_input = false;         // textInput: typed text follows the Linux layout and IBus (P6 N2a/N2b)
+    bool horizontal_scroll = false;  // horizontalScroll: sideways scroll reaches macOS as Shift + scroll (P6 N1b)
+    bool quiet_watcher = false;      // quietWatcher: quieter guest window watcher (P5 D2)
+};
+
 struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
@@ -51,6 +59,7 @@ struct WsmacConfig {
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
     std::string runtime_graphics = "reims-vgpu";   // runtime.graphics: reims-vgpu, or vmware-svga for the CLI-only mode (ruling 11)
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
+    Experimental experimental;                 // [experimental]
     std::vector<std::string> warnings;
 };
 
@@ -147,6 +156,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         else if (key == "interop.appendHostPath") set_bool(cfg.interop_append_host_path);
         else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
         else if (key == "network.localhostForwarding") set_bool(cfg.network_localhost_forwarding);
+        else if (key == "experimental.textInput") set_bool(cfg.experimental.text_input);
+        else if (key == "experimental.horizontalScroll") set_bool(cfg.experimental.horizontal_scroll);
+        else if (key == "experimental.quietWatcher") set_bool(cfg.experimental.quiet_watcher);
         else if (key == "interop.gitCredentialHosts") {
             // Exact host names, lower case, with an optional :port: no wildcard, so a listed name never
             // matches another host.
@@ -263,6 +275,9 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"keyboard.capsLock", true},
     {"keyboard.translateShortcuts", true},
     {"keyboard.captureSystemKeys", true},
+    {"experimental.textInput", false},     // textInput, horizontalScroll: read when Quince connects to the desktop
+    {"experimental.horizontalScroll", false},
+    {"experimental.quietWatcher", false},
 };
 
 inline const WsmacSettableKey* find_settable_key(std::string_view key) {

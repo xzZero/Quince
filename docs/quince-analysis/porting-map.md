@@ -143,7 +143,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33); P1 done E3 |
 | `src/wsm-runtime/include/wsm/storage_move.hpp` | port | P3 | `std::wstring` volume fs; moved from P4 to P3 (P3 ruling 3); P3 done D1 (`std::string` volume fs, Linux `MoveEnv`, symlink switch) |
-| `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | |
+| `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | P5 done D2 (window_script declaration) |
 | `src/wsm-runtime/include/wsm/tray_icon.hpp` | delete | P0 | no tray in v1 (non-goal) |
 | `src/wsm-runtime/include/wsm/updater.hpp` | delete | P0 | updater removed (non-goal) |
 | `src/wsm-runtime/include/wsm/usb_passthrough.hpp` | port | P3 | USB passthrough and its settings UI (beta.1); usbdk → QEMU usb-host, libusb on Linux; P3 done D2 (Windows enumeration deleted; sysfs enumeration, attach through reims-ctl usb) |
@@ -156,11 +156,13 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/wayland_display.hpp` | builds | P3 | new in P3 W0: `resolve_wayland_display` |
 | `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
+| `src/wsm-runtime/include/wsm/text_route.hpp` | builds | P6 | new in P6 N2a: host keys to QEMU keys or text (`route_key`, `TextKeys`, `TextInputBatch`) |
 | `src/wsm-runtime/include/wsm/clipboard_bridge.hpp` | builds | P3 | new in P3 W5: `pick_text_mime`, `ClipboardEcho`, `deliver_selection` (capped pipe read), `kClipboardMax`, the clipboard-off flag |
 | `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
 | `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
 | `tests/quince-t2-lane-tests.sh` | builds | P4 | new in P4 T0: stub-based tests of quince-t2-lane.sh |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
+| `tests/wsmac_text_route_tests.cpp` | builds | P6 | new in P6 N2a |
 | `src/quince-manager/` | builds | P3 | new in P3 M1: `quince-manager` (WebKitGTK 6, libadwaita) and its display-free `quince-manager-logic`; replaces `wsm_manager_launcher.cpp` |
 | `tests/quince_manager_tests.cpp` | builds | P3 | new in P3 M1: proxy checks, navigation, bridge, L-326 quit marker and wait |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |
@@ -203,7 +205,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/vm_toml.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
-| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops); P3 done D1 (mark_move_proven at the first sign-in) |
+| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops); P3 done D1 (mark_move_proven at the first sign-in); P5 done D2 (window_script, [experimental] quietWatcher) |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch`; P3 L4 done (notifications via gdbus, xdg-activation token, --install); P3 done |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block (the consumer of `/api/vm/compact`'s compact-pending) moves to P4, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done W7 (WindowStreamer, LazyDesktop lazy Wayland connect, register_desktop_routes, clipboard and ui-scale wiring, portal pickers, shutdown order); P3 done M1 (L-326 quit marker); P3 done D1 (mark_move_proven when the guest link comes up) |
@@ -216,9 +218,10 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1; P2 done X2; P2 done X3; P2 done P2SYNC (devtools: MacPorts, 3 h, exit 258) |
 | `src/wsm-runtime/wsm.rc` | delete | P0 | Windows resource file |
 | `src/wsm-runtime/wsmac.manifest` | delete | P0 | Windows manifest (UTF-8 code page, R4) |
-| `src/wsmac-bench/CMakeLists.txt` | port | P5 | development tool, never packaged; links DXGI/psapi; rulings round 5: P5 H1 |
+| `src/wsmac-bench/CMakeLists.txt` | port | P5 | development tool, never packaged; links DXGI/psapi; rulings round 5: P5 H1; P5 done H1 (target `quince-bench`, links `quince-core`) |
 | `src/wsmac-bench/include/wsmac_bench/stats.hpp` | builds | P0 | pure statistics; `wsmac_bench_tests` |
-| `src/wsmac-bench/main.cpp` | port | P5 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland; rulings round 5: P5 H1 |
+| `src/wsmac-bench/main.cpp` | port | P5 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland; rulings round 5: P5 H1; P5 done H1 |
+| `src/wsmac-bench/include/wsmac_bench/procfs.hpp` | builds | P5 | new in P5 H1: `/proc` and `/sys` parsers of quince-bench; `wsmac_bench_tests` |
 | `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2; P2 done B2 (session.cpp built); P2 done C3 (cwd.cpp built); P2 done D3 (wsmacenv.cpp built) |
 | `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1; P2 done P2SYNC (kDevtoolsWaitMs); P2 done FW; P4 done C1 |
 | `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW; P4 done C1 |
@@ -273,6 +276,16 @@ P7 iOS, P8 release and packaging.
 | `tests/js/linux_wording_test.js` | builds | P3 | new in M3: no Windows or WSMac wording in the Manager pages outside the About credits |
 | `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
+| `tests/quince-no-tool-joins-tests.sh` | builds | P8 | A3: only `tool_path()` joins a dev tool path |
+| `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
+| `tests/notices-tests.sh` | builds | P8 | tests NOTICE, THIRD_PARTY_NOTICES.md, docs/LEGAL.md and `packaging/copy-notices.sh`; added by P8 N1 |
+| `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |
+| `tests/appimage-apprun-tests.sh` | builds | P8 | tests `packaging/appimage/AppRun` on a fake APPDIR; added by P8 A2 |
+| `tests/verify-release-tests.sh` | builds | P8 | tests `packaging/verify-release.sh` on fake drafts; added by P8 V1 |
+| `tests/appimage-build-tests.sh` | builds | P8 | tests `packaging/build-appimage.sh --dry-run` on fake inputs; added by P8 A1 |
+| `tests/packaging-checklist-tests.sh` | builds | P8 | greps the release checklist (gates 1-9) and the notes template; added by P8 D1 |
+| `tests/release-workflow-tests.sh` | builds | P8 | new in P8 W1: lints `.github/workflows/release.yml` (draft only, pinned actions, order, drift from `qemu-build.yml`) |
+| `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
@@ -366,7 +379,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
 | `tests/wsmac_storage_move_tests.cpp` | port | P3 | moved from P4 to P3 (P3 ruling 3); P3 done D1 (registered; symlinks, `MoveEnv` fakes, link-step, rollback and L-13 checks) |
-| `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | |
+| `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | P5 done D2 (watcher_backs_off) |
 | `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp` and its test left with the import; the Wayland shortcuts inhibitor, `zwp_keyboard_shortcuts_inhibit_manager_v1`, replaces the Windows hook, P3 W3) |
 | `tests/wsmac_updater_tests.cpp` | delete | P0 | updater removed |
 | `tests/wsmac_usb_filter_tests.cpp` | port | P3 | USB passthrough device filter; P3 done D2 (registered; the Windows network_adapter_ids block deleted) |
@@ -381,7 +394,9 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a; P3 done D1 (storage, move-journal, disk and compact checks back from the P4 test) |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
-| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
+| `scripts/cmake-sdl-wrapper.sh` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: Apache-2.0 |
+| `scripts/build-qemu-reims.sh` | port | P1 | Linux KVM build, reproducible (P8 B2): pinned sources, patches in QEMU-SOURCES.txt order, SHA256SUMS |
+| `scripts/build-deps-apt.txt` | builds | P8 | apt packages of the QEMU build (P0 A3 list); CI installs them with `--snapshot $UBUNTU_SNAPSHOT`; added by P8 B2 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
 | `scripts/msys2-clang64.lock` | delete | P0 | MSYS2 |
@@ -392,6 +407,19 @@ P7 iOS, P8 release and packaging.
 | `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script; P1 done Q1 |
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
+| `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
+| `packaging/qemu-gate.sh` | builds | P8 | ship gate: only the pinned QEMU build is packaged; added by P8 B3 |
+| `packaging/appimage/AppRun` | builds | P8 | AppImage entry: dispatch, kernel rule, install, uninstall, check; added by P8 A2 |
+| `packaging/build-appimage.sh` | builds | P8 | builds the AppImage: gate, stage, library closure, licences, appimagetool; added by P8 A1 |
+| `packaging/appimage/quince.desktop` | builds | P8 | the AppImage desktop entry; added by P8 A1 |
+| `packaging/appimage/excludelist.local` | builds | P8 | system prerequisites never bundled (decision 3); added by P8 A1 |
+| `packaging/verify-release.sh` | builds | P8 | verifies a downloaded draft: SHA256SUMS, gate, runtime, GPL bundle, secrets, version, notices, glibc, no updater; added by P8 V1 |
+| `packaging/make-source-bundle.sh` | builds | P8 | makes Quince-<version>-gpl-sources.tar.xz, pinned and deterministic; added by P8 G1 |
+| `packaging/lock-ubuntu-sources.sh` | builds | P8 | writes ubuntu-sources.lock from the staged libraries (dpkg -S, apt-get source --print-uris); added by P8 G1 |
+| `packaging/ubuntu-sources.lock` | builds | P8 | Ubuntu source package of each bundled library, sha256 of the .dsc; added by P8 G1 |
+| `tests/source-bundle-tests.sh` | builds | P8 | tests the source bundle and lock scripts on a fake cache; added by P8 G1 |
+| `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
+| `scripts/clean-ubuntu-vm.sh` | builds | P8 | dev script: throw-away Ubuntu 24.04 cloud-image VM for the clean-system test; new in P8 Z1 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
@@ -405,6 +433,9 @@ P7 iOS, P8 release and packaging.
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/qemu-display-latency.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-usb-kbd-1ms.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
+| `packaging/patches/qemu-reims-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later |
+| `packaging/patches/reims-ctl-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
+| `packaging/patches/reims-ctl-scope-off.patch` | builds | P8 | new in P8 (REIMS_CTL_SCOPE=off: plain QEMU launch for the AppImage); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
 | `packaging/patches/qemu-usbdk-backend.patch` | delete | P0 | Windows usbdk; Linux uses QEMU usb-host |
 | `packaging/patches/qemu-vnc-60hz-refresh.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-whpx-keep-vcpu0.patch` | delete | P0 | WHPX |
@@ -419,7 +450,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/qemu/whpx-wsm.patch` | delete | P0 | WHPX |
 | `packaging/release-key-pins.psd1` | delete | P0 | PowerShell Windows release signing pins (beta.1) |
 | `packaging/release-local.ps1` | delete | P0 | PowerShell Windows release (beta.1); P8 adds a Linux one |
-| `packaging/source-map.txt` | delete | P0 | maps the Windows QEMU folder (MSYS2 DLLs) to the GPL source bundle; P8 writes the Linux one |
+| `packaging/source-map.txt` | replace | P8 | Windows file deleted in P0; Linux file P8 G1: maps every file under usr/lib/quince/ to its source in the GPL bundle |
 | `packaging/stage-utils.ps1` | delete | P0 | PowerShell |
 | `packaging/tests/` | delete | P0 | PowerShell packaging tests |
 | `packaging/user-path.ps1` | delete | P0 | PowerShell |
@@ -427,6 +458,6 @@ P7 iOS, P8 release and packaging.
 | `packaging/winget/` | delete | P0 | winget |
 | `packaging/wsm-setup.iss` | delete | P0 | Inno Setup; P8 AppImage or user install script |
 | `.github/workflows/ci.yml` | port | P0 | `ubuntu-latest`, headless tests; K1: `QUINCE_MIN_TESTS` 41 |
-| `.github/workflows/qemu-build.yml` | delete | P0 | Windows QEMU build; P8 adds a Linux one |
-| `.github/workflows/release.yml` | delete | P0 | Windows release; P8 adds a Linux one |
+| `.github/workflows/qemu-build.yml` | replace | P8 | Linux QEMU build, owner-dispatched (P8 B3) |
+| `.github/workflows/release.yml` | replace | P8 | Windows file deleted in P0; Linux file P8 W1 (draft release only) |
 | `.github/actions/build-qemu-reims/` | delete | P0 | Windows QEMU build action |

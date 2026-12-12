@@ -43,12 +43,26 @@
   - One running macOS per `quinced`; no `quince -d`. T2 lanes `b` and `c` run their own `quinced`.
   - Open limits: L-401 to L-404 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
     [docs/roadmap/reports/P4.md](docs/roadmap/reports/P4.md).
+- Quince P8, the release (0.1.0-alpha.1):
+  - An AppImage (`Quince-<v>-x86_64.AppImage`): `AppRun` dispatches `quince`, `quinced`, `quince-manager`,
+    `quince-launch` and `quince-debug`, sets the kernel-7.0 rule (L-801, L-804), and has `install` (a user unit,
+    links in `~/.local/bin`, a desktop entry), `uninstall [--purge]` and `check`. It bundles the pinned patched QEMU
+    (a matching pair of runner builds, L-807; `packaging/qemu-manifest.json`, `qemu-gate.sh`), run through a
+    library wrapper and as a child of quinced (`REIMS_CTL_SCOPE=off`), and its libraries; WebKitGTK, libadwaita, Vulkan and OpenSSH come from the host (L-803).
+  - A GPL source bundle (`Quince-<v>-gpl-sources.tar.xz`): the pinned sources and patches of QEMU and its parts,
+    the firmware sources, the Rust crates, the Ubuntu source packages of the bundled libraries and the AppImage
+    runtime's sources; notices and licences in the AppImage.
+  - `release.yml` downloads the pinned QEMU build, builds and tests Quince, verifies (`packaging/verify-release.sh`) and makes a draft release only; the
+    release is unsigned, checked by `SHA256SUMS` (L-802).
+  - Open limits: L-801 to L-809 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
+    [docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
-Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
-[docs/release/alpha-notes.md](docs/release/alpha-notes.md). Limitation numbers (L-...) refer to
-[docs/roadmap/limitation.md](docs/roadmap/limitation.md).
+The sections below are WSMac's (Windows) changelog up to the import, kept as history. Their limitation numbers
+(L-...) are WSMac's and are marked (WSMac): they are not the numbers of
+[docs/roadmap/limitation.md](docs/roadmap/limitation.md). Quince's own notes:
+[docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
-### Security
+### Security (WSMac)
 
 - Every local API route needs a per-install bearer token, stored with DPAPI; JSON bodies only;
   cross-origin requests are refused (P1, TD-01).
@@ -73,7 +87,7 @@ Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
   privacy database (L-314).
 - `packaging/build-release.ps1` no longer follows junctions when it deletes the old stage (L-13).
 
-### Features
+### Features (WSMac)
 
 - Fork hygiene: own product names, folders, ports and files, so WSMac runs beside WSM: API port
   17521, WebDAV 17522, SSH 2322, VM `wsmac-default`, `WSMAC_*` variables, `wsmacd.exe`,
@@ -121,7 +135,7 @@ Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
   builds, gates, checksums and drafts the release; `wsmac.exe` in the package and on the user PATH
   (P8a).
 
-### Fixes
+### Fixes (WSMac)
 
 - First-boot setup reaches macOS Recovery: Cmd+R held and re-sent; typing only into Recovery; a
   retry keeps an installed macOS disk (L-19).
@@ -141,7 +155,7 @@ Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
   card, idle disk growth, dark Terminal) are recognised; `wsmac` uses the chosen instance's port
   (P3 V2).
 
-### Known issues
+### Known issues (WSMac)
 
 - L-224: a cold start on Windows 10 can stop with `WHPX: Unexpected VP exit code 4`; WSMac
   restarts it. Fix deferred to after the alpha.

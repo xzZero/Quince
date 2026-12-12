@@ -77,6 +77,12 @@ struct AppSyncPlan {
 // that are not valid_bundle_id and paths that are not is_guest_app_path. Hidden ids of apps no
 // longer in macOS are dropped (a later download shows up again); Apple's stay hidden.
 AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden);
+// One round's start: the first of plan.add that is neither in the library nor in hidden_file now
+// and that start (AppInstaller::start_builtin) accepts. L-105: the check and the start run under
+// registry_mu, the lock /api/apps/remove holds while it takes an app off and hides it, so an app
+// removed after the scan is never started again. True when one started.
+bool app_sync_start_next(const AppSyncPlan& plan, AppRegistry& registry, std::mutex& registry_mu,
+                         const std::filesystem::path& hidden_file, const std::function<uint64_t(const std::string&)>& start);
 
 class AppInstaller {
 public:

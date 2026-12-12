@@ -360,4 +360,17 @@ AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::strin
     return p;
 }
 
+bool app_sync_start_next(const AppSyncPlan& plan, AppRegistry& registry, std::mutex& registry_mu, const fs::path& hidden_file,
+                         const std::function<uint64_t(const std::string&)>& start) {
+    std::lock_guard<std::mutex> lk(registry_mu);   // L-105: /api/apps/remove takes an app off and hides it under it
+    std::set<std::string> hidden;
+    std::ifstream in(hidden_file);
+    for (std::string l; std::getline(in, l);) if (!l.empty()) hidden.insert(l);
+    for (const auto& [id, path] : plan.add) {
+        AppBundleInfo known;
+        if (!hidden.count(id) && !registry.find(id, known) && start(path)) return true;
+    }
+    return false;
+}
+
 } // namespace wsm::runtime

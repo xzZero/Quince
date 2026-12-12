@@ -1,11 +1,15 @@
 // Disk grow, memory and CPU changes (dynamic resources D1, D2, R1): the checks, the restart
 // order and its rollback, the guest grow step, and RuntimeHost::grow_disk against a fake qemu-img.
+#include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/resource_change.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/vm_paths.hpp"
 #include "wsm/vm_toml.hpp"
 
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -217,6 +221,40 @@ int mark_waits_for_start(const fs::path& base, const fs::path& fake_reims) {
     return 0;
 }
 
+// qemu_wrapper_identity (P8 A1 round 2): the AppImage starts QEMU through a sh wrapper that execs the real
+// binary, so /proc/<pid>/exe names the real file; pid() and running_instance must still see that QEMU, and
+// pid() must not take another program's live process for it.
+int qemu_identity(const fs::path& base) {
+    const auto root = base / "ident";
+    const fs::path real = wsm::runtime::runtime_qemu_executable(root);
+    fs::create_directories(real.parent_path());
+    fs::copy_file("/usr/bin/sleep", real);   // a real binary standing in for QEMU
+    const fs::path wrapper = base / "ident-wrap" / "qemu-system-x86_64";
+    fs::create_directories(wrapper.parent_path());
+    std::ofstream(wrapper) << "#!/bin/sh\nexec '" << real.string() << "' \"$@\"\n";
+    fs::permissions(wrapper, fs::perms::owner_all);
+    const auto spawn = [](const fs::path& exe) {
+        const pid_t p = fork();
+        if (p == 0) { execl(exe.c_str(), exe.c_str(), "30", static_cast<char*>(nullptr)); _exit(127); }
+        return p;
+    };
+    RuntimeHost runtime(root.string());
+    const auto vm = runtime.current().vm_dir();
+    fs::create_directories(vm);
+    const pid_t q = spawn(wrapper), other = spawn("/usr/bin/sleep");
+    for (int i = 0; i < 300 && !wsm::runtime::process_runs_executable(q, real); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::ofstream(vm / "qemu.pid") << q;
+    const bool ours = runtime.pid() == static_cast<uint32_t>(q);
+    const bool listed = wsm::runtime::running_instance(root) == runtime.current().name;
+    std::ofstream(vm / "qemu.pid", std::ios::trunc) << other;
+    const bool not_other = runtime.pid() == 0;
+    for (const pid_t p : {q, other}) { kill(p, SIGKILL); waitpid(p, nullptr, 0); }
+    CHECK(ours);
+    CHECK(listed);
+    CHECK(not_other);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -230,6 +268,7 @@ int main(int argc, char** argv) {
     if (!rc) rc = guest_grow(base);
     if (!rc) rc = host_grow(base, argv[1]);
     if (!rc) rc = mark_waits_for_start(base, argv[2]);
+    if (!rc) rc = qemu_identity(base);
     fs::remove_all(base, ec);
     if (!rc) std::cout << "wsmac_resource_change_tests passed\n";
     return rc;
