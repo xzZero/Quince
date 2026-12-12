@@ -16,7 +16,7 @@ struct VmPaths {
     std::filesystem::path root;
     std::string name;
 
-    std::filesystem::path vm_dir() const;        // <root>/runtime/reims-ctl/vms/<name>
+    std::filesystem::path vm_dir() const;        // <root>/runtime/reims-ctl/vms/<name>, or the folder Quince recorded (L-810)
     std::filesystem::path vm_toml() const;
     std::filesystem::path qmp_sock() const;      // wsm::core::qmp_socket_path(vm_dir(), name): reims-ctl's rule
     std::filesystem::path config_dir() const;
@@ -27,6 +27,10 @@ struct VmPaths {
     bool is_default() const;
 };
 
+// L-810: "" when vm has no recorded folder of its own, or reims-ctl's registry agrees with it (or
+// doesn't list vm yet); otherwise why its start and instance jobs are refused.
+std::string instance_dir_conflict(const VmPaths& vm);
+
 // nullopt for an invalid name.
 std::optional<VmPaths> vm_paths(const std::filesystem::path& root, std::string_view name);
 
@@ -34,7 +38,8 @@ std::optional<VmPaths> vm_paths(const std::filesystem::path& root, std::string_v
 std::string default_instance(const std::filesystem::path& root);
 bool set_default_instance(const std::filesystem::path& root, std::string_view name, std::string& err);
 
-// The instance whose qemu.pid (runtime/reims-ctl/vms/*/qemu.pid) names a live process, if any.
+// The instance whose qemu.pid (runtime/reims-ctl/vms/*/qemu.pid, or in its recorded folder, L-810) names a
+// live process, if any. An old in-place mark whose registry can't be read counts as running (fail closed).
 // shortcut: liveness only, not "is our QEMU"; a stale pid reused by another program reads as
 // running until its qemu.pid is removed (L-301). Upgrade if that is ever seen.
 std::optional<std::string> running_instance(const std::filesystem::path& root);

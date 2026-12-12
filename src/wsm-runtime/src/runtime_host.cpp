@@ -1,6 +1,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/gpu_choice.hpp"
+#include "wsm/host_probe.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -44,19 +45,6 @@ int run_hidden(const std::vector<std::string>& argv, std::chrono::milliseconds t
     if (const auto code = wait_owned(pid, timeout)) return *code;
     kill_owned(pid);
     return 1;
-}
-
-// Linux's counterpart of Windows' free commit: available memory plus free swap, in MiB.
-uint64_t available_memory_mib() {
-    std::ifstream in("/proc/meminfo");
-    uint64_t kib = 0;
-    for (std::string key; in >> key;) {
-        uint64_t v = 0;
-        in >> v;
-        if (key == "MemAvailable:" || key == "SwapFree:") kib += v;
-        in.ignore(64, '\n');
-    }
-    return kib >> 10;
 }
 
 std::string runtime_log(const std::string& root) { return (fs::path(root) / "logs" / "runtime.log").string(); }
@@ -175,6 +163,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return true;
     };
     auto st = status();
+    if (err = instance_dir_conflict(current()); !err.empty()) return false;   // L-810: reims-ctl would start another folder
     if (st.state == RtState::NotInstalled) { err = "The macOS runtime isn't installed."; return false; }
     // Setup drives the runtime itself (stops, boots Recovery, restarts): never start it alongside
     // (two QEMUs on one disk) or change its options meanwhile.
@@ -229,12 +218,12 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         fs::rename((fs::path(vm_dir()) / "qemu.pid").string(), (fs::path(vm_dir()) / "qemu.pid.stale-").string() + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), ec);
         if (ec) { err = "WSMac couldn't preserve the stale runtime process record."; return false; }
     }
-    // L-05: changed memory must fit in the host's free memory and swap, or QEMU fails with a bare error.
+    // L-05: changed memory must fit in the host's available RAM (MemAvailable), or QEMU fails with a bare error.
     const uint64_t want_mib = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{}).memory_mib;
     uint64_t last_mib = 0;
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
-        if (const auto e = memory_start_error(want_mib, available_memory_mib()); !e.empty()) { err = e; return false; }
+        if (const auto e = memory_start_error(want_mib, wsm::core::host_avail_ram_bytes() >> 20); !e.empty()) { err = e; return false; }
     }
     apply_profile();
     ensure_free_ssh_port();
@@ -318,7 +307,10 @@ void RuntimeHost::apply_profile() {
         if (w.rfind("runtime.graphics", 0) == 0 && !graphics_warned.exchange(true))
             append_log(runtime_log(root_), "quince.conf: " + w + "\n");
     // K5: the instance's macOS decides whether reims Metal works (Tahoe), else the fallback display.
-    std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
+    const MacosProfile* profile = macos_profile(instance_macos(current()));
+    std::string graphics = graphics_for(profile, cfg.runtime_graphics);
+    if (!profile || !profile->reims_metal)   // P4 V2, L-403: each start says why reims Metal is off, whatever the config says
+        append_log(runtime_log(root_), instance_macos_name(current()) + " has no reims GPU driver; using the fallback display.\n");
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
         append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " +

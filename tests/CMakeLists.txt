@@ -73,6 +73,23 @@ add_test(NAME wsmac_share_mount_tests COMMAND wsmac_share_mount_tests)
 find_program(QUINCE_TEST_BASH NAMES bash REQUIRED)
 # C2: setup. fake_qemu_img stands in for qemu-img (info, convert, create, resize, check).
 add_executable(fake_qemu_img fake_qemu_img.cpp)
+# P4 A2: offline snapshots; the round trip spawns fake_qemu_img.
+add_executable(wsmac_instance_snapshot_tests wsmac_instance_snapshot_tests.cpp)
+target_link_libraries(wsmac_instance_snapshot_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_instance_snapshot_tests PRIVATE WSMAC_SNAPSHOT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/qemu-img-snapshot-l.txt" WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
+add_dependencies(wsmac_instance_snapshot_tests fake_qemu_img)
+add_test(NAME wsmac_instance_snapshot_tests COMMAND wsmac_instance_snapshot_tests)
+# P4 A1: export, import, clone; GNU tar and sha256sum spawned without a shell, qemu-img info from fake_qemu_img.
+add_executable(wsmac_instance_archive_tests wsmac_instance_archive_tests.cpp)
+target_link_libraries(wsmac_instance_archive_tests PRIVATE quince-core)
+target_compile_definitions(wsmac_instance_archive_tests PRIVATE WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
+add_dependencies(wsmac_instance_archive_tests fake_qemu_img)
+add_test(NAME wsmac_instance_archive_tests COMMAND wsmac_instance_archive_tests)
+# P4 X1: disk grow, memory and CPU changes; RuntimeHost::grow_disk runs fake_qemu_img, the start gate runs fake_reims_ctl.
+add_executable(wsmac_resource_change_tests wsmac_resource_change_tests.cpp)
+target_link_libraries(wsmac_resource_change_tests PRIVATE quince-core)
+add_dependencies(wsmac_resource_change_tests fake_qemu_img fake_reims_ctl)
+add_test(NAME wsmac_resource_change_tests COMMAND wsmac_resource_change_tests $<TARGET_FILE:fake_qemu_img> $<TARGET_FILE:fake_reims_ctl>)
 add_executable(wsmac_recovery_robust_tests wsmac_recovery_robust_tests.cpp)
 target_link_libraries(wsmac_recovery_robust_tests PRIVATE quince-core)
 add_test(NAME wsmac_recovery_robust_tests COMMAND wsmac_recovery_robust_tests)
@@ -86,6 +103,11 @@ add_executable(wsmac_wsmd_routes_tests wsmac_wsmd_routes_tests.cpp)
 target_link_libraries(wsmac_wsmd_routes_tests PRIVATE quince-core)
 add_dependencies(wsmac_wsmd_routes_tests fake_reims_ctl)
 add_test(NAME wsmac_wsmd_routes_tests COMMAND wsmac_wsmd_routes_tests $<TARGET_FILE:fake_reims_ctl>)
+# P4 R1: the instances route group, with fake_reims_ctl and fake_qemu_img.
+add_executable(wsmac_wsmd_routes_instances_tests wsmac_wsmd_routes_instances_tests.cpp)
+target_link_libraries(wsmac_wsmd_routes_instances_tests PRIVATE quince-core)
+add_dependencies(wsmac_wsmd_routes_instances_tests fake_reims_ctl fake_qemu_img)
+add_test(NAME wsmac_wsmd_routes_instances_tests COMMAND wsmac_wsmd_routes_instances_tests $<TARGET_FILE:fake_reims_ctl> $<TARGET_FILE:fake_qemu_img>)
 target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
 add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
 target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
@@ -135,6 +157,8 @@ add_test(NAME quinced_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURREN
 # W0 (X-I5): lane a gets the session display, lanes b and c stay headless (stub systemd-run).
 list(APPEND _sh_registered quince-t2-env-tests.sh)
 add_test(NAME quince_t2_env_lanes COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-env-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
+list(APPEND _sh_registered quince-t2-lane-tests.sh)
+add_test(NAME quince_t2_lane_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-lane-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-lane.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
 # W0: lazy Wayland display lookup.
 add_executable(quince_wayland_display_tests quince_wayland_display_tests.cpp)
 target_link_libraries(quince_wayland_display_tests PRIVATE quince-wayland)
@@ -192,7 +216,7 @@ find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
             settings_nav:app.js settings_sync:app.js settings_pages:app.js linux_wording:app.js contrast:styles.css
-            settings_keyboard:app.js version_badge:app.js ssh_page:app.js instances:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
+            settings_keyboard:app.js version_badge:app.js ssh_page:app.js instances:app.js new_instance:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)
@@ -289,10 +313,6 @@ target_link_libraries(storage_move_t2 PRIVATE quince-core)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac_instance_archive_tests.cpp
-    wsmac_instance_snapshot_tests.cpp
-    wsmac_resource_change_tests.cpp
-    wsmac_wsmd_routes_instances_tests.cpp
 )
 
 # Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.

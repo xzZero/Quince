@@ -106,7 +106,20 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | FR-M6 | Deviation: `quince-install.desktop` claims only `application/x-apple-diskimage` and `application/x-xar`; zip and tar were dropped, reversing plan round 6 I6, because "Open With" for every archive offered Quince (and could make it the default) even with file associations off | done | (fix wave) | 2026-12-12 |
 | P3 | FU-1 | Follow-up: the storage folder `/api/setup/storage` makes is still named `WSMac-Runtime` (wsmd_routes.cpp); kept, because existing installs use that name. Rename only with a migration | todo | | 2026-12-12 |
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
-| P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
+| P4 | S0 | Phase start, inputs, owner queue (waiver: P3 not merged into main, owner wants the release 2026-12-11; P4 branches from P3 head 47a9243) | done | see git log | 2026-12-11 |
+| P4 | V3 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | done | 3f76547 | 2026-12-12 |
+| P4 | R1 | Instance routes on Linux (P3 I3, L1, L2; P4 V1, V2 routes) | done | 5b7c997 | 2026-12-12 |
+| P4 | V2 (plan) | Per-instance macOS version and GPU mode: `graphics` on `/api/instances`, the fallback log line, clone keeps its macOS (L-403) | done | d756a36 | 2026-12-12 |
+| P4 | A2 | Offline snapshots (`instance_snapshot`) build and pass on Linux | done | d8b6d61 | 2026-12-12 |
+| P4 | A1 | Export, import and clone on Linux with size and checksum checks | done | 47c26a2, fix 32fe1ec | 2026-12-12 |
+| P4 | X1 | Resource-change checks on Linux | done | c584959 | 2026-12-12 |
+| P4 | T0 | T2 harness: golden images and parallel lanes (`tests/t2/quince-t2-lane.sh`) | done | 00c23d8, fix 879d771 | 2026-12-12 |
+| P4 | C1 | CLI instance verbs (snapshot, restore, clone), GPU column, one exit-code rule | done | 0f3da74, fix 246ce28 | 2026-12-12 |
+| P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
+| P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
+
+P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
+
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 
@@ -126,4 +139,3 @@ Owner-accepted (PR #3 review, 2026-12-11); the porting map carries them:
 - P5: `wsmac-bench` (rulings round 5: P5 H1).
 
 The P1 and P2 plans are amended for these in the next plan round.
-

@@ -1,8 +1,12 @@
-// P4 V1: offline snapshots (qemu-img snapshot on disk.qcow2 plus a copy of OVMF_VARS.fd), with a
+// P4 V1 (Linux): offline snapshots (qemu-img snapshot on disk.qcow2 plus a copy of OVMF_VARS.fd), with a
 // stand-in for qemu-img that keeps its snapshot tags in memory and records every call.
 #include "wsm/instance_snapshot.hpp"
 
-#include <windows.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
 
 #include <filesystem>
 #include <fstream>
@@ -64,7 +68,8 @@ int main() {
     CHECK(parse_snapshot_list("").empty());
     CHECK(parse_snapshot_list("Snapshot list:\nID TAG VM SIZE DATE VM CLOCK\n").empty());
 
-    const fs::path root = fs::temp_directory_path() / ("wsmac-snapshot-" + std::to_string(GetCurrentProcessId()));
+    const char* tmp = std::getenv("TMPDIR");
+    const fs::path root = fs::path(tmp && *tmp ? tmp : fs::temp_directory_path().c_str()) / ("wsmac-snapshot-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(root, ec);
     const auto vm = *vm_paths(root, "snap-test");
@@ -78,6 +83,7 @@ int main() {
     CHECK(snapshot_create(vm, "clean", q.tool(), err));
     CHECK(q.calls.back() == "snapshot -c clean " + disk);
     CHECK(slurp(snapshot_vars_file(vm, "clean")) == "vars-1");
+    CHECK(fs::status(snapshot_vars_file(vm, "clean")).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
     CHECK(!snapshot_create(vm, "clean", q.tool(), err) && err == "A snapshot named clean exists.");
     CHECK(!snapshot_create(vm, "Bad Name", q.tool(), err) && err == "Invalid snapshot name.");
     CHECK(!snapshot_create(vm, "..", q.tool(), err));
@@ -103,6 +109,26 @@ int main() {
     CHECK(q.calls.back() == "snapshot -d clean " + disk && q.tags.empty());
     CHECK(!fs::exists(snapshot_vars_file(vm, "clean")));
     CHECK(!snapshot_delete(vm, "clean", q.tool(), err));
+    // Round trip through the real fake_qemu_img binary (state in <disk>.snaps).
+    const RunTool spawn = [](const std::string& args, std::string& out) {
+        FILE* p = popen((std::string("\"") + WSMAC_FAKE_QEMU_IMG + "\" " + args + " 2>&1").c_str(), "r");
+        if (!p) return -1;
+        char buf[256];
+        out.clear();
+        while (size_t n = fread(buf, 1, sizeof buf, p)) out.append(buf, n);
+        const int st = pclose(p);
+        return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    };
+    list.clear();
+    CHECK(snapshot_list(vm, spawn, list, err) && list.empty());
+    CHECK(snapshot_create(vm, "clean", spawn, err) && snapshot_create(vm, "xcode", spawn, err));
+    CHECK(!snapshot_create(vm, "clean", spawn, err));
+    CHECK(snapshot_list(vm, spawn, list, err) && (list == std::vector<std::string>{"clean", "xcode"}));
+    CHECK(fs::exists(snapshot_vars_file(vm, "xcode")));
+    CHECK(snapshot_restore(vm, "clean", spawn, err));
+    CHECK(snapshot_delete(vm, "clean", spawn, err));
+    CHECK(snapshot_list(vm, spawn, list, err) && list == std::vector<std::string>{"xcode"});
+    CHECK(!snapshot_restore(vm, "clean", spawn, err));
     fs::remove_all(root, ec);
     std::cout << "wsmac_instance_snapshot_tests passed\n";
     return 0;

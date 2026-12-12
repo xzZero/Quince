@@ -15,6 +15,8 @@ add_library(quince-core STATIC
     src/log_file.cpp
     src/host_proxy.cpp
     src/http_message.cpp
+    src/instance_archive.cpp
+    src/instance_snapshot.cpp
     src/job_runner.cpp
     src/keychain.cpp
     src/macos_profile.cpp
@@ -36,6 +38,7 @@ add_library(quince-core STATIC
     src/vm_toml.cpp
     src/webdav_server.cpp
     src/wsmd_routes.cpp
+    src/wsmd_routes_instances.cpp
     src/wsmd_routes_interop.cpp
     src/wsmd_routes_storage.cpp
 )

@@ -4,17 +4,25 @@
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/ssh_private_key.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/vm_toml.hpp"
 
 #include <nlohmann/json.hpp>
 
-#include <windows.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <set>
 #include <sstream>
@@ -30,15 +38,12 @@ const std::vector<std::string>& member_names() {
     return names;
 }
 
+// The five members a checksum covers: all but wsmac-instance.json, which holds the sums.
+std::vector<std::string> summed_names() { return {member_names().begin(), member_names().end() - 1}; }
+
 std::string read_text(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), {}};
-}
-
-fs::path tar_exe() {
-    wchar_t sys[MAX_PATH]{};
-    const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
-    return fs::path(std::wstring(sys, n > 0 && n < MAX_PATH ? n : 0)) / "tar.exe";
 }
 
 void remove_members(const fs::path& dir) {
@@ -47,7 +52,53 @@ void remove_members(const fs::path& dir) {
     fs::remove(dir, ec);   // only if now empty
 }
 
-// Security review H1: an export's vm.toml is never used. This one is WSMac's own, the shape
+// Spawns exe (absolute) with args through run_reims: an argv, no shell, LC_ALL=C. '"' is refused
+// because split_reims_args quotes with it.
+bool run_tool(const char* exe, const std::vector<std::string>& args, std::string& err, std::string* output) {
+    std::string line;
+    for (const auto& a : args) {
+        if (a.find('"') != std::string::npos) { err = "A path holds a double quote."; return false; }
+        line += (line.empty() ? "\"" : " \"") + a + "\"";
+    }
+    // TAR_OPTIONS would add options to every tar run; POSIXLY_CORRECT changes how GNU tools parse.
+    const ReimsRun r = run_reims(exe, "/", line, std::chrono::hours(10), nullptr, {}, {"TAR_OPTIONS", "POSIXLY_CORRECT"});
+    if (output) *output = r.output;
+    if (!r.started || r.timed_out || r.exit_code != 0) {
+        err = fs::path(exe).filename().string() + " failed: " + r.output;
+        return false;
+    }
+    return true;
+}
+
+// `sha256sum` of the five summed members in dir, by name. Its lines come in argument order; a
+// leading '\' marks an escaped file name.
+bool sha256_members(const fs::path& dir, std::map<std::string, std::string>& sums, std::string& err) {
+    std::vector<std::string> paths;
+    for (const auto& n : summed_names()) paths.push_back((dir / n).string());
+    std::string out;
+    if (!run_tool("/usr/bin/sha256sum", paths, err, &out)) return false;
+    std::istringstream in(out);
+    sums.clear();
+    for (const auto& n : summed_names()) {
+        std::string l;
+        if (!std::getline(in, l)) break;
+        if (!l.empty() && l[0] == '\\') l.erase(0, 1);
+        if (l.size() < 64 || l.find_first_not_of("0123456789abcdef") < 64) break;
+        sums[n] = l.substr(0, 64);
+    }
+    if (sums.size() != summed_names().size()) { err = "sha256sum gave an unexpected answer."; return false; }
+    return true;
+}
+
+// Free bytes where dir will be: statvfs of its nearest existing ancestor.
+uint64_t free_bytes_for(fs::path p) {
+    std::error_code ec;
+    while (!fs::exists(p, ec) && p.has_parent_path() && p != p.parent_path()) p = p.parent_path();
+    struct statvfs v{};
+    return ::statvfs(p.c_str(), &v) == 0 ? static_cast<uint64_t>(v.f_bavail) * v.f_frsize : 0;
+}
+
+// Security review H1: an export's vm.toml is never used. This one is Quince's own, the shape
 // `reims-ctl create` writes (relative member names, no extra args, environment, GPU file or USB),
 // with only range-checked sizes from the export's. L-320: the MAC is always new and the SSH port is
 // the caller's, so the copy never shares either with its source.
@@ -69,8 +120,8 @@ std::string imported_vm_toml(std::string_view name, const VmToml& from, int ssh_
 
 // Security review H1: a qcow2 member with a backing file or an external data file would make QEMU
 // (and qemu-img) open a host path the export's author chose. The header is checked before
-// qemu-img sees the file, then qemu-img's own view.
-bool qcow2_member_ok(const fs::path& p, const ImageInfo& info, std::string& err) {
+// qemu-img sees the file, then qemu-img's own view, with its virtual size.
+bool qcow2_member_ok(const fs::path& p, const ImageInfo& info, uint64_t max_disk_bytes, std::string& err) {
     err = "The export's " + p.filename().string() + " isn't a plain qcow2 image.";
     unsigned char h[104] = {};
     std::ifstream f(p, std::ios::binary);
@@ -86,18 +137,79 @@ bool qcow2_member_ok(const fs::path& p, const ImageInfo& info, std::string& err)
     if (j.contains("backing-filename") || j.contains("full-backing-filename") || j.contains("backing-filename-format")) return false;
     if (const auto fs_it = j.find("format-specific"); fs_it != j.end() && fs_it->is_object())
         if (const auto d = fs_it->find("data"); d != fs_it->end() && d->is_object() && d->contains("data-file")) return false;
+    if (const auto vs = j.find("virtual-size"); vs != j.end() && (!vs->is_number_unsigned() || vs->get<uint64_t>() > max_disk_bytes)) {
+        err = "The export's " + p.filename().string() + " is too large.";
+        return false;
+    }
     err.clear();
+    return true;
+}
+
+// Security review M1: every member must be a regular file (GNU tar shows 'h' for a hard link, 'l'
+// for a symlink, and 'c', 'b', 'p', 'd' for the rest).
+bool archive_types_ok(const std::vector<ArchiveMember>& members, std::string& err) {
+    for (const auto& m : members)
+        if (m.type != '-' || m.name.find(" -> ") != std::string::npos || m.name.find(" link to ") != std::string::npos) {
+            err = "The export holds a link or a folder, not only files.";
+            return false;
+        }
     return true;
 }
 
 } // namespace
 
+bool read_registry(const fs::path& file, std::string& text, std::string& err) {
+    text.clear();
+    const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT) return true;   // reims-ctl reads a missing registry as no VMs
+    bool ok = fd >= 0;
+    char buf[65536];
+    for (ssize_t n; ok && (n = ::read(fd, buf, sizeof buf)) != 0;) {
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) ok = false;
+        else text.append(buf, static_cast<size_t>(n));
+    }
+    if (fd >= 0) ::close(fd);
+    if (!ok) { text.clear(); err = "Quince couldn't read " + file.string() + "."; }
+    return ok;
+}
+
+bool write_registry(const fs::path& file, const std::string& text, std::string& err) {
+    err = "Quince couldn't write " + file.string() + ".";
+    std::error_code ec, lec;   // lec: a missing file is no error here
+    // A registry that is a symlink keeps it: the file it leads to is replaced (reims-ctl's own save
+    // would replace the link with a file).
+    const fs::path target = fs::is_symlink(fs::symlink_status(file, lec)) ? fs::canonical(file, ec) : file;
+    if (ec) return false;
+    struct stat st{};
+    const mode_t mode = ::stat(target.c_str(), &st) == 0 ? (st.st_mode & 07777) : 0644;
+    static std::atomic<unsigned> seq{0};
+    const fs::path tmp = target.string() + ".quince-" + std::to_string(::getpid()) + "-" + std::to_string(seq++);
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, mode) == 0;
+    for (size_t at = 0; ok && at < text.size();) {
+        const ssize_t n = ::write(fd, text.data() + at, text.size() - at);
+        if (n < 0 && errno == EINTR) continue;
+        ok = n > 0;
+        if (ok) at += static_cast<size_t>(n);
+    }
+    ok = ok && ::fsync(fd) == 0;
+    ok = ::close(fd) == 0 && ok;
+    ok = ok && ::rename(tmp.c_str(), target.c_str()) == 0;
+    if (!ok) { ::unlink(tmp.c_str()); return false; }
+    err.clear();
+    return true;
+}
+
 bool register_vm(const fs::path& registry_file, std::string_view name, const fs::path& dir, std::string& err) {
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
     const std::string d = dir.string();
     if (d.empty() || d.find_first_of("'\"\r\n") != std::string::npos) { err = "The instance folder's path can't be used."; return false; }
-    std::string text = read_text(registry_file);
-    for (std::istringstream in(text); !in.eof();) {
+    std::string old;
+    if (!read_registry(registry_file, old, err)) return false;   // I1: never rewrite what wasn't read
+    std::string text;   // the registry without a top-level "vm = []"
+    for (std::istringstream in(old); !in.eof();) {
         std::string line;
         std::getline(in, line);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -105,21 +217,36 @@ bool register_vm(const fs::path& registry_file, std::string_view name, const fs:
             err = "An instance named " + std::string(name) + " already exists.";
             return false;
         }
+        // L-810: reims-ctl saves an empty registry as "vm = []"; beside a [[vm]] table it is a duplicate key.
+        std::string s;
+        for (const char c : line) if (c != ' ' && c != '\t') s += c;
+        if (s == "vm=[]") continue;
+        if (!in.eof() || !line.empty()) text += line + "\n";
     }
-    std::ofstream f(registry_file, std::ios::binary | std::ios::app);
-    f << (text.empty() || text.back() == '\n' ? "" : "\n") << (text.empty() ? "" : "\n")
-      << "[[vm]]\nname = \"" << name << "\"\ndir = '" << d << "'\n";
-    if (!f.flush()) { err = "WSMac couldn't write " + registry_file.string() + "."; return false; }
-    return true;
+    while (!text.empty() && text.front() == '\n') text.erase(0, 1);
+    text += (text.empty() ? "" : "\n") + std::string("[[vm]]\nname = \"") + std::string(name) + "\"\ndir = '" + d + "'\n";
+    return write_registry(registry_file, text, err);
 }
 
 fs::path in_place_mark(const VmPaths& vm) { return vm.config_dir() / ("imported-in-place-" + vm.name); }
+fs::path instance_dir_mark(const VmPaths& vm) { return vm.config_dir() / ("instance-dir-" + vm.name); }
 
 bool mark_in_place(const VmPaths& vm, std::string& err) {
     std::error_code ec;
     fs::create_directories(vm.config_dir(), ec);
     std::ofstream f(in_place_mark(vm), std::ios::binary | std::ios::trunc);
-    if (!(f << "1\n").flush()) { err = "WSMac couldn't record that " + vm.name + " is in your own folder."; return false; }
+    if (!(f << "1\n").flush()) { err = "Quince couldn't record that " + vm.name + " is in your own folder."; return false; }
+    return true;
+}
+
+bool record_instance_dir(const VmPaths& vm, const fs::path& dir, std::string& err) {
+    std::error_code ec;
+    fs::create_directories(vm.config_dir(), ec);
+    // write_registry's temp file and rename: a crash never leaves a half-written record.
+    if (!dir.is_absolute() || !write_registry(instance_dir_mark(vm), dir.string() + "\n", err)) {
+        err = "Quince couldn't record " + vm.name + "'s folder.";
+        return false;
+    }
     return true;
 }
 
@@ -141,10 +268,9 @@ bool archive_members_ok(const std::vector<std::string>& members, std::string& er
 
 bool extracted_members_ok(const fs::path& dir, std::string& err) {
     for (const auto& n : member_names()) {
-        std::error_code ec;
-        const DWORD attrs = GetFileAttributesW((dir / n).c_str());
-        if (fs::symlink_status(dir / n, ec).type() != fs::file_type::regular || attrs == INVALID_FILE_ATTRIBUTES ||
-            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        struct stat st{};
+        // st_nlink 1: a hard link would let a later write reach a file outside dir.
+        if (::lstat((dir / n).c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != ::getuid()) {
             err = "The export's " + n + " isn't a plain file.";
             return false;
         }
@@ -152,33 +278,8 @@ bool extracted_members_ok(const fs::path& dir, std::string& err) {
     return true;
 }
 
-// Security review M1: `tar -tvf` lines; every member must be a regular file (mode starts with '-';
-// bsdtar shows 'l' for a symlink and 'h' for a hard link).
-static bool archive_types_ok(const fs::path& tar, std::string& err) {
-    std::string out;
-    if (!run_tar({"-tvf", tar.string()}, err, &out)) return false;
-    std::istringstream in(out);
-    for (std::string l; std::getline(in, l);) {
-        if (!l.empty() && l.back() == '\r') l.pop_back();
-        if (l.empty()) continue;
-        if (l[0] != '-' || l.find(" -> ") != std::string::npos || l.find(" link to ") != std::string::npos) {
-            err = "The export holds a link or a folder, not only files.";
-            return false;
-        }
-    }
-    return true;
-}
-
 bool run_tar(const std::vector<std::string>& args, std::string& err, std::string* output) {
-    std::string line;
-    for (const auto& a : args) {
-        if (a.find('"') != std::string::npos) { err = "A path holds a double quote."; return false; }
-        line += (line.empty() ? "\"" : " \"") + a + "\"";
-    }
-    const ReimsRun r = run_reims(tar_exe().string(), fs::temp_directory_path().string(), line, std::chrono::hours(10));
-    if (output) *output = r.output;
-    if (!r.started || r.timed_out || r.exit_code != 0) { err = "tar failed: " + r.output; return false; }
-    return true;
+    return run_tool("/usr/bin/tar", args, err, output);
 }
 
 bool list_archive(const fs::path& tar, std::vector<std::string>& members, std::string& err) {
@@ -186,33 +287,88 @@ bool list_archive(const fs::path& tar, std::vector<std::string>& members, std::s
     if (!run_tar({"-tf", tar.string()}, err, &out)) return false;
     members.clear();
     std::istringstream in(out);
-    for (std::string l; std::getline(in, l);) {
-        if (!l.empty() && l.back() == '\r') l.pop_back();
+    for (std::string l; std::getline(in, l);)
         if (!l.empty()) members.push_back(l);
+    return true;
+}
+
+bool list_archive_verbose(const fs::path& tar, std::vector<ArchiveMember>& out, std::string& err) {
+    std::string text;
+    if (!run_tar({"--list", "--verbose", "--numeric-owner", "-f", tar.string()}, err, &text)) return false;
+    out.clear();
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) {
+        if (l.empty()) continue;
+        // mode owner/group size date time name: the name is the rest after the fifth field.
+        std::istringstream f(l);
+        std::string mode, owner, size, date, time, name;
+        f >> mode >> owner >> size >> date >> time;
+        std::getline(f >> std::ws, name);
+        // A size that isn't a plain number (a device's "8,1") stays the largest, so it is refused.
+        ArchiveMember m{name, mode.empty() ? '?' : mode[0], UINT64_MAX};
+        if (!size.empty() && size.size() < 20 && size.find_first_not_of("0123456789") == std::string::npos) m.size = std::stoull(size);
+        out.push_back(std::move(m));
     }
     return true;
+}
+
+std::string archive_size_error(const std::vector<ArchiveMember>& m, uint64_t archive_bytes, uint64_t free_bytes,
+                               uint64_t max_disk_bytes, const fs::path& dir) {
+    const std::map<std::string, uint64_t> caps = {{"disk.qcow2", max_disk_bytes}, {"opencore.qcow2", 1ull << 30},
+                                                  {"OVMF_CODE.fd", 64ull << 20},   {"OVMF_VARS.fd", 64ull << 20},
+                                                  {"vm.toml", 1ull << 20},         {"wsmac-instance.json", 1ull << 20}};
+    uint64_t sum = 1ull << 30;
+    for (const auto& x : m) {
+        // A GNU sparse member claims its full size while the tar holds only its data (the sparse bomb).
+        if (x.size > archive_bytes) return "The export's " + x.name + " claims more data than the file holds.";
+        const auto cap = caps.find(x.name);
+        if (cap == caps.end() || x.size > cap->second) return "The export's " + x.name + " is too large.";
+        sum += x.size;   // no overflow: six members, each at most archive_bytes
+    }
+    if (sum > free_bytes) {
+        constexpr uint64_t gb = 1000000000ull;
+        return "Not enough free space in " + dir.string() + ": " + std::to_string((sum + gb - 1) / gb) + " GB needed, " +
+               std::to_string(free_bytes / gb) + " GB free.";
+    }
+    return {};
 }
 
 bool export_instance(const VmPaths& vm, std::string_view macos, const fs::path& file, const Compact& compact, std::string& err) {
     std::error_code ec;
     if (file.extension() != ".tar") { err = "The export file must end in .tar."; return false; }
     if (!fs::is_directory(file.parent_path(), ec)) { err = "The export folder doesn't exist."; return false; }
-    if (fs::exists(file, ec)) { err = "The file already exists."; return false; }
+    if (fs::exists(fs::symlink_status(file, ec))) { err = "The file already exists."; return false; }
     // Staged next to the target, so the compacted disk lands on the drive that has room for it.
-    const fs::path stage = file.parent_path() / (".wsmac-export-" + std::to_string(GetCurrentProcessId()) + "-" + vm.name);
-    if (fs::exists(stage, ec)) { err = "A previous export left " + stage.string() + "; remove it first."; return false; }
-    fs::create_directories(stage, ec);
-    bool ok = !ec && compact(vm.vm_dir() / "disk.qcow2", stage / "disk.qcow2", err);
+    const fs::path stage = file.parent_path() / (".quince-export-" + std::to_string(::getpid()) + "-" + vm.name);
+    if (fs::exists(fs::symlink_status(stage, ec))) { err = "A previous export left " + stage.string() + "; remove it first."; return false; }
+    if (!wsm::core::ensure_private_dir(stage)) { err = "Quince couldn't make " + stage.string() + "."; return false; }
+    bool ok = compact(vm.vm_dir() / "disk.qcow2", stage / "disk.qcow2", err);
     for (const char* n : {"opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd", "vm.toml"})
         if (ok && !fs::copy_file(vm.vm_dir() / n, stage / n, ec)) { err = std::string("Couldn't copy ") + n + "."; ok = false; }
+    std::map<std::string, std::string> sums;
+    if (ok) ok = sha256_members(stage, sums, err);
     if (ok) {
         std::ofstream(stage / "wsmac-instance.json", std::ios::binary)
-            << nlohmann::json{{"format", 1}, {"macos", std::string(macos)}, {"exported_from", vm.name}}.dump() << "\n";
+            << nlohmann::json{{"format", 1}, {"macos", std::string(macos)}, {"exported_from", vm.name}, {"sha256", sums}}.dump() << "\n";
         const fs::path part = file.string() + ".part";
-        std::vector<std::string> args = {"-cf", part.string(), "-C", stage.string()};
+        // pax, owner 0/0, mode 0600: none of this host's accounts or modes travel.
+        std::vector<std::string> args = {"-cf", part.string(), "--format=posix", "--numeric-owner", "--owner=0", "--group=0",
+                                         "--mode=0600", "-C", stage.string()};
         args.insert(args.end(), member_names().begin(), member_names().end());
-        ok = run_tar(args, err) && (fs::rename(part, file, ec), !ec);
-        if (!ok) fs::remove(part, ec);
+        // Quince makes .part itself, 0600 and never through a link; tar writes into it and keeps the mode.
+        const int made = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (made < 0) {
+            err = "Quince couldn't create " + part.string() + (errno == EEXIST ? ": it already exists." : ".");
+            ok = false;
+        } else {
+            ::close(made);
+            ok = run_tar(args, err);
+            if (ok && ::renameat2(AT_FDCWD, part.c_str(), AT_FDCWD, file.c_str(), RENAME_NOREPLACE) != 0) {
+                err = errno == EEXIST ? "The file already exists." : "Quince couldn't rename " + part.string() + ".";
+                ok = false;
+            }
+            if (!ok) fs::remove(part, ec);   // ours: made with O_EXCL above
+        }
     }
     remove_members(stage);
     return ok;
@@ -226,70 +382,128 @@ std::string exported_macos(const fs::path& dir) {
 }
 
 bool import_instance(const fs::path& file, std::string_view name, const fs::path& dir, const ImageInfo& info, int ssh_port,
-                     std::string& err) {
+                     std::string& err, uint64_t max_disk_bytes) {
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
-    std::vector<std::string> members;
-    if (!list_archive(file, members, err) || !archive_members_ok(members, err) || !archive_types_ok(file, err)) return false;
+    // 0. A regular file (lstat: a FIFO would block the job, a link is not followed) that starts as a
+    // tar (ustar magic at 257: no compressed or foreign archive reaches tar's auto-detection).
+    struct stat listed_st{};
+    if (::lstat(file.c_str(), &listed_st) != 0 || !S_ISREG(listed_st.st_mode)) {
+        err = "Quince couldn't read " + file.string() + " as a file.";
+        return false;
+    }
+    {
+        char head[512] = {};
+        std::ifstream f(file, std::ios::binary);
+        if (!f.read(head, sizeof head) || std::memcmp(head + 257, "ustar", 5) != 0) { err = "This isn't a Quince or WSMac export."; return false; }
+    }
+    // 1-2. Names, types and sizes, from one listing, before anything is written.
+    std::vector<ArchiveMember> listed;
+    if (!list_archive_verbose(file, listed, err)) return false;
+    std::vector<std::string> names;
+    for (const auto& m : listed) names.push_back(m.name);
+    if (!archive_members_ok(names, err) || !archive_types_ok(listed, err)) return false;
     std::error_code ec;
-    if (fs::exists(dir, ec) && !fs::is_empty(dir, ec)) { err = "The folder " + dir.string() + " isn't empty."; return false; }
-    fs::create_directories(dir, ec);
-    std::vector<std::string> args = {"-xf", file.string(), "-C", dir.string()};
+    const uint64_t archive_bytes = static_cast<uint64_t>(listed_st.st_size);
+    if (auto why = archive_size_error(listed, archive_bytes, free_bytes_for(dir), max_disk_bytes, dir); !why.empty()) {
+        err = std::move(why);
+        return false;
+    }
+    const auto st = fs::symlink_status(dir, ec);
+    if (fs::exists(st) && (st.type() != fs::file_type::directory || !fs::is_empty(dir, ec))) {
+        err = "The folder " + dir.string() + " isn't empty.";
+        return false;
+    }
+    if (!wsm::core::ensure_private_dir(dir)) { err = "Quince couldn't make the folder " + dir.string() + "."; return false; }
+    const auto fail = [&] { remove_members(dir); return false; };
+    // 3-5. Only the six, as this user with fresh modes; each must then be a plain file of ours, made 0600.
+    std::vector<std::string> args = {"-xf", file.string(), "-C", dir.string(), "--no-same-owner", "--no-same-permissions"};
     args.insert(args.end(), member_names().begin(), member_names().end());
-    if (ec || !run_tar(args, err) || !extracted_members_ok(dir, err)) { remove_members(dir); return false; }
+    if (!run_tar(args, err) || !extracted_members_ok(dir, err)) return fail();
+    // The tar extracted must be the one listed: same file, size and mtime.
+    struct stat now_st{};
+    if (::lstat(file.c_str(), &now_st) != 0 || now_st.st_dev != listed_st.st_dev || now_st.st_ino != listed_st.st_ino ||
+        now_st.st_size != listed_st.st_size || now_st.st_mtim.tv_sec != listed_st.st_mtim.tv_sec ||
+        now_st.st_mtim.tv_nsec != listed_st.st_mtim.tv_nsec) {
+        err = file.string() + " changed while Quince was importing it.";
+        return fail();
+    }
+    for (const auto& n : member_names())
+        if (!restrict_to_current_account(dir / n)) { err = "Quince couldn't make the export's " + n + " private."; return fail(); }
+    // 6. Format.
     const auto meta = nlohmann::json::parse(read_text(dir / "wsmac-instance.json"), nullptr, false);
     if (!meta.is_object() || !meta.contains("format") || !meta["format"].is_number_integer() || meta["format"].get<int>() != 1) {
         err = meta.is_object() && meta.contains("format") && meta["format"].is_number_integer() && meta["format"].get<int>() > 1
-                  ? "This export needs a newer WSMac." : "This isn't a WSMac export.";
-        remove_members(dir);
-        return false;
+                  ? "This export needs a newer Quince." : "This isn't a Quince or WSMac export.";
+        return fail();
     }
+    // 7. Checksums (L-402: they show damage, not tampering). A WSMac export has none.
+    if (const auto s = meta.find("sha256"); s == meta.end()) {
+        std::cerr << "[instances] " << file.string() << " has no checksums (a WSMac export); imported without them\n";
+    } else {
+        bool shaped = s->is_object() && s->size() == summed_names().size();
+        for (const auto& n : summed_names()) {
+            const auto v = shaped ? s->find(n) : s->end();
+            shaped = shaped && v != s->end() && v->is_string() && v->get<std::string>().size() == 64 &&
+                     v->get<std::string>().find_first_not_of("0123456789abcdef") == std::string::npos;
+        }
+        if (!shaped) { err = "This isn't a Quince or WSMac export."; return fail(); }
+        std::map<std::string, std::string> sums;
+        if (!sha256_members(dir, sums, err)) return fail();
+        for (const auto& n : summed_names())
+            if (sums[n] != s->at(n).get<std::string>()) { err = "The export is damaged: " + n + " doesn't match its checksum."; return fail(); }
+    }
+    // 8. The qcow2 members.
     for (const char* image : {"disk.qcow2", "opencore.qcow2"})
-        if (!qcow2_member_ok(dir / image, info, err)) { remove_members(dir); return false; }
-    // A fresh vm.toml named as registered (contract); the export's is read for its sizes only.
+        if (!qcow2_member_ok(dir / image, info, max_disk_bytes, err)) return fail();
+    // 9. A fresh vm.toml named as registered (contract); the export's is read for its sizes only.
     const std::string toml = imported_vm_toml(name, read_vm_toml(dir / "vm.toml").value_or(VmToml{}), ssh_port);
     std::ofstream out(dir / "vm.toml", std::ios::binary | std::ios::trunc);
-    if (!(out << toml).flush()) { err = "WSMac couldn't write the instance's vm.toml."; out.close(); remove_members(dir); return false; }
+    if (!(out << toml).flush()) { err = "Quince couldn't write the instance's vm.toml."; out.close(); return fail(); }
     return true;
 }
 
 bool clone_instance(const VmPaths& src, const VmPaths& dst, const Compact& copy_disk, int ssh_port, std::string& err) {
     std::error_code ec;
     if (fs::exists(dst.vm_dir(), ec)) { err = "An instance named " + dst.name + " exists."; return false; }
-    if (!dst.is_default() && fs::exists(dst.config_dir(), ec)) { err = "WSMac's folder for " + dst.name + " exists already."; return false; }
+    if (!dst.is_default() && fs::exists(dst.config_dir(), ec)) { err = "Quince's folder for " + dst.name + " exists already."; return false; }
     const auto fail = [&](const std::string& why) {
         err = why;
-        std::error_code rec;
-        fs::remove_all(dst.vm_dir(), rec);
-        if (!dst.is_default()) fs::remove_all(dst.config_dir(), rec);
+        remove_tree_no_follow(dst.vm_dir());
+        if (!dst.is_default()) remove_tree_no_follow(dst.config_dir());
         return false;
     };
-    if (!fs::create_directories(dst.vm_dir(), ec)) return fail("WSMac couldn't make the folder for " + dst.name + ".");
+    if (!fs::create_directories(dst.vm_dir(), ec)) return fail("Quince couldn't make the folder for " + dst.name + ".");
     std::string why;
     if (!copy_disk(src.vm_dir() / "disk.qcow2", dst.vm_dir() / "disk.qcow2", why)) return fail(why);
     for (const char* f : {"opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd"})
-        if (!CopyFileW((src.vm_dir() / f).c_str(), (dst.vm_dir() / f).c_str(), TRUE))
-            return fail(std::string("WSMac couldn't copy ") + f + ".");
+        if (!fs::copy_file(src.vm_dir() / f, dst.vm_dir() / f, fs::copy_options::none, ec))   // fails if the target exists
+            return fail(std::string("Quince couldn't copy ") + f + ".");
     {
         std::ofstream out(dst.vm_dir() / "vm.toml", std::ios::binary | std::ios::trunc);
         if (!(out << imported_vm_toml(dst.name, read_vm_toml(src.vm_dir() / "vm.toml").value_or(VmToml{}), ssh_port)).flush())
-            return fail("WSMac couldn't write the clone's vm.toml.");
+            return fail("Quince couldn't write the clone's vm.toml.");
     }
     fs::create_directories(dst.config_dir(), ec);
     if (fs::exists(src.guest_dir(), ec)) {
         fs::copy(src.guest_dir(), dst.guest_dir(), fs::copy_options::recursive, ec);
-        if (ec) return fail("WSMac couldn't copy the instance's guest key and password.");
-        // Security review L4: the copies inherit the instances folder's ACL; the private key must be
-        // this account's only from the start, not from its first use.
-        const fs::path key = dst.guest_dir() / "id_ed25519";
-        if (!restrict_to_current_account(dst.guest_dir(), true) || (fs::exists(key, ec) && !restrict_to_current_account(key)))
-            return fail("WSMac couldn't limit the copied guest key to your Windows account.");
+        if (ec) return fail("Quince couldn't copy the instance's guest key and password.");
+        // Security review L4: the copies get the umask's modes; the private key must be this user's
+        // only from the start, not from its first use.
+        bool ok = wsm::core::ensure_private_dir(dst.guest_dir());
+        for (auto it = fs::recursive_directory_iterator(dst.guest_dir(), ec); ok && !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec))
+            ok = it->is_directory(ec) && !it->is_symlink(ec) ? wsm::core::ensure_private_dir(it->path())
+                                                               : restrict_to_current_account(it->path());
+        if (!ok || ec) return fail("Quince couldn't make the copied guest key private.");
     }
     const std::pair<fs::path, fs::path> files[] = {{src.ready_marker(), dst.ready_marker()},
-                                                   {src.config_dir() / "macos", dst.config_dir() / "macos"},
                                                    {src.config_dir() / "devtools", dst.config_dir() / "devtools"}};
     for (const auto& [from, to] : files)
         if (fs::exists(from, ec) && !fs::copy_file(from, to, ec))
-            return fail("WSMac couldn't copy " + from.filename().string() + ".");
+            return fail("Quince couldn't copy " + from.filename().string() + ".");
+    // P4 V2: the macOS slug as export writes it, so the clone of a default with no record (Tahoe) keeps reims Metal.
+    if (const std::string macos = instance_macos(src); macos_profile(macos) && !(std::ofstream(dst.config_dir() / "macos") << macos << "\n"))
+        return fail("Quince couldn't record the clone's macOS version.");
     return true;
 }
 

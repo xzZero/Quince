@@ -32,6 +32,14 @@ inline std::string read_file_text(const std::string& path) {
     return ss.str();
 }
 
+// L-319: the library is the selected instance's app list; call after every select (P4 R1: moved
+// here from wsmd_routes.cpp for the instances group, unchanged).
+inline void follow_instance_apps(WsmdContext& ctx) {
+    std::lock_guard<std::mutex> lock(ctx.apps_mu);
+    ctx.apps = AppRegistry(instance_apps_file(ctx.runtime.current()));
+    ctx.apps.load();
+}
+
 // P3 W7: moved here from wsmd_routes.cpp for the desktop group, unchanged.
 // Registry lookup under apps_mu (the installer thread writes the registry too).
 inline bool find_app(WsmdContext& ctx, const std::string& id, AppBundleInfo& info) {

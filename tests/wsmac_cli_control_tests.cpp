@@ -135,10 +135,14 @@ static int run() {
         return json_response(200, {{"ok", true}});
     }});
     std::atomic<bool> no_instances{false};   // a fresh install: no --name needed
+    std::atomic<bool> quince_list{false};   // P4 C1: the GPU column
     // P3 L1
     router.add({"GET", "/api/instances", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
         if (no_instances) return json_response(200, {{"default", ""}, {"instances", nlohmann::json::array()}});
+        if (quince_list) return json_response(200, {{"default", "quince-default"},
+            {"instances", {{{"name", "quince-default"}, {"state", "running"}, {"macos", "tahoe"}, {"graphics", "reims-vgpu"}},
+                           {{"name", "seq-1"}, {"state", "stopped"}, {"macos", "sequoia"}, {"graphics", "vmware-svga"}}}}});
         return json_response(200, {{"default", "wsmac-default"},
             {"instances", {{{"name", "wsmac-default"}, {"state", "running"}, {"macos", "tahoe"}, {"ready", true}},
                            {{"name", "sonoma-2"}, {"state", "stopped"}, {"macos", "sonoma"}, {"ready", false}}}}});
@@ -179,6 +183,7 @@ static int run() {
         record(r);
         default_body = j.dump();
         if (j.value("name", "") == "nope") return json_response(404, {{"ok", false}, {"error", "No instance named nope."}});
+        if (j.value("name", "") == "busy-2") return json_response(409, {{"ok", false}, {"error", "Busy, try again."}});
         return json_response(200, {{"ok", true}});
     }});
     router.add({"POST", "/api/vm/terminate", [&](const HttpRequest& r, const nlohmann::json&) {
@@ -207,12 +212,19 @@ static int run() {
     }});
     // P4 K1, V1 and P5 Q1: jobs answer from job_result; the body is kept.
     std::string last_body;
-    for (const char* path : {"/api/keychain/import", "/api/keychain/unlock", "/api/instances/snapshot"})
+    for (const char* path : {"/api/keychain/import", "/api/keychain/unlock", "/api/instances/snapshot", "/api/instances/export"})
         router.add({"POST", path, [&](const HttpRequest& r, const nlohmann::json& j) {
             record(r);
             last_body = j.dump();
             return json_response(202, {{"job", 7}});
         }});
+    router.add({"POST", "/api/instances/clone", [&](const HttpRequest& r, const nlohmann::json& j) {   // P4 C1
+        record(r);
+        if (j.value("new_name", "") == "busy") return json_response(409, {{"ok", false}, {"error", "Busy, try again."}});
+        if (j.value("new_name", "") == "taken") return json_response(409, {{"ok", false}, {"error", "An instance named taken exists."}});
+        if (j.value("new_name", "") == "down") return json_response(503, {{"ok", false}, {"error", "Busy, try again."}});
+        return json_response(200, {{"ok", true}});
+    }});
     router.add({"GET", "/api/instances/snapshots", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
         return json_response(200, {{"ok", true}, {"snapshots", {"clean", "xcode"}}});
@@ -354,9 +366,30 @@ static int run() {
         CHECK(!beat && took < std::chrono::milliseconds(3000));
     }
 
+    {   // P4 C1: GPU column, absolute archive paths, exit codes
+        quince_list = true;
+        auto lv = ctl({"-l", "-v"}, tok, port);
+        quince_list = false;
+        CHECK(has(lv.out, "* quince-default  Running    tahoe      reims Metal\n") && has(lv.out, "  seq-1           Stopped    sequoia    fallback\n"));
+        const auto saved = std::filesystem::current_path();
+        const char* td = std::getenv("TMPDIR");
+        const auto w = std::filesystem::path(td ? td : ".") / "c1-w";
+        std::filesystem::create_directories(w);
+        std::filesystem::current_path(w);
+        auto ex = ctl({"--export", "a", "rel.tar"}, tok, port);
+        std::filesystem::current_path(saved);
+        CHECK(ex.rc == 0 && nlohmann::json::parse(last_body).at("file") == (std::filesystem::absolute(w) / "rel.tar").string());
+        CHECK(ctl({"--clone", "a", "busy"}, tok, port).rc == 5 && ctl({"--clone", "a", "down"}, tok, port).rc == 5);
+        CHECK(ctl({"--clone", "a", "taken"}, tok, port).rc == 1);   // another 409 is a refusal
+        CHECK(ctl({"-l"}, tok, free_port()).rc == 255 && ctl({"-l", "-o"}, tok, free_port()).rc == 255 && ctl({"--shutdown"}, tok, free_port()).rc == 255);
+        CHECK(ctl({"--clone", "a", "b"}, tok, port).rc == 0);
+        CHECK(ctl({"--snapshot", "a"}, tok, free_port()).rc == 255);
+        std::filesystem::remove_all(w);
+    }
+
     {   // P3 L1
         auto lv = ctl({"-l", "-v"}, tok, port);
-        CHECK(lv.rc == 0 && has(lv.out, "  NAME            STATE      MACOS\n"));
+        CHECK(lv.rc == 0 && has(lv.out, "  NAME            STATE      MACOS      GPU\n"));
         CHECK(has(lv.out, "* wsmac-default   Running    tahoe\n") && has(lv.out, "  sonoma-2        Stopped    sonoma\n"));
         auto l = ctl({"-l"}, tok, port);
         CHECK(l.rc == 0 && has(l.out, "* wsmac-default\n") && has(l.out, "  sonoma-2\n") && !has(l.out, "Running"));
@@ -376,6 +409,8 @@ static int run() {
         CHECK(sd.rc == 0 && default_body == R"({"name":"sonoma-2"})");
         auto nope = ctl({"--set-default", "nope"}, tok, port);
         CHECK(nope.rc == 1 && has(nope.err, "No instance named nope."));
+        auto busy_sd = ctl({"--set-default", "busy-2"}, tok, port);   // final review I2: 409 busy exits 5, as everywhere
+        CHECK(busy_sd.rc == 5 && has(busy_sd.err, "Busy, try again."));
     }
 
     {   // P3 H2: quince --install drives /api/setup/begin and /api/setup/progress.
@@ -593,7 +628,7 @@ static int run() {
     }
 
     auto down = ctl({"--status"}, tok, port);
-    CHECK(down.rc == 1 && has(down.err, std::to_string(port)));
+    CHECK(down.rc == 255 && has(down.err, std::to_string(port)));
     auto ver_down = ctl({"--version"}, tok, port);                 // works without the service
     CHECK(ver_down.rc == 0 && has(ver_down.out, "Quince version: 0.1.0") && !has(ver_down.out, "quinced"));
 

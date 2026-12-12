@@ -1,7 +1,9 @@
 #include "wsm/vm_paths.hpp"
 
+#include "wsm/instance_archive.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
+#include "wsm/reims_registry.hpp"
 
 #include <signal.h>
 #include <unistd.h>
@@ -9,6 +11,7 @@
 #include <cerrno>
 #include <fstream>
 #include <mutex>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -24,7 +27,51 @@ bool valid_instance_name(std::string_view name) {
     return true;
 }
 
-fs::path VmPaths::vm_dir() const { return root / "runtime" / "reims-ctl" / "vms" / name; }
+namespace {
+// L-810: the folder Quince recorded for vm (instance_dir_mark), if any. Without a usable record (none,
+// empty or relative), an in-place mark from before it ("1") falls back to reims-ctl's registry entry,
+// only when absolute; *unknown is then set when the registry exists but can't be read. An unmarked
+// registry entry is never followed. cache, when given, holds the registry's text read once per caller.
+std::optional<fs::path> recorded_dir(const VmPaths& vm, bool* unknown = nullptr, std::optional<std::string>* cache = nullptr) {
+    std::error_code ec;
+    if (std::ifstream f(instance_dir_mark(vm)); f) {
+        std::string line;
+        std::getline(f, line);
+        if (const fs::path p(line); p.is_absolute()) return p;
+    }
+    if (!fs::exists(in_place_mark(vm), ec)) return std::nullopt;
+    std::optional<std::string> own;
+    auto& text = cache ? *cache : own;
+    if (!text) {
+        std::string t, err;
+        if (!read_registry(reims_registry_file(), t, err)) {
+            if (unknown) *unknown = true;
+            return std::nullopt;
+        }
+        text = std::move(t);
+    }
+    for (const auto& [n, dir] : registry_vms_text(*text))
+        if (n == vm.name && dir.is_absolute()) return dir;
+    return std::nullopt;
+}
+} // namespace
+
+fs::path VmPaths::vm_dir() const {
+    if (auto d = recorded_dir(*this)) return *d;
+    return root / "runtime" / "reims-ctl" / "vms" / name;
+}
+
+std::string instance_dir_conflict(const VmPaths& vm) {
+    const auto mine = recorded_dir(vm);
+    if (!mine) return {};
+    std::string text, err;
+    if (!read_registry(reims_registry_file(), text, err)) return err;
+    for (const auto& [n, dir] : registry_vms_text(text))
+        if (n == vm.name && dir.lexically_normal() != mine->lexically_normal())
+            return "reims-ctl's registry has " + vm.name + " in " + dir.string() + ", but Quince recorded " + mine->string() +
+                   ". Unregister it and import it again.";
+    return {};
+}
 fs::path VmPaths::vm_toml() const { return vm_dir() / "vm.toml"; }
 fs::path VmPaths::qmp_sock() const { return wsm::core::qmp_socket_path(vm_dir(), name); }
 fs::path VmPaths::config_dir() const {
@@ -81,6 +128,22 @@ std::optional<std::string> running_instance(const fs::path& root) {
         if (!(f >> pid) || pid <= 0) continue;
         // EPERM: the process exists but is another user's.
         if (kill(pid, 0) == 0 || errno == EPERM) return e.path().filename().string();
+    }
+    // L-810: and each of this root's instances with a folder of its own (Quince's config folders
+    // name them). Fail closed: an old in-place mark whose registry can't be read counts as running.
+    std::vector<std::string> names = {wsm::product::kVmName};
+    std::optional<std::string> registry;   // read at most once, for old in-place marks only
+    for (const auto& e : fs::directory_iterator(root / "runtime" / "config" / "instances", ec)) names.push_back(e.path().filename().string());
+    for (const auto& name : names) {
+        const auto vm = vm_paths(root, name);
+        if (!vm) continue;
+        bool unknown = false;
+        const auto dir = recorded_dir(*vm, &unknown, &registry);
+        if (unknown) return name;
+        if (!dir) continue;
+        std::ifstream f(*dir / "qemu.pid");
+        pid_t pid = 0;
+        if ((f >> pid) && pid > 0 && (kill(pid, 0) == 0 || errno == EPERM)) return name;
     }
     return std::nullopt;
 }
