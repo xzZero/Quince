@@ -92,6 +92,17 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
 | P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
 | P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
+| P5 | S0 | Phase start, inputs checked (T1: two storage-move tests time out under host load 17, re-run in Z1) | done | see git log | 2026-12-12 |
+| P5 | Q1 | Quit verb and `POST /api/quit` (ported in P1/P2, T1 done; T2 in H1 Step 7 and Z1) | done (T1) | see S0 | 2026-12-12 |
+| P5 | W1 | Sleep ledger (ported in P1, T1 done; T2 in W2 Step 8, deferred) | done (T1) | see S0 | 2026-12-12 |
+| P5 | W3 | `first_run_work_may_start` (ported in P3, T1 done; T2 in Z1) | done (T1) | see S0 | 2026-12-12 |
+| P5 | W4 | `should_relaunch` (ported in P3, T1 done; T2 in Z1) | done (T1) | see S0 | 2026-12-12 |
+| P5 | H1 | Linux quince-bench, `wsmac-main` thread name, `env.latency_end` | todo | - | 2026-12-12 |
+| P5 | H2 | Baseline benchmark (T2, alone) | todo | - | 2026-12-12 |
+| P5 | K1 | Disk layout, cache and aio on the HDD | todo | - | 2026-12-12 |
+| P5 | D2 | Idle CPU of the guest watcher | todo | - | 2026-12-12 |
+| P5 | Z1 | Phase close, report, PR | todo | - | 2026-12-12 |
+| P5 | H3, W2, K2, F1, F2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
