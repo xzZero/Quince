@@ -92,6 +92,9 @@ WSMac history: see upstream.
 
 Numbered from L-601 (P6 plan, Global Constraints).
 
+- **L-601 A key typed as text does not auto-repeat.** With `[experimental] textInput` on, a key the US layout cannot type (German ö, AltGr+Q's @) reaches macOS as text, once per press; holding it does not repeat it, because macOS repeats only real keys and Quince does not use `wl_keyboard.repeat_info`. Keys a US layout can type repeat as before. Workaround: press the key again. Fix: repeat text keys on the host timer if the N4 matrix shows it matters.
+- **L-602 IME preedit is not drawn in the Mac window.** With `[experimental] textInput` on, IBus's candidate window shows where GNOME puts it (near the pointer's last point in the window), and the text appears in macOS only when it is committed. `delete_surrounding_text` is ignored (Quince sends no surrounding text). Workaround: none. Fix: draw the preedit, which needs the guest's caret position.
+
 ### P8
 
 - **L-801 Kernel-7.0 workaround is tested on 7.0.0-34 and 7.0.0-44 only.** With `QUINCE_REIMS_KERNEL_70=1` the shipped patches (`qemu-reims-kernel70.patch`, `reims-ctl-kernel70.patch`) keep guest RAM on 4 KiB pages and accept Linux below 7.2 (L-001). Below 7.0 it is unknown. Workaround: use kernel 7.0.0-34 or -44, or 7.2 or later. Fix: retest on other kernels as hosts report them.

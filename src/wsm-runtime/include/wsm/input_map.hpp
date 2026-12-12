@@ -136,8 +136,9 @@ public:
     KeyboardMap map;
 
     // held(code): is this evdev key down now (the runtime tracks it: Wayland has no global key state).
-    std::vector<QKey> key(uint32_t code, bool down, const std::function<bool(uint32_t)>& held) {
-        const std::string q = map_evdev_to_qcode(map, code);
+    // qcode: the key to send instead of the positional one (N2a: a shortcut on the layout's own letter).
+    std::vector<QKey> key(uint32_t code, bool down, const std::function<bool(uint32_t)>& held, const std::string& qcode = {}) {
+        const std::string q = qcode.empty() ? map_evdev_to_qcode(map, code) : qcode;
         if (q.empty()) return {};
         // Only letters can be shortcut keys, and every letter's code is below 256.
         const bool shortcut = code < 256 && q.size() == 1 && std::string_view("cvxzasfwtnq").find(q[0]) != std::string_view::npos;

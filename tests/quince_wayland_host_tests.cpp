@@ -4,6 +4,10 @@
 
 #include "support/fake_sink.hpp"
 
+#include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
+
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -551,6 +555,50 @@ static void fake_sink_lines() {
     CHECK(s.stats(d.id).presented == 1);
 }
 
+// P6 N2a: KeyInfo from a German keymap (compiled from names; installed xkb data, no compositor),
+// and dead acute + e through the locale's Compose table.
+static void german_key_info() {
+    xkb_context* ctx = xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
+    const xkb_rule_names de{"evdev", "pc105", "de", "", ""};
+    xkb_keymap* km = ctx ? xkb_keymap_new_from_names(ctx, &de, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+    CHECK(km);
+    if (!km) return;
+    xkb_state* st = xkb_state_new(km);
+    xkb_compose_table* tbl = xkb_compose_table_new_from_locale(ctx, "en_US.UTF-8", XKB_COMPOSE_COMPILE_NO_FLAGS);
+    CHECK(tbl);
+    xkb_compose_state* cs = tbl ? xkb_compose_state_new(tbl, XKB_COMPOSE_STATE_NO_FLAGS) : nullptr;
+    std::string text;
+    KeyInfo k = xkb_key_info(st, cs, KEY_Y, true, &text);
+    CHECK(k.produced == U'z' && k.level1_sym == XKB_KEY_z && !k.dead && !k.mods.shift && text.empty());
+    CHECK(wsm::runtime::route_key(KEY_Y, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Text);
+    xkb_state_update_key(st, KEY_RIGHTALT + 8, XKB_KEY_DOWN);   // AltGr
+    k = xkb_key_info(st, cs, KEY_Q, true, &text);
+    CHECK(k.produced == U'@' && k.mods.altgr && !k.mods.ctrl && k.level1_sym == XKB_KEY_q);
+    CHECK(wsm::runtime::route_key(KEY_Q, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Text);
+    xkb_state_update_key(st, KEY_RIGHTALT + 8, XKB_KEY_UP);
+    xkb_state_update_key(st, KEY_LEFTCTRL + 8, XKB_KEY_DOWN);
+    k = xkb_key_info(st, cs, KEY_Y, true, &text);
+    CHECK(k.mods.ctrl && k.level1_sym == XKB_KEY_z && wsm::runtime::shortcut_qcode(k.level1_sym) == "z");
+    CHECK(wsm::runtime::route_key(KEY_Y, k.mods, k.produced, k.dead) == wsm::runtime::KeyRoute::Key);
+    xkb_state_update_key(st, KEY_LEFTCTRL + 8, XKB_KEY_UP);
+    k = xkb_key_info(st, cs, KEY_EQUAL, true, &text);   // dead acute: swallowed, starts a sequence
+    CHECK(k.dead && text.empty());
+    k = xkb_key_info(st, cs, KEY_EQUAL, false, &text);  // its release feeds nothing
+    CHECK(text.empty());
+    k = xkb_key_info(st, cs, KEY_E, true, &text);       // acute + e: the text "é", the key itself swallowed
+    CHECK(k.dead && text == "\xc3\xa9");
+    text.clear();
+    k = xkb_key_info(st, cs, KEY_E, true, &text);       // the sequence is over: a plain e
+    CHECK(!k.dead && k.produced == U'e' && text.empty());
+    k = xkb_key_info(nullptr, nullptr, KEY_Y, true, &text);   // no keymap yet: a positional key
+    CHECK(k.produced == 0 && !k.dead && k.level1_sym == 0);
+    if (cs) xkb_compose_state_unref(cs);
+    if (tbl) xkb_compose_table_unref(tbl);
+    xkb_state_unref(st);
+    xkb_keymap_unref(km);
+    xkb_context_unref(ctx);
+}
+
 int main() {
     frame_pacer();
     frame_replaced_counts_skipped();
@@ -565,6 +613,7 @@ int main() {
     input_region_sent_on_change();
     scale_change_refreshes_viewport();
     lazy_desktop();
+    german_key_info();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }

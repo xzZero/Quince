@@ -247,7 +247,9 @@ public:
     bool on_mouse_move(const proto::InputMouseMoveEvent& ev);
     bool on_mouse_button(const proto::InputMouseButtonEvent& ev);
     bool on_scroll(const proto::InputScrollEvent& ev);
-    bool on_key(const proto::InputKeyEvent& ev);
+    // info (N2a): what the key makes on the host layout; with [experimental] textInput on, a key
+    // the US layout cannot type goes to the guest as text (text_route.hpp). Default: a positional key.
+    bool on_key(const proto::InputKeyEvent& ev, const desktop::KeyInfo& info = {});
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
     // Also turns the sink's shortcuts inhibitor on or off (keyboard.captureSystemKeys).
     void set_keyboard(const KeyboardMap& map);
@@ -256,6 +258,11 @@ public:
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     // [experimental] horizontalScroll (P6 N1b; off by default): horizontal steps as Shift + vertical wheel.
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
+    // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink; with none set
+    // (N2b's channel is not in yet) every key stays a positional key, as with the flag off.
+    void set_text_input(bool on) { text_input_.store(on); }
+    // T1 seam until N2b's send_text: where text goes (id, UTF-8). Set before bind_input.
+    void set_text_out(std::function<void(uint64_t, std::string)> f) { text_out_ = std::move(f); }
     // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
     // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
     // nothing here waits on the guest (input is queued, guest commands run on helpers).
@@ -472,6 +479,8 @@ private:
     std::map<std::string, uint32_t> held_keys_;
     std::set<uint32_t> down_codes_;   // (held_mu_) evdev keys down now: Wayland has no global key state
     KeyMapper keys_;   // (held_mu_) [keyboard]: evdev keys to the Mac keys (KB-1)
+    TextKeys text_keys_;                         // (held_mu_) N2a: presses that went as text or were swallowed
+    std::map<uint32_t, std::string> key_qcode_;   // (held_mu_) N2a: a press sent on the layout's letter; its release uses it too
     std::atomic<int> ptr_x_{0}, ptr_y_{0};   // the last pointer position (window points) for scroll and button events
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
@@ -516,6 +525,8 @@ private:
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
+    std::atomic<bool> text_input_{false};          // set_text_input; read on the Wayland thread
+    std::function<void(uint64_t, std::string)> text_out_;   // set_text_out, before bind_input
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
