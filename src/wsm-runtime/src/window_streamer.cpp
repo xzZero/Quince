@@ -717,7 +717,7 @@ void WindowStreamer::text_worker() {
             }
         } else {
             // Never typed as positional keys instead: they could type other characters.
-            if (why != "err") {   // the helper failed (review I1): drop every waiting text, fail fast for a while
+            if (why != "err" && why != "restore: err") {   // an "err" reply means the helper is alive; else it failed (review I1): drop every waiting text, fail fast for a while
                 text_fail_until_ms_.store(now_ms() + kTextFailFastMs);
                 std::deque<TextJob> rest;
                 { std::lock_guard<std::mutex> lk(text_mu_); rest.swap(text_q_); }
@@ -1350,7 +1350,8 @@ void WindowStreamer::watch_loop() {
         }
         if (pid <= 0) { idle(2000); continue; }
         const auto cfg = load_wsmac_config(wsmac_config_path());   // quietWatcher; textInput: skip Quince's own typed text
-        write_all(in_fd, window_script(cfg.experimental.quiet_watcher, cfg.experimental.text_input));
+        // Review N1: the same flag as key routing too, so typed text never reaches GNOME after a config change.
+        write_all(in_fd, window_script(cfg.experimental.quiet_watcher, cfg.experimental.text_input || text_input_.load()));
         ::close(in_fd);
 
         std::string acc;

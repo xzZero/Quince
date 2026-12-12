@@ -1202,7 +1202,7 @@ void test_text_channel() {
             sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; exec sleep 60";
         else if (all.find("dd bs=1 count=") != std::string::npos)   // the helper: the script first, then one reply a command
             sh = "dd bs=1 count=" + std::to_string(script_len) + " of=/dev/null 2>/dev/null; while IFS= read -r l; do "
-                 "printf '%s\\n' \"$l\" >> '" + glog.string() + "'; case \"$l\" in 'S RkFJTA==') echo err;; 'S RElF') exit 0;; *) echo ok;; esac; done";
+                 "printf '%s\\n' \"$l\" >> '" + glog.string() + "'; case \"$l\" in 'S RkFJTA==') echo err;; 'S RElF') exit 0;; R) if [ -e '" + (root / "r-err").string() + "' ]; then echo err; else echo ok; fi;; *) echo ok;; esac; done";
         return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", sh}, out, in, merge);
     });
     wsm::desktop::HostEvents he;
@@ -1289,6 +1289,18 @@ void test_text_channel() {
         return std::count_if(argvs.begin(), argvs.end(), [](const std::string& s) { return s.find("osascript") != std::string::npos; });
     };
     CHECK(helpers() == 1);   // one helper for every text so far (it lives on the worker thread: PDEATHSIG)
+    // Review N2: "err" to the restore means the helper is alive: no fail-fast, the next text is pasted.
+    std::ofstream(root / "r-err") << "1";
+    screen->clear();
+    he.text(id, "r1");
+    CHECK(screen->sent(kq("meta_l", true), 5000));
+    CHECK(wait_until([&] { return slurp(glog).find("S " + wsm::runtime::base64_encode("r1") + "\nR\n") != std::string::npos; }, 3000));
+    fs::remove(root / "r-err");
+    screen->clear();
+    he.text(id, "r2");
+    CHECK(screen->sent(kq("meta_l", true), 3000));
+    CHECK(wait_until([&] { return slurp(glog).find("S " + wsm::runtime::base64_encode("r2") + "\nR\n") != std::string::npos; }, 3000));
+    CHECK(helpers() == 1);
     mute = true;
     screen->clear();
     he.text(id, "DIE");   // the running helper is told to exit below; it ends without a reply
