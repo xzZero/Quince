@@ -446,6 +446,10 @@
             <button class="switch" id="cfg-automount" type="button" role="switch" aria-checked="true" aria-labelledby="t-automount" aria-describedby="d-automount">On</button>
           </div>
           <div class="row">
+            <div><div class="row-title" id="t-hardlinks">Allow hard links in shared folders</div><div class="row-sub" id="d-hardlinks">Off by default. A hard link can expose a private file from outside the shared folder to macOS; tools like git, pnpm and backup tools create them.</div><span class="badge" id="cfg-hardlinks-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-hardlinks" type="button" role="switch" aria-checked="false" aria-labelledby="t-hardlinks" aria-describedby="d-hardlinks">Off</button>
+          </div>
+          <div class="row">
             <div>
               <div class="row-title">File access for the command line</div>
               <div class="row-sub">Lets the wsmac command read your shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, select +, press Cmd+Shift+G, enter /usr/libexec/sshd-keygen-wrapper, select Open, and turn it on. If your macOS shows "Allow full disk access for remote users" under General &gt; Sharing &gt; Remote Login (i), that does the same. It lets any SSH login to the Mac read all of its files; only this computer can log in, with Quince's key.</div>

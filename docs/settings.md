@@ -107,6 +107,7 @@ The switch only controls access from this computer. Remote Login in macOS always
 | Free up space | Settings > Storage | | Gives unused space inside macOS back to Linux. Job, when no Mac app is open (the request is saved now; the idle compact that carries it out arrives in a later release). |
 | Shared folders | Settings > Storage ("Add folder…" opens the desktop's folder picker) | `~/Quince-share`, read and write | The Linux folders that macOS sees, under `~/Windows/<name>` and `/Volumes/<name>`. A folder you add is read only until you change it. Quince refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and any folder inside a protected path, such as `~/.ssh`, `~/.gnupg`, Quince's own data and config, and the autostart folders (400, with the reason). Your whole home folder is shared only after you confirm it, whether you add it with "Add folder…" or in the list (the routes answer `needs_confirm` first: 409 from `POST /api/shares`, a job result from `add-folder`), and read and write there shows a warning: macOS could change programs and settings. Next start. |
 | `[automount] enabled` | Settings > Storage ("Shared folders in macOS"), `quince.conf` | `true` | `false`: the shares are not mounted in macOS, and `quince` does not map Linux paths. Next start. |
+| `[automount] allowHardLinks` | Settings > Storage ("Allow hard links in shared folders"), `quince.conf`, `quince --config set automount.allowHardLinks true` | `false` | `false`: a regular file with more than one hard link is never read, copied or listed through a shared folder, because it may be a private file from outside the share (L-106). `true`: such files work as any other; tools like git, pnpm and backup tools create them, but a hard link can then expose a private file to macOS. Installing an app never accepts a hard-linked file or a `.app` holding one, whatever this says. Now. |
 | File access for the command line | Settings > Storage; `quince --enable-file-access` / `--disable-file-access` | Asked after setup | Lets `quince` sessions read the shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings > Privacy & Security > Full Disk Access, select +, press Cmd+Shift+G, enter `/usr/libexec/sshd-keygen-wrapper`, select Open, and turn its switch on. Quince opens the pane; it never changes macOS privacy settings itself (WSMac L-314). **Risk:** any SSH login to the Mac can then read all of its files. Only this computer can log in, with Quince's key. Now, in macOS. |
 
 ## Resources
@@ -174,7 +175,7 @@ quince --config set network.localhostForwarding false  # prints "applies: now" o
 
 `set` sends `true` and `false` as JSON booleans, like Settings. A refused value prints quinced's
 reason and exits 1 (for example `interop.allow: file only: this setting cannot be changed here, only in quince.conf`). Wrong
-usage exits 2. The settable keys are `automount.enabled`, `interop.enabled`,
+usage exits 2. The settable keys are `automount.enabled`, `automount.allowHardLinks`, `interop.enabled`,
 `interop.appendHostPath`, `network.localhostForwarding`, `network.excludePorts`, `user.default`,
 `proxy.mode`, `proxy.server`, `proxy.bypass`, `resources.maxDiskSize`, `runtime.graphics` and the
 `keyboard.*` keys above and the `experimental.*` keys.
