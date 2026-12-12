@@ -1,6 +1,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/gpu_choice.hpp"
+#include "wsm/host_probe.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -44,19 +45,6 @@ int run_hidden(const std::vector<std::string>& argv, std::chrono::milliseconds t
     if (const auto code = wait_owned(pid, timeout)) return *code;
     kill_owned(pid);
     return 1;
-}
-
-// Linux's counterpart of Windows' free commit: available memory plus free swap, in MiB.
-uint64_t available_memory_mib() {
-    std::ifstream in("/proc/meminfo");
-    uint64_t kib = 0;
-    for (std::string key; in >> key;) {
-        uint64_t v = 0;
-        in >> v;
-        if (key == "MemAvailable:" || key == "SwapFree:") kib += v;
-        in.ignore(64, '\n');
-    }
-    return kib >> 10;
 }
 
 std::string runtime_log(const std::string& root) { return (fs::path(root) / "logs" / "runtime.log").string(); }
@@ -230,7 +218,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     uint64_t last_mib = 0;
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
-        if (const auto e = memory_start_error(want_mib, available_memory_mib()); !e.empty()) { err = e; return false; }
+        if (const auto e = memory_start_error(want_mib, wsm::core::host_avail_ram_bytes() >> 20); !e.empty()) { err = e; return false; }
     }
     apply_profile();
     ensure_free_ssh_port();

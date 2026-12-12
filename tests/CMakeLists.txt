@@ -85,6 +85,11 @@ target_link_libraries(wsmac_instance_archive_tests PRIVATE quince-core)
 target_compile_definitions(wsmac_instance_archive_tests PRIVATE WSMAC_FAKE_QEMU_IMG="$<TARGET_FILE:fake_qemu_img>")
 add_dependencies(wsmac_instance_archive_tests fake_qemu_img)
 add_test(NAME wsmac_instance_archive_tests COMMAND wsmac_instance_archive_tests)
+# P4 X1: disk grow, memory and CPU changes; RuntimeHost::grow_disk runs fake_qemu_img, the start gate runs fake_reims_ctl.
+add_executable(wsmac_resource_change_tests wsmac_resource_change_tests.cpp)
+target_link_libraries(wsmac_resource_change_tests PRIVATE quince-core)
+add_dependencies(wsmac_resource_change_tests fake_qemu_img fake_reims_ctl)
+add_test(NAME wsmac_resource_change_tests COMMAND wsmac_resource_change_tests $<TARGET_FILE:fake_qemu_img> $<TARGET_FILE:fake_reims_ctl>)
 add_executable(wsmac_recovery_robust_tests wsmac_recovery_robust_tests.cpp)
 target_link_libraries(wsmac_recovery_robust_tests PRIVATE quince-core)
 add_test(NAME wsmac_recovery_robust_tests COMMAND wsmac_recovery_robust_tests)
@@ -301,7 +306,6 @@ target_link_libraries(storage_move_t2 PRIVATE quince-core)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac_resource_change_tests.cpp
     wsmac_wsmd_routes_instances_tests.cpp
 )
 

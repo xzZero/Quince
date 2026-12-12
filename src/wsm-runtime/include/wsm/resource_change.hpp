@@ -25,9 +25,9 @@ std::optional<uint64_t> parse_df_used(const std::string& df_output);
 enum class GuestGrow { None, Done, Failed, GaveUp };
 GuestGrow run_pending_guest_grow(const std::filesystem::path& vm_dir, const std::function<int(std::string*)>& run_script);
 
-// The pre-start memory check (L-05): QEMU's RAM is pagefile-backed, so the guest's memory plus
-// 1 GiB must fit in Windows' available commit. "" when it does.
-std::string memory_start_error(uint64_t want_mib, uint64_t available_commit_mib);
+// The pre-start memory check: the guest's memory plus 1 GiB must fit in the host's available RAM.
+// available_mib is host_avail_ram_bytes() >> 20 (MemAvailable), not Windows' available commit. "" when it fits.
+std::string memory_start_error(uint64_t want_mib, uint64_t available_mib);
 
 // A change that may need macOS restarted (R1). running: macOS runs now. apply: save the change;
 // undo: put the old values back; stop: graceful shutdown (never forced); start: start macOS.
