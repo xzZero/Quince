@@ -259,6 +259,21 @@ static int run(const fs::path& tmp) {
         CHECK(text.find("cat > ~/Library/Caches/WSM/inbox/Real_App.app.tar") != std::string::npos);
         CHECK(text.find("Contents/Info.plist") != std::string::npos);   // the tar went over stdin
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
+        // The pack keeps the folder's own name as its top entry (the guest installs that .app).
+        CHECK(text.find("./Real App.app/Contents/Info.plist") != std::string::npos);
+    }
+    {   // L-104: a .app folder swapped after its check is never packed: the pack reads the checked folder.
+        fs::remove(log);
+        fs::create_directories(S / "Swap.app" / "Contents");
+        std::ofstream(S / "Swap.app" / "Contents" / "Info.plist") << "plist";
+        const auto app = std::get<InstallSource>(check_install_source((S / "Swap.app").string(), false, shares, prot));
+        fs::rename(S / "Swap.app", S / "Checked.app");
+        fs::create_directories(S / "Swap.app" / "Contents");
+        std::ofstream(S / "Swap.app" / "Contents" / "Swapped-In.txt") << "unchecked";
+        CHECK(installer.start(app) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && slurp(log).find("Swapped-In") == std::string::npos);
+        CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
     }
     {   // guest_copy_to refuses a remote path outside the allowed set; guest_copy_from keeps a bounded copy.
         const int fd = ::open((S / "x.zip").c_str(), O_RDONLY | O_CLOEXEC);

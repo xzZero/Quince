@@ -236,9 +236,30 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
             pack = dir / ("wsm-pack-" + hex + ".tar");
             const int made = ::open(pack.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
             if (made >= 0) ::close(made);
-            // "./<name>": a folder named "-x.app" is never read as an option. tar keeps symlinks as links.
-            const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", src.canonical.parent_path().string(),
-                                                           "./" + src.canonical.filename().string()});
+            // L-104: tar packs the checked folder itself, held open here and handed over as its stdin
+            // (-C /proc/self/fd/0), so a folder swapped in at that path after the check is never read.
+            const int held = ::open(src.canonical.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            struct stat hst{};
+            const bool same = held >= 0 && ::fstat(held, &hst) == 0 && static_cast<uint64_t>(hst.st_dev) == src.dev &&
+                              static_cast<uint64_t>(hst.st_ino) == src.ino;
+            if (!same) {
+                if (held >= 0) ::close(held);
+                fs::remove(pack, ec);
+                fail("That folder changed after it was checked. Try again.");
+                return;
+            }
+            // Members "./<name>/...", as packing by path made them; the name is escaped for tar's sed
+            // replacement (\, & and the | delimiter); S: symlink targets stay as they are.
+            const std::string name = src.canonical.filename().string();
+            std::string esc;
+            for (char c : name) esc += (c == '\\' || c == '&' || c == '|') ? std::string("\\") + c : std::string(1, c);
+            SpawnOptions o;
+            o.stdio = {held, -1, -1};
+            const pid_t pid = made < 0 || name.find('\n') != std::string::npos
+                                  ? -1
+                                  : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", "/proc/self/fd/0",
+                                                 "--transform", "s|^\\.|./" + esc + "|S", "."}, o);
+            if (held >= 0) ::close(held);
             const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(10));
             if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
             struct stat st{};
