@@ -91,8 +91,13 @@ std::optional<HttpResponse> space_refusal(WsmdContext& ctx, const VmPaths& vm, c
     if (!info.is_object() || !info.contains("actual-size") || !info["actual-size"].is_number_unsigned())
         return wsm::http::json_response(500, json{{"ok", false}, {"error", "qemu-img couldn't check disk.qcow2: " + out}});
     const uint64_t need = copies * info["actual-size"].get<uint64_t>() + (1ull << 30);
+    // vms/ doesn't exist yet when every instance lives outside it (T2 Step 2): the copy lands on the
+    // file system of the nearest folder that exists.
+    std::filesystem::path at_dir = dir;
+    std::error_code ec;
+    while (!std::filesystem::exists(at_dir, ec) && at_dir.has_relative_path()) at_dir = at_dir.parent_path();
     struct statvfs v{};
-    const uint64_t have = ::statvfs(dir.c_str(), &v) == 0 ? static_cast<uint64_t>(v.f_bavail) * v.f_frsize : 0;
+    const uint64_t have = ::statvfs(at_dir.c_str(), &v) == 0 ? static_cast<uint64_t>(v.f_bavail) * v.f_frsize : 0;
     if (need <= have) return std::nullopt;
     constexpr uint64_t gb = 1000000000ull;
     return wsm::http::json_response(409, json{{"ok", false}, {"error", "Not enough free space in " + dir.string() + ": " +

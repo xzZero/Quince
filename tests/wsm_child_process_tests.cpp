@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,6 +21,7 @@ using namespace std::chrono;
 using namespace std::chrono_literals;
 using namespace wsm::runtime;
 using std::string;
+namespace fs = std::filesystem;
 constexpr auto npos = string::npos;
 
 static int failures = 0;
@@ -93,6 +95,21 @@ int main(int argc, char** argv) {
         auto envs = read_all(out); wait_owned(ue, 5s);
         CHECK(envs.find("WAYLAND_DISPLAY=") == npos && ("\n" + envs).find("\nDISPLAY=") == npos && envs.find("KEEP=1") != npos);
         unsetenv("WAYLAND_DISPLAY"); unsetenv("DISPLAY");
+    }
+    {   // L-806: the AppImage runtime's variables never reach a child, owned or detached, even through env.
+        for (const char* n : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"}) setenv(n, "/x/Quince.AppImage", 1);
+        pid_t ai = spawn_owned({"/bin/sh", "-c", "tr '\\0' '\\n' < /proc/self/environ"}, {.stdout_read = &out, .env = {{"OWD", "/y"}}});
+        const auto envs = "\n" + read_all(out); wait_owned(ai, 5s);
+        for (const char* n : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"}) CHECK(envs.find("\n" + std::string(n) + "=") == npos);
+        CHECK(envs.find("\nPATH=") != npos);
+        const auto seen = fs::temp_directory_path() / ("wsm-l806-" + std::to_string(getpid()));
+        CHECK(spawn_detached({"/bin/sh", "-c", "env > \"$0\".tmp && mv \"$0\".tmp \"$0\"", seen.string()}) > 0);
+        for (int i = 0; i < 500 && !fs::exists(seen); ++i) std::this_thread::sleep_for(10ms);
+        std::ifstream in(seen);
+        const std::string denv = "\n" + std::string(std::istreambuf_iterator<char>(in), {});
+        fs::remove(seen);
+        CHECK(denv.find("\nPATH=") != npos && denv.find("APPIMAGE=") == npos && denv.find("\nAPPDIR=") == npos);
+        for (const char* n : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"}) unsetenv(n);
     }
     {   // child_signal_state_reset
         sigset_t stop; sigemptyset(&stop); for (int s : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&stop, s);

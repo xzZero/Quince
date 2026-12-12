@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -160,6 +161,19 @@ public:
     explicit FakeCompositor(int fd) : fd_(fd), th_([this] { loop(); }) {}
     ~FakeCompositor() { stop(); }
     void send_configure() { std::lock_guard<std::mutex> l(mu_); want_configure_ = true; }
+    // wl_keyboard.keymap(format, fd, size): the fd rides in SCM_RIGHTS, so this does not use send().
+    void send_keymap(int fd, uint32_t size) {
+        std::lock_guard<std::mutex> l(mu_);
+        uint32_t m[4] = {kbd_, (16u << 16) | 0, 1, size};   // format 1 = XKB_V1
+        iovec iov{m, sizeof m};
+        alignas(cmsghdr) char cb[CMSG_SPACE(sizeof(int))] = {};
+        msghdr mh{};
+        mh.msg_iov = &iov; mh.msg_iovlen = 1; mh.msg_control = cb; mh.msg_controllen = sizeof cb;
+        cmsghdr* c = CMSG_FIRSTHDR(&mh);
+        c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(c), &fd, sizeof fd);
+        if (::sendmsg(fd_, &mh, MSG_NOSIGNAL) < 0) std::perror("sendmsg keymap");
+    }
     void send_keyboard_enter() { std::lock_guard<std::mutex> l(mu_); want_enter_ = true; }   // on the first window
     void stop() { quit_ = true; if (th_.joinable()) th_.join(); }
     std::vector<Commit> commits() { std::lock_guard<std::mutex> l(mu_); return commits_; }
@@ -391,6 +405,39 @@ static void destroy_ends_keyboard_focus() {
     CHECK(wait_for([&] { std::lock_guard<std::mutex> l(mu); return focus.size() == 2; }));
     std::lock_guard<std::mutex> l(mu);
     CHECK(focus.size() == 2 && focus[0] == std::make_pair(d.id, true) && focus[1] == std::make_pair(d.id, false));
+}
+
+// L1: a keymap whose size exceeds the file must not be mapped (SIGBUS on read); the host keeps its state.
+static void keymap_larger_than_file() {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    FakeCompositor comp(sv[1]);
+    std::atomic<int> configures{0}, focus_on{0};
+    HostEvents ev;
+    ev.configure = [&](uint64_t, int, int, WinState) { ++configures; };
+    ev.focus = [&](uint64_t, bool on) { if (on) ++focus_on; };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    if (!host) return;
+    WinDesc d;
+    d.id = 1099511627777ull;
+    d.w_pt = 64; d.h_pt = 48;
+    d.app_id = "quince.com.apple.TextEdit";
+    host->upsert(d);
+    CHECK(wait_for([&] { return configures >= 1; }));
+    int mfd = ::memfd_create("keymap", MFD_CLOEXEC);
+    CHECK(mfd >= 0);
+    if (mfd < 0) return;
+    const std::string page(4096, 'a');   // no NUL: a read past the file end faults
+    CHECK(::write(mfd, page.data(), page.size()) == ssize_t(page.size()));
+    comp.send_keymap(mfd, 8192);
+    ::close(mfd);
+    comp.send_keyboard_enter();   // a later event still arrives, so the host survived
+    CHECK(wait_for([&] { return focus_on == 1; }));
 }
 
 // P3 W4 fix 1: a frame with transparent rounded corners, w x h, radius r (alpha 0 outside the arc).
@@ -657,6 +704,7 @@ int main() {
     fake_sink_lines();
     popup_teardown_order();
     destroy_ends_keyboard_focus();
+    keymap_larger_than_file();
     input_region_rects();
     input_region_sent_on_change();
     scale_change_refreshes_viewport();

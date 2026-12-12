@@ -159,7 +159,7 @@ int main() {
         wsm::runtime::append_log(runtime_log, std::string("warning: reims-ctl is not the version Quince expects (") +
                                  wsm::runtime::kReimsCtlVersion + "); see docs/reims-ctl-contract.md\n");
 
-    // The host folders in macOS (~/Windows/<share>). A random token, made once per data root, is
+    // The host folders in macOS (~/Linux/<share>). A random token, made once per data root, is
     // the only way in; off when runtime/config/share-off exists.
     const fs::path share_token_file = config_dir / "share-token";
     std::string share_token;
@@ -453,12 +453,9 @@ int main() {
                     wsm::core::write_secret_file(hidden_file, text);
                 }
             }
-            for (const auto& [id, path] : plan.add) {
-                wsm::runtime::AppBundleInfo known;
-                bool have;
-                { std::lock_guard<std::mutex> lk(apps_mu); have = apps.find(id, known); }
-                if (!have && installer.start_builtin(path, false)) break;   // one at a time; the rest next round
-            }
+            // One at a time; the rest next round. Under apps_mu with hidden-apps.txt read again (L-105).
+            wsm::runtime::app_sync_start_next(plan, apps, apps_mu, hidden_file,
+                                              [&](const std::string& path) { return installer.start_builtin(path, false); });
         }
     }).detach();
 

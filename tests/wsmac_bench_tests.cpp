@@ -1,4 +1,5 @@
 // P5 H1: wsmac-bench's pure parts (summaries, gain rule, diagnostics and setup-log parsers).
+#include "wsmac_bench/procfs.hpp"
 #include "wsmac_bench/stats.hpp"
 
 #include <iostream>
@@ -48,6 +49,31 @@ int main() {
     CHECK(ph2["preparing"] == 480 && ph2["installing"] == 1320 && ph2.size() == 2);
     std::istringstream none("");
     CHECK(setup_phase_seconds(none).empty());
+
+    // P5 H1 (Quince): /proc and /sys parsers of quince-bench.
+    auto ps = parse_proc_stat("4242 (CPU 0/KVM) S 1 2 3 4 5 6 7 8 9 10 120 30 0 0");
+    CHECK(ps && ps->comm == "CPU 0/KVM" && ps->utime == 120 && ps->stime == 30);
+    auto pp = parse_proc_stat("7 (a) b) R 1 2 3 4 5 6 7 8 9 10 5 6 0 0");   // proc_stat_comm_with_paren
+    CHECK(pp && pp->comm == "a) b" && pp->state == 'R' && pp->utime == 5);
+    CHECK(!parse_proc_stat("garbage"));
+    CHECK(!parse_proc_stat("7 (a) R 1 2"));   // too few fields
+    std::istringstream io("rchar: 1\nwrite_bytes: 4096\n"); CHECK(parse_proc_io_write_bytes(io) == 4096);
+    std::istringstream sm("Rss: 100 kB\nAnonHugePages:        0 kB\n");
+    CHECK(*parse_kb_field(sm, "AnonHugePages") == 0);
+    std::istringstream st("VmRSS:\t  2048 kB\nRssAnon:\t 1024 kB\n");
+    CHECK(*parse_kb_field(st, "RssAnon") == 1024);
+    std::istringstream st2("VmRSS:\t  2048 kB\n");
+    CHECK(!parse_kb_field(st2, "VmRS"));   // the whole key, not a prefix
+    std::istringstream ds("   8       0 sda 10 0 800 5 20 0 1600 7 0 30 12\n");
+    auto d = parse_diskstats(ds, "sda"); CHECK(d && d->sectors_read == 800 && d->sectors_written == 1600 && d->io_ms == 30);
+    std::istringstream ds2("   8       1 sda1 10 0 800 5 20 0 1600 7 0 30 12\n");
+    CHECK(!parse_diskstats(ds2, "sda"));
+    CHECK(cpu_percent(100, 1.0, 100) == 100.0);
+    CHECK(cpu_percent(50, 0.0, 100) == -1.0);
+    CHECK(qemu_pid_matches("/w/bin/qemu-system-x86_64", "/w/bin/qemu-system-x86_64"));   // qemu_pid_must_match_exe
+    CHECK(!qemu_pid_matches("/w/bin/qemu-system-x86_64 (deleted)", "/w/bin/qemu-system-x86_64"));
+    CHECK(!qemu_pid_matches("/usr/bin/qemu-system-x86_64", "/w/bin/qemu-system-x86_64"));
+    CHECK(!qemu_pid_matches("", ""));
     std::cout << "wsmac_bench_tests passed\n";
     return 0;
 }

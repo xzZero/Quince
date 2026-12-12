@@ -290,6 +290,18 @@ int main() {
     // LOCK on a new name, inside a copied tree).
     CHECK(status(put("/t/Quince-share/app.desktop", "[Desktop Entry]")) == 403 && !fs::exists(tmpA / "app.desktop"));
     CHECK(status(put("/t/Quince-share/App.DESKTOP", "x")) == 403 && !fs::exists(tmpA / "App.DESKTOP"));
+    // L-109: vfat and exFAT drop trailing dots and spaces, so "x.desktop." would land as x.desktop there.
+    for (const auto& [url, name] : std::vector<std::pair<std::string, std::string>>{
+             {"t1.desktop.", "t1.desktop."}, {"t2.desktop%20", "t2.desktop "}, {"t3.desktop.%20.", "t3.desktop. ."}, {"t4.DESKTOP..", "t4.DESKTOP.."}})
+        CHECK(status(put("/t/Quince-share/" + url, "x")) == 403 && !fs::exists(tmpA / name));
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop%20.")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(put("/t/Quince-share/notes.desktop.txt", "x")) == 201);
+    // L3: NTFS alternate data streams: "x.desktop::$DATA" and "x.desktop:foo" land in x.desktop.
+    for (const char* n : {"x.desktop::$DATA", "x.desktop:foo", "X.DESKTOP:foo.", "y.desktop::%24DATA"})
+        CHECK(status(put(std::string("/t/Quince-share/") + n, "x")) == 403);
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop::$DATA")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop:foo")) == 403 && fs::exists(tmpA / "plain.txt"));
+    CHECK(status(put("/t/Quince-share/a:b.txt", "x")) != 403);   // a colon alone is not a desktop entry
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && fs::exists(tmpA / "plain.txt"));
     CHECK(status(req("COPY", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/p.desktop")) == 403 && !fs::exists(tmpA / "p.desktop"));
     CHECK(status(req("LOCK", "/t/Quince-share/new.desktop")) == 403 && !fs::exists(tmpA / "new.desktop"));
@@ -404,13 +416,13 @@ int main() {
     CHECK(eff.size() == 2 && eff[0].name == "Same" && eff[1].name == "Same-2" && eff[1].access == DriveAccess::ReadWrite);
     // Host path to the guest's path, only inside a share (by component).
     const std::vector<Share> guest_shares{{"Quince-share", tmpA, DriveAccess::ReadWrite}};
-    CHECK(share_guest_path(guest_shares, tmpA / "a b" / "c.txt") == "$HOME/Windows/Quince-share/a b/c.txt");
-    CHECK(share_guest_path(guest_shares, tmpA) == "$HOME/Windows/Quince-share");
+    CHECK(share_guest_path(guest_shares, tmpA / "a b" / "c.txt") == "$HOME/Linux/Quince-share/a b/c.txt");
+    CHECK(share_guest_path(guest_shares, tmpA) == "$HOME/Linux/Quince-share");
     CHECK(share_guest_path(guest_shares, fs::path(tmpA.string() + "2") / "x").empty());   // prefix trick
     CHECK(share_guest_path(guest_shares, tmp / "elsewhere.txt").empty());
     const std::vector<Share> nested{{"t", tmp, DriveAccess::ReadOnly}, {"proj", tmp / "proj", DriveAccess::ReadWrite}};
-    CHECK(share_guest_path(nested, tmp / "proj" / "x") == "$HOME/Windows/proj/x");
-    CHECK(share_guest_path(nested, tmp / "projects" / "y") == "$HOME/Windows/t/projects/y");
+    CHECK(share_guest_path(nested, tmp / "proj" / "x") == "$HOME/Linux/proj/x");
+    CHECK(share_guest_path(nested, tmp / "projects" / "y") == "$HOME/Linux/t/projects/y");
     // P2 review L2: names are kept, so a missing folder never hands its name to another share.
     const auto named = effective_shares({{tmp / "gone" / "Same", DriveAccess::ReadWrite}, {tmp / "b" / "Same", DriveAccess::ReadWrite}});
     CHECK(named.size() == 1 && named[0].name == "Same-2");

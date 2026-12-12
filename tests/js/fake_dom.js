@@ -11,7 +11,7 @@ class FakeElement {
     this.ownerDocument = doc; this.tagName = String(tag).toUpperCase();
     this.children = []; this.parentNode = null; this._text = ""; this._id = "";
     this.dataset = {}; this.attributes = {};
-    this.style = { _props: {}, setProperty(k, v) { this._props[k] = String(v); } };   // records CSS variables (UI-2)
+    this.style = { _props: {}, setProperty(k, v) { this._props[k] = String(v); }, removeProperty(k) { delete this._props[k]; } };   // records CSS variables (UI-2)
     this.disabled = false; this.hidden = false; this.onclick = null; this.listeners = {};
     const classes = new Set();
     this.classList = {

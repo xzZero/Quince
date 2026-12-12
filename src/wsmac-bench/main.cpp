@@ -1,23 +1,32 @@
-// wsmac-bench (P5 H1): drives a running WSMac through its authenticated API and wsmac.exe, and
-// prints one JSON object per run. The protocol for runs is docs/roadmap/reports/P5-bench/README.md.
+// quince-bench (P5 H1): drives a running Quince through its authenticated API and the `quince` CLI
+// beside it, and prints one JSON object per run. The protocol for runs is
+// docs/roadmap/reports/P5-bench/README.md. Linux port of WSMac's wsmac-bench: /proc and /sys
+// replace the Win32 process, thread, memory and adapter calls.
 //
-//   wsmac-bench <scenario> [options] [--label <text>] [--out <file>]
+//   quince-bench <scenario> [options] [--label <text>] [--settle <s>] [--out <file>]
 //   idle --seconds 120 [--window <bundle id>]   frames --seconds 10   keys --count 50
-//   launch --app <registry id> --bundle <bundle id> --proc <process> --runs 5
+//   launch --app <registry id> --bundle <bundle id> --proc <process> --runs 5 [--cold]
 //   api --count 200   trace --seconds 900 --interval 10   setup-phases <provision.log>
+//   boot --runs 3   disk
+#include "wsmac_bench/procfs.hpp"
 #include "wsmac_bench/stats.hpp"
 
 #include "wsm/api_client.hpp"
 #include "wsm/api_token.hpp"
+#include "wsm/child_processes.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
+#include "wsm/vm_paths.hpp"
 
-#include <windows.h>
-#include <dxgi.h>
-#include <psapi.h>
-#include <tlhelp32.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
-#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -32,6 +41,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef QUINCE_SOURCE_DIR
+#define QUINCE_SOURCE_DIR ""
+#endif
+
 namespace {
 
 using json = nlohmann::json;
@@ -40,79 +53,73 @@ using namespace wsmac::bench;
 using Clock = std::chrono::steady_clock;
 
 std::string g_token;
+std::string g_root;
 
-std::string utf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-std::wstring wide(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
-
-fs::path exe_dir() {
-    std::wstring buf(32768, L'\0');
-    buf.resize(GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size())));
-    return fs::path(buf).parent_path();
-}
-
-json api(const std::string& method, const std::string& path, const json& body = nullptr, DWORD timeout_ms = 10000) {
+json api(const std::string& method, const std::string& path, const json& body = nullptr, uint32_t timeout_ms = 10000) {
     const auto r = wsm::api::request(method, path, g_token, body.is_null() ? std::string() : body.dump(), timeout_ms);
     json j = json::parse(r.body, nullptr, false);
     if (r.status != 200 && r.status != 202) return json{{"http_status", r.status}};
-    return j.is_discarded() ? json(nullptr) : j;
+    return j.is_discarded() ? json::object() : j;   // never null: callers use .value()
 }
 
-// Runs a program, returns its stdout (and the exit code in *rc). Hidden, no console.
-std::string run_capture(std::wstring command_line, int* rc = nullptr, DWORD timeout_ms = 120000) {
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = wr;
-    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    si.hStdInput = nullptr;
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(rd); CloseHandle(wr);
-        if (rc) *rc = -1;
-        return {};
+// Runs argv (no shell), returns its stdout and stderr; the exit code in *rc (-1: no start or timeout).
+std::string run_capture(const std::vector<std::string>& argv, int* rc = nullptr, std::chrono::milliseconds timeout = std::chrono::minutes(2)) {
+    int out = -1;
+    wsm::runtime::SpawnOptions o;
+    o.stdout_read = &out;
+    const pid_t pid = wsm::runtime::spawn_owned(argv, o);
+    if (rc) *rc = -1;
+    if (pid < 0) return {};
+    const auto deadline = Clock::now() + timeout;
+    std::string text;
+    char buf[4096];
+    bool timed_out = false;
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0) { timed_out = true; break; }
+        pollfd p{out, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(std::min<long long>(left, 1000)));
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) break;
+        if (r == 0) continue;
+        const ssize_t n = read(out, buf, sizeof(buf));
+        if (n <= 0) break;
+        text.append(buf, static_cast<size_t>(n));
     }
-    CloseHandle(wr);
-    std::string out;
-    std::thread reader([&] {
-        char b[4096]; DWORD n = 0;
-        while (ReadFile(rd, b, sizeof(b), &n, nullptr) && n) out.append(b, n);
-    });
-    if (WaitForSingleObject(pi.hProcess, timeout_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    reader.join();
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(rd);
-    if (rc) *rc = static_cast<int>(code);
-    return out;
+    close(out);
+    if (timed_out) { wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200)); return text; }
+    const auto code = wsm::runtime::wait_owned(pid, std::chrono::seconds(5));
+    if (!code) wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200));
+    if (rc && code) *rc = *code;
+    return text;
 }
 
-// A guest command through this install's wsmac.exe: "wsmac -e <words>" (no guest shell; a script
-// goes as "sh", "-c", <script>). Words never hold a double quote or end in a backslash.
-std::string guest(const std::vector<std::string>& words) {
-    std::wstring line = L"\"" + (exe_dir() / wsm::product::kUserCliExe).wstring() + L"\" -e";
-    for (const auto& w : words) line += L" \"" + wide(w) + L"\"";
-    return run_capture(line);
+// A guest command through the `quince` beside this tool: "quince -e <words>" (no guest shell; a
+// script goes as "sh", "-c", <script>).
+std::string guest(const std::vector<std::string>& words, int* rc = nullptr) {
+    std::vector<std::string> argv = {(wsm::core::exe_dir() / wsm::product::kUserCliExe).string(), "-e"};
+    argv.insert(argv.end(), words.begin(), words.end());
+    return run_capture(argv, rc, std::chrono::minutes(10));
 }
 
 std::string trim(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
     return s;
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::ostringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+// NUL-separated /proc/<pid>/cmdline or environ.
+std::vector<std::string> nul_list(const fs::path& p) {
+    std::vector<std::string> out;
+    std::istringstream in(read_file(p));
+    for (std::string s; std::getline(in, s, '\0');) out.push_back(s);
+    return out;
 }
 
 // The guest's 1-minute load average ("{ 1.23 1.10 0.98 }"), -1 when unknown.
@@ -154,129 +161,243 @@ json guest_vm_stat() {
     return out;
 }
 
-// Processes of this install, by full image path.
-std::vector<DWORD> pids_of(const fs::path& image) {
-    std::vector<DWORD> out;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return out;
-    PROCESSENTRY32W pe{sizeof(pe)};
-    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-        if (_wcsicmp(pe.szExeFile, image.filename().c_str()) != 0) continue;
-        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
-        if (!p) continue;
-        wchar_t buf[MAX_PATH * 4];
-        DWORD n = MAX_PATH * 4;
-        if (QueryFullProcessImageNameW(p, 0, buf, &n) && _wcsicmp(buf, image.c_str()) == 0) out.push_back(pe.th32ProcessID);
-        CloseHandle(p);
-    }
-    CloseHandle(snap);
-    return out;
+// The processes this root runs, by file identity (never by name).
+struct Install {
+    pid_t quinced = 0, manager = 0, qemu = 0;
+    fs::path disk;   // the VM's disk.qcow2
+};
+pid_t first_running(const fs::path& exe) {
+    const auto pids = wsm::runtime::processes_running_executable(exe);
+    return pids.empty() ? 0 : pids.front();
+}
+Install find_install() {
+    Install in;
+    in.quinced = first_running(wsm::core::exe_dir() / wsm::product::kDaemonExe);
+    in.manager = first_running(wsm::core::exe_dir() / wsm::product::kManagerExe);
+    const json st = api("GET", "/api/vm/status");
+    const std::string name = st.is_object() && st.value("instance", std::string()).size() ? st.value("instance", std::string())
+                                                                                           : wsm::runtime::default_instance(g_root);
+    const auto vm = wsm::runtime::vm_paths(g_root, name);
+    if (!vm) return in;
+    in.disk = vm->vm_dir() / "disk.qcow2";
+    pid_t pid = 0;
+    std::ifstream(vm->vm_dir() / "qemu.pid") >> pid;
+    // Review Focus 1: the pid in this root's qemu.pid counts only when it runs this root's QEMU.
+    std::error_code ec;
+    const auto link = fs::read_symlink("/proc/" + std::to_string(pid) + "/exe", ec);
+    const auto want = fs::weakly_canonical(wsm::runtime::runtime_qemu_executable(g_root), ec);
+    if (pid > 0 && qemu_pid_matches(link.string(), want.string())) in.qemu = pid;
+    return in;
 }
 
-uint64_t ft(const FILETIME& f) { return (static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
+fs::path proc(pid_t pid) { return "/proc/" + std::to_string(pid); }
 
-struct ProcSample { bool ok = false; uint64_t cpu_100ns = 0, working_set = 0, private_bytes = 0, write_bytes = 0; };
-ProcSample sample_process(DWORD pid) {
+struct ProcSample { bool ok = false; uint64_t ticks = 0, rss_kb = 0, rss_anon_kb = 0, write_bytes = 0; };
+ProcSample sample_process(pid_t pid) {
     ProcSample s;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return s;
-    FILETIME c, e, k, u;
-    if (GetProcessTimes(p, &c, &e, &k, &u)) { s.cpu_100ns = ft(k) + ft(u); s.ok = true; }
-    PROCESS_MEMORY_COUNTERS_EX m{};
-    if (GetProcessMemoryInfo(p, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m), sizeof(m))) {
-        s.working_set = m.WorkingSetSize;
-        s.private_bytes = m.PrivateUsage;
-    }
-    IO_COUNTERS io{};
-    if (GetProcessIoCounters(p, &io)) s.write_bytes = io.WriteTransferCount;
-    CloseHandle(p);
+    if (pid <= 0) return s;
+    if (const auto st = parse_proc_stat(read_file(proc(pid) / "stat"))) { s.ok = true; s.ticks = st->utime + st->stime; }
+    std::istringstream status(read_file(proc(pid) / "status"));
+    s.rss_kb = parse_kb_field(status, "VmRSS").value_or(0);
+    status.clear(); status.seekg(0);
+    s.rss_anon_kb = parse_kb_field(status, "RssAnon").value_or(0);
+    std::istringstream io(read_file(proc(pid) / "io"));
+    s.write_bytes = parse_proc_io_write_bytes(io);
     return s;
 }
 
-// CPU time per thread name (SetThreadDescription; "" = unnamed) in 100 ns.
-std::map<std::string, uint64_t> thread_times(DWORD pid) {
-    std::map<std::string, uint64_t> out;
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return out;
-    THREADENTRY32 te{sizeof(te)};
-    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
-        if (te.th32OwnerProcessID != pid) continue;
-        HANDLE t = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-        if (!t) continue;
-        std::string name;
-        PWSTR desc = nullptr;
-        if (SUCCEEDED(GetThreadDescription(t, &desc)) && desc) { name = utf8(desc); LocalFree(desc); }
-        FILETIME c, e, k, u;
-        if (GetThreadTimes(t, &c, &e, &k, &u)) out[name.empty() ? "unnamed" : name] += ft(k) + ft(u);
-        CloseHandle(t);
-    }
-    CloseHandle(snap);
+struct ThreadTicks { std::string comm; uint64_t ticks = 0; };
+std::map<pid_t, ThreadTicks> thread_ticks(pid_t pid) {
+    std::map<pid_t, ThreadTicks> out;
+    if (pid <= 0) return out;
+    std::error_code ec;
+    for (fs::directory_iterator it(proc(pid) / "task", ec), end; !ec && it != end; it.increment(ec))
+        if (const auto st = parse_proc_stat(read_file(it->path() / "stat")))
+            out[static_cast<pid_t>(std::atol(it->path().filename().c_str()))] = {st->comm, st->utime + st->stime};
     return out;
 }
 
-// Visible top-level windows of a process: not tool windows, not parked left of -30000.
-int visible_windows(DWORD pid) {
-    struct Ctx { DWORD pid; int n; } ctx{pid, 0};
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(lp);
-        DWORD owner = 0;
-        GetWindowThreadProcessId(h, &owner);
-        if (owner != c->pid || !IsWindowVisible(h)) return TRUE;
-        if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
-        RECT r{};
-        GetWindowRect(h, &r);
-        if (r.left > -30000) ++c->n;
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
-    return ctx.n;
-}
-
-struct Install {
-    fs::path wsmacd, manager, qemu;
-};
-Install install_paths(const std::string& root) {
-    return {exe_dir() / wsm::product::kDaemonExe, exe_dir() / wsm::product::kManagerExe,
-            fs::path(root) / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64.exe"};
-}
-
-std::string cpu_name() {
-    wchar_t buf[256]{};
-    DWORD n = sizeof(buf);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString",
-                     RRF_RT_REG_SZ, nullptr, buf, &n) != ERROR_SUCCESS) return {};
-    return trim(utf8(buf));
-}
-
-json adapters() {
-    json out = json::array();
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return out;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
-        DXGI_ADAPTER_DESC1 d{};
-        if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) out.push_back(utf8(d.Description));
-        a->Release();
+// Percent of one core per thread over the window. Threads of the process's own comm are unnamed:
+// for QEMU (no debug-threads=on) they are summed as "qemu-other" and the 4 busiest listed by tid.
+// For quinced the main thread (tid == pid) is "main": it keeps the process name, never renamed.
+json thread_cpu(pid_t pid, const std::map<pid_t, ThreadTicks>& a, const std::map<pid_t, ThreadTicks>& b, double seconds,
+                bool qemu) {
+    const long hz = sysconf(_SC_CLK_TCK);
+    const std::string own = qemu && b.count(pid) ? b.at(pid).comm : std::string();
+    std::map<std::string, uint64_t> by_name;
+    std::vector<std::pair<uint64_t, pid_t>> unnamed;
+    for (const auto& [tid, t] : b) {
+        const uint64_t d = t.ticks - (a.count(tid) ? std::min(a.at(tid).ticks, t.ticks) : 0);
+        if (qemu && t.comm == own) { by_name["qemu-other"] += d; unnamed.push_back({d, tid}); }
+        else by_name[!qemu && tid == pid ? std::string("main") : t.comm] += d;
     }
-    f->Release();
+    json out = {{"by_name", json::object()}};
+    for (const auto& [n, d] : by_name) out["by_name"][n] = cpu_percent(d, seconds, hz);
+    if (qemu) {
+        std::sort(unnamed.rbegin(), unnamed.rend());
+        json top = json::array();
+        for (size_t i = 0; i < unnamed.size() && i < 4; ++i)
+            top.push_back({{"tid", unnamed[i].second}, {"cpu_pct", cpu_percent(unnamed[i].first, seconds, hz)}});
+        out["qemu_other_top4"] = top;
+    }
     return out;
 }
 
-// The "env" block every result carries (P5 Global Constraints).
-json environment(const std::string& label, double settle_s) {
-    MEMORYSTATUSEX ms{sizeof(ms)};
-    GlobalMemoryStatusEx(&ms);
+// The block device (whole disk, not the partition) holding file p, e.g. "sda".
+std::string block_device_of(const fs::path& p) {
+    struct stat st{};
+    if (p.empty() || ::stat(p.c_str(), &st) != 0) return {};
+    std::error_code ec;
+    const fs::path sys = fs::canonical("/sys/dev/block/" + std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev)), ec);
+    if (ec) return {};
+    return fs::exists(sys / "partition") ? sys.parent_path().filename().string() : sys.filename().string();
+}
+std::optional<DiskStat> disk_stat(const std::string& dev) {
+    std::ifstream f("/proc/diskstats");
+    return dev.empty() ? std::nullopt : parse_diskstats(f, dev);
+}
+json disk_delta(const std::optional<DiskStat>& a, const std::optional<DiskStat>& b) {
+    if (!a || !b) return nullptr;
+    return {{"sectors_read", b->sectors_read - a->sectors_read}, {"sectors_written", b->sectors_written - a->sectors_written},
+            {"io_ms", b->io_ms - a->io_ms}};
+}
+
+// QEMU runs headless (L-501): "-display none" in its argv and no display variable in its environ.
+bool qemu_headless(pid_t qemu) {
+    if (qemu <= 0) return false;
+    const auto argv = nul_list(proc(qemu) / "cmdline");
+    bool none = false;
+    for (size_t i = 0; i + 1 < argv.size(); ++i) none = none || (argv[i] == "-display" && argv[i + 1] == "none");
+    for (const auto& e : nul_list(proc(qemu) / "environ"))
+        if (e.rfind("WAYLAND_DISPLAY=", 0) == 0 || e.rfind("DISPLAY=", 0) == 0) return false;
+    return none;
+}
+
+// qemu-img info -U --backing-chain of the VM disk: one entry per image, top first.
+json image_chain(const fs::path& disk) {
+    const auto tool = wsm::core::tool_path("qemu-img", g_root);
+    int rc = -1;
+    const std::string out = run_capture({tool.string(), "info", "-U", "--backing-chain", "--output=json", disk.string()}, &rc);
+    const json j = json::parse(out, nullptr, false);
+    return rc == 0 && j.is_array() ? j : json::array();
+}
+
+// Cold runs: drop this chain's pages from the host page cache (clean pages only; no root needed).
+void drop_image_cache(const fs::path& disk) {
+    for (const auto& img : image_chain(disk)) {
+        const int fd = ::open(img.value("filename", std::string()).c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+        close(fd);
+    }
+}
+
+std::string first_line(const fs::path& p) {
+    std::ifstream f(p);
+    std::string s;
+    std::getline(f, s);
+    return trim(s);
+}
+
+uint64_t throttle_count() {
+    uint64_t n = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it("/sys/devices/system/cpu", ec), end; !ec && it != end; it.increment(ec))
+        n += std::strtoull(first_line(it->path() / "thermal_throttle" / "core_throttle_count").c_str(), nullptr, 10);
+    return n;
+}
+
+json disk_env(const Install& in) {
+    const std::string dev = block_device_of(in.disk);
+    const fs::path q = "/sys/block/" + dev;
+    const json chain = image_chain(in.disk);
+    const json top = chain.empty() ? json::object() : chain[0];
+    const json data = top.contains("format-specific") ? top["format-specific"].value("data", json::object()) : json::object();
+    // The drive and device options QEMU runs with (reims-ctl builds the line; drive id "disk").
+    json args = json::array();
+    std::string controller, joined;
+    if (in.qemu > 0) {
+        const auto argv = nul_list(proc(in.qemu) / "cmdline");
+        for (size_t i = 0; i + 1 < argv.size(); ++i) {
+            const std::string& o = argv[i];
+            const std::string& v = argv[i + 1];
+            const bool disk = v.find("disk") != std::string::npos || v.find("MacHDD") != std::string::npos;
+            if ((o == "-drive" || o == "-blockdev" || o == "-device" || o == "-set") && disk) { args.push_back(o + " " + v); joined += "," + v; }
+            if (o == "-device" && (v.find("drive=disk") != std::string::npos || v.find("drive=MacHDD") != std::string::npos))
+                controller = v.substr(0, v.find(','));
+        }
+    }
+    const auto opt = [&](const std::string& key) -> json {
+        const auto at = joined.rfind(key + "=");
+        if (at == std::string::npos) return nullptr;
+        const auto from = at + key.size() + 1;
+        return joined.substr(from, joined.find_first_of(", ", from) - from);
+    };
+    return {{"file", in.disk.string()}, {"device", dev}, {"model", first_line(q / "device" / "model")},
+            {"rotational", first_line(q / "queue" / "rotational")}, {"scheduler", first_line(q / "queue" / "scheduler")},
+            {"layout", chain.size() > 1 ? "overlay" : chain.size() == 1 ? "full" : "unknown"},
+            {"cluster_size", top.value("cluster-size", 0)}, {"extended_l2", data.value("extended-l2", false)},
+            {"controller", controller}, {"cache.direct", opt("cache.direct")}, {"aio", opt("aio")}, {"discard", opt("discard")},
+            {"qemu_args", args}};
+}
+
+json vcpu_affinity(pid_t qemu) {
+    json out = json::object();
+    std::error_code ec;
+    for (fs::directory_iterator it(proc(qemu) / "task", ec), end; qemu > 0 && !ec && it != end; it.increment(ec)) {
+        std::istringstream st(read_file(it->path() / "status"));
+        for (std::string l; std::getline(st, l);)
+            if (l.rfind("Cpus_allowed_list:", 0) == 0) out[it->path().filename().string()] = trim(l.substr(l.find_first_not_of(" \t", 18)));
+    }
+    return out;
+}
+
+// The "env" block every result carries (P5 Global Constraints). Paths and versions only: no token.
+json environment(const Install& in, const std::string& label, double settle_s) {
     char date[32];
     const std::time_t now = std::time(nullptr);
     std::tm tm{};
-    localtime_s(&tm, &now);
+    localtime_r(&now, &tm);
     std::strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm);
-    wchar_t sys[MAX_PATH]{};
-    GetSystemDirectoryW(sys, MAX_PATH);
-    return {{"label", label}, {"date", date}, {"cpu", cpu_name()}, {"ram_mib", ms.ullTotalPhys >> 20},
-            {"free_ram_mib", ms.ullAvailPhys >> 20}, {"adapters", adapters()}, {"vm_gpu", api("GET", "/api/settings/gpu")},
-            {"vm_resources", api("GET", "/api/settings/resources")},
-            {"power_plan", trim(run_capture(L"\"" + std::wstring(sys) + L"\\powercfg.exe\" /getactivescheme"))},
-            {"stream", api("GET", "/api/stream/status")}, {"settle_wait_s", settle_s}, {"guest_load_1min_start", guest_load()}};
+    utsname u{};
+    uname(&u);
+    std::string cpu;
+    {
+        std::istringstream ci(read_file("/proc/cpuinfo"));
+        for (std::string l; cpu.empty() && std::getline(ci, l);)
+            if (l.rfind("model name", 0) == 0) cpu = trim(l.substr(l.find(':') + 2));
+    }
+    std::istringstream mi(read_file("/proc/meminfo"));
+    json gpus = json::array();
+    std::error_code ec;
+    for (fs::directory_iterator it("/sys/class/drm", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        if (n.rfind("card", 0) != 0 || n.find('-') != std::string::npos) continue;   // card1, not card1-HDMI-A-1
+        gpus.push_back({{"card", n}, {"vendor", first_line(it->path() / "device" / "vendor")}, {"device", first_line(it->path() / "device" / "device")}});
+    }
+    std::string ac;
+    for (fs::directory_iterator it("/sys/class/power_supply", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().string().rfind("AC", 0) == 0) ac = first_line(it->path() / "online");
+    std::string kernel70;
+    for (const auto& e : nul_list(proc(in.quinced) / "environ"))
+        if (e.rfind("QUINCE_REIMS_KERNEL_70=", 0) == 0) kernel70 = e.substr(23);
+    std::istringstream smaps(read_file(proc(in.qemu) / "smaps_rollup"));
+    const auto anon_huge = in.qemu > 0 ? parse_kb_field(smaps, "AnonHugePages") : std::nullopt;
+    const json stream = api("GET", "/api/stream/status");
+    std::string git = trim(run_capture({"/usr/bin/git", "-C", QUINCE_SOURCE_DIR, "describe", "--always", "--dirty"}));
+    const char* session = std::getenv("XDG_SESSION_TYPE");
+    return {{"label", label.empty() ? git : label}, {"git_describe", git}, {"date", date}, {"kernel", u.release}, {"cpu", cpu},
+            {"mem_total_kb", parse_kb_field(mi, "MemTotal").value_or(0)}, {"gpus", gpus},
+            {"vm_gpu", api("GET", "/api/settings/gpu")}, {"vm_resources", api("GET", "/api/settings/resources")},
+            {"power_profile", trim(run_capture({"/usr/bin/powerprofilesctl", "get"}))}, {"ac_online", ac},
+            {"governor", first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")}, {"throttle_count", throttle_count()},
+            {"session", session ? session : ""}, {"stream", stream},
+            {"transport", stream.is_object() ? stream.value("transport", std::string()) : std::string()},
+            {"latency_end", stream.is_object() ? stream.value("latency_end", std::string()) : std::string()},
+            {"quince_reims_kernel_70", kernel70}, {"anon_huge_kb", anon_huge ? json(*anon_huge) : json(nullptr)},
+            {"pids", {{"quinced", in.quinced}, {"manager", in.manager}, {"qemu", in.qemu}}},
+            {"disk", disk_env(in)}, {"vcpu_affinity", vcpu_affinity(in.qemu)},
+            {"settle_wait_s", settle_s}, {"guest_load_1min_start", guest_load()}};
 }
 
 // Posts /api/vm/keepalive every 30 s while alive, so the idle pause never starts mid-scenario.
@@ -296,35 +417,41 @@ private:
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
-uint64_t presented(const json& windows, const std::string& bundle) {
+// Sum of a counter ("presented", "skipped") over the windows of bundle, or of every window when bundle is empty.
+uint64_t window_count(const json& windows, const std::string& bundle, const char* field = "presented") {
+    const json& list = windows.is_object() && windows.contains("windows") ? windows["windows"] : windows;
     uint64_t n = 0;
-    if (windows.is_array())
-        for (const auto& w : windows)
-            if (w.is_object() && w.value("bundle", std::string()) == bundle) n += w.value("presented", 0ull);
+    if (list.is_array())
+        for (const auto& w : list)
+            if (w.is_object() && (bundle.empty() || w.value("bundle", std::string()) == bundle)) n += w.value(field, 0ull);
     return n;
 }
 
-// CPU of each process of this install over a timed window, plus wsmacd's threads.
+// CPU of each process of this root over a timed window, threads of quinced and QEMU, memory,
+// quinced's disk writes and the host disk's activity.
 json process_window(const Install& in, double seconds, const std::function<void()>& during = {}) {
-    const auto first = [](const std::vector<DWORD>& v) { return v.empty() ? DWORD(0) : v.front(); };
-    const DWORD d = first(pids_of(in.wsmacd)), m = first(pids_of(in.manager)), q = first(pids_of(in.qemu));
+    const long hz = sysconf(_SC_CLK_TCK);
+    const std::string dev = block_device_of(in.disk);
     const auto t0 = Clock::now();
-    const auto d0 = sample_process(d), m0 = sample_process(m), q0 = sample_process(q);
-    const auto th0 = thread_times(d);
+    const auto d0 = sample_process(in.quinced), m0 = sample_process(in.manager), q0 = sample_process(in.qemu);
+    const auto dt0 = thread_ticks(in.quinced), qt0 = thread_ticks(in.qemu);
+    const auto disk0 = disk_stat(dev);
     if (during) during();
     else std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-    const double wall_100ns = ms_since(t0) * 1e4;
-    const auto d1 = sample_process(d), m1 = sample_process(m), q1 = sample_process(q);
-    const auto th1 = thread_times(d);
-    const auto pct = [&](const ProcSample& a, const ProcSample& b) { return a.ok && b.ok ? 100.0 * (b.cpu_100ns - a.cpu_100ns) / wall_100ns : -1.0; };
-    json threads = json::object();
-    for (const auto& [name, t] : th1) threads[name] = 100.0 * (t - (th0.count(name) ? th0.at(name) : 0)) / wall_100ns;
-    return {{"seconds", wall_100ns / 1e7},
-            {"wsmacd", {{"cpu_pct", pct(d0, d1)}, {"cpu_ms", (d1.cpu_100ns - d0.cpu_100ns) / 1e4}, {"working_set", d1.working_set},
-                        {"private_bytes", d1.private_bytes}, {"write_bytes", d1.write_bytes - d0.write_bytes}, {"threads_cpu_pct", threads}}},
-            {"manager", m ? json{{"cpu_pct", pct(m0, m1)}, {"working_set", m1.working_set}} : json(nullptr)},
-            {"qemu", {{"cpu_pct", pct(q0, q1)}, {"working_set", q1.working_set}, {"private_bytes", q1.private_bytes}}},
-            {"qemu_visible_windows", q ? visible_windows(q) : -1}};
+    const double wall = ms_since(t0) / 1000;
+    const auto d1 = sample_process(in.quinced), m1 = sample_process(in.manager), q1 = sample_process(in.qemu);
+    const auto dt1 = thread_ticks(in.quinced), qt1 = thread_ticks(in.qemu);
+    const auto disk1 = disk_stat(dev);
+    const auto pct = [&](const ProcSample& a, const ProcSample& b) { return a.ok && b.ok ? cpu_percent(b.ticks - a.ticks, wall, hz) : -1.0; };
+    return {{"seconds", wall},
+            {"quinced", {{"cpu_pct", pct(d0, d1)}, {"cpu_ms", d0.ok && d1.ok ? 1000.0 * (d1.ticks - d0.ticks) / hz : -1.0},
+                         {"vm_rss_kb", d1.rss_kb}, {"rss_anon_kb", d1.rss_anon_kb}, {"write_bytes", d1.write_bytes - d0.write_bytes},
+                         {"threads_cpu_pct", thread_cpu(in.quinced, dt0, dt1, wall, false)["by_name"]}}},
+            {"manager", in.manager ? json{{"cpu_pct", pct(m0, m1)}, {"vm_rss_kb", m1.rss_kb}, {"rss_anon_kb", m1.rss_anon_kb}} : json(nullptr)},
+            {"qemu", {{"cpu_pct", pct(q0, q1)}, {"vm_rss_kb", q1.rss_kb}, {"rss_anon_kb", q1.rss_anon_kb},
+                      {"threads_cpu_pct", thread_cpu(in.qemu, qt0, qt1, wall, true)}}},
+            {"host_disk", disk_delta(disk0, disk1)},
+            {"qemu_headless", qemu_headless(in.qemu)}};
 }
 
 std::string arg(const std::vector<std::string>& a, const std::string& name, const std::string& fallback = {}) {
@@ -332,6 +459,7 @@ std::string arg(const std::vector<std::string>& a, const std::string& name, cons
         if (a[i] == name) return a[i + 1];
     return fallback;
 }
+bool flag(const std::vector<std::string>& a, const std::string& name) { return std::find(a.begin(), a.end(), name) != a.end(); }
 double num(const std::vector<std::string>& a, const std::string& name, double fallback) {
     const std::string v = arg(a, name);
     return v.empty() ? fallback : std::atof(v.c_str());
@@ -339,6 +467,12 @@ double num(const std::vector<std::string>& a, const std::string& name, double fa
 
 json summary_json(const Summary& s) {
     return {{"n", s.n}, {"min", s.min}, {"p50", s.p50}, {"p95", s.p95}, {"p99", s.p99}, {"max", s.max}, {"mean", s.mean}};
+}
+
+// The top image's allocated size (qemu-img "actual-size"), 0 when unknown.
+uint64_t image_bytes(const fs::path& disk) {
+    const json chain = image_chain(disk);
+    return chain.empty() ? 0 : chain[0].value("actual-size", 0ull);
 }
 
 json run_scenario(const std::string& name, const std::vector<std::string>& a, const Install& in) {
@@ -368,17 +502,19 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
                            "chmod +x /tmp/wsmac-bench.command && open -a Terminal /tmp/wsmac-bench.command"});
         std::this_thread::sleep_for(std::chrono::seconds(5));
         const double seconds = num(a, "--seconds", 10);
-        json w0, w1, s0, s1;
+        json w0, w1;
         json r = process_window(in, seconds, [&] {
-            w0 = api("GET", "/api/stream/windows"); s0 = api("GET", "/api/stream/status");
+            w0 = api("GET", "/api/stream/windows");
             std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-            w1 = api("GET", "/api/stream/windows"); s1 = api("GET", "/api/stream/status");
+            w1 = api("GET", "/api/stream/windows");
         });
         guest({"pkill", "-f", "/tmp/wsmac-bench.command"});
-        const double frames = s1.value("frames", 0.0) - s0.value("frames", 0.0);
-        r["terminal_fps"] = (presented(w1, "com.apple.Terminal") - presented(w0, "com.apple.Terminal")) / r["seconds"].get<double>();
+        const double frames = static_cast<double>(window_count(w1, "") - std::min(window_count(w0, ""), window_count(w1, "")));
+        const double secs = r["seconds"].get<double>();
+        r["terminal_fps"] = (static_cast<double>(window_count(w1, "com.apple.Terminal")) - static_cast<double>(window_count(w0, "com.apple.Terminal"))) / secs;
+        r["skipped"] = static_cast<double>(window_count(w1, "", "skipped")) - static_cast<double>(window_count(w0, "", "skipped"));
         r["frames_presented"] = frames;
-        r["wsmacd_cpu_ms_per_frame"] = frames > 0 ? r["wsmacd"]["cpu_ms"].get<double>() / frames : -1.0;
+        r["quinced_cpu_ms_per_frame"] = frames > 0 ? r["quinced"]["cpu_ms"].get<double>() / frames : -1.0;
         return r;
     }
     if (name == "keys") {
@@ -397,15 +533,17 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
         return {{"input_to_frame_ms", summary_json(summarize(fresh))}, {"stale_samples", stale}};
     }
     if (name == "launch") {
-        const std::string app = arg(a, "--app"), bundle = arg(a, "--bundle"), proc = arg(a, "--proc");
-        if (app.empty() || bundle.empty() || proc.empty()) return {{"error", "launch needs --app, --bundle and --proc"}};
+        const std::string app = arg(a, "--app"), bundle = arg(a, "--bundle"), proc_name = arg(a, "--proc");
+        if (app.empty() || bundle.empty() || proc_name.empty()) return {{"error", "launch needs --app, --bundle and --proc"}};
+        const bool cold = flag(a, "--cold");
         std::vector<double> times;
         int timeouts = 0;
         for (int run = 0, runs = static_cast<int>(num(a, "--runs", 5)); run < runs; ++run) {
-            guest({"pkill", "-x", proc});
-            for (int i = 0; i < 300 && presented(api("GET", "/api/stream/windows"), bundle) + 0 > 0; ++i)
+            guest({"pkill", "-x", proc_name});
+            for (int i = 0; i < 300 && window_count(api("GET", "/api/stream/windows"), bundle) > 0; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             std::this_thread::sleep_for(std::chrono::seconds(5));
+            if (cold) drop_image_cache(in.disk);
             const auto t = Clock::now();
             api("POST", "/api/apps/launch", json{{"id", app}});
             std::optional<double> got;
@@ -415,7 +553,7 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
             }
             if (got) times.push_back(*got); else ++timeouts;
         }
-        return {{"launch_to_first_frame_ms", summary_json(summarize(times))}, {"samples_ms", times}, {"timeouts", timeouts}};
+        return {{"launch_to_first_frame_ms", summary_json(summarize(times))}, {"samples_ms", times}, {"timeouts", timeouts}, {"cold", cold}};
     }
     if (name == "trace") {
         json rows = json::array();
@@ -429,17 +567,55 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
         }
         return {{"samples", rows}};
     }
+    if (name == "boot") {
+        const bool cold = flag(a, "--cold");
+        std::vector<double> times;
+        json runs_out = json::array();
+        for (int run = 0, runs = static_cast<int>(num(a, "--runs", 3)); run < runs; ++run) {
+            wsm::api::run_job("/api/vm/stop", json::object(), g_token, 240000);
+            for (int i = 0; i < 2400 && api("GET", "/api/vm/status").value("state", std::string()) != "stopped"; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (cold) drop_image_cache(in.disk);
+            const auto t = Clock::now();
+            wsm::api::request("POST", "/api/vm/start", g_token, "{}", 10000);
+            bool ok = false;
+            while (!ok && ms_since(t) < 900000) {
+                ok = api("GET", "/api/vm/status").value("guest_connected", false);
+                if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            runs_out.push_back({{"ms", ok ? ms_since(t) : -1.0}});
+            if (ok) times.push_back(ms_since(t));
+        }
+        return {{"start_to_guest_connected_ms", summary_json(summarize(times))}, {"runs", runs_out}, {"cold", cold}};
+    }
+    if (name == "disk") {
+        // urandom, not zeros: detect-zeroes=on stores zeros as nothing.
+        const std::string dev = block_device_of(in.disk);
+        const uint64_t size0 = image_bytes(in.disk);
+        const auto s0 = disk_stat(dev);
+        int rc_dd = -1, rc_cp = -1;
+        auto t = Clock::now();
+        const std::string dd = guest({"sh", "-c", "dd if=/dev/urandom of=$HOME/qb.bin bs=1m count=1024 2>&1 && sync"}, &rc_dd);
+        const double dd_s = ms_since(t) / 1000;
+        t = Clock::now();
+        guest({"sh", "-c", "cp -R /Applications/Safari.app $HOME/qb.app && sync"}, &rc_cp);
+        const double cp_s = ms_since(t) / 1000;
+        const auto s1 = disk_stat(dev);
+        const uint64_t size1 = image_bytes(in.disk);
+        guest({"sh", "-c", "rm -rf $HOME/qb.bin $HOME/qb.app"});
+        return {{"dd_rc", rc_dd}, {"dd_mb_per_s", rc_dd == 0 && dd_s > 0 ? 1024.0 / dd_s : -1.0}, {"dd_s", dd_s}, {"dd_output", trim(dd)},
+                {"cp_rc", rc_cp}, {"cp_safari_s", rc_cp == 0 ? cp_s : -1.0}, {"host_disk", disk_delta(s0, s1)},
+                {"image_growth_bytes", static_cast<double>(size1) - static_cast<double>(size0)}};
+    }
     return {{"error", "unknown scenario " + name}};
 }
 
 } // namespace
 
-int wmain(int argc, wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8);
-    std::vector<std::string> a;
-    for (int i = 1; i < argc; ++i) a.push_back(utf8(argv[i]));
+int main(int argc, char** argv) {
+    std::vector<std::string> a(argv + 1, argv + argc);
     if (a.empty() || a[0] == "--help") {
-        std::cout << "usage: wsmac-bench <idle|frames|keys|launch|api|trace|setup-phases> [options] [--label <text>] [--out <file>]\n"
+        std::cout << "usage: quince-bench <idle|frames|keys|launch|api|trace|setup-phases|boot|disk> [options] [--label <text>] [--out <file>]\n"
                      "See docs/roadmap/reports/P5-bench/README.md.\n";
         return a.empty() ? 2 : 0;
     }
@@ -447,28 +623,29 @@ int wmain(int argc, wchar_t** argv) {
     json result{{"scenario", scenario}, {"args", a}};
     if (scenario == "setup-phases") {
         // Offline: no API, no env.
-        std::ifstream log(fs::path(wide(a.size() > 1 ? a[1] : std::string())));
-        if (!log) { std::cerr << "wsmac-bench: can't read the setup log\n"; return 2; }
+        std::ifstream log(fs::path(a.size() > 1 ? a[1] : std::string()));
+        if (!log) { std::cerr << "quince-bench: can't read the setup log\n"; return 2; }
         const auto phases = setup_phase_seconds(log);
         double total = 0;
         for (const auto& [k, v] : phases) total += v;
         result["metrics"] = {{"seconds", phases}, {"total_s", total}};
     } else {
-        const std::string root = wsm::core::resolve_wsm_root();
-        const auto token = wsm::core::read_api_token(root);
-        if (!token) { std::cerr << "wsmac-bench: can't read WSMac's API token (is wsmacd running?)\n"; return 1; }
+        g_root = wsm::core::resolve_wsm_root();
+        const auto token = g_root.empty() ? std::nullopt : wsm::core::read_api_token(g_root);
+        if (!token) { std::cerr << "quince-bench: can't read Quince's API token (is quinced running?)\n"; return 1; }
         g_token = *token;
+        // The token goes only to the quinced beside this tool (api::request checks the listener).
         if (api("GET", "/api/health").contains("http_status")) {
-            std::cerr << "wsmac-bench: wsmacd beside this exe does not answer\n";
+            std::cerr << "quince-bench: the quinced beside this tool does not answer\n";
             return 1;
         }
-        const Install in = install_paths(root);
+        const Install in = find_install();
         const KeepAlive keep;
-        result["env"] = environment(label, num(a, "--settle", 0));
+        result["env"] = environment(in, label, num(a, "--settle", 0));
         result["metrics"] = run_scenario(scenario, a, in);
     }
     const std::string text = result.dump(2);
     std::cout << text << "\n";
-    if (!out_file.empty()) std::ofstream(fs::path(wide(out_file)), std::ios::binary) << text << "\n";
+    if (!out_file.empty()) std::ofstream(fs::path(out_file), std::ios::binary) << text << "\n";
     return result["metrics"].contains("error") ? 2 : 0;
 }

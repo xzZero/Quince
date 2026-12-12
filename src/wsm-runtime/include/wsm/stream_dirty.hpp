@@ -41,4 +41,10 @@ inline bool should_relaunch(int64_t requested_ms, int64_t now_ms, bool has_windo
     return !has_window && attempts == 0 && now_ms - requested_ms >= 45000;
 }
 
+
+// P5 D2: the guest window watcher (JXA, run by osascript). quiet = [experimental] quietWatcher: poll
+// every 0.25 s once the window list has been still for 2 s, and read the pasteboard every 300 ms.
+// quiet = false returns today's script unchanged. Defined in window_streamer.cpp.
+std::string window_script(bool quiet);
+
 } // namespace wsm::runtime

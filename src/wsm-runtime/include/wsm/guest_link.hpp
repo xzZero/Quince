@@ -1,7 +1,7 @@
 #pragma once
 // The headless guest link (I8): a probe loop that turns "the guest's sshd answers" into up/down
 // edges for any number of subscribers (quinced's share mounter now, P3's window streamer later),
-// and the connect-edge work it drives: the ~/Windows WebDAV mount, the "Linux *" home links and
+// and the connect-edge work it drives: the ~/Linux WebDAV mount, the "Linux *" home links and
 // the guest helpers (wsmac-guest-setup.sh with the interop token).
 #include "wsm/guest_ssh.hpp"
 
@@ -103,14 +103,14 @@ struct LineTail {
 // ssh's stderr (L-115: a changed host key shows there).
 int guest_probe(const GuestSsh& g, std::string* err = nullptr);
 
-// zsh commands for the home links once ~/Windows is mounted (WSMac L-116): made from the paths the host
+// zsh commands for the home links once ~/Linux is mounted (WSMac L-116): made from the paths the host
 // knows, without listing the network volume (macOS' privacy rules refuse that to SSH, and an
 // unmatched zsh glob aborted the whole line). Each step stands alone. links: {name, target under
-// $HOME/Windows}, an empty target when no share covers that host folder; such a link is removed
-// only when it points into ~/Windows. The /Volumes/<share> links are wsmac-guest-setup.sh's alone.
+// $HOME/Linux}, an empty target when no share covers that host folder; such a link is removed
+// only when it points into ~/Linux (or the old ~/Windows). The /Volumes/<share> links are wsmac-guest-setup.sh's alone.
 std::string home_links_script(const std::vector<std::pair<std::string, std::string>>& links);
 
-// The guest commands of a mount, in order: on mounts the share at ~/Windows (I11) and adds the
+// The guest commands of a mount, in order: on mounts the share at ~/Linux (I11) and adds the
 // "Linux *" home links; off unmounts. desk, docs and down are guest paths ("" = no link). The
 // /Volumes/<share> links are wsmac-guest-setup.sh's, run after these.
 std::vector<std::string> share_mount_commands(bool on, const std::string& url, const std::string& desk,
