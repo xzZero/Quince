@@ -1,3 +1,5 @@
+
+P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
 # Quince roadmap status
 
 Source of truth for resume. States: todo, in_progress, done, blocked.

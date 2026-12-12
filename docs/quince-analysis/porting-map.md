@@ -177,7 +177,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/http_message.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
 | `src/wsm-runtime/src/icon_png.cpp` | builds | P3 | new in P3 L2 (links zlib) |
-| `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | P4 done A1 (built in quince-core: `/usr/bin/tar` and `sha256sum` through `run_reims`, pax export with SHA-256 sums, size, link and checksum checks on import, private clone keys) |
+| `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | P4 done A1 (built in quince-core: `/usr/bin/tar` and `sha256sum` through `run_reims`, pax export with SHA-256 sums, size, link and checksum checks on import, private clone keys); P4 done V2 |
 | `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | |
 | `src/wsm-runtime/src/job_runner.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/keychain.cpp` | port | P2 | portable; in quince-core since P2 D1 (R1); X1 ports the verbs and routes; P2 done X1 |
@@ -188,7 +188,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1; P1 done K5 |
 | `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1; P2 done P2-L120 |
 | `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
-| `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | `tool_path`, `/proc` RSS and meminfo, CLI-only `[runtime] graphics`; storage-move guard deferred to P3 D1; P1 done C1; P1 done K5; P2 done P2-L120; P3 done D1 (move_block_reason in ensure_running, set_resources, grow_disk) |
+| `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | `tool_path`, `/proc` RSS and meminfo, CLI-only `[runtime] graphics`; storage-move guard deferred to P3 D1; P1 done C1; P1 done K5; P2 done P2-L120; P3 done D1 (move_block_reason in ensure_running, set_resources, grow_disk); P4 done V2 |
 | `src/wsm-runtime/src/runtime_password.cpp` | port | P1 | DPAPI → `secret_file` 0600 file (spec 5.2); P1 done E2 |
 | `src/wsm-runtime/src/runtime_storage.cpp` | port | P1 | P1 done K2 |
 | `src/wsm-runtime/src/setup_assistant.cpp` | builds | P0 | |
@@ -208,7 +208,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/wsmd_routes.cpp` | port | P1 | core route group; P1 done A5a; P2 done P2-L120; P2 done D1 (kDefault, busy_response, read_file_text moved to wsmd_routes_internal.hpp); P2 done P2SYNC (L-603 capture_turned_on); P3 done W7 (`open_windows`, `display` in /api/vm/status; ui_scale_setting, portal_pick); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed); P3 done D1 (move_block_reason restored in /api/setup/begin, /api/vm/start, move_wait in resources and gpu; register_storage_routes); P4 done R1 (register_instance_routes; follow_instance_apps moved to wsmd_routes_internal.hpp) |
 | `src/wsm-runtime/src/wsmd_routes_desktop.cpp` | port | P3 | new in P1 A5a: the desktop route group moved from `wsmd_routes.cpp` (apps window routes, stream, UI settings, port rules, USB); test `tests/wsmac_wsmd_routes_desktop_tests.cpp`; P3 done W7 (built in quince-wayland; /api/apps/import deleted; port rules and USB kept unbuilt for N1, D2); P3 done D2 (/api/usb/* through reims-ctl usb); P3 done M3 (Linux /api/settings/theme with the GNOME accent, pin-to-dash; W7 shortcut accent and the desktop-group theme route removed) |
 | `src/wsm-runtime/src/wsm_manager_launcher.cpp` | delete | P0 | WebView2 host; P3 M1 done: `src/quince-manager` |
-| `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp`; P3 done D1 (storage, disk and compact routes moved to `wsmd_routes_storage.cpp`); P4 done R1 (built in quince-core: Linux registry file, bundled qemu-img through run_reims, move_wait on every mutating route and export, free-space check for export and clone) |
+| `src/wsm-runtime/src/wsmd_routes_instances.cpp` | port | P4 | new in P1 A5a: the instances route group moved from `wsmd_routes.cpp` (instances, snapshots, clone, storage, disk, compact); its header lists the deferred storage-move guard sites P3 D1 restores; test `tests/wsmac_wsmd_routes_instances_tests.cpp`; P3 done D1 (storage, disk and compact routes moved to `wsmd_routes_storage.cpp`); P4 done R1 (built in quince-core: Linux registry file, bundled qemu-img through run_reims, move_wait on every mutating route and export, free-space check for export and clone); P4 done V2 |
 | `src/wsm-runtime/src/wsmd_routes_internal.hpp` | builds | P2 | new in P2 D1 (R1): kDefault, busy_response, read_file_text shared by the route files; P3 W7: find_app, qcode_field, as_job, serial_job, fixed_kind moved here for the desktop group; P3 D1: GuestCommand, register_storage_routes; P4 R1: follow_instance_apps |
 | `src/wsm-runtime/src/wsmd_routes_storage.cpp` | builds | P3 | new in P3 D1: the storage route group (`/api/settings/storage*`, `/api/settings/disk`, `/api/vm/compact`) moved from `wsmd_routes_instances.cpp`, Linux values (statvfs, `/` paths, the W7 storage picker) |
 | `src/wsm-runtime/src/wsmd_routes_interop.cpp` | port | P2 | new in P1 A5a: the interop route group moved from `wsmd_routes.cpp` (interop exec, git credential, devtools, keychain); test `tests/wsmac_wsmd_routes_interop_tests.cpp`; P2 done D1 (built in quince-core, exec route on Linux, mechanical edits to the beta.1 handlers for X1-X3); P2 done X1; P2 done X2; P2 done X3; P2 done P2SYNC (devtools: MacPorts, 3 h, exit 258) |
@@ -352,7 +352,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_product_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done K1; P2 done A1 |
 | `tests/wsmac_recovery_robust_tests.cpp` | port | P1 | P1 done C2 |
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1; P1 done K5 |
-| `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120 |
+| `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120; P4 done V2 |
 | `tests/wsmac_remote_command_tests.cpp` | port | P2 | P2 done B1 |
 | `tests/wsmac_resource_change_tests.cpp` | port | P4 | |
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
@@ -373,7 +373,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_webdav_tests.cpp` | port | P1 | P1 done E1 |
 | `tests/wsmac_window_pixels_tests.cpp` | builds | P0 | |
 | `tests/wsmac_wsmd_routes_desktop_tests.cpp` | port | P3 | new in P1 A5a: the desktop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P3 done W7 (registered; Linux values; import checks deleted; ports block is N1) |
-| `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks); P3 done D1 (storage, journal and disk checks moved to `wsmac_wsmd_routes_tests.cpp`; the instance-route move_wait checks stay); P4 done R1 (registered; running, move, free-space, registry and SSH-port checks) |
+| `tests/wsmac_wsmd_routes_instances_tests.cpp` | port | P4 | new in P1 A5a: the instances group's checks moved from `wsmac_wsmd_routes_tests.cpp` (P3 D1 takes the move-journal checks); P3 done D1 (storage, journal and disk checks moved to `wsmac_wsmd_routes_tests.cpp`; the instance-route move_wait checks stay); P4 done R1 (registered; running, move, free-space, registry and SSH-port checks); P4 done V2 |
 | `tests/wsmac_wsmd_routes_interop_tests.cpp` | port | P2 | new in P1 A5a: the interop group's checks moved from `wsmac_wsmd_routes_tests.cpp`; P2 done D1 (fixture, exec and git-credential checks; devtools and keychain checks run against the staged scripts); P2 done X1; P2 done X2; P2 done X3; P2 done P2SYNC |
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a; P3 done D1 (storage, move-journal, disk and compact checks back from the P4 test) |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |

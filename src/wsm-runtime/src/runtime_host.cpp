@@ -307,6 +307,8 @@ void RuntimeHost::apply_profile() {
             append_log(runtime_log(root_), "quince.conf: " + w + "\n");
     // K5: the instance's macOS decides whether reims Metal works (Tahoe), else the fallback display.
     std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
+    if (graphics != cfg.runtime_graphics)   // P4 V2: once per start, why reims Metal is off
+        append_log(runtime_log(root_), instance_macos_name(current()) + " has no reims GPU driver; using the fallback display.\n");
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
         append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " +

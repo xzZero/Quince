@@ -158,12 +158,17 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(l.at("default") == "quince-default" && l.at("instances").size() == 2);
         bool saw_default = false, saw_sonoma = false;
         for (const auto& i : l.at("instances")) {
+            std::set<std::string> keys;   // P4 V2: beta.1's keys plus graphics, nothing else
+            for (const auto& [k, v] : i.items()) keys.insert(k);
+            CHECK(keys == std::set<std::string>({"name", "state", "macos", "macos_name", "macos_version", "ready", "graphics"}));
             if (i.at("name") == "quince-default")
                 saw_default = i.at("state") == "stopped" && i.at("ready") == true && i.at("macos") == "tahoe"
-                              && i.at("macos_name") == "macOS Tahoe" && i.at("macos_version") == 26;   // P6 U2
+                              && i.at("macos_name") == "macOS Tahoe" && i.at("macos_version") == 26   // P6 U2
+                              && i.value("graphics", "") == "reims-vgpu";   // P4 V2: reims Metal (no quince.conf: reims-vgpu)
             if (i.at("name") == "sonoma")   // recorded "sonoma" above (H1)
                 saw_sonoma = i.at("state") == "stopped" && i.at("ready") == false
-                             && i.at("macos_name") == "macOS Sonoma" && i.at("macos_version") == 14;
+                             && i.at("macos_name") == "macOS Sonoma" && i.at("macos_version") == 14
+                             && i.value("graphics", "") == "vmware-svga";   // P4 V2: the fallback display
         }
         CHECK(saw_default && saw_sonoma);
         auto set_default = [&](const std::string& body) { return post("/api/instances/default", body); };
@@ -386,6 +391,8 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(fs::exists(vms / "cl-1" / "disk.qcow2") && slurp(rc / "vms.toml").find("name = \"cl-1\"") != std::string::npos);
         const auto l = json::parse(router.dispatch(req("GET", "/api/instances", H)).body);
         CHECK(l.at("instances").size() == 6);   // quince-default, sonoma, imp-1, inp-1, imp-2, cl-1
+        for (const auto& i : l.at("instances"))   // P4 V2: the clone of a Tahoe instance keeps reims Metal
+            if (i.at("name") == "cl-1") CHECK(i.value("graphics", "") == "reims-vgpu");
     }
     return 0;
 }

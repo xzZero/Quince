@@ -142,6 +142,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const json list = at == std::string::npos ? json() : json::parse(out.substr(at), nullptr, false);
         if (!list.is_array()) return failed;
         json items = json::array();
+        const std::string configured = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).runtime_graphics;
         for (const auto& v : list) {
             if (!v.is_object() || !v.contains("name") || !v["name"].is_string()) continue;
             const auto vm = wsm::runtime::vm_paths(ctx.root, v["name"].get<std::string>());
@@ -151,7 +152,8 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto* profile = wsm::runtime::macos_profile(macos);   // P6 U2: name and major version for the Manager
             items.push_back({{"name", vm->name}, {"state", state}, {"macos", macos},
                              {"macos_name", wsm::runtime::instance_macos_name(*vm)}, {"macos_version", profile ? profile->major : 0},
-                             {"ready", std::filesystem::exists(vm->ready_marker())}});
+                             {"ready", std::filesystem::exists(vm->ready_marker())},
+                             {"graphics", wsm::runtime::graphics_for(profile, configured)}});   // P4 V2: what P1's start sets
         }
         return http_response(200, "OK", json{{"default", wsm::runtime::default_instance(ctx.root)}, {"instances", items}}.dump());
     }, kDefault, false, false});

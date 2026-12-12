@@ -247,6 +247,25 @@ int main(int argc, char** argv) {
         l = start_log(host);
         fs::remove(h / "cache/cargo/bin/set-fails");
         CHECK(l.find("graphics vmware-svga couldn't be set; the VM starts with its saved graphics") != npos);
+        // P4 V2 (non_tahoe_starts_fallback): an imported Sequoia instance and a cloned Tahoe one
+        // take P1's start path unchanged; the Sequoia start says once why it has no reims Metal.
+        conf("reims-vgpu");
+        const auto start_instance = [&](const char* name, const char* macos) {
+            const auto vm = *wsm::runtime::vm_paths(h.string(), name);
+            fs::create_directories(vm.vm_dir());
+            std::ofstream(vm.vm_toml()) << "name = \"" << name << "\"\ncpus = 4\nmemory_mib = 5120\n";
+            fs::create_directories(vm.config_dir());
+            std::ofstream(vm.config_dir() / "macos") << macos << "\n";
+            std::string err;
+            return host.select(vm, err) ? start_log(host) : "select failed: " + err;
+        };
+        l = start_instance("seq-1", "sequoia");
+        const auto set_at = l.find("set seq-1 --graphics vmware-svga");
+        CHECK(set_at != npos && l.find("start seq-1") != npos && set_at < l.find("start seq-1"));
+        const std::string why = "macOS Sequoia has no reims GPU driver; using the fallback display.";
+        CHECK(l.find(why) != npos && l.find(why) == l.rfind(why));
+        l = start_instance("tahoe-c", "tahoe");
+        CHECK(l.find("--graphics vmware-svga") == npos && l.find("start tahoe-c") != npos && l.find("no reims GPU driver") == npos);
         unsetenv("XDG_CONFIG_HOME");
         if (!saved_rt.empty()) setenv("XDG_RUNTIME_DIR", saved_rt.c_str(), 1);
         fs::remove_all(h);

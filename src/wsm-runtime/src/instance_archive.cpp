@@ -434,11 +434,13 @@ bool clone_instance(const VmPaths& src, const VmPaths& dst, const Compact& copy_
         if (!ok || ec) return fail("Quince couldn't make the copied guest key private.");
     }
     const std::pair<fs::path, fs::path> files[] = {{src.ready_marker(), dst.ready_marker()},
-                                                   {src.config_dir() / "macos", dst.config_dir() / "macos"},
                                                    {src.config_dir() / "devtools", dst.config_dir() / "devtools"}};
     for (const auto& [from, to] : files)
         if (fs::exists(from, ec) && !fs::copy_file(from, to, ec))
             return fail("Quince couldn't copy " + from.filename().string() + ".");
+    // P4 V2: the macOS slug as export writes it, so the clone of a default with no record (Tahoe) keeps reims Metal.
+    if (const std::string macos = instance_macos(src); macos_profile(macos) && !(std::ofstream(dst.config_dir() / "macos") << macos << "\n"))
+        return fail("Quince couldn't record the clone's macOS version.");
     return true;
 }
 
