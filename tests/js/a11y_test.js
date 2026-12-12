@@ -62,6 +62,13 @@ function accName(n) {
   return "";
 }
 
+// P6 UI-9: the runtime card line naming the instance is text only (not focusable, no role). Every focusable
+// control, new since alpha.1 or not, is held to the name check below.
+{
+  const n = byId.get("rt-instance");
+  check(n && n.tag === "div" && n.attrs.class === "row-sub" && !focusable(n) && !("tabindex" in n.attrs) && !("role" in n.attrs), "#rt-instance is a text-only row-sub");
+}
+
 // Keyboard order: no positive tabindex anywhere.
 for (const n of nodes) if ("tabindex" in n.attrs) check(Number(n.attrs.tabindex) <= 0, `tabindex ${n.attrs.tabindex} on #${n.attrs.id || n.tag} changes the keyboard order`);
 check(!/tabIndex\s*=\s*[1-9]|tabindex["']?\s*,\s*["']?[1-9]/.test(appJs), "app.js sets a positive tabindex");

@@ -151,4 +151,13 @@ grep -q "rm -f /etc/apt/sources.list.d/\*" "$w" || fail "workflow: other apt sou
 grep -q 'set -o pipefail' "$w" || fail "workflow: curl | sh without pipefail"
 grep -q 'tar .*qemu-reims' "$w" || fail "workflow: artifact is not tarred (modes and symlinks)"
 ! grep -E 'uses:' "$w" | grep -vqE '@[0-9a-f]{40}( |$)' || fail "workflow: action not pinned by SHA"
+# R-1 (L-807): an owner-chosen input also uploads the unstripped qemu-system-x86_64 (symbol diffs between runs). It is
+# off by default, packed after the build from the CI_WORK tree, and named so release.yml's qemu-reims-* never matches it.
+grep -A3 '^      unstripped:$' "$w" | grep -qx '        type: boolean' && grep -A3 '^      unstripped:$' "$w" | grep -qx '        default: false' \
+  || fail "workflow: no boolean unstripped input defaulting to false"
+[[ $(grep -c '^        if: inputs.unstripped$' "$w") == 2 ]] || fail "workflow: the unstripped pack and upload are not both gated on the input"
+grep -q '^          name: qemu-unstripped-${{ github.sha }}$' "$w" || fail "workflow: unstripped artifact name"
+grep -q 'CI_WORK=' "$w" && grep -q 'reims-vgpu/build/qemu/qemu-system-x86_64' "$w" || fail "workflow: unstripped binary not taken from the CI_WORK build tree"
+bl=$(grep -n 'run: scripts/build-qemu-reims.sh --jobs' "$w" | cut -d: -f1) ul=$(grep -n 'if: inputs.unstripped' "$w" | head -1 | cut -d: -f1)
+[[ -n $bl && -n $ul ]] && (( bl < ul )) || fail "workflow: the unstripped steps do not follow the build"
 exit $rc

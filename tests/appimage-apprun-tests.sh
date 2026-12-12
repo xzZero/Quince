@@ -33,7 +33,7 @@ cat >"$t/bin/ldconfig" <<'LC'
 cat "$T/ldconf"
 LC
 chmod +x "$t/bin/systemctl" "$t/bin/ldconfig"
-printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
+printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n\tlibxkbcommon.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 for c in 0:0x8086 1:0x10de; do mkdir -p "$t/sys/class/drm/card${c%%:*}/device"; echo "${c#*:}" >"$t/sys/class/drm/card${c%%:*}/device/vendor"; done
 : >"$t/dev/kvm"; : >"$t/dev/udmabuf"
 DEST=$H/.local/share/quince/app/Quince.AppImage
@@ -94,6 +94,36 @@ ar -- install >/dev/null; grep -q APPIMAGE_EXTRACT_AND_RUN "$U" && fail "FUSE un
 grep -q "^NoNewPrivileges=" "$U" && fail "FUSE unit keeps NoNewPrivileges (fusermount3 is setuid)"
 ar APPIMAGE_EXTRACT_AND_RUN=1 -- install >/dev/null; grep -qx "Environment=APPIMAGE_EXTRACT_AND_RUN=1" "$U" || fail "extract-and-run install lacks the unit variable"
 grep -qx "NoNewPrivileges=yes" "$U" || fail "extract-and-run unit lost NoNewPrivileges"
+# A2-4 (L-809): only the FUSE unit unmounts its dead mount after a stop, through the AppImage's stop-post.
+: >"$t/dev/fuse"; ar -- install >/dev/null
+grep -qx "ExecStopPost=-$DEST stop-post" "$U" || fail "FUSE unit lacks ExecStopPost: $(grep ExecStop "$U")"
+ar APPIMAGE_EXTRACT_AND_RUN=1 -- install >/dev/null; grep -q "^ExecStopPost" "$U" && fail "extract-and-run unit has ExecStopPost"
+# mount_record: quinced in a unit records its own mount, keyed by the invocation; nothing outside a unit or a mount.
+id=0123456789abcdef0123456789abcdef id2=fedcba9876543210fedcba9876543210
+M=$t/.mount_QuinceAb12Cd; ln -s "$A" "$M"; R=$t/run
+ar ARGV0=quinced APPDIR="$M" INVOCATION_ID=$id XDG_RUNTIME_DIR="$R" -- >/dev/null
+[[ $(cat "$R/quince/mount.$id" 2>/dev/null) == "$M" ]] || fail "quinced did not record its mount"
+ar ARGV0=quince APPDIR="$M" INVOCATION_ID=$id2 XDG_RUNTIME_DIR="$R" -- >/dev/null
+[[ -e $R/quince/mount.$id2 ]] && fail "quince (not quinced) recorded a mount"
+ar ARGV0=quinced INVOCATION_ID=$id2 XDG_RUNTIME_DIR="$R" -- >/dev/null
+[[ -e $R/quince/mount.$id2 ]] && fail "an APPDIR that is no .mount_Quince* was recorded"
+ar ARGV0=quinced APPDIR="$M" INVOCATION_ID=../x XDG_RUNTIME_DIR="$R" -- >/dev/null
+[[ $(ls -A "$R/quince") == "mount.$id" ]] || fail "a bad INVOCATION_ID was used as a file name: $(ls -A "$R/quince")"
+# stop_post: unmounts exactly the recorded path of this invocation, then drops the record; another unit's stays.
+printf '#!/bin/sh\necho "$*" >>"$T/fuselog"\n' >"$t/bin/fusermount3"; chmod +x "$t/bin/fusermount3"
+printf '%s\n' "$t/.mount_QuinceOther" >"$R/quince/mount.$id2"; : >"$t/fuselog"
+ar INVOCATION_ID=$id XDG_RUNTIME_DIR="$R" -- stop-post; code=$?
+[[ $code == 0 && $(cat "$t/fuselog") == "-u -q $M" ]] || fail "stop-post: exit $code, fusermount3 got: $(cat "$t/fuselog")"
+[[ ! -e $R/quince/mount.$id && -e $R/quince/mount.$id2 ]] || fail "stop-post records: own left or other removed"
+: >"$t/fuselog"; ar INVOCATION_ID=$id XDG_RUNTIME_DIR="$R" -- stop-post; code=$?
+[[ $code == 0 && ! -s $t/fuselog ]] || fail "stop-post without a record: exit $code, ran: $(cat "$t/fuselog")"
+for bad in / "$H" "$t/.mount_Quince*" "relative/.mount_QuinceX" "$t/.mount_Other1"; do
+  printf '%s\n' "$bad" >"$R/quince/mount.$id"; : >"$t/fuselog"
+  ar INVOCATION_ID=$id XDG_RUNTIME_DIR="$R" -- stop-post >/dev/null
+  [[ ! -s $t/fuselog ]] || fail "stop-post unmounted a bad record '$bad'"
+done
+ar XDG_RUNTIME_DIR="$R" -- stop-post >/dev/null; [[ ! -s $t/fuselog ]] || fail "stop-post without INVOCATION_ID ran fusermount3"
+rm -rf "$R" "$M" "$t/fuselog"
 rm -f "$t/dev/fuse" "$t/bin/fusermount3"; ar -- install >/dev/null
 for n in quince quince-debug quince-launch quince-manager; do [[ $(readlink "$H/.local/bin/$n") == "$DEST" ]] || fail "symlink $n"; done
 grep -q "Exec=$DEST quince-manager" "$H/.local/share/applications/quince-manager.desktop" || fail desktop
@@ -167,6 +197,7 @@ out=$(ar -- uninstall --purge --yes); code=$?
 printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 out=$(ar -- check); code=$?
 has "$out" "sudo apt install .*libwebkitgtk-6.0-4" check-apt; has "$out" "MISSING.*libwebkitgtk-6.0.so.4" check-missing
+has "$out" "sudo apt install .*libxkbcommon0" check-apt-xkb; has "$out" "MISSING.*libxkbcommon.so.0" check-missing-xkb   # P6 N2a
 grep -q wl-clipboard <<<"$out" && fail "check names wl-clipboard"
 # check_host_libs (I1): every host library the bundle lists is checked; only the missing one is reported.
 printf 'libz.so.1\nlibquincetest.so.9\nlibvulkan.so.1\n' >"$A/usr/share/quince/host-libs.txt"

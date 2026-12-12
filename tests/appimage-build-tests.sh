@@ -55,6 +55,7 @@ need libfoo.so.1 libbaz.so.1 libc.so.6
 need libvulkan.so.1 libonlyvk.so.1
 ldd_line libc.so.6 >"$fx/reims-ctl.ldd"; need reims-ctl libc.so.6   # only excluded libraries: no RUNPATH, no wrapper
 for n in quince quinced quince-launch quince-debug; do need $n libstdc++.so.6 libc.so.6; done
+need quinced libxkbcommon.so.0   # P6 N2a: a system prerequisite (excludelist.local), listed for check
 need quince-manager libwebkitgtk-6.0.so.4 libgtk-4.so.1 libglib-2.0.so.0
 printf '# upstream excludelist\nlibc.so.6\n\nlibstdc++.so.6\n' >"$t/excludelist"
 
@@ -117,7 +118,7 @@ done
 for l in libfoo.so.1 libbaz.so.1; do [[ -f $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l not staged"; done
 for l in libc.so.6 libvulkan.so.1 libonlyvk.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
 # appimage_host_libs (I1): the excluded libraries bundled ELFs need, for AppRun `check`; never a bundled one.
-[[ $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ") == "libc.so.6 libglib-2.0.so.0 libgtk-4.so.1 libstdc++.so.6 libvulkan.so.1 libwebkitgtk-6.0.so.4 " ]] \
+[[ $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ") == "libc.so.6 libglib-2.0.so.0 libgtk-4.so.1 libstdc++.so.6 libvulkan.so.1 libwebkitgtk-6.0.so.4 libxkbcommon.so.0 " ]] \
   || fail "appimage_host_libs: $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ")"
 # appimage_lib_wrapper: QEMU's tools (qemu-img beside QEMU for reims-ctl) and any ELF loading bundled libraries get one; it adds runtime/lib and execs the real binary.
 w=$st/usr/lib/quince/bin

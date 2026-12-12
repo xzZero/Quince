@@ -56,6 +56,7 @@ add_dependencies(quince-core quince-assets)
 # P3 W0: the Wayland client pieces. Protocol code is generated from the installed wayland-protocols XML (no download).
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND REQUIRED wayland-client wayland-cursor)
+pkg_check_modules(XKB REQUIRED xkbcommon)   # P6 N2a: the host keymap (compose is in the same library)
 pkg_check_modules(WL_PROTOCOLS_PKG REQUIRED "wayland-protocols>=1.32")
 pkg_get_variable(WL_PROTOCOLS wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -63,7 +64,8 @@ set(_wl_gen "${CMAKE_CURRENT_BINARY_DIR}/generated/wayland")
 file(MAKE_DIRECTORY "${_wl_gen}")
 set(_wl_c)
 foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activation-v1 stable/viewporter/viewporter
-        unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1)
+        unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1
+        unstable/text-input/text-input-unstable-v3)
     get_filename_component(_n "${_x}" NAME)
     if(NOT EXISTS "${WL_PROTOCOLS}/${_x}.xml")
         message(FATAL_ERROR "wayland-protocols is missing ${WL_PROTOCOLS}/${_x}.xml (install wayland-protocols >= 1.32)")
@@ -76,8 +78,8 @@ foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activa
 endforeach()
 # W7: the desktop route group drives the streamer, so it is built here, not in quince-core.
 add_library(quince-wayland STATIC src/wayland_display.cpp src/wayland_host.cpp src/window_streamer.cpp src/wsmd_routes_desktop.cpp ${_wl_c})
-target_include_directories(quince-wayland PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_wl_gen}" ${WAYLAND_INCLUDE_DIRS})
-target_link_libraries(quince-wayland PUBLIC quince-core ${WAYLAND_LIBRARIES})
+target_include_directories(quince-wayland PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${_wl_gen}" ${WAYLAND_INCLUDE_DIRS} ${XKB_INCLUDE_DIRS})
+target_link_libraries(quince-wayland PUBLIC quince-core ${WAYLAND_LIBRARIES} ${XKB_LIBRARIES})
 
 # A5b: the headless daemon (systemd user unit below).
 add_executable(quinced src/wsmd.cpp)

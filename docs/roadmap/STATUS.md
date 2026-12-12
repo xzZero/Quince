@@ -92,6 +92,17 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
 | P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
 | P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
+| P5 | S0 | Phase start, inputs checked | done (T1), except wsmac_storage_move_tests and wsmac_wsmd_routes_tests: timed out or failed under host load 17, re-run on a quiet host owned by P5-Z1 | 6706aed | 2026-12-12 |
+| P5 | Q1 | Quit verb and `POST /api/quit` (ported in P1/P2, T1 done; T2 in H1 Step 7 and Z1) | T1 pending the same re-run (Z1) | 6706aed | 2026-12-12 |
+| P5 | W1 | Sleep ledger (ported in P1, T1 done; T2 in W2 Step 8, deferred) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | W3 | `first_run_work_may_start` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | W4 | `should_relaunch` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
+| P5 | H1 | Linux quince-bench, P1-c T2 re-check (Step 7), main-thread label (`main`, by tid; quinced not renamed), `env.latency_end` | done (T1); Step 7 T2 pending (queued behind the alpha); wsmac_storage_move_tests deferred to a quiet host (Z1) | e579e1b | 2026-12-12 |
+| P5 | H2 | Baseline benchmark (T2, alone) | todo | - | 2026-12-12 |
+| P5 | K1 | Disk layout, cache and aio on the HDD | todo | - | 2026-12-12 |
+| P5 | D2 | Idle CPU of the guest watcher, behind `[experimental] quietWatcher` (off by default) | done (T1); Step 5 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | cfe4c3d | 2026-12-12 |
+| P5 | Z1 | Phase close, report, PR | todo | - | 2026-12-12 |
+| P5 | H3, W2, K2, F1, F2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
@@ -129,8 +140,22 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P4 | X1 | Resource-change checks on Linux | done | c584959 | 2026-12-12 |
 | P4 | T0 | T2 harness: golden images and parallel lanes (`tests/t2/quince-t2-lane.sh`) | done | 00c23d8, fix 879d771 | 2026-12-12 |
 | P4 | C1 | CLI instance verbs (snapshot, restore, clone), GPU column, one exit-code rule | done | 0f3da74, fix 246ce28 | 2026-12-12 |
+| P4 | T2 | [T2] Instance and CLI suites, version matrix (lanes b/c, headless): Sequoia Steps 1-5, 7-11 PASS (6 partial: boot reached the progress screen, login window not confirmed in 10 min); Sonoma 1-3, 10, 11 PASS; Tahoe (fallback display) 1-3, 8, 10, 11 PASS; Step 12 crash runner PASS. Not run on Sonoma (4-9) and Tahoe (4-7, 9, repair): same code path PASS on Sequoia (owner cut for beta.1). Pending owner/lane a: Tahoe [gpu] Step 2, Step 8 share check, `--integrate`, GNOME streaming. Fixes 3748be1 (clone space check without vms/), de1a909 (lane script). See reports/P4.md | done | 3748be1, de1a909 | 2026-12-12 |
+| P4 | T2-FU | Follow-ups from T2: L-406 (`qemu-img measure` for the space check), L-407 (hash while extracting), L-408 (READY column in `quince -l -v`) | todo | | 2026-12-12 |
 | P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
 | P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
+| P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
+| P6 | U2 | Instance name on the library page | todo | - | 2026-12-12 |
+| P6 | N1b | Horizontal scroll as Shift + vertical wheel (experimental, off by default; `WindowStreamer::set_horizontal_scroll`, wired to `[experimental] horizontalScroll` in quinced; T2 in N4) | done (T1; not verified on a real VM) | b07886d | 2026-12-12 |
+| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` (experimental, off by default: `WindowStreamer::set_text_input`, wired to `[experimental] textInput` in quinced; inert until N2b gives a text sink; libxkbcommon0 is a host prerequisite of the AppImage) | done (T1; not verified on a real VM) | c6329f1 | 2026-12-12 |
+| P6 | N2b | Text channel (pasteboard helper, ordered queue) | todo | - | 2026-12-12 |
+| P6 | X0 | [T2] Text channel spike | todo | - | 2026-12-12 |
+| P6 | G2 | Fractional scaling (Mac windows, cursor, Manager) | todo | - | 2026-12-12 |
+| P6 | UI-9 | Keyboard-only pass of the Manager | todo | - | 2026-12-12 |
+| P6 | N4 | [T2/T3] Input matrix (US, German) | todo | - | 2026-12-12 |
+| P6 | Z1 | Report, PR | todo | - | 2026-12-12 |
+| P6 | U4 | Setup error, diagnostics export | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
+| P6 | U5 | Force quit | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
 
 P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
 
@@ -140,6 +165,8 @@ P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (
 P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
 
 P3 start (S0, 2026-12-11): branch `phase/P3-desktop` at 37c6fee (the last reviewed P2 commit). P2 is NOT merged into main yet (PR xzZero/Quince#8 open), so the "P1 and P2 merged" prerequisite is waived by controller ruling. `git merge-base HEAD upstream/main` fails. Real names (J1-J25, K1-K8) were recorded from this branch's code; `origin/phase/P2-cli` already has one newer commit (947241f, online installer L-114) and may gain more (long-job idle fix), so re-check J/K names that touch setup or idle at the next sync. J22 (golden image and lane script) and J23 (api_port, per-root sockets) both exist, so V1, D1 and D2 keep their lane tags. Owner queue: HUMAN-QUEUE "P3 (a)-(e)".
+
+P6 start (S0, 2026-12-12): branch `phase/P6-ui-input` at 3cda2c3 (the P6 plan on `phase/P8-release` 79cffac); `git merge-base HEAD upstream/main` fails. Build dir `~/Working_2/.quince-dev/tmp/p6-build`, TMPDIR `~/Working_2/.quince-dev/tmp/p6-tmp` (both ledgered). Inputs I1-I6 re-checked with the plan's grep: unchanged (`keymap` closes the fd at `wayland_host.cpp:416`, `wl_cursor_theme_load` at :1007, `kGuestPasteCommand` in `clipboard_bridge.hpp:24`, `wheel-left` in `input_map.hpp:38`, `rt-version` in the Manager). Guest input source: no source sets one (`git grep "HIToolbox\|AppleSelectedInputSources\|InputSource" -- src` finds nothing), so the guest keeps whatever input source macOS setup chose (not checked on a real guest: T2 pending (queued)); N2's positional keys assume ABC/US (O-1: owner accepted 2026-12-12, the guest input source stays ABC/US). Manager tasks U2 and UI-9 run in `Quince-P6M` (`feature/P6-manager`).
 
 ## Phase assignments from the beta.1 import
 

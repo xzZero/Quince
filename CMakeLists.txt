@@ -54,6 +54,7 @@ add_custom_target(quince-assets ALL
 add_subdirectory(src/wsm-runtime)
 add_subdirectory(src/wsmac-cli)
 add_subdirectory(src/quince-manager)
+add_subdirectory(src/wsmac-bench)
 
 enable_testing()
 add_subdirectory(tests)

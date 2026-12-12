@@ -4,8 +4,8 @@
 # its pid is quinced.service's MainPID. Test hooks: QUINCE_TEST_UNAME, QUINCE_TEST_SYSFS, QUINCE_TEST_DEV.
 set -u
 # M9: an inherited APPDIR counts only when it is this AppRun's own directory (the runtime sets it so).
-# APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode) and so reach the
-# host tools it starts; none of them reads them (L-806).
+# APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode); spawn_owned and
+# spawn_detached remove them for every host tool quinced starts (L-806).
 self=$(dirname "$(readlink -f "$0")")
 [[ -n ${APPDIR:-} && $APPDIR -ef $self ]] || APPDIR=$self
 export APPDIR
@@ -64,10 +64,11 @@ do_check() {
   chk_lib libvulkan.so.1 libvulkan1
   chk_lib libwebkitgtk-6.0.so.4 libwebkitgtk-6.0-4
   chk_lib libadwaita-1.so.0 libadwaita-1-0
+  chk_lib libxkbcommon.so.0 libxkbcommon0
   # I1: every other host library the bundle needs (build-appimage.sh lists them); a missing one stops QEMU loading.
   local n
   while read -r n; do
-    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0) continue ;; esac
+    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0|libxkbcommon.so.0) continue ;; esac
     grep -qF -- "$n (" <<<"$libs" || row MISSING "$n (a host library the bundle needs: install your distribution's package for it)"
   done < <(cat "$APPDIR/usr/share/quince/host-libs.txt" 2>/dev/null)
   if [[ -x /usr/bin/ssh ]]; then row OK /usr/bin/ssh; else row MISSING /usr/bin/ssh; pkgs+=(openssh-client); fi
@@ -114,7 +115,7 @@ do_install() {
   { while IFS= read -r line || [[ -n $line ]]; do   # literal split on the token: no pattern replacement, so no &
       if [[ $line == *@QUINCED_PATH@* ]]; then
         printf '%s\n' "${line%%@QUINCED_PATH@*}$dest quinced${line#*@QUINCED_PATH@}"
-        fuse_ok || echo "Environment=APPIMAGE_EXTRACT_AND_RUN=1"
+        if fuse_ok; then echo "ExecStopPost=-$dest stop-post"; else echo "Environment=APPIMAGE_EXTRACT_AND_RUN=1"; fi
       # Z1: the FUSE mount runs the setuid fusermount3, which NoNewPrivileges forbids ("mount failed: Operation not
       # permitted", exit 127); only the extract-and-run unit keeps it (L-808).
       elif [[ $line == NoNewPrivileges=yes ]] && fuse_ok; then :
@@ -175,8 +176,30 @@ do_uninstall() {
   fi
 }
 
+# A2-4 (L-809): KillMode=mixed kills the runtime's FUSE helper with quinced and leaves its mount dead. quinced in
+# a unit records its own mount under its INVOCATION_ID; the unit's ExecStopPost (`stop-post`, a fresh run of the
+# AppImage) unmounts exactly that path. Never a glob: other runs' mounts may be alive.
+mount_record() {
+  [[ ${INVOCATION_ID:-} =~ ^[0-9a-f]{32}$ && ${XDG_RUNTIME_DIR:-} == /?* ]] || return 1
+  echo "$XDG_RUNTIME_DIR/quince/mount.$INVOCATION_ID"
+}
+own_mount() { [[ $1 =~ ^/.*/\.mount_Quince[A-Za-z0-9]+$ ]]; }
+record_mount() {
+  local f; f=$(mount_record) && own_mount "$APPDIR" || return 0
+  mkdir -p -m 0700 "${f%/*}" && printf '%s\n' "$APPDIR" >"$f"
+}
+do_stop_post() {   # always 0: a cleanup failure must not fail the stop
+  local f m fm
+  f=$(mount_record) && [[ -f $f ]] || return 0
+  read -r m <"$f"; rm -f "$f"
+  own_mount "$m" || { echo "quince: ignoring a bad mount record: $m" >&2; return 0; }
+  fm=$(command -v fusermount3 || command -v fusermount) && "$fm" -u -q "$m"
+  return 0
+}
+
 run_tool() {   # exec: no fork, no wrapper left behind
   local t
+  [[ $1 == quinced ]] && record_mount
   for t in $tools; do
     [[ $1 == "$t" ]] && exec "$APPDIR/usr/bin/$t" "${@:2}"
   done
@@ -193,5 +216,6 @@ case $cmd in
   install) do_install; exit $? ;;
   uninstall) do_uninstall "$@"; exit $? ;;
   check) do_check; exit $? ;;
+  stop-post) do_stop_post; exit $? ;;
   *) run_tool "$cmd" "$@"; usage; exit 2 ;;
 esac

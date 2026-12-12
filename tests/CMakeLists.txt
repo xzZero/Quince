@@ -33,6 +33,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
+target_link_libraries(wsmac_stream_dirty_tests PRIVATE quince-wayland)   # window_script (P5 D2)
 target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsmac-bench/include")
 target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
 target_compile_definitions(wsm_app_sync_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
@@ -179,6 +180,10 @@ add_test(NAME quince_wayland_display_tests COMMAND quince_wayland_display_tests)
 add_executable(quince_wayland_host_tests quince_wayland_host_tests.cpp)
 target_link_libraries(quince_wayland_host_tests PRIVATE quince-wayland)
 add_test(NAME quince_wayland_host_tests COMMAND quince_wayland_host_tests)
+# P6 N2a: host keys to QEMU keys or text (text_route.hpp; valid_utf8 and xkbcommon come with quince-wayland).
+add_executable(wsmac_text_route_tests wsmac_text_route_tests.cpp)
+target_link_libraries(wsmac_text_route_tests PRIVATE quince-wayland)
+add_test(NAME wsmac_text_route_tests COMMAND wsmac_text_route_tests)
 # W2: the window streamer against a FakeSink and fake VNC/QMP peers; spawns go to a counting stub.
 add_executable(quince_window_streamer_tests quince_window_streamer_tests.cpp)
 target_link_libraries(quince_window_streamer_tests PRIVATE quince-wayland)
