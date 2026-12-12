@@ -469,7 +469,7 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 // reads when it opens; nothing else is fetched.
 const PAGES = [
   { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory open dmg pkg file associations", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshFileAssoc()] },
-  { id: "appearance", title: "Appearance", words: "theme dark light accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
+  { id: "appearance", title: "Appearance", words: "theme style dark light high contrast accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
@@ -650,9 +650,10 @@ function bindSwitch(id, read, write, failText) {
 }
 
 // ---------- theme (UI-1, UI-2) ----------
-// data-theme picks the token set in styles.css ("system" follows prefers-color-scheme, live).
+// data-theme picks the token set in styles.css ("system" follows prefers-color-scheme, live); data-style the colour
+// style (none for Orchard, the default).
 // The accent fills switches and main buttons; its text is white, else #0b1726, else black: the first that reaches 4.5:1.
-let themeState = { theme: "system", accent: "system", accent_system: "" };
+let themeState = { theme: "system", accent: "system", accent_system: "", style: "orchard" };
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 function luminance(hex) {
   const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -661,11 +662,17 @@ function luminance(hex) {
 const onAccent = (hex) => ["#ffffff", "#0b1726", "#000000"].find((c) => (Math.max(luminance(hex), luminance(c)) + 0.05) / (Math.min(luminance(hex), luminance(c)) + 0.05) >= 4.5) || "#000000";
 // The accent draws the focus ring and switches, so it needs 3:1 on every surface (WCAG 1.4.11): lightened toward white
 // on dark surfaces, darkened toward black on light ones, until it does. SURFACES are the --bg, --layer, --card and
-// --card-hover tokens of styles.css (contrast_test checks they match).
-const SURFACES = { light: ["#ebebed", "#f6f5f4", "#ffffff", "#f6f5f4"], dark: ["#2a2a2d", "#1e1e20", "#2c2c2f", "#313134"] };
-function uiAccent(hex, dark) {
+// --card-hover tokens of styles.css per style (contrast_test checks they match).
+const SURFACES = {
+  orchard: { light: ["#ebebed", "#f6f5f4", "#ffffff", "#f6f5f4"], dark: ["#2a2a2d", "#1e1e20", "#2c2c2f", "#313134"] },
+  pear: { light: ["#f1eee2", "#f7f4ea", "#fffdf6", "#f7f4ea"], dark: ["#24221a", "#1c1a13", "#2e2b20", "#353226"] },
+  graphite: { light: ["#e9eaec", "#f3f4f5", "#ffffff", "#f3f4f5"], dark: ["#1d1f23", "#17191c", "#26292e", "#2d3036"] },
+  evergreen: { light: ["#e6eee8", "#f1f6f2", "#fbfdfb", "#f1f6f2"], dark: ["#16201a", "#111a15", "#1d2a22", "#233329"] },
+  "high-contrast": { light: ["#ffffff", "#ffffff", "#ffffff", "#ebebeb"], dark: ["#000000", "#000000", "#0a0a0a", "#1f1f1f"] },
+};
+function uiAccent(hex, dark, style = "orchard") {
   const ratio = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
-  const ok = (c) => SURFACES[dark ? "dark" : "light"].every((s) => ratio(c, s) >= 3);
+  const ok = (c) => SURFACES[Object.hasOwn(SURFACES, style) ? style : "orchard"][dark ? "dark" : "light"].every((s) => ratio(c, s) >= 3);
   const mix = (t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + (dark ? 255 : 0) * t).toString(16).padStart(2, "0")).join("");
   for (let t = 0; t < 1; t += 0.05) if (ok(mix(t))) return mix(t);
   return mix(1);
@@ -675,9 +682,15 @@ function applyTheme(t = {}) {
   const root = document.documentElement;
   const dark = themeState.theme === "dark" || (themeState.theme === "system" && darkQuery.matches);
   root.dataset.theme = dark ? "dark" : "light";
-  const accent = themeState.accent === "system" ? themeState.accent_system : themeState.accent;
+  const styled = Object.hasOwn(SURFACES, themeState.style) && themeState.style !== "orchard";
+  if (styled) root.dataset.style = themeState.style;
+  else delete root.dataset.style;
+  // A style keeps its own accent unless a preset is chosen; Orchard takes GNOME's.
+  const accent = themeState.accent !== "system" ? themeState.accent : styled ? "" : themeState.accent_system;
+  root.style.removeProperty("--accent");
+  root.style.removeProperty("--on-accent");
   if (/^#[0-9a-f]{6}$/i.test(accent || "")) {
-    const ui = uiAccent(accent.toLowerCase(), dark);
+    const ui = uiAccent(accent.toLowerCase(), dark, themeState.style);
     root.style.setProperty("--accent", ui);
     root.style.setProperty("--on-accent", onAccent(ui));
   }
@@ -691,6 +704,7 @@ async function refreshTheme() {
   applyTheme(r);
   $("theme-select").value = r.theme;
   $("accent-select").value = r.accent;
+  $("style-select").value = themeState.style;
 }
 async function saveTheme(change) {
   let r; try { r = await api("/api/settings/theme", { method: "POST", json: change }); } catch { r = null; }
@@ -700,6 +714,7 @@ async function saveTheme(change) {
 }
 $("theme-select").onchange = () => saveTheme({ theme: $("theme-select").value });
 $("accent-select").onchange = () => saveTheme({ accent: $("accent-select").value });
+$("style-select").onchange = () => saveTheme({ style: $("style-select").value });
 
 // ---------- runtime resources (memory, CPU cores; UI-6) ----------
 // "Save for next start" keeps macOS running; "Save and restart macOS" asks wsmacd to restart it

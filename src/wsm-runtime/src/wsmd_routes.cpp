@@ -1231,16 +1231,26 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, true, false});
 
     // UI-1: the Manager's theme ("system" follows GNOME's light/dark) and accent ("system" is GNOME's accent-color, or
-    // #rrggbb), as lines in runtime/config/theme. Per-user UI state, so not a quince.conf key.
+    // #rrggbb), as lines in runtime/config/theme. Per-user UI state, so not a quince.conf key. The colour style is one of
+    // five names (styles.css data-style; orchard is the default); any other value, such as an old "fluent", reads as orchard.
     const auto theme_file = std::filesystem::path(ctx.root) / "runtime/config/theme";
-    const auto read_theme = [theme_file] {
-        json t{{"theme", "system"}, {"accent", "system"}};
+    const auto lower = [](std::string v) {
+        for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return v;
+    };
+    const auto valid_style = [lower](const std::string& s) {
+        const auto v = lower(s);
+        return v == "orchard" || v == "pear" || v == "graphite" || v == "evergreen" || v == "high-contrast";
+    };
+    const auto read_theme = [theme_file, valid_style, lower] {
+        json t{{"theme", "system"}, {"accent", "system"}, {"style", "orchard"}};
         std::ifstream in(theme_file);
         for (std::string line; std::getline(in, line);) {
             const auto eq = line.find('=');
             if (eq == std::string::npos) continue;
             const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent") t[k] = v;   // an old file's style line is ignored
+            if (k == "theme" || k == "accent") t[k] = v;
+            if (k == "style" && valid_style(v)) t[k] = lower(v);   // a hand-edited "Pear" reads as "pear"
         }
         return t;
     };
@@ -1249,7 +1259,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#3584e4");   // GNOME is asked only when it is used
         return wsm::http::json_response(200, t);
     }, kDefault, true, false});
-    r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file, valid_style](const HttpRequest& req, const json& j) {
         json t = read_theme();
         const auto valid_accent = [](const std::string& v) {
             return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
@@ -1264,11 +1274,12 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return true;
         };
         const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
-                        take("accent", valid_accent);
-        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb)."}});
+                        take("accent", valid_accent) && take("style", valid_style);
+        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb), a style (orchard, pear, graphite, evergreen, high-contrast)."}});
         std::error_code ec;
         std::filesystem::create_directories(theme_file.parent_path(), ec);
-        if (!wsm::core::write_secret_file(theme_file, "theme=" + t["theme"].get<std::string>() + "\naccent=" + t["accent"].get<std::string>() + "\n"))
+        if (!wsm::core::write_secret_file(theme_file, "theme=" + t["theme"].get<std::string>() + "\naccent=" + t["accent"].get<std::string>() +
+                                                      "\nstyle=" + t["style"].get<std::string>() + "\n"))
             return wsm::http::json_response(500, json{{"ok", false}, {"error", "Couldn't save the theme."}});
         return wsm::http::json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
