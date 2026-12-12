@@ -173,8 +173,11 @@ LauncherPaths launcher_paths() {
     if (data.empty()) return p;
     p.apps_dir = data / "applications";
     p.icons_dir = data / "icons/hicolor";
-    p.launcher_exe = core::exe_dir() / product::kLauncherExe;
-    p.manager_exe = core::exe_dir() / product::kManagerExe;
+    // C1 (P8): in an AppImage the stable links, never the per-run mount; not installed, nothing is written.
+    p.launcher_exe = core::stable_tool_path(product::kLauncherExe);
+    if (p.launcher_exe.empty()) return {};
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image) p.manager_exe = core::stable_tool_path(product::kManagerExe);   // AppRun install writes the AppImage's own
     return p;
 }
 

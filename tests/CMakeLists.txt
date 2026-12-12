@@ -118,7 +118,7 @@ add_executable(wsmac_desktop_probe_tests wsmac_desktop_probe_tests.cpp)
 target_link_libraries(wsmac_desktop_probe_tests PRIVATE quince-core)
 add_test(NAME wsmac_desktop_probe_tests COMMAND wsmac_desktop_probe_tests "${QUINCE_TEST_BASH}")
 
-set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh quince-icon-tests.sh
+set(_sh_registered porting-map-check-tests.sh quince-cleanup-tests.sh quince-asset-tree-tests.sh quince-icon-tests.sh quince-no-tool-joins-tests.sh
     wsmac-guest-setup-tests.sh quinced-unit-check.sh quinced-smoke-tests.sh quinced-display-libs.sh qemu-scripts-tests.sh)   # run by wsmac_guest_setup_tests
 foreach(_s IN ITEMS
         "wsmac-boot-tests.sh|src/wsm-guest/agent/wsmac-boot.sh"
@@ -141,6 +141,7 @@ foreach(_s IN ITEMS
 endforeach()
 add_test(NAME porting_map_check_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/porting-map-check-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/porting-map-check.sh")
 add_test(NAME quince_cleanup_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-cleanup-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/quince-cleanup.sh")
+add_test(NAME quince_no_tool_joins COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-no-tool-joins-tests.sh" "${PROJECT_SOURCE_DIR}")
 add_test(NAME quince_asset_tree COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-asset-tree-tests.sh"
     "${CMAKE_BINARY_DIR}/share/quince" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asset-tree.txt")
 add_test(NAME quince_icon_set COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-icon-tests.sh" "${PROJECT_SOURCE_DIR}/assets/icons")
@@ -149,10 +150,21 @@ add_test(NAME quince_icon_set COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOU
 add_test(NAME quinced_unit_check COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-unit-check.sh"
     "${CMAKE_BINARY_DIR}/quinced.service" "${CMAKE_BINARY_DIR}/quinced-dev.service" $<TARGET_FILE:quinced>)
 # A5b: the daemon itself, sandboxed (own root, runtime dir and dev port).
-add_test(NAME quinced_smoke_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-smoke-tests.sh" $<TARGET_FILE:quinced>)
+# P8 merge: quinced links libwayland-client (P3 W0) but must still start with no display.
+add_test(NAME quinced_smoke_tests COMMAND env -u WAYLAND_DISPLAY -u DISPLAY "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-smoke-tests.sh" $<TARGET_FILE:quinced>)
 # F3: the debug CLI (usage, doctor line format).
 add_test(NAME quince_debug_usage COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-debug-tests.sh" $<TARGET_FILE:quince-debug>)
 add_test(NAME qemu_scripts_syntax COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-scripts-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_patches COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/packaging-patches-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_notices COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/notices-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_qemu_gate COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/qemu-gate-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_apprun COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/appimage-apprun-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_verify_release COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/verify-release-tests.sh" "${PROJECT_SOURCE_DIR}"
+    $<TARGET_FILE:wsmac> $<TARGET_FILE:quinced> $<TARGET_FILE:quince-debug>)
+add_test(NAME quince_packaging_source_bundle COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/source-bundle-tests.sh" "${PROJECT_SOURCE_DIR}")
+add_test(NAME quince_packaging_checklist COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/packaging-checklist-tests.sh" "${PROJECT_SOURCE_DIR}")
+# A1: build-appimage.sh --dry-run on fake inputs (stub ldd/readelf/file), against the real staged share/quince.
+add_test(NAME quince_packaging_appimage COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/appimage-build-tests.sh" "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/share/quince")
 add_test(NAME quinced_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quinced-display-libs.sh" $<TARGET_FILE:quinced>)
 # W0 (X-I5): lane a gets the session display, lanes b and c stay headless (stub systemd-run).
 list(APPEND _sh_registered quince-t2-env-tests.sh)
@@ -176,7 +188,7 @@ add_executable(quince_manager_tests quince_manager_tests.cpp)
 target_link_libraries(quince_manager_tests PRIVATE quince-manager-logic)
 add_test(NAME quince_manager_tests COMMAND quince_manager_tests)
 add_test(NAME quince_manager_version COMMAND "${QUINCE_TEST_BASH}" -c [=[out=$("$1" --version) && [ "$out" = "$2" ]]=]
-    _ $<TARGET_FILE:quince-manager> "${PROJECT_VERSION}")
+    _ $<TARGET_FILE:quince-manager> "${QUINCE_VERSION}")
 add_test(NAME quince_manager_links COMMAND "${QUINCE_TEST_BASH}" -c
     [[l=$(ldd "$1") && grep -q 'libwebkitgtk-6\.0' <<<"$l" && grep -q 'libadwaita-1' <<<"$l"]] _ $<TARGET_FILE:quince-manager>)
 
@@ -184,6 +196,7 @@ add_test(NAME quince_manager_links COMMAND "${QUINCE_TEST_BASH}" -c
 add_executable(wsmac_wsmd_routes_desktop_tests wsmac_wsmd_routes_desktop_tests.cpp)
 target_link_libraries(wsmac_wsmd_routes_desktop_tests PRIVATE quince-wayland)
 add_dependencies(wsmac_wsmd_routes_desktop_tests fake_reims_ctl)
+target_compile_definitions(wsmac_wsmd_routes_desktop_tests PRIVATE WSM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME wsmac_wsmd_routes_desktop_tests COMMAND wsmac_wsmd_routes_desktop_tests $<TARGET_FILE:fake_reims_ctl>)
 
 # D2: the beta.1 USB filter, and the sysfs enumeration and reims-ctl usb arguments on a fake sysfs tree.
@@ -200,6 +213,7 @@ target_link_libraries(quince_clipboard_tests PRIVATE quince-wayland)
 target_compile_definitions(quince_clipboard_tests PRIVATE WSMAC_FAKE_SSH="$<TARGET_FILE:wsmac_fake_ssh>")
 add_dependencies(quince_clipboard_tests wsmac_fake_ssh)
 add_test(NAME quince_clipboard_tests COMMAND quince_clipboard_tests)
+add_test(NAME quince_packaging_release_workflow COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/release-workflow-tests.sh" "${PROJECT_SOURCE_DIR}")
 
 # C1: host <-> guest path mapping, C++ and the guest quincepath tool against one vector table.
 add_executable(wsmac_paths_tests wsmac_paths_tests.cpp)
@@ -208,6 +222,8 @@ target_compile_definitions(wsmac_paths_tests PRIVATE WSMAC_PATHS_VECTORS="${CMAK
     WSMAC_SHARES_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")
 add_test(NAME wsmac_paths_tests COMMAND wsmac_paths_tests)
 list(APPEND _sh_registered wsmacpath-tests.sh quince-debug-tests.sh)
+list(APPEND _sh_registered packaging-patches-tests.sh notices-tests.sh qemu-gate-tests.sh appimage-apprun-tests.sh verify-release-tests.sh packaging-checklist-tests.sh appimage-build-tests.sh source-bundle-tests.sh)
+list(APPEND _sh_registered release-workflow-tests.sh)
 add_test(NAME wsmacpath_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/wsmacpath-tests.sh"
     "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsmacpath.sh" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_paths_vectors.tsv"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/wsmac_shares.tsv")

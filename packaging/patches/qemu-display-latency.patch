@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0-or-later (QEMU's terms)
 --- a/include/ui/console.h
 +++ b/include/ui/console.h
 @@ -277,6 +277,11 @@

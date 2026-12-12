@@ -1107,7 +1107,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const auto ssh_paths = [&ctx](std::ostream& err) {
         const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
         return wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), ctx.root,
-                                      wsm::core::exe_dir() / wsm::product::kUserCliExe, err);
+                                      wsm::core::stable_tool_path(wsm::product::kUserCliExe), err);   // C2 (P8): never the AppImage mount
     };
     // "SHA256:..." of the first key in a .pub or known_hosts file ("" when there is none).
     const auto fingerprint = [](const std::filesystem::path& f) -> std::string {
@@ -1136,6 +1136,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             if (!j["enabled"].is_boolean()) return fail(400, "enabled must be true or false.");
             std::ostringstream err;
             const auto p = ssh_paths(err);
+            if (p && p->exe.empty() && j["enabled"].get<bool>()) {
+                const char* image = std::getenv("APPIMAGE");
+                return fail(409, std::string("Run `") + (image ? image : "Quince.AppImage") + " install` first: the ssh entry needs a path that lasts.");
+            }
             const bool ok = p && (j["enabled"].get<bool>() ? wsmac::integrate(*p, err) : wsmac::integrate_remove(*p, err));
             if (!ok) {
                 std::string why = err.str();

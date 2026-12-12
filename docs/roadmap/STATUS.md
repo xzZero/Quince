@@ -78,6 +78,20 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P2 | P2-L205 | CLI-only idle pause: the app-sync scan no longer restarts the idle timer (L-205 resolved; T2 lane b paused ~6:00 after `quince true`, resumed by `quince true`, stayed awake during `quince sleep 400`) | done | 37c6fee, 83ff0ae..952ee21 | 2026-12-11 |
 | P2 | P2-JOBS | API jobs and route-driven guest commands count as busy, so quinced does not idle-pause mid-job; app-sync flag is RAII | done | (this commit) | 2026-12-11 |
 | P2 | P2-L114 | Online (Recovery) installer route: `WSM_INSTALL_ONLINE=1` staging, Recovery's `startosinstall` downloads macOS in the guest (L-114 resolved; T2 lane c: Sequoia from the online DMG alone to "macOS is ready", 3 h 8 min; conformance 1-11 on lane c, see P2 report) | done | 947241f.. | 2026-12-11 |
+| P8 | S0 | Phase start, inputs, owner questions | done | 37c6fee..2a3e4e4 | 2026-12-12 |
+| P8 | B1 | Kernel-7.0 patches and the SDL helper become shipped files | done | f98e3d3..5254059 | 2026-12-12 |
+| P8 | B2 | Reproducible Linux build of QEMU, reims-ctl and reims-util | done | 4d3e3d5..934925c | 2026-12-12 |
+| P8 | B3 | QEMU build workflow, pin manifest and ship gate | done | 934925c..927f8a4 | 2026-12-12 |
+| P8 | G1 | GPL source bundle | done | d05d864..93479ed | 2026-12-12 |
+| P8 | N1 | Notices, licences and LEGAL.md | done | 5bf3a56..2714e8c | 2026-12-12 |
+| P8 | A1 | AppImage build | done | 051ba28..7eea4b4 | 2026-12-12 |
+| P8 | A2 | AppRun: dispatch, kernel rule, install and uninstall | done | 4ec1a4d..6638988 | 2026-12-12 |
+| P8 | A3 | Stable paths in AppImage mode | done | f039ba3..d0075f6 | 2026-12-12 |
+| P8 | V1 | verify-release.sh | done | 6638988..dcf0b5a | 2026-12-12 |
+| P8 | W1 | Release workflow | done | 927f8a4..927e881 | 2026-12-12 |
+| P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
+| P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
+| P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |

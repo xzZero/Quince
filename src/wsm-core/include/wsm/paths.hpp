@@ -127,19 +127,46 @@ inline std::filesystem::path asset_dir() {
     return std::filesystem::is_directory(assets / "guest" / "agent", ec) ? assets : std::filesystem::path();
 }
 
-// reims-ctl, reims-util or qemu-img: the AppImage's bundled copy (<exe_dir>/../lib/quince/runtime/bin)
-// when it is an executable file, else the root's dev path. Empty for any other name.
+// Where a file written for later (an ssh ProxyCommand, a .desktop Exec=, a unit) names <tool>.
+// Without APPIMAGE: <exe_dir>/<tool>. In an AppImage the mount path changes every run, so only
+// $HOME/.local/bin/<tool> counts, and only when it is the same file as `install`'s destination
+// ($XDG_DATA_HOME/quince/app/Quince.AppImage) or as $APPIMAGE: a downloaded image run beside an
+// installed one still pins the installed links. Empty otherwise: the caller says "run `<AppImage> install` first".
+inline std::filesystem::path stable_tool_path(std::string_view tool) {
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image) {
+        const auto dir = exe_dir();
+        return dir.empty() ? std::filesystem::path() : dir / tool;
+    }
+    const char* home = std::getenv("HOME");
+    if (!home || !std::filesystem::path(home).is_absolute()) return {};
+    const auto link = std::filesystem::path(home) / ".local/bin" / tool;
+    std::error_code ec;
+    if (std::filesystem::equivalent(link, image, ec) && !ec) return link;
+    const auto data = xdg_dir("XDG_DATA_HOME", ".local/share");
+    return !data.empty() && std::filesystem::equivalent(link, data / wsm::product::kDataDirName / "app/Quince.AppImage", ec) && !ec
+               ? link : std::filesystem::path();
+}
+
+// <exe_dir>/../lib/quince/<sub>/<name>: the AppImage's file when it is an executable file, else empty.
+inline std::filesystem::path bundled_file(std::string_view sub, std::string_view name) {
+    const auto dir = exe_dir();
+    if (dir.empty()) return {};
+    const auto f = dir.parent_path() / "lib" / wsm::product::kDataDirName / sub / name;
+    std::error_code ec;
+    return std::filesystem::is_regular_file(f, ec) && access(f.c_str(), X_OK) == 0 ? f : std::filesystem::path();
+}
+
+// reims-ctl, reims-util or qemu-img: the AppImage's bundled copy when it is an executable file, else the
+// root's dev path. Empty for any other name. The bundled copy is <exe_dir>/../lib/quince/bin/<name>, the
+// wrapper that gives a tool the bundled libraries (P8 A1), or else <exe_dir>/../lib/quince/runtime/bin/<name>.
 inline std::filesystem::path tool_path(std::string_view name, const std::filesystem::path& root) {
     std::filesystem::path dev;
     if (name == "reims-ctl" || name == "reims-util") dev = root / "cache/cargo/bin" / name;
     else if (name == "qemu-img") dev = root / "runtime/reims-ctl/qemu/current/bin/qemu-img";
     else return {};
-    const auto dir = exe_dir();
-    if (!dir.empty()) {
-        const auto bundled = dir.parent_path() / "lib" / wsm::product::kDataDirName / "runtime/bin" / name;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(bundled, ec) && access(bundled.c_str(), X_OK) == 0) return bundled;
-    }
+    for (const char* sub : {"bin", "runtime/bin"})
+        if (auto f = bundled_file(sub, name); !f.empty()) return f;
     return dev;
 }
 

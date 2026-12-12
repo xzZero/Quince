@@ -1,6 +1,6 @@
 # Legal notice
 
-**Status: draft, pending owner review**
+**Status: draft for owner sign-off, P8**
 
 This document states facts about the Quince project. It is not legal advice. If you need advice about your situation, ask a lawyer.
 
@@ -20,8 +20,8 @@ This document states facts about the Quince project. It is not legal advice. If 
 ## Software license
 
 - Original WSM, WSMac and Quince code and documentation: Apache-2.0 (see `LICENSE` and `NOTICE`).
-- Bundled and linked third-party components (QEMU, reims-vgpu, metal2vulkan, EDK2, WebKitGTK and others) keep their own licenses. See `THIRD_PARTY_NOTICES.md` and `LICENSES/third-party/`.
-- Some components are GPL or LGPL. Source and patches for each release are to be provided with that release (roadmap item P8.2, not done yet).
+- Bundled and linked third-party components (QEMU, reims-vgpu, metal2vulkan, EDK2 and others; WebKitGTK, libadwaita and GTK 4 are system prerequisites, not shipped) keep their own licenses. See `THIRD_PARTY_NOTICES.md` and `LICENSES/third-party/`.
+- Some components are GPL or LGPL. Each release ships `Quince-<version>-gpl-sources.tar.xz` with the pinned sources and patches of QEMU and its integration, the firmware sources, the Rust crates and the Ubuntu source packages of the libraries in the AppImage, and the sources of the AppImage runtime (type2-runtime) and the libfuse it links statically, with the steps to rebuild the runtime and relink libfuse; `packaging/source-map.txt` maps every shipped file to its source. The AppImage also installs `GPL-SOURCES.txt` under `usr/share/quince/licenses/`, which names the asset and its URL.
 - Quince is provided "as is", without warranty, as set out in Apache-2.0 sections 7 and 8.
 
 ## Interface artwork

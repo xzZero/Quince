@@ -111,6 +111,51 @@ static int run() {
           "Another program, not this Quince's quinced, is listening on 127.0.0.1:" + std::to_string(port) +
           ". The API token is not sent to it.");
     CHECK(starts == 0);
+    // AppImage mode: the unit's quinced runs from another mount, so the listener is accepted by MainPID (a pid
+    // only, no byte comparison), and still only as this user. This process is the listener.
+    setenv("APPIMAGE", "/nonexistent/Quince.AppImage", 1);
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty());   // pid == MainPID
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid() + 1; }) ==
+          "Another program, not this Quince's quinced, is listening on 127.0.0.1:" + std::to_string(port) +
+          ". The API token is not sent to it.");                                                                 // pid != MainPID
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return pid_t(0); }).empty()); // unreadable: closed
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, {}).empty());
+    CHECK(wsm::api::ensure_service("/nonexistent", port, 3, start_false, yes, [] { return pid_t(0); }).empty()); // same file still passes
+    unsetenv("APPIMAGE");
+    CHECK(!wsm::api::ensure_service("/nonexistent", port, 3, start_false, no, [] { return getpid(); }).empty()); // not an AppImage: unchanged
+    // daemon_running (quit): AppImage mode follows the unit's MainPID, not the file.
+    {
+        auto file_yes = [] { return true; };
+        auto file_no = [] { return false; };
+        unsetenv("APPIMAGE");
+        CHECK(wsm::api::daemon_running([] { return pid_t(0); }, file_yes));
+        CHECK(!wsm::api::daemon_running([] { return getpid(); }, file_no));    // not an AppImage: MainPID is ignored
+        setenv("APPIMAGE", "/nonexistent/Quince.AppImage", 1);
+        CHECK(wsm::api::daemon_running([] { return getpid(); }, file_no));     // the unit's quinced is alive
+        CHECK(!wsm::api::daemon_running([] { return pid_t(0); }, file_yes));   // no MainPID: not running
+        CHECK(!wsm::api::daemon_running([] { return pid_t(2147483646); }, file_yes));   // dead pid
+        CHECK(!wsm::api::daemon_running({}, file_yes));
+        unsetenv("APPIMAGE");
+    }
+    // A hung systemctl must not block the CLI: the read has a deadline, and the child is ended.
+    {
+        const std::string dir = std::filesystem::temp_directory_path().string() + "/mainpid-" + std::to_string(getpid());
+        std::filesystem::create_directories(dir);
+        const auto stub = [&](const char* name, const char* body) {
+            const std::string p = dir + "/" + name;
+            std::ofstream(p) << "#!/bin/sh\n" << body << "\n";
+            std::filesystem::permissions(p, std::filesystem::perms::owner_all);
+            return p;
+        };
+        CHECK(wsm::api::unit_main_pid_from(stub("ok", "echo 4242"), 5s) == 4242);
+        CHECK(wsm::api::unit_main_pid_from(stub("zero", "echo 0"), 5s) == 0);
+        CHECK(wsm::api::unit_main_pid_from(stub("junk", "echo nope"), 5s) == 0);
+        CHECK(wsm::api::unit_main_pid_from(dir + "/missing", 5s) == 0);
+        const auto t0 = steady_clock::now();
+        CHECK(wsm::api::unit_main_pid_from(stub("hang", "exec sleep 30"), 300ms) == 0);
+        CHECK(steady_clock::now() - t0 < 5s);
+        std::filesystem::remove_all(dir);
+    }
     server.stop();
     CHECK(!wsm::core::tcp_listener_owner(port));
 
@@ -140,6 +185,30 @@ static int run() {
     unsetenv("QUINCE_ROOT");
     std::error_code ec;
     std::filesystem::remove_all(empty_dir, ec);
+
+    // ensure_service_uses_unit_in_appimage: with APPIMAGE set only the unit starts; <dir>/quinced is never spawned.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / ("quince-appimage-svc-" + std::to_string(getpid()));
+        std::filesystem::create_directories(dir);
+        const auto marker = dir / "spawned";
+        std::ofstream(dir / "quinced") << "#!/bin/sh\ntouch '" << marker.string() << "'\n";
+        chmod((dir / "quinced").c_str(), 0755);
+        setenv("APPIMAGE", (dir / "Quince.AppImage").c_str(), 1);
+        const int before = starts;
+        auto r = wsm::api::ensure_service(dir, port, 3, start_false, yes);
+        CHECK(r.find("quinced.service") != std::string::npos && r.find("not an executable") == std::string::npos);
+        CHECK(starts == before + 1);
+        std::this_thread::sleep_for(300ms);
+        CHECK(!std::filesystem::exists(marker));
+        setenv("QUINCE_ROOT", dir.c_str(), 1);   // even a dev root does not make it spawn
+        r = wsm::api::ensure_service(dir, port, 3, start_false, yes);
+        CHECK(starts == before + 2);
+        unsetenv("QUINCE_ROOT");
+        unsetenv("APPIMAGE");
+        std::this_thread::sleep_for(300ms);
+        CHECK(!std::filesystem::exists(marker));
+        std::filesystem::remove_all(dir);
+    }
 
     // The unit starts the service: ensure_service waits for it, then verifies it.
     std::optional<wsm::http::HttpServer> restarted;

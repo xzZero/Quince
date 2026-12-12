@@ -40,6 +40,67 @@ struct Reply {
     std::string content_type;  // the Content-Type header value, empty when absent
 };
 
+// quinced.service's MainPID (systemctl --user show -p MainPID --value), 0 when unreadable, not
+// running or when `systemctl` sends no answer within `timeout` (the read deadline; then it is ended; a
+// child that closes stdout but lingers is waited for at most 5 s more). Absolute path, no shell.
+inline pid_t unit_main_pid_from(const std::string& systemctl, std::chrono::milliseconds timeout) {
+    int out = -1;
+    wsm::runtime::SpawnOptions o;
+    o.stdout_read = &out;
+    const pid_t pid = wsm::runtime::spawn_owned({systemctl, "--user", "show", "-p", "MainPID", "--value",
+                                                 wsm::product::kDaemonUnit}, o);
+    if (pid < 0) return 0;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    char buf[32] = {};
+    size_t len = 0;
+    bool timed_out = false;
+    while (out >= 0 && len < sizeof(buf) - 1) {   // a few digits and a newline; read to EOF
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) { timed_out = true; break; }
+        pollfd p{out, POLLIN, 0};
+        const int r = poll(&p, 1, static_cast<int>(std::min<long long>(left, 1000)));
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) break;
+        if (r == 0) continue;
+        const ssize_t n = read(out, buf + len, sizeof(buf) - 1 - len);
+        if (n <= 0) break;
+        len += static_cast<size_t>(n);
+    }
+    if (out >= 0) close(out);
+    if (timed_out) { wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200)); return 0; }
+    const auto rc = wsm::runtime::wait_owned(pid, std::chrono::seconds(5));
+    if (!rc) wsm::runtime::kill_owned(pid, std::chrono::milliseconds(200));
+    char* end = nullptr;
+    const long v = len > 0 && rc == 0 ? std::strtol(buf, &end, 10) : 0;
+    return v > 0 && end != buf ? static_cast<pid_t>(v) : 0;
+}
+inline pid_t unit_main_pid() { return unit_main_pid_from("/usr/bin/systemctl", std::chrono::seconds(5)); }
+
+// AppImage mode only: the listener is the unit's own quinced (it runs from another mount, so its
+// file differs from this run's) when every owner is the unit's MainPID and runs as this user. Not
+// a byte comparison: after an update the running old quinced is still ours. MainPID 0: false.
+inline bool listener_is_unit(const std::vector<pid_t>& pids, const std::function<pid_t()>& main_pid) {
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image || pids.empty() || !main_pid) return false;
+    const pid_t mp = main_pid();
+    if (mp <= 0) return false;
+    return std::all_of(pids.begin(), pids.end(), [&](pid_t p) {
+        struct stat st {};
+        return p == mp && ::stat(("/proc/" + std::to_string(p)).c_str(), &st) == 0 && st.st_uid == ::geteuid();
+    });
+}
+
+// Is this install's quinced running? AppImage mode: the unit's quinced runs from another mount, so
+// the file check cannot see it; it is running when MainPID is a live process of this user (the same
+// rule as listener_is_unit). Otherwise `by_file` (a process running this install's quinced file).
+inline bool daemon_running(const std::function<pid_t()>& main_pid, const std::function<bool()>& by_file) {
+    const char* image = std::getenv("APPIMAGE");
+    if (!image || !*image) return by_file();
+    const pid_t mp = main_pid ? main_pid() : 0;
+    struct stat st {};
+    return mp > 0 && ::stat(("/proc/" + std::to_string(mp)).c_str(), &st) == 0 && st.st_uid == ::geteuid();
+}
+
 // One request to http://127.0.0.1:<port><path> with Connection: close. timeout_ms bounds the
 // whole exchange. POST sends Content-Type: application/json and "{}" when json_body is empty.
 // With a token, the request is sent only when every owner of the server end of this connection
@@ -87,7 +148,8 @@ inline Reply request(const std::string& method, const std::string& path, const s
             ok = Clock::now() < owner_deadline;
             if (ok) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        ok = ok && wsm::core::all_api_servers(server, wsm::core::trusted_api_server());
+        // AppImage mode: the unit's quinced runs from another mount, so it is the unit's MainPID instead.
+        ok = ok && (wsm::core::all_api_servers(server, wsm::core::trusted_api_server()) || listener_is_unit(server, unit_main_pid));
     }
 
     const bool post = method == "POST";
@@ -147,18 +209,20 @@ inline bool start_quinced_unit() {
 
 // Makes sure this install's quinced serves port, so the API token may be sent there (M3). Only
 // <exe_dir>/quinced is trusted (verify). When nothing answers, starts quinced.service (skipped
-// under QUINCE_ROOT: the unit runs with the manager's environment, not this root), else spawns
+// under QUINCE_ROOT: the unit runs with the manager's environment, not this root; and always, with
+// no spawn, when APPIMAGE is set), else spawns
 // <exe_dir>/quinced detached with the CLI's environment, then waits polls x (100 ms + a 300 ms
 // probe). Returns "" when quinced serves port, else the reason (at once when <exe_dir>/quinced is
 // not an executable file). A second concurrent spawn exits on quinced's single-instance lock.
 inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t port = wsm::product::kApiPort, int polls = 100,
                                   const std::function<bool()>& start_unit = start_quinced_unit,
-                                  const std::function<bool(const std::filesystem::path&, uint16_t)>& verify = wsm::core::verify_api_listener) {
+                                  const std::function<bool(const std::filesystem::path&, uint16_t)>& verify = wsm::core::verify_api_listener,
+                                  const std::function<pid_t()>& main_pid = unit_main_pid) {
     const auto daemon = exe_dir / wsm::product::kDaemonExe;
     const std::string where = "127.0.0.1:" + std::to_string(port);
     auto up = [port] { return request("GET", "/api/health", {}, {}, 300, port).status != 0; };
     auto verified = [&]() -> std::string {
-        if (verify(daemon, port)) return {};   // same file, same user
+        if (verify(daemon, port) || listener_is_unit(wsm::core::tcp_listener_owners(port), main_pid)) return {};   // same file, or the unit's quinced; same user
         // Also when quinced.service runs another install's quinced (its ExecStart is not <exe_dir>).
         return "Another program, not this Quince's quinced, is listening on " + where + ". The API token is not sent to it.";
     };
@@ -166,7 +230,12 @@ inline std::string ensure_service(const std::filesystem::path& exe_dir, uint16_t
     // A relative or empty dir would let env search PATH for quinced (F-07).
     if (!exe_dir.is_absolute()) return failed;
     if (up()) return verified();
-    if (wsm::core::dev_root_set() || !start_unit()) {
+    // In an AppImage the mount path changes every run: only the unit (its ExecStart is the stable link) starts quinced.
+    const char* image = std::getenv("APPIMAGE");
+    const bool appimage = image && *image;
+    if (appimage) {
+        if (!start_unit()) return failed;
+    } else if (wsm::core::dev_root_set() || !start_unit()) {
         struct stat st {};
         if (::stat(daemon.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || ::access(daemon.c_str(), X_OK) != 0)
             return failed + " " + daemon.string() + " is not an executable file.";

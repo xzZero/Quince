@@ -273,6 +273,16 @@ P7 iOS, P8 release and packaging.
 | `tests/js/linux_wording_test.js` | builds | P3 | new in M3: no Windows or WSMac wording in the Manager pages outside the About credits |
 | `tests/js/theme_tokens.snapshot.json` | builds | P3 | new in M2: light and dark token snapshot (update on purpose only) |
 | `tests/quince-cleanup-tests.sh` | builds | P0 | tests `scripts/quince-cleanup.sh` |
+| `tests/quince-no-tool-joins-tests.sh` | builds | P8 | A3: only `tool_path()` joins a dev tool path |
+| `tests/packaging-patches-tests.sh` | builds | P8 | tests the patch list in `packaging/patches/QEMU-SOURCES.txt`; added by P8 B1 |
+| `tests/notices-tests.sh` | builds | P8 | tests NOTICE, THIRD_PARTY_NOTICES.md, docs/LEGAL.md and `packaging/copy-notices.sh`; added by P8 N1 |
+| `tests/qemu-gate-tests.sh` | builds | P8 | tests `packaging/qemu-gate.sh`, the manifest and `qemu-build.yml`; added by P8 B3 |
+| `tests/appimage-apprun-tests.sh` | builds | P8 | tests `packaging/appimage/AppRun` on a fake APPDIR; added by P8 A2 |
+| `tests/verify-release-tests.sh` | builds | P8 | tests `packaging/verify-release.sh` on fake drafts; added by P8 V1 |
+| `tests/appimage-build-tests.sh` | builds | P8 | tests `packaging/build-appimage.sh --dry-run` on fake inputs; added by P8 A1 |
+| `tests/packaging-checklist-tests.sh` | builds | P8 | greps the release checklist (gates 1-9) and the notes template; added by P8 D1 |
+| `tests/release-workflow-tests.sh` | builds | P8 | new in P8 W1: lints `.github/workflows/release.yml` (draft only, pinned actions, order, drift from `qemu-build.yml`) |
+| `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_nvidia_check_tests.cpp` | builds | P2 | new in P2 F4 (NVIDIA plan F4); P2 done F4 |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
@@ -381,7 +391,9 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_wsmd_routes_tests.cpp` | port | P1 | K5 `graphics` checks written, run in A5a; P1 done A5a; P3 done D1 (storage, move-journal, disk and compact checks back from the P4 test) |
 | `tests/wsmacpath-tests.sh` | port | P2 | with `wsmacpath.sh`; P2 done C1 |
 | `scripts/build-qemu-reims.ps1` | delete | P0 | PowerShell |
-| `scripts/build-qemu-reims.sh` | port | P1 | MSYS2/WHPX build → Linux KVM build. The A3 gate builds reims QEMU in `~/Working_2/.quince-dev`, not via this script; P1 done Q1 |
+| `scripts/cmake-sdl-wrapper.sh` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: Apache-2.0 |
+| `scripts/build-qemu-reims.sh` | port | P1 | Linux KVM build, reproducible (P8 B2): pinned sources, patches in QEMU-SOURCES.txt order, SHA256SUMS |
+| `scripts/build-deps-apt.txt` | builds | P8 | apt packages of the QEMU build (P0 A3 list); CI installs them with `--snapshot $UBUNTU_SNAPSHOT`; added by P8 B2 |
 | `scripts/fetch-webview2.ps1` | delete | P0 | PowerShell, WebView2 |
 | `scripts/install-msys2-pinned.sh` | delete | P0 | MSYS2 |
 | `scripts/msys2-clang64.lock` | delete | P0 | MSYS2 |
@@ -392,6 +404,19 @@ P7 iOS, P8 release and packaging.
 | `scripts/test-qemu-reims.sh` | port | P1 | WHPX checks → KVM. The A3 gate does not use this script; P1 done Q1 |
 | `packaging/build-release.ps1` | delete | P0 | PowerShell; P8 AppImage |
 | `packaging/copy-licenses.ps1` | delete | P0 | PowerShell; P8 notices |
+| `packaging/copy-notices.sh` | builds | P8 | stages the licence bundle into the AppImage; added by P8 N1 |
+| `packaging/qemu-gate.sh` | builds | P8 | ship gate: only the pinned QEMU build is packaged; added by P8 B3 |
+| `packaging/appimage/AppRun` | builds | P8 | AppImage entry: dispatch, kernel rule, install, uninstall, check; added by P8 A2 |
+| `packaging/build-appimage.sh` | builds | P8 | builds the AppImage: gate, stage, library closure, licences, appimagetool; added by P8 A1 |
+| `packaging/appimage/quince.desktop` | builds | P8 | the AppImage desktop entry; added by P8 A1 |
+| `packaging/appimage/excludelist.local` | builds | P8 | system prerequisites never bundled (decision 3); added by P8 A1 |
+| `packaging/verify-release.sh` | builds | P8 | verifies a downloaded draft: SHA256SUMS, gate, runtime, GPL bundle, secrets, version, notices, glibc, no updater; added by P8 V1 |
+| `packaging/make-source-bundle.sh` | builds | P8 | makes Quince-<version>-gpl-sources.tar.xz, pinned and deterministic; added by P8 G1 |
+| `packaging/lock-ubuntu-sources.sh` | builds | P8 | writes ubuntu-sources.lock from the staged libraries (dpkg -S, apt-get source --print-uris); added by P8 G1 |
+| `packaging/ubuntu-sources.lock` | builds | P8 | Ubuntu source package of each bundled library, sha256 of the .dsc; added by P8 G1 |
+| `tests/source-bundle-tests.sh` | builds | P8 | tests the source bundle and lock scripts on a fake cache; added by P8 G1 |
+| `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
+| `scripts/clean-ubuntu-vm.sh` | builds | P8 | dev script: throw-away Ubuntu 24.04 cloud-image VM for the clean-system test; new in P8 Z1 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |
@@ -405,6 +430,9 @@ P7 iOS, P8 release and packaging.
 | `packaging/patches/metal2vulkan-vk-incomplete.patch` | port | P0 | keep if it applies to the Linux build (G1) |
 | `packaging/patches/qemu-display-latency.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-usb-kbd-1ms.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
+| `packaging/patches/qemu-reims-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later |
+| `packaging/patches/reims-ctl-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
+| `packaging/patches/reims-ctl-scope-off.patch` | builds | P8 | new in P8 (REIMS_CTL_SCOPE=off: plain QEMU launch for the AppImage); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
 | `packaging/patches/qemu-usbdk-backend.patch` | delete | P0 | Windows usbdk; Linux uses QEMU usb-host |
 | `packaging/patches/qemu-vnc-60hz-refresh.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-whpx-keep-vcpu0.patch` | delete | P0 | WHPX |
@@ -419,7 +447,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/qemu/whpx-wsm.patch` | delete | P0 | WHPX |
 | `packaging/release-key-pins.psd1` | delete | P0 | PowerShell Windows release signing pins (beta.1) |
 | `packaging/release-local.ps1` | delete | P0 | PowerShell Windows release (beta.1); P8 adds a Linux one |
-| `packaging/source-map.txt` | delete | P0 | maps the Windows QEMU folder (MSYS2 DLLs) to the GPL source bundle; P8 writes the Linux one |
+| `packaging/source-map.txt` | replace | P8 | Windows file deleted in P0; Linux file P8 G1: maps every file under usr/lib/quince/ to its source in the GPL bundle |
 | `packaging/stage-utils.ps1` | delete | P0 | PowerShell |
 | `packaging/tests/` | delete | P0 | PowerShell packaging tests |
 | `packaging/user-path.ps1` | delete | P0 | PowerShell |
@@ -427,6 +455,6 @@ P7 iOS, P8 release and packaging.
 | `packaging/winget/` | delete | P0 | winget |
 | `packaging/wsm-setup.iss` | delete | P0 | Inno Setup; P8 AppImage or user install script |
 | `.github/workflows/ci.yml` | port | P0 | `ubuntu-latest`, headless tests; K1: `QUINCE_MIN_TESTS` 41 |
-| `.github/workflows/qemu-build.yml` | delete | P0 | Windows QEMU build; P8 adds a Linux one |
-| `.github/workflows/release.yml` | delete | P0 | Windows release; P8 adds a Linux one |
+| `.github/workflows/qemu-build.yml` | replace | P8 | Linux QEMU build, owner-dispatched (P8 B3) |
+| `.github/workflows/release.yml` | replace | P8 | Windows file deleted in P0; Linux file P8 W1 (draft release only) |
 | `.github/actions/build-qemu-reims/` | delete | P0 | Windows QEMU build action |

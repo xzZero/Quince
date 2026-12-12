@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0-or-later (QEMU's terms)
 diff --git a/ui/vnc.c b/ui/vnc.c
 index 10acb3e..5d00c16 100644
 --- a/ui/vnc.c

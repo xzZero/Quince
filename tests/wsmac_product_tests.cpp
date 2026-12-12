@@ -2,6 +2,7 @@
 // the XDG root resolver (no WSM/WSMac data picked up), the asset dir, the tool paths and the
 // dev/test port and lock overrides.
 #include "wsm/paths.hpp"
+#include "wsm/process_identity.hpp"
 #include "wsm/product.hpp"
 #include "wsm/version.hpp"
 #include "wsm/wsmac_config.hpp"
@@ -40,13 +41,15 @@ static std::string run(const std::string& cmd) {
 int main(int argc, char** argv) {
     // The copies below run these to report what they find from their own location.
     if (argc == 2 && std::string(argv[1]) == "--asset-dir") { std::cout << wsm::core::asset_dir().string() << "\n"; return 0; }
+    if (argc == 2 && std::string(argv[1]) == "--qemu-exe") { std::cout << wsm::runtime::runtime_qemu_executable("/nonexistent-root").string() << "\n"; return 0; }
+    if (argc == 2 && std::string(argv[1]) == "--qemu-exe") { std::cout << wsm::runtime::runtime_qemu_executable("/nonexistent-root").string() << "\n"; return 0; }
     if (argc == 3 && std::string(argv[1]) == "--tool-path") {
         std::cout << wsm::core::tool_path(argv[2], "/nonexistent-root").string() << "\n";
         return 0;
     }
 
     CHECK(wsm::product::kApiPort == 17621);
-    CHECK(std::string(wsm::kWsmVersion) == "0.1.0");
+    CHECK(std::string(wsm::kWsmVersion) == "0.1.0-alpha.1");
     CHECK(std::string(wsm::product::kUserCliExe) == "quince");
     CHECK(std::string(wsm::product::kDaemonExe) == "quinced");
     CHECK(std::string(wsm::product::kDaemonUnit) == "quinced.service");
@@ -112,12 +115,71 @@ int main(int argc, char** argv) {
     fs::create_directories(app / "lib/quince/runtime/bin");
     fs::create_directories(app / "share/quince/guest/agent");
     fs::copy_file(self, app / "bin/wsmac_product_tests");
-    std::ofstream(app / "lib/quince/runtime/bin/qemu-img") << "#!/bin/sh\n";
+    // tool_path_bundled: all three stubs, then a stub that is not executable falls back to the dev path.
+    const std::string me = (app / "bin/wsmac_product_tests").string();
+    for (const char* n : {"reims-ctl", "reims-util", "qemu-img"}) {
+        std::ofstream(app / "lib/quince/runtime/bin" / n) << "#!/bin/sh\n";
+        chmod((app / "lib/quince/runtime/bin" / n).c_str(), 0755);
+        const std::string tool = run("'" + me + "' --tool-path " + n);
+        CHECK(!tool.empty() && fs::equivalent(tool, app / "lib/quince/runtime/bin" / n));
+    }
+    chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0644);
+    CHECK(run("'" + me + "' --tool-path qemu-img") == "/nonexistent-root/runtime/reims-ctl/qemu/current/bin/qemu-img");
     chmod((app / "lib/quince/runtime/bin/qemu-img").c_str(), 0755);
-    const std::string tool = run("'" + (app / "bin/wsmac_product_tests").string() + "' --tool-path qemu-img");
-    CHECK(!tool.empty() && fs::equivalent(tool, app / "lib/quince/runtime/bin/qemu-img"));
+    // tool_path_wrapper (P8 A1): the library wrapper in lib/quince/bin wins over the real binary.
+    fs::create_directories(app / "lib/quince/bin");
+    std::ofstream(app / "lib/quince/bin/qemu-img") << "#!/bin/sh\n";
+    chmod((app / "lib/quince/bin/qemu-img").c_str(), 0755);
+    const std::string wrapped = run("'" + me + "' --tool-path qemu-img");
+    CHECK(!wrapped.empty() && fs::equivalent(wrapped, app / "lib/quince/bin/qemu-img"));
+    fs::remove(app / "lib/quince/bin/qemu-img");
+    // qemu_identity_appimage (A1 round 2): QEMU is identified by the real binary in runtime/bin, not its wrapper.
+    CHECK(run("'" + me + "' --qemu-exe") == "/nonexistent-root/runtime/reims-ctl/qemu/current/bin/qemu-system-x86_64");
+    for (const char* sub : {"lib/quince/bin", "lib/quince/runtime/bin"}) {
+        std::ofstream(app / sub / "qemu-system-x86_64") << "#!/bin/sh\n";
+        chmod((app / sub / "qemu-system-x86_64").c_str(), 0755);
+    }
+    const std::string qemu_exe = run("'" + me + "' --qemu-exe");
+    CHECK(!qemu_exe.empty() && fs::equivalent(qemu_exe, app / "lib/quince/runtime/bin/qemu-system-x86_64"));
     const std::string assets = run("'" + (app / "bin/wsmac_product_tests").string() + "' --asset-dir");
     CHECK(!assets.empty() && fs::path(assets).lexically_normal() == fs::path(assets) && fs::equivalent(assets, app / "share/quince"));
+
+    // stable_tool_path_appimage: $HOME/.local/bin/<tool> when it is the same file as $APPIMAGE.
+    {
+        const fs::path home = temp / "stable-home";
+        fs::create_directories(home / ".local/bin");
+        const fs::path image = temp / "Quince.AppImage";
+        std::ofstream(image) << "image";
+        setenv("HOME", home.c_str(), 1);
+        unsetenv("APPIMAGE");
+        CHECK(wsm::core::stable_tool_path("quince") == wsm::core::exe_dir() / "quince");
+        setenv("APPIMAGE", "", 1);
+        CHECK(wsm::core::stable_tool_path("quince") == wsm::core::exe_dir() / "quince");
+        setenv("APPIMAGE", image.c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // no link yet
+        fs::create_symlink(image, home / ".local/bin/quince");
+        CHECK(wsm::core::stable_tool_path("quince") == home / ".local/bin/quince");
+        std::ofstream(temp / "other") << "x";
+        fs::create_symlink(temp / "other", home / ".local/bin/quinced");
+        CHECK(wsm::core::stable_tool_path("quinced").empty());                      // a link to another file
+        fs::create_symlink(temp / "gone", home / ".local/bin/dangling");
+        CHECK(wsm::core::stable_tool_path("dangling").empty());
+        setenv("APPIMAGE", (temp / "missing.AppImage").c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // APPIMAGE itself gone
+        // M2: another image run beside the installed one still pins the installed links.
+        const fs::path dest = home / ".local/share/quince/app/Quince.AppImage";
+        fs::create_directories(dest.parent_path());
+        std::ofstream(dest) << "installed";
+        fs::create_symlink(dest, home / ".local/bin/quince-launch");
+        setenv("XDG_DATA_HOME", (home / ".local/share").c_str(), 1);
+        setenv("APPIMAGE", image.c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince-launch") == home / ".local/bin/quince-launch");
+        setenv("APPIMAGE", image.c_str(), 1);
+        setenv("HOME", "rel", 1);
+        CHECK(wsm::core::stable_tool_path("quince").empty());                       // a relative HOME is no home
+        unsetenv("APPIMAGE");
+        setenv("HOME", temp.c_str(), 1);
+    }
 
     fs::remove_all(temp, ec);
     std::cout << "wsmac_product_tests passed\n";

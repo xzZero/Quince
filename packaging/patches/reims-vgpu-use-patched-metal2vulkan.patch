@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's and metal2vulkan's terms)
 diff --git a/Cargo.toml b/Cargo.toml
 index c7b2a92..3e8260b 100644
 --- a/Cargo.toml

@@ -361,7 +361,8 @@ static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_pat
         waitpid(qpid, nullptr, 0);
         fs::remove(fs::path(runtime.current().vm_dir()) / "qemu.pid");
         // The supervise loop must call it: quinced's wiring is port_rule_pass, not a copy of the tick.
-        std::ifstream wsmd(fs::path(__FILE__).parent_path().parent_path() / "src" / "wsm-runtime" / "src" / "wsmd.cpp");
+        // WSM_SOURCE_DIR, not __FILE__: -ffile-prefix-map (P8) rewrites __FILE__ to /quince-src.
+        std::ifstream wsmd(fs::path(WSM_SOURCE_DIR) / "src" / "wsm-runtime" / "src" / "wsmd.cpp");
         const std::string wsmd_src((std::istreambuf_iterator<char>(wsmd)), {});
         CHECK(wsmd_src.find("wsm::runtime::port_rule_pass(port_rule_sync, runtime, wsm_root,") != std::string::npos);
     }
