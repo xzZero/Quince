@@ -28,7 +28,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kInbox = "Library/Caches/WSM/inbox";
-constexpr uint32_t kCopyTimeoutMs = 2 * 60 * 60 * 1000;   // an Xcode .xip is over 10 GB
 
 std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -272,7 +271,7 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
                                   : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", "/proc/self/fd/0",
                                                  "--transform", "s|^\\.|./" + esc + "|S", "."}, o);
             if (held >= 0) ::close(held);
-            const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(10));
+            const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, kInstallCopyTimeout);   // L-112: as long as the copy may take
             if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
             struct stat st{};
             if (rc == 0 && ::stat(pack.c_str(), &st) == 0) fd = open_checked(pack, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
@@ -281,7 +280,7 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
             fd = open_checked(src.canonical, src.dev, src.ino);
             if (fd < 0) { fail("That file changed after it was checked. Try again."); return; }
         }
-        const bool copied = guest_copy_to(*g, fd, std::string(kInbox) + "/" + src.remote_name, kCopyTimeoutMs);
+        const bool copied = guest_copy_to(*g, fd, std::string(kInbox) + "/" + src.remote_name, static_cast<uint32_t>(kInstallCopyTimeout.count()));
         ::close(fd);
         if (!pack.empty()) fs::remove(pack, ec);
         if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }

@@ -111,6 +111,8 @@ static int run(const fs::path& tmp) {
         CHECK(std::get<InstallSource>(check_install_source((S / "Xcode.xip").string(), true, shares, prot)).kind == InstallKind::Archive);
         CHECK(std::holds_alternative<std::string>(check_install_source((S / "setup.exe").string(), true, shares, prot)));
         CHECK(install_kind_of("/x/Tool.TGZ") == InstallKind::Archive && install_kind_of("a.xip") == InstallKind::Archive);   // install_kind_of
+        // L-112: packing a .app gets the copy's bound (it was 10 minutes against the copy's 2 hours).
+        static_assert(kInstallCopyTimeout >= std::chrono::hours(2));
         CHECK(install_kind_of("a.tar.bz2") == InstallKind::Archive && install_kind_of("A.MPKG") == InstallKind::Pkg && !install_kind_of("a.exe"));
         // Extra: a NUL, a missing file and a real .app folder (remote name gets ".tar").
         CHECK(std::holds_alternative<std::string>(check_install_source(S.string() + std::string("/x\0y.dmg", 8), true, shares, prot)));
