@@ -16,6 +16,7 @@
 #include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/usb_passthrough.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -224,6 +225,24 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
         if (const auto e = memory_start_error(want_mib, wsm::core::host_avail_ram_bytes() >> 20); !e.empty()) { err = e; return false; }
+    }
+    // Review I2: reims-ctl gives every saved [[usb]] choice to macOS at start, with no class rule.
+    // Review N3: fail closed when the saved choices can't be judged.
+    {
+        std::string usb, toml;
+        const bool listed = reims("usb " + vm_name(), &usb) == 0 && reims_usb_listing_known(usb);
+        std::getline(std::ifstream((fs::path(vm_dir()) / "vm.toml").string()), toml, '\0');
+        if (!listed && toml.find("[[usb]]") != std::string::npos) {
+            err = "Quince couldn't check the saved USB devices (reims-ctl's list couldn't be read). Try again.";
+            return false;
+        }
+        if (listed && usb.find(". [x] ") != std::string::npos) {
+            const UsbHostState host = read_usb_host_sysfs(usb_sysfs);
+            if (!host.known) { err = "Quince couldn't read this computer's USB devices to check the saved ones. Try again."; return false; }
+            err = usb_drop_refused_choices(vm_name(), usb, host, [this](const std::string& a) { return reims(a); },
+                                           [this](const std::string& line) { append_log(runtime_log(root_), line + "\n"); });
+            if (!err.empty()) return false;
+        }
     }
     apply_profile();
     ensure_free_ssh_port();

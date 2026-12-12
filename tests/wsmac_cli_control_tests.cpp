@@ -161,7 +161,9 @@ static int run() {
         record(r);
         return json_response(200, {{"ok", true},
             {"devices", {{{"bus", 1}, {"address", 9}, {"product", 0x1001}, {"vendor", 0x303A}, {"kind", "serial"}, {"port", "4"}, {"attached", true}},
-                         {{"bus", 2}, {"address", 3}, {"product", 0x12A8}, {"vendor", 0x05AC}, {"kind", "apple"}, {"port", ""}, {"attached", false}}}}});
+                         {{"bus", 2}, {"address", 3}, {"product", 0x12A8}, {"vendor", 0x05AC}, {"kind", "apple"}, {"port", ""}, {"attached", false}},
+                         {{"bus", 1}, {"address", 4}, {"product", 0x0610}, {"vendor", 0x05E3}, {"kind", ""}, {"port", "3"}, {"attached", false},
+                          {"offered", false}, {"refused", "it is a USB hub"}}}}});
     }});
     // C0 (L-314): the file-access probe answers from this list, one state per GET.
     std::vector<std::string> fa_states;
@@ -405,6 +407,7 @@ static int run() {
         auto usb = ctl({"--list", "--usb"}, tok, port);   // H11-2
         CHECK(usb.rc == 0 && has(usb.out, "  ID         KIND       WHERE        STATE\n"));
         CHECK(has(usb.out, "  303a:1001  serial     1:port 4     attached\n") && has(usb.out, "  05ac:12a8  apple      2:addr 3     -\n"));
+        CHECK(has(usb.out, "  05e3:0610             1:port 3     refused: it is a USB hub\n"));   // U-1
         auto sd = ctl({"--set-default", "sonoma-2"}, tok, port);
         CHECK(sd.rc == 0 && default_body == R"({"name":"sonoma-2"})");
         auto nope = ctl({"--set-default", "nope"}, tok, port);

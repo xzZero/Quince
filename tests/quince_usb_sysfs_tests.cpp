@@ -63,6 +63,18 @@ int run(const fs::path& sys) {
     const fs::path ch340 = device(sys, "3-13", "1a86", "7523", "ff", {"ff/01/02"});      // serial chip, but an input device is below it
     const fs::path bt = device(sys, "3-14", "0a12", "0001", "e0", {"e0/01/01"});          // Bluetooth adapter, a BT keyboard on it
     device(sys, "3-15", "05ac", "0250", "00", {});                                         // no active configuration
+    device(sys, "3-16", "046d", "08b6", "ef", {"0e/01/00", "0e/02/00", "01/01/00", "01/02/00"});   // U-1: Logitech C920e webcam
+    // Review I1: storage the host drives through a vendor-class interface: a bound storage driver, or a disk below it.
+    const fs::path reader = device(sys, "3-17", "0bda", "0129", "ff", {"ff/ff/ff"});
+    fs::create_directories(sys / "bus" / "usb" / "drivers" / "ums-realtek");
+    fs::create_directory_symlink(sys / "bus" / "usb" / "drivers" / "ums-realtek", reader / "3-17:1.0" / "driver");
+    const fs::path disk = device(sys, "3-18", "1234", "5678", "ff", {"ff/06/50"});
+    const fs::path sdb = disk / "3-18:1.0" / "host0" / "target0:0:0" / "0:0:0:0" / "block" / "sdb";
+    fs::create_directories(sdb);
+    fs::create_directories(sys / "class" / "block");
+    fs::create_directory_symlink(sdb, sys / "class" / "block" / "sdb");
+    fs::create_directories(sys / "devices" / "virtual" / "block" / "loop0");
+    fs::create_directory_symlink(sys / "devices" / "virtual" / "block" / "loop0", sys / "class" / "block" / "loop0");   // not USB
     const auto input = [&](const fs::path& under, const std::string& n) {
         fs::create_directories(under / "input" / n);
         fs::create_directories(sys / "class" / "input");
@@ -82,17 +94,19 @@ int run(const fs::path& sys) {
     CHECK((host_net == std::set<uint32_t>{usb_vid_pid(0x0BDA, 0xB851)}));
     CHECK(host_network_usb_ids_sysfs(sys / "missing").empty());
 
-    const auto inputs = input_usb_devices_sysfs(sys / "class" / "input");
+    const auto inputs = usb_devices_below_sysfs(sys / "class" / "input");
+    const auto disks = usb_devices_below_sysfs(sys / "class" / "block");
+    CHECK((disks == std::set<std::string>{"3-18"}));
     CHECK((inputs == std::set<std::string>{"3-13", "3-14"}));
-    CHECK(input_usb_devices_sysfs(sys / "missing").empty());
+    CHECK(usb_devices_below_sysfs(sys / "missing").empty());
     {   // N2: a read that fails or stops partway says so (the routes then offer nothing).
         bool ok = false;
-        input_usb_devices_sysfs(sys / "class" / "input", &ok);
+        usb_devices_below_sysfs(sys / "class" / "input", &ok);
         CHECK(ok);
         fs::create_directory_symlink(sys / "nowhere", sys / "class" / "input" / "input8");   // canonical() fails
-        CHECK((input_usb_devices_sysfs(sys / "class" / "input", &ok) == std::set<std::string>{"3-13", "3-14"}) && !ok);
+        CHECK((usb_devices_below_sysfs(sys / "class" / "input", &ok) == std::set<std::string>{"3-13", "3-14"}) && !ok);
         fs::remove(sys / "class" / "input" / "input8");
-        input_usb_devices_sysfs(sys / "missing", &ok);
+        usb_devices_below_sysfs(sys / "missing", &ok);
         CHECK(!ok);
         enumerate_usb_sysfs(usb, &ok);
         CHECK(ok);
@@ -109,7 +123,8 @@ int run(const fs::path& sys) {
         return std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& d) { return d.vendor == vid && d.product == pid; });
     };
     // Every well-formed device is read, before the filter; the malformed ones are not.
-    CHECK(infos.size() == 11);
+    CHECK(infos.size() == 14);
+    CHECK(find(0x0BDA, 0x0129)->interfaces.at(0).driver == "ums-realtek" && find(0x1234, 0x5678)->interfaces.at(0).driver.empty());
     CHECK(find(0x1D6B, 0x0003) == infos.end());                                          // usbN is a root hub, not a port
     const auto iphone = find(0x05AC, 0x12A8);
     CHECK(iphone != infos.end() && iphone->bus == 3 && iphone->address == 5 && iphone->port == "2");
@@ -120,26 +135,53 @@ int run(const fs::path& sys) {
     std::map<std::string, std::string> kinds;
     std::vector<UsbDevice> offered;
     for (const auto& d : infos)
-        if (auto k = usb_refusal(d, inputs).empty() ? usb_device_kind(d, host_net) : std::nullopt) {
+        if (auto k = usb_refusal(d, inputs, host_net, disks).empty() ? usb_device_kind(d, host_net) : std::nullopt) {
             char id[10];
             std::snprintf(id, sizeof id, "%04x:%04x", d.vendor, d.product);
             kinds[id] = *k;
             offered.push_back({d.bus, d.address, d.product, d.vendor, *k, d.port});
         }
-    CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}}));
+    CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}, {"046d:08b6", "camera"}}));
     // C1: why each is refused, and a plain device (CP210x, an iPhone) still is offered.
-    const auto refusal = [&](unsigned vid, unsigned pid, const std::set<std::string>& in) { return usb_refusal(*find(vid, pid), in); };
+    const auto refusal = [&](unsigned vid, unsigned pid, const std::set<std::string>& in) { return usb_refusal(*find(vid, pid), in, host_net, disks); };
     CHECK(refusal(0x2341, 0x8036, {}) == "it is a keyboard, mouse or other input device");
     CHECK(usb_device_kind(*find(0x2341, 0x8036), host_net) == std::optional<std::string>("serial"));   // the beta.1 filter alone offered it
     CHECK(refusal(0x1A86, 0x7523, inputs) == "this computer uses it for input");
     CHECK(refusal(0x0A12, 0x0001, inputs) == "this computer uses it for input");
-    CHECK(refusal(0x0A12, 0x0001, {}) == "Bluetooth adapters aren't offered yet (L-328)");
+    CHECK(refusal(0x0A12, 0x0001, {}) == "Bluetooth adapters aren't offered (L-328)");
     CHECK(refusal(0x05AC, 0x0250, {}) == "it has no readable configuration");
+    // U-1: the class rules, with the reason the Manager shows.
+    CHECK(refusal(0x05E3, 0x0610, {}) == "it is a USB hub");
+    CHECK(refusal(0x0781, 0x5567, {}) == "it is a disk or other storage device");
+    CHECK(refusal(0x046D, 0xC31C, {}) == "it is a keyboard, mouse or other input device");
+    CHECK(refusal(0x0BDA, 0xB851, {}) == "this computer uses it for its network");
+    CHECK(refusal(0x046D, 0x08B6, inputs).empty());
+    CHECK(refusal(0x0BDA, 0x0129, {}) == "it is a disk or other storage device");
+    CHECK(refusal(0x1234, 0x5678, {}) == "this computer uses it as a disk");
     CHECK(refusal(0x10C4, 0xEA60, inputs).empty() && refusal(0x05AC, 0x12A8, inputs).empty());
     // The RTL8851BU has Bluetooth interfaces but backs wlan0: never offered.
     CHECK(usb_device_kind(*find(0x0BDA, 0xB851), {}) == std::optional<std::string>("bluetooth"));
     CHECK(!usb_device_kind(*find(0x0BDA, 0xB851), host_net));
 
+    {   // Review I2: saved choices of a device refused now are taken back (highest row first: reims-ctl renumbers).
+        const UsbHostState host = read_usb_host_sysfs(sys);
+        CHECK(host.known && host.infos.size() == 14 && host.disks == disks && host.inputs == inputs && host.net == host_net);
+        CHECK(!read_usb_host_sysfs(sys / "missing").known);
+        const std::string saved =
+            " 1. [x] Hub  [05e3:0610]\n 2. [x] Apple iPhone  [05ac:12a8]\n 3. [x] Reader  [0bda:0129]  port 3-17\n"
+            " 4. [ ] Stick  [0781:5567]\n 5. [x] Gone  [1111:2222]  not plugged in\n";
+        std::vector<std::string> ran, logged;
+        const auto reims = [&](const std::string& a) { ran.push_back(a); return 0; };
+        const auto log = [&](const std::string& l) { logged.push_back(l); };
+        CHECK(usb_drop_refused_choices("work", saved, host, reims, log).empty());
+        // Review N2: a plugged device is named by its port, not by a row number a re-plug could shift.
+        CHECK((ran == std::vector<std::string>{"usb work --remove 3-17", "usb work --remove 3-3"}));
+        CHECK(logged.size() == 2 && logged[0] == "USB: took back the saved choice 0bda:0129: it is a disk or other storage device");
+        ran.clear();
+        CHECK(usb_drop_refused_choices("work", saved, UsbHostState{}, reims, log).empty() && ran.empty());   // not read whole: nothing judged
+        const auto failing = [&](const std::string& a) { ran.push_back(a); return 1; };
+        CHECK(!usb_drop_refused_choices("work", saved, host, failing, log).empty());
+    }
     const UsbDevice ip{3, 5, 0x12A8, 0x05AC, "apple", "2"};
     CHECK((reims_usb_args("quince-default", true, ip) == std::vector<std::string>{"usb", "quince-default", "--add", "3-2"}));
     CHECK((reims_usb_args("quince-default", false, ip) == std::vector<std::string>{"usb", "quince-default", "--remove", "3-2"}));

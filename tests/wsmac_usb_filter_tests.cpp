@@ -28,13 +28,13 @@ int main() {
         CHECK(kind(dev(0x1A86, 0x55D3, {{0x02, 0x02, 0x01}, {0x0A, 0x00, 0x00}}, 0x02), none) == "serial");
         CHECK(kind(dev(0x0403, 0x6001, {{0xFF, 0xFF, 0xFF}}), none) == "serial");
         CHECK(kind(dev(0x067B, 0x2303, {{0xFF, 0x00, 0x00}}), none) == "serial");
-        // Other Silicon Labs products are not CP210x serial bridges.
-        CHECK(kind(dev(0x10C4, 0x8A2A, {{0xFF, 0x00, 0x00}}), none) == "refused");
+        // Other Silicon Labs products are not CP210x serial bridges: offered as generic devices (U-1).
+        CHECK(kind(dev(0x10C4, 0x8A2A, {{0xFF, 0x00, 0x00}}), none) == "other");
     }
     {   // cdc_acm_by_interface: any CDC-ACM device, by device class or by interface.
         CHECK(kind(dev(0x2E8A, 0x000A, {{0x02, 0x02, 0x00}, {0x0A, 0x00, 0x00}}, 0xEF), none) == "serial");
         CHECK(kind(dev(0x1234, 0x5678, {}, 0x02), none) == "serial");
-        CHECK(kind(dev(0x1234, 0x5678, {{0xFF, 0x00, 0x00}}), none) == "refused");   // unknown vendor class
+        CHECK(kind(dev(0x1234, 0x5678, {{0xFF, 0x00, 0x00}}), none) == "other");   // unknown vendor class: generic (U-1)
     }
     {   // apple_and_bluetooth_kept: the inherited kinds; Bluetooth now also by interface.
         CHECK(kind(dev(0x05AC, 0x12A8, {{0x06, 0x01, 0x01}, {0xFF, 0xFE, 0x02}}), none) == "apple");
@@ -62,6 +62,34 @@ int main() {
         CHECK(kind(dev(0x05AC, 0x0267, {{0x03, 0x01, 0x01}}), none) == "refused");   // a USB keyboard
         CHECK(kind(dev(0x0403, 0x0002, {{0x03, 0x01, 0x02}}), none) == "refused");   // a boot mouse
         CHECK(kind(dev(0x1A86, 0x0003, {{0x08, 0x06, 0x50}}), none) == "refused");   // a disk
+    }
+    {   // generic_devices_offered (U-1): any device no refusal matches, named by its first known interface class.
+        // Logitech C920e (UVC camera + audio, IAD composite): a camera.
+        const auto c920 = dev(0x046D, 0x08B6, {{0x0E, 0x01, 0x00}, {0x0E, 0x02, 0x00}, {0x01, 0x01, 0x00}, {0x01, 0x02, 0x00}}, 0xEF);
+        CHECK(kind(c920, none) == "camera" && usb_class_refusal(c920, none).empty());
+        CHECK(kind(dev(0x0D8C, 0x0014, {{0x01, 0x01, 0x00}, {0x01, 0x02, 0x00}}), none) == "audio");
+        CHECK(kind(dev(0x0A5C, 0x5832, {{0x0B, 0x00, 0x00}}), none) == "smart card");
+        CHECK(kind(dev(0x04B8, 0x0005, {{0x07, 0x01, 0x02}}), none) == "printer");
+        CHECK(kind(dev(0x1234, 0x0001, {{0xFF, 0x00, 0x00}, {0xFE, 0x01, 0x01}}), none) == "other");
+    }
+    {   // storage_drivers_refused (review I1): a vendor-class card reader the host drives as a disk.
+        for (const char* drv : {"usb-storage", "uas", "ums-realtek"}) {
+            const auto reader = dev(0x0BDA, 0x0129, {{0xFF, 0xFF, 0xFF, drv}}, 0xFF);
+            CHECK(kind(reader, none) == "refused" && usb_class_refusal(reader, none) == "it is a disk or other storage device");
+        }
+        CHECK(kind(dev(0x0BDA, 0x0129, {{0xFF, 0xFF, 0xFF, "rtsx_usb"}}, 0xFF), none) == "other");   // another driver: not storage
+        // review M8: a vendor-class device with a HID interface is refused too.
+        CHECK(usb_refusal(dev(0x1234, 0x0009, {{0x03, 0x00, 0x00}}, 0xFF), {}, none, {}) == "it is a keyboard, mouse or other input device");
+    }
+    {   // composite_refusals_win (U-1): one refused interface refuses the whole device, with a reason.
+        const auto cam_disk = dev(0x046D, 0x0001, {{0x0E, 0x01, 0x00}, {0x08, 0x06, 0x50}}, 0xEF);
+        CHECK(kind(cam_disk, none) == "refused" && usb_class_refusal(cam_disk, none) == "it is a disk or other storage device");
+        const auto cam_kbd = dev(0x046D, 0x0002, {{0x0E, 0x01, 0x00}, {0x03, 0x01, 0x01}}, 0xEF);
+        CHECK(kind(cam_kbd, none) == "refused" && usb_class_refusal(cam_kbd, none) == "it is a keyboard, mouse or other input device");
+        const auto hub = dev(0x05E3, 0x0610, {{0x09, 0x00, 0x00}}, 0x09);
+        CHECK(kind(hub, none) == "refused" && usb_class_refusal(hub, none) == "it is a USB hub");
+        CHECK(usb_class_refusal(dev(0x1234, 0x0003, {{0x02, 0x0D, 0x00}}), none) == "it is a network adapter");
+        CHECK(usb_class_refusal(dev(0x0BDA, 0xB851, {{0xFF, 0xFF, 0xFF}}), {usb_vid_pid(0x0BDA, 0xB851)}) == "this computer uses it for its network");
     }
     // network_adapter_ids (beta.1) deleted with usb_id_of_network_adapter: it parsed Windows device
     // instance IDs. Linux finds the host network adapters in sysfs (quince_usb_sysfs_tests).

@@ -439,6 +439,11 @@ function world(over = {}) {
     check(rows()[0].children[1].textContent === "Disconnect", "a saved choice can be disconnected");
     await rows()[0].children[1].click(); await settle();
     check(u.posts.at(-1).path === "/api/usb/detach" && u.posts.at(-1).body.id === "chosen-046d:c31c", "detach posts the choice's id");
+    // U-1: a refused device is listed greyed out with its reason, and has no Connect button.
+    usb = [{ id: "3-p3-1552", kind: "", vendor: 0x05e3, product: 0x0610, attached: false, offered: false, refused: "it is a USB hub" }];
+    await poll[0](); await settle();
+    check(rows().length === 1 && rows()[0].children.length === 1 && rows()[0].className.includes("refused"), "refused row has no button: " + $u("usb-devices").textContent);
+    check(rows()[0].children[0].textContent === "USB device 05e3:0610 · not offered: it is a USB hub", "refused row says why: " + rows()[0].children[0].textContent);
   }
 
   // ---- P3 M3: banners from /api/vm/status ----

@@ -80,6 +80,8 @@ public:
     bool list_vms(std::string& out) const { return reims("list --json", &out) == 0; }
     // Any other reims-ctl command line (built by reims_args.hpp); its exit code, -1 when it did not run.
     int reims_command(const std::string& args, std::string* out = nullptr) const { return reims(args, out); }
+    // Where a start reads the USB devices to take back refused saved choices (review I2); tests use a fake tree.
+    std::string usb_sysfs = "/sys";
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;

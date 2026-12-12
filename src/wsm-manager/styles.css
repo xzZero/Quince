@@ -414,6 +414,8 @@ body.dropping .drop { opacity: 1; }
 .page-foot { margin-top: var(--sp-3); }
 .page > .row-sub { margin: 0 0 var(--sp-2); }
 #usb-devices .row, #share-drives .row, #ports-list .row, #rules-list .row, #instances-list .row { margin-bottom: var(--card-gap); }
+#usb-devices .row { color: var(--ink); }
+#usb-devices .row.refused { color: var(--ink-2); background: transparent; box-shadow: none; border-style: dashed; }   /* U-1: a refused device, greyed out (its reason is in the text) */
 .password-line { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); align-items: center; }
 .password-line .field { flex: 1; margin-top: 0 !important; }
 .password-form label { display: block; margin: var(--sp-2) 0; font-size: var(--t-sm); color: var(--ink-2); }
