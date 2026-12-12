@@ -32,7 +32,6 @@ P2 entries (S0, 2026-12-11; each is blocked until the owner acts):
 - P2 (f) X2 developer tools: the owner runs `quince --devtools --accept-license` in lane a (Apple's Command Line Tools licence; the guest downloads the CLT from Apple and MacPorts 2.12.7 from GitHub; the job may run up to 3 hours). Date: 2026-12-11.
 - P2 (g) Sequoia and Sonoma: no approval needed. Approved 2026-12-11; the recovery installers are in `~/Working_2/.quince-dev/data/installers/{sequoia,sonoma}/macOS-*-online-installer.dmg` (ledgered). Golden images come from P4; A2 Step 6b's install matrix uses these files.
 - P2 (h) A2 Step 6b `quince --install`: approve the macOS download from Apple during the install of Tahoe (several GB, VM network on; the online installer DMG is already local). The owner runs `quince --install --version tahoe --accept-license` in root `~/Working_2/.quince-dev/vms/p2-install` with lane a stopped; it runs alone (HDD). Date: 2026-12-11.
-- P2 (i) G3 iOS Simulator spike: approve `xcodebuild -downloadPlatform iOS` (the iOS 26.5 Simulator runtime, about 8 GB, from Apple's servers via Xcode, no Apple ID needed) in lane a. Why: S2.7 needs a runtime; `simctl list runtimes` is empty and the guest has Metal 3 and 100 GiB free. G3 stays blocked until then. Remove later: `quince xcrun simctl runtime delete <id>`. Recommendation: approve. Date: 2026-12-11.
 
 P8 entries (S0, 2026-12-11; D1 and D3 are accepted and need no answer; D2, D4-D8 and B3 are resolved, see below; nothing is downloaded before a yes):
 
@@ -61,6 +60,8 @@ P3 entries (S0, 2026-12-11; each is blocked until the owner acts). (a) and (b) w
 - P8-D7 (decision 7), accepted by the owner 2026-12-11: the GPL source bundle carries the source of every bundled library (Ubuntu source packages) plus a `cargo vendor` archive for QEMU, reims-ctl and reims-util: more than WSMac shipped, avoids licence misclassification. Recommendation: yes. Date: 2026-12-11.
 - P8-D8 (decision 8), accepted by the owner 2026-12-11: no signing in alpha: `SHA256SUMS` only, no AppImage update information (L-802). Why: alpha, as WSMac through 0.2.0; signing and an updater come later. Recommendation: yes. Date: 2026-12-11.
 - P8-B3 (owner dispatch): resolved 2026-12-12. The owner dispatched `qemu-build.yml`; runs 48919732081 and 48919740992 on 422999d gave identical `SHA256SUMS`, pinned in `packaging/qemu-manifest.json` (927f8a4).
+- P2 (i) G3 iOS Simulator spike: resolved (approved 2026-12-11). `xcodebuild -downloadPlatform iOS` ran in lane a; the real download is the iOS 26.5 (23F77) Universal runtime, 10.6 GB (about 8 GB was estimated). Remove later: `quince xcrun simctl runtime delete all`.
+
 - P2 (c) G1 Xcode: resolved 2026-12-11. The owner installed Xcode 26.6 (17F113) in the lane a guest; licence accepted and `-runFirstLaunch` done by the owner.
 - V1-4 (L-114): closed by P2-L114 (2026-12-11). Setup now runs Recovery's own `startosinstall` for an online installer; T2 lane c installed Sequoia from `macOS-Sequoia-online-installer.dmg` alone to "macOS is ready". The offline route stays.
 - G4 (2026-12-11): NVIDIA 580.196.07 loaded after the reboot into 7.0.0-44; Quadro M2200 is reims GPU 1. G4 PASS (L-003 resolved).
