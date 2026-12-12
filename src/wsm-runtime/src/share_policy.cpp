@@ -220,7 +220,7 @@ std::string share_guest_path(const std::vector<Share>& shares, const fs::path& h
     fs::path rest = p.lexically_relative(best_root);
     std::string r = rest == "." ? std::string() : rest.string();
     while (!r.empty() && r.back() == '/') r.pop_back();
-    return "$HOME/Windows/" + best->name + (r.empty() ? "" : "/" + r);
+    return "$HOME/Linux/" + best->name + (r.empty() ? "" : "/" + r);
 }
 
 std::vector<fs::path> share_protected_paths(const fs::path& root, const fs::path& bin_dir, const fs::path& ui_dir) {

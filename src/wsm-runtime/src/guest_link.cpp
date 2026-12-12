@@ -189,7 +189,7 @@ std::string home_links_script(const std::vector<std::pair<std::string, std::stri
     for (const auto& [name, target] : links) {
         const std::string link = dq_home("$HOME/" + name);
         if (target.empty())
-            s += "[ -L " + link + " ] && case \"$(readlink " + link + ")\" in \"$HOME/Windows/\"*) rm -f " + link + ";; esac; ";
+            s += "[ -L " + link + " ] && case \"$(readlink " + link + ")\" in \"$HOME/Linux/\"*|\"$HOME/Windows/\"*) rm -f " + link + ";; esac; ";
         else   // a real folder of that name stays
             s += "[ -e " + link + " ] && [ ! -L " + link + " ] || ln -sfn " + dq_home(target) + " " + link + "; ";
     }
@@ -202,23 +202,30 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
     // macOS's own WebDAV client; -S: never show a dialog. Read-write because the server speaks
     // WebDAV class 2 (locks).
     if (on) {
-        out.push_back("mkdir -p ~/Windows; mount | grep -q \" on $HOME/Windows \" || /sbin/mount_webdav -S -v Quince '" + url +
-                      "' ~/Windows");
+        // Migration: earlier installs mounted the share at ~/Windows: unmount that (only a webdav mount), then remove the
+        // mountpoint with rmdir, which fails on a folder that holds anything, so no file of the user is touched.
+        // Only when nothing is mounted there any more, Finder's own .DS_Store (a regular file) is removed first,
+        // so it cannot keep the empty folder alive; on a still-mounted share it would be the user's file.
+        out.push_back("if mount | grep -q \" on $HOME/Windows (webdav\"; then umount ~/Windows; fi; "
+                      "if ! mount | grep -q \" on $HOME/Windows \" && [ -d ~/Windows ] && [ ! -L ~/Windows ]; then "
+                      "[ -f ~/Windows/.DS_Store ] && [ ! -L ~/Windows/.DS_Store ] && rm -f ~/Windows/.DS_Store; rmdir ~/Windows 2>/dev/null; fi; "
+                      "mkdir -p ~/Linux; mount | grep -q \" on $HOME/Linux \" || /sbin/mount_webdav -S -v Quince '" + url +
+                      "' ~/Linux");
         // Your Linux Desktop, Documents and Downloads next to the Mac ones: links in the home
         // folder and in Finder's sidebar, and Save dialogs start in Linux Documents once, so
         // a document saved from a Mac app is simply in Documents on Linux.
         // The /Volumes/<share> links belong to wsmac-guest-setup.sh (deploy_guest_setup, after
         // these). Home links come from the host's paths; the volume is never listed (WSMac L-116).
-        out.push_back("if mount | grep -q \" on $HOME/Windows \"; then " +
+        out.push_back("if mount | grep -q \" on $HOME/Linux \"; then " +
                       home_links_script({{"Linux Desktop", desk}, {"Linux Documents", docs}, {"Linux Downloads", down}}) +
                       "; fi; true");
-        out.push_back("if [ ! -e ~/Library/Caches/WSM/.finder-sidebar ]; then "
-                      "for f in \"$HOME/Windows\" \"$HOME/Linux Desktop\" \"$HOME/Linux Documents\" \"$HOME/Linux Downloads\"; do "
+        out.push_back("if [ ! -e ~/Library/Caches/WSM/.finder-sidebar-linux ]; then "
+                      "for f in \"$HOME/Linux\" \"$HOME/Linux Desktop\" \"$HOME/Linux Documents\" \"$HOME/Linux Downloads\"; do "
                       "{ [ -L \"$f\" ] || [ -e \"$f\" ]; } && /usr/bin/sfltool add-item com.apple.LSSharedFileList.FavoriteItems \"file://$f/\" >/dev/null 2>&1; done; "
                       "[ -L \"$HOME/Linux Documents\" ] && defaults write -g NSNavLastRootDirectory -string \"$HOME/Linux Documents\"; "
-                      "mkdir -p ~/Library/Caches/WSM && touch ~/Library/Caches/WSM/.finder-sidebar; fi; true");
+                      "mkdir -p ~/Library/Caches/WSM && touch ~/Library/Caches/WSM/.finder-sidebar-linux; fi; true");
     } else {
-        out.push_back("mount | grep -q \" on $HOME/Windows \" && umount ~/Windows; true");
+        out.push_back("for m in Linux Windows; do mount | grep -q \" on $HOME/$m (webdav\" && umount \"$HOME/$m\"; done; true");
     }
     return out;
 }
@@ -226,7 +233,7 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
 void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn) {
     if (url.empty() || url.find_first_of("'\"\\") != std::string::npos) return;
     const auto cfg = load_wsmac_config(wsmac_config_path());
-    // Alpha T2: [automount] enabled = false must keep ~/Windows unmounted too, not only the links.
+    // Alpha T2: [automount] enabled = false must keep ~/Linux unmounted too, not only the links.
     on = on && cfg.automount_enabled;
     std::vector<std::string> commands;
     if (on) {

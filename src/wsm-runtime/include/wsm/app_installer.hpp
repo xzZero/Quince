@@ -77,6 +77,12 @@ struct AppSyncPlan {
 // that are not valid_bundle_id and paths that are not is_guest_app_path. Hidden ids of apps no
 // longer in macOS are dropped (a later download shows up again); Apple's stay hidden.
 AppSyncPlan plan_app_sync(const std::string& scan_out, const std::set<std::string>& hidden);
+// One round's start: the first of plan.add that is neither in the library nor in hidden_file now
+// and that start (AppInstaller::start_builtin) accepts. L-105: the check and the start run under
+// registry_mu, the lock /api/apps/remove holds while it takes an app off and hides it, so an app
+// removed after the scan is never started again. True when one started.
+bool app_sync_start_next(const AppSyncPlan& plan, AppRegistry& registry, std::mutex& registry_mu,
+                         const std::filesystem::path& hidden_file, const std::function<uint64_t(const std::string&)>& start);
 
 class AppInstaller {
 public:
@@ -90,7 +96,8 @@ public:
     uint64_t start(const InstallSource& src, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
     // Adds an app that ships with macOS (e.g. "/Applications/Safari.app") to the library:
     // nothing is copied, only its icon and library entry are made.
-    uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
+    // user: an explicit user action (it unhides the app); false for the background app sync.
+    uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true, bool user = false);
     InstallStatus status() const;
     bool busy() const { return busy_.load(); }
     std::string status_json() const;
@@ -101,7 +108,7 @@ public:
 
 private:
     uint64_t begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform);
-    void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform);
+    void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform, bool user);
     void set(int percent, const std::string& stage);
     void fail(const std::string& error);
 

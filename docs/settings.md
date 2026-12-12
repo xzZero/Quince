@@ -43,7 +43,8 @@ header (or `quince --quit`) to shut macOS down and stop `quinced`.
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
 | Theme | Settings > Appearance | Follow GNOME | Light, Dark or Follow GNOME (the desktop's light or dark style). Stored in the state file `theme`. Now. |
-| Accent colour | Settings > Appearance | GNOME accent | The GNOME accent (GNOME 47 and later), or a preset `#rrggbb`, for switches, main buttons and the selected page. Quince lightens or darkens it until it is readable. Stored with the theme. Now. |
+| Style | Settings > Appearance | Orchard | The Manager's colours: Orchard, Pear, Graphite, Evergreen or High contrast (black and white, 2 px borders), each in light and dark. Independent of the theme; Mac app windows keep their own look. Stored with the theme (`style=`); an unknown value reads as Orchard. Now. |
+| Accent colour | Settings > Appearance | GNOME accent | The GNOME accent (GNOME 47 and later), or a preset `#rrggbb`, for switches, main buttons and the selected page. With a style other than Orchard, GNOME accent keeps the style's own accent; a preset still replaces it. Quince lightens or darkens it until it is readable. Stored with the theme. Now. |
 | Mac app size | Settings > Appearance | Auto | Auto (the desktop's scaling), or 100 % to 250 % in 25 % steps (the API also takes 275 % and 300 %). Stored in the state file `ui-scale`. Now. |
 
 ## Keyboard
@@ -105,7 +106,7 @@ The switch only controls access from this computer. Remote Login in macOS always
 | Disk size | Settings > Storage; `quince --resize-disk <size>` | Chosen at setup | Grows the selected instance's disk, never shrinks it. Needs macOS stopped, or a restart. Next start, or a restart. |
 | `[resources] maxDiskSize` | Settings > Storage ("Largest disk size"), `quince.conf` | `2T` | The largest disk size allowed, from `64G` to `64T`. Now. |
 | Free up space | Settings > Storage | | Gives unused space inside macOS back to Linux. Job, when no Mac app is open (the request is saved now; the idle compact that carries it out arrives in a later release). |
-| Shared folders | Settings > Storage ("Add folder…" opens the desktop's folder picker) | `~/Quince-share`, read and write | The Linux folders that macOS sees, under `~/Windows/<name>` and `/Volumes/<name>`. A folder you add is read only until you change it. Quince refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and any folder inside a protected path, such as `~/.ssh`, `~/.gnupg`, Quince's own data and config, and the autostart folders (400, with the reason). Your whole home folder is shared only after you confirm it, whether you add it with "Add folder…" or in the list (the routes answer `needs_confirm` first: 409 from `POST /api/shares`, a job result from `add-folder`), and read and write there shows a warning: macOS could change programs and settings. Next start. |
+| Shared folders | Settings > Storage ("Add folder…" opens the desktop's folder picker) | `~/Quince-share`, read and write | The Linux folders that macOS sees, under `~/Linux/<name>` and `/Volumes/<name>`. A folder you add is read only until you change it. Quince refuses `/`, `/proc`, `/sys`, `/dev`, `/run`, and any folder inside a protected path, such as `~/.ssh`, `~/.gnupg`, Quince's own data and config, and the autostart folders (400, with the reason). Your whole home folder is shared only after you confirm it, whether you add it with "Add folder…" or in the list (the routes answer `needs_confirm` first: 409 from `POST /api/shares`, a job result from `add-folder`), and read and write there shows a warning: macOS could change programs and settings. Next start. |
 | `[automount] enabled` | Settings > Storage ("Shared folders in macOS"), `quince.conf` | `true` | `false`: the shares are not mounted in macOS, and `quince` does not map Linux paths. Next start. |
 | File access for the command line | Settings > Storage; `quince --enable-file-access` / `--disable-file-access` | Asked after setup | Lets `quince` sessions read the shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings > Privacy & Security > Full Disk Access, select +, press Cmd+Shift+G, enter `/usr/libexec/sshd-keygen-wrapper`, select Open, and turn its switch on. Quince opens the pane; it never changes macOS privacy settings itself (WSMac L-314). **Risk:** any SSH login to the Mac can then read all of its files. Only this computer can log in, with Quince's key. Now, in macOS. |
 
@@ -154,11 +155,11 @@ The switch only controls access from this computer. Remote Login in macOS always
 
 ## Experimental
 
-Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. Each applies the next time macOS starts.
+Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput` and `horizontalScroll` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text follows your Linux keyboard layout and input method (IBus). Not tested on a real VM yet. |
+| `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text will follow your Linux keyboard layout and input method (IBus). Has no effect yet in this build: it needs the text channel (P6 N2b). |
 | `[experimental] horizontalScroll` | `quince.conf`, `quince --config` | `false` | Sideways scrolling reaches macOS (sent as Shift + scroll). Not tested on a real VM yet. |
 | `[experimental] quietWatcher` | `quince.conf`, `quince --config` | `false` | A quieter guest window watcher that uses less CPU when idle. Not tested on a real VM yet. |
 
@@ -227,7 +228,7 @@ translateShortcuts = true
 | `GET`/`POST /api/settings/idle-shutdown` | `{"enabled": bool}` | A JSON bool only. Now. |
 | `GET`/`POST /api/settings/clipboard` | `{"enabled": bool}` | Now. |
 | `GET`/`POST /api/settings/file-associations` | `{"enabled": bool}` | Now. |
-| `GET`/`POST /api/settings/theme` | `{"theme": "system"\|"light"\|"dark", "accent": "system"\|"#rrggbb"}` | Accent `^#[0-9a-f]{6}$`; a missing field is kept. `GET` adds `accent_system` (GNOME's accent, else `#3584e4`); `POST` answers `{"ok": true}` only. Now. |
+| `GET`/`POST /api/settings/theme` | `{"theme": "system"\|"light"\|"dark", "accent": "system"\|"#rrggbb", "style": "orchard"\|"pear"\|"graphite"\|"evergreen"\|"high-contrast"}` | Accent `^#[0-9a-f]{6}$`; style one of the five (else 400); a missing field is kept. `GET` adds `accent_system` (GNOME's accent, else `#3584e4`); `POST` answers `{"ok": true}` only. Now. |
 | `GET`/`POST /api/settings/ui-scale` | `{"setting": "auto" \| 100..300}` | A whole number in steps of 25, or `"auto"`. `GET` answers `{"setting", "scale"}` (the percentage in use); `POST` answers `{"ok": true}` only. Now. |
 | `POST /api/apps/pin` | `{"id", "pinned": bool}` | An app in the library; GNOME's `favorite-apps` through gsettings (500 with the reason when it can't). Answers `{"ok": true}` only. Now. |
 | `GET`/`POST /api/settings/resources` | `{"memory_mib", "cpus", "restart"}` | Whole numbers; 4096 ≤ memory ≤ host − 4096 MiB; 2 ≤ cores ≤ min(16, host); `restart` a bool. Checked before the job starts (400 at once); then a job whose result has `applies`. |

@@ -1,5 +1,7 @@
 #pragma once
 // P3 W1: what the window streamer needs from the desktop. WaylandHost implements it; FakeSink in tests.
+#include "wsm/text_route.hpp"
+
 #include <cstdint>
 #include <string>
 
@@ -7,6 +9,10 @@ namespace wsm::desktop {
 
 struct Rect { int x = 0, y = 0, w = 0, h = 0; bool operator==(const Rect&) const = default; };
 enum class WinState { Normal, Minimized, Maximized, Fullscreen };
+
+// P6 N2a: what a key makes on the host layout (WaylandHost reads it with libxkbcommon). The default
+// (no keymap) routes every key as a positional key, as before.
+struct KeyInfo { char32_t produced = 0; wsm::runtime::KeyMods mods; bool dead = false; uint32_t level1_sym = 0; };
 
 struct WinDesc {
     uint64_t id = 0;             // WindowStreamer::kIdBase | guest wid

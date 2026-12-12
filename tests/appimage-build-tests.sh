@@ -12,7 +12,7 @@ elf() { mkdir -p "${1%/*}"; printf '\177ELF %s\n' "$1" >"$1"; chmod 755 "$1"; }
 
 # A fake build dir: the five tools and the real staged share/quince.
 b=$t/build; mkdir -p "$b/share"
-printf 'CMAKE_PROJECT_VERSION:STATIC=0.1.0\nQUINCE_VERSION_SUFFIX:STRING=-alpha.1\n' >"$b/CMakeCache.txt"
+printf 'CMAKE_PROJECT_VERSION:STATIC=0.1.0\nQUINCE_VERSION_SUFFIX:STRING=-beta.1\n' >"$b/CMakeCache.txt"
 for n in quince quinced quince-manager quince-launch quince-debug; do elf "$b/bin/$n"; done
 cp -rL "$share" "$b/share/quince"
 
@@ -55,6 +55,7 @@ need libfoo.so.1 libbaz.so.1 libc.so.6
 need libvulkan.so.1 libonlyvk.so.1
 ldd_line libc.so.6 >"$fx/reims-ctl.ldd"; need reims-ctl libc.so.6   # only excluded libraries: no RUNPATH, no wrapper
 for n in quince quinced quince-launch quince-debug; do need $n libstdc++.so.6 libc.so.6; done
+need quinced libxkbcommon.so.0   # P6 N2a: a system prerequisite (excludelist.local), listed for check
 need quince-manager libwebkitgtk-6.0.so.4 libgtk-4.so.1 libglib-2.0.so.0
 printf '# upstream excludelist\nlibc.so.6\n\nlibstdc++.so.6\n' >"$t/excludelist"
 
@@ -67,7 +68,7 @@ d=$t/dist; st=$d/stage
 run() { # extra args after the defaults; SOURCES, VER override
   QUINCE_LDD=$s/ldd QUINCE_READELF=$s/readelf QUINCE_FILE=$s/file QUINCE_EXCLUDELIST=$t/excludelist \
   QUINCE_UBUNTU_LOCK=$t/lock QUINCE_DOC_DIR=$t/doc QUINCE_COMMON_LICENSES=$t/common QUINCE_CARGO_METADATA_JSON=$t/meta.json \
-    bash "$root/packaging/build-appimage.sh" "${VER:-0.1.0-alpha.1}" --build "$b" --qemu "$q" --sources "${SOURCES:-$t/bundle}" \
+    bash "$root/packaging/build-appimage.sh" "${VER:-0.1.0-beta.1}" --build "$b" --qemu "$q" --sources "${SOURCES:-$t/bundle}" \
     --qemu-manifest "$t/manifest.json" --dist "$d" --dry-run "$@" >"$t/out" 2>&1
 }
 expect() { # name, rc, needle
@@ -117,7 +118,7 @@ done
 for l in libfoo.so.1 libbaz.so.1; do [[ -f $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l not staged"; done
 for l in libc.so.6 libvulkan.so.1 libonlyvk.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
 # appimage_host_libs (I1): the excluded libraries bundled ELFs need, for AppRun `check`; never a bundled one.
-[[ $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ") == "libc.so.6 libglib-2.0.so.0 libgtk-4.so.1 libstdc++.so.6 libvulkan.so.1 libwebkitgtk-6.0.so.4 " ]] \
+[[ $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ") == "libc.so.6 libglib-2.0.so.0 libgtk-4.so.1 libstdc++.so.6 libvulkan.so.1 libwebkitgtk-6.0.so.4 libxkbcommon.so.0 " ]] \
   || fail "appimage_host_libs: $(cat "$st/usr/share/quince/host-libs.txt" 2>/dev/null | tr "\n" " ")"
 # appimage_lib_wrapper: QEMU's tools (qemu-img beside QEMU for reims-ctl) and any ELF loading bundled libraries get one; it adds runtime/lib and execs the real binary.
 w=$st/usr/lib/quince/bin

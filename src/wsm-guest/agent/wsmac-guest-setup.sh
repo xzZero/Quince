@@ -21,7 +21,8 @@
 set -u
 root=${WSMAC_TEST_ROOT-}
 sudo=${WSMAC_SUDO-sudo -n}
-mounts=/Users/wsm/Windows   # where the WebDAV share is mounted; each share is a folder in it
+mounts=/Users/wsm/Linux   # where the WebDAV share is mounted; each share is a folder in it
+old_mounts=/Users/wsm/Windows   # earlier installs: links Quince made into it are migrated
 bin=$root/usr/local/wsmac/bin
 shims=$root/usr/local/wsmac/interop
 libexec=$root/usr/local/wsmac/libexec
@@ -67,13 +68,14 @@ install_payload wsmac_payload_plist "$root/Library/LaunchDaemons/com.wsmac.boot.
 wsmac_payload_shares() { printf '%s' "${WSMAC_SHARES-}"; }
 install_payload wsmac_payload_shares "$root/usr/local/wsmac/shares" 644 || exit 1
 
-# /Volumes/<name> -> /Users/wsm/Windows/<name> for each share. Only links named like the share
+# /Volumes/<name> -> /Users/wsm/Linux/<name> for each share (a link into the old /Users/wsm/Windows is ours too and moves). Only links named like the share
 # folder they point to are created, replaced or removed; anything else in /Volumes stays (G5).
 names=$(printf '%s' "${WSMAC_SHARES-}" | cut -f1)
 for path in "$root"/Volumes/* "$root"/Volumes/.[!.]* "$root"/Volumes/..?*; do   # dot names too (L3)
     [ -L "$path" ] || continue   # also skips an unmatched pattern
     name=${path##*/}
-    [ "$(readlink "$path")" = "$mounts/$name" ] || continue
+    r=$(readlink "$path")
+    [ "$r" = "$mounts/$name" ] || [ "$r" = "$old_mounts/$name" ] || continue
     printf '%s\n' "$names" | grep -Fxq -- "$name" && continue
     $sudo rm -f "$path"
 done
@@ -82,7 +84,8 @@ printf '%s\n' "$names" | while IFS= read -r name; do
     link=$root/Volumes/$name
     if [ -e "$link" ] || [ -L "$link" ]; then
         [ -L "$link" ] || continue   # a real volume with the same name: leave it
-        [ "$(readlink "$link")" = "$mounts/$name" ] || continue
+        r=$(readlink "$link")
+        [ "$r" = "$mounts/$name" ] || [ "$r" = "$old_mounts/$name" ] || continue
     fi
     $sudo ln -sfn "$mounts/$name" "$link" || exit 1
 done || exit 1

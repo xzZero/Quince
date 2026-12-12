@@ -69,7 +69,7 @@ grep -q "\"LW4=\",\"$odd64\"" "$base/stdin" || { echo "FAIL odd args body: $(cat
 # C2's link of the same name passes. readlink is a stub here (this host has no /Volumes).
 cat > "$base/bin/readlink" <<'EOF'
 #!/bin/sh
-case $1 in /Volumes/WSMac-share) printf '/Users/wsm/Windows/WSMac-share\n' ;; /Volumes/E) printf '/elsewhere\n' ;; *) exit 1 ;; esac
+case $1 in /Volumes/WSMac-share) printf '/Users/wsm/Linux/WSMac-share\n' ;; /Volumes/E) printf '/elsewhere\n' ;; *) exit 1 ;; esac
 EOF
 chmod +x "$base/bin/readlink"
 rm -f "$base/args"

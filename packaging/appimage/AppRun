@@ -4,8 +4,8 @@
 # its pid is quinced.service's MainPID. Test hooks: QUINCE_TEST_UNAME, QUINCE_TEST_SYSFS, QUINCE_TEST_DEV.
 set -u
 # M9: an inherited APPDIR counts only when it is this AppRun's own directory (the runtime sets it so).
-# APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode) and so reach the
-# host tools it starts; none of them reads them (L-806).
+# APPIMAGE, APPDIR, ARGV0 and OWD stay set for quinced (APPIMAGE marks AppImage mode); spawn_owned and
+# spawn_detached remove them for every host tool quinced starts (L-806).
 self=$(dirname "$(readlink -f "$0")")
 [[ -n ${APPDIR:-} && $APPDIR -ef $self ]] || APPDIR=$self
 export APPDIR
@@ -47,7 +47,7 @@ app_dir=$data_home/quince/app
 dest=$app_dir/Quince.AppImage
 bindir=${HOME:-}/.local/bin
 unit_file=$config_home/systemd/user/$unit
-desktop_file=$data_home/applications/quince-manager.desktop
+desktop_file=$data_home/applications/io.github.xzzero.Quince.desktop
 links="quince quince-debug quince-launch quince-manager"
 
 sctl() { systemctl --user "$@"; }
@@ -64,10 +64,11 @@ do_check() {
   chk_lib libvulkan.so.1 libvulkan1
   chk_lib libwebkitgtk-6.0.so.4 libwebkitgtk-6.0-4
   chk_lib libadwaita-1.so.0 libadwaita-1-0
+  chk_lib libxkbcommon.so.0 libxkbcommon0
   # I1: every other host library the bundle needs (build-appimage.sh lists them); a missing one stops QEMU loading.
   local n
   while read -r n; do
-    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0) continue ;; esac
+    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0|libxkbcommon.so.0) continue ;; esac
     grep -qF -- "$n (" <<<"$libs" || row MISSING "$n (a host library the bundle needs: install your distribution's package for it)"
   done < <(cat "$APPDIR/usr/share/quince/host-libs.txt" 2>/dev/null)
   if [[ -x /usr/bin/ssh ]]; then row OK /usr/bin/ssh; else row MISSING /usr/bin/ssh; pkgs+=(openssh-client); fi
@@ -120,7 +121,7 @@ do_install() {
       elif [[ $line == NoNewPrivileges=yes ]] && fuse_ok; then :
       else printf '%s\n' "$line"; fi
     done <"$tpl"; } >"$unit_file" || { bail; return 1; }
-  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || { bail; return 1; }
+  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=io.github.xzzero.Quince\n' "$dest" >"$desktop_file" || { bail; return 1; }
   for f in "$APPDIR"/usr/share/icons/hicolor/*/apps/quince.png; do
     [[ -f $f ]] || continue
     sz=${f#"$APPDIR"/usr/share/icons/hicolor/}; sz=${sz%%/*}
@@ -163,7 +164,7 @@ do_uninstall() {
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
   done
-  for n in "$unit_file" "$desktop_file" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
+  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
   rm -f "$data_home"/icons/hicolor/*/apps/quince.png
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload

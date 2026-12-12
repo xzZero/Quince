@@ -156,11 +156,13 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/window_focus.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/wayland_display.hpp` | builds | P3 | new in P3 W0: `resolve_wayland_display` |
 | `src/wsm-runtime/include/wsm/wayland_host.hpp` | builds | P3 | new in P3 W1: `WaylandHost`, `FramePacer`, `ShmRing`, `SurfaceQueue` |
+| `src/wsm-runtime/include/wsm/text_route.hpp` | builds | P6 | new in P6 N2a: host keys to QEMU keys or text (`route_key`, `TextKeys`, `TextInputBatch`) |
 | `src/wsm-runtime/include/wsm/clipboard_bridge.hpp` | builds | P3 | new in P3 W5: `pick_text_mime`, `ClipboardEcho`, `deliver_selection` (capped pipe read), `kClipboardMax`, the clipboard-off flag |
 | `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
 | `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
 | `tests/quince-t2-lane-tests.sh` | builds | P4 | new in P4 T0: stub-based tests of quince-t2-lane.sh |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
+| `tests/wsmac_text_route_tests.cpp` | builds | P6 | new in P6 N2a |
 | `src/quince-manager/` | builds | P3 | new in P3 M1: `quince-manager` (WebKitGTK 6, libadwaita) and its display-free `quince-manager-logic`; replaces `wsm_manager_launcher.cpp` |
 | `tests/quince_manager_tests.cpp` | builds | P3 | new in P3 M1: proxy checks, navigation, bridge, L-326 quit marker and wait |
 | `src/wsm-runtime/include/wsm/window_pixels.hpp` | builds | P0 | |

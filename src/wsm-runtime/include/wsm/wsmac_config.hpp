@@ -34,7 +34,8 @@ struct PortRule {
 };
 inline constexpr size_t kMaxPortRules = 64;   // each rule is a QEMU listener; keep them bounded
 
-// [experimental] (beta): features not tested on a real VM yet; all off by default. Read at the next start.
+// [experimental] (beta): features not tested on a real VM yet; all off by default. textInput and horizontalScroll
+// are read when Quince connects to the desktop (wsmd.cpp), quietWatcher at the next macOS start.
 struct Experimental {
     bool text_input = false;         // textInput: typed text follows the Linux layout and IBus (P6 N2a/N2b)
     bool horizontal_scroll = false;  // horizontalScroll: sideways scroll reaches macOS as Shift + scroll (P6 N1b)
@@ -274,7 +275,7 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"keyboard.capsLock", true},
     {"keyboard.translateShortcuts", true},
     {"keyboard.captureSystemKeys", true},
-    {"experimental.textInput", false},     // read when macOS starts
+    {"experimental.textInput", false},     // textInput, horizontalScroll: read when Quince connects to the desktop
     {"experimental.horizontalScroll", false},
     {"experimental.quietWatcher", false},
 };

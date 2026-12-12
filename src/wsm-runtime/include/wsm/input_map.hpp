@@ -32,12 +32,18 @@ inline WheelSteps wheel_steps(float& rem_x, float& rem_y, float dx, float dy) {
 // QEMU's usb-tablet reports wheel-up as a positive HID wheel, and macOS's natural scrolling (its
 // default) reverses that, so the default (traditional) mode sends the opposite vertical button
 // and the wheel scrolls as on Linux. The usb-tablet drops wheel-left/right (hw/input/hid.c, no AC
-// Pan in its report), so horizontal is never reversed in macOS and stays as it is.
-// shortcut: x is not flipped; revisit if L-601's fix makes horizontal reach macOS.
+// Pan in its report): with [experimental] horizontalScroll on, horizontal_wheel sends them as
+// Shift + vertical wheel instead (P6 N1b); off, wheel-left/right are sent and never arrive.
+// shortcut: Shift + wheel is macOS's sideways scroll, not a real pan; use AC Pan if QEMU's tablet gains it.
 inline const char* wheel_button(bool vertical, int n, bool natural) {
     if (!vertical) return n > 0 ? "wheel-right" : "wheel-left";
     return (n > 0) == natural ? "wheel-up" : "wheel-down";
 }
+
+// P6 N1b: a horizontal step (n > 0 = right) as Shift + the vertical button; right scrolls the
+// way down does in the current mode.
+struct WheelPress { const char* button; bool shift; };
+inline WheelPress horizontal_wheel(int n, bool natural) { return {wheel_button(true, -n, natural), true}; }
 
 // The QEMU key code for a Linux evdev key (the physical key, no Mac-side swap: KeyMapper does
 // that); empty for keys the guest does not get.
@@ -130,8 +136,9 @@ public:
     KeyboardMap map;
 
     // held(code): is this evdev key down now (the runtime tracks it: Wayland has no global key state).
-    std::vector<QKey> key(uint32_t code, bool down, const std::function<bool(uint32_t)>& held) {
-        const std::string q = map_evdev_to_qcode(map, code);
+    // qcode: the key to send instead of the positional one (N2a: a shortcut on the layout's own letter).
+    std::vector<QKey> key(uint32_t code, bool down, const std::function<bool(uint32_t)>& held, const std::string& qcode = {}) {
+        const std::string q = qcode.empty() ? map_evdev_to_qcode(map, code) : qcode;
         if (q.empty()) return {};
         // Only letters can be shortcut keys, and every letter's code is below 256.
         const bool shortcut = code < 256 && q.size() == 1 && std::string_view("cvxzasfwtnq").find(q[0]) != std::string_view::npos;

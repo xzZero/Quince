@@ -162,7 +162,17 @@
             </select>
           </div>
           <div class="row">
-            <div><div class="row-title" id="t-accent">Accent colour</div><div class="row-sub" id="d-accent">Used for switches, main buttons and the selected page.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <div><div class="row-title" id="t-style">Style</div><div class="row-sub" id="d-style">The Manager's colours, in light and dark. Mac app windows keep their own look.</div><span class="badge" data-applies="now">Applies now</span></div>
+            <select id="style-select" aria-labelledby="t-style" aria-describedby="d-style">
+              <option value="orchard">Orchard</option>
+              <option value="pear">Pear</option>
+              <option value="graphite">Graphite</option>
+              <option value="evergreen">Evergreen</option>
+              <option value="high-contrast">High contrast</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-accent">Accent colour</div><div class="row-sub" id="d-accent">Used for switches, main buttons and the selected page. With a style other than Orchard, GNOME accent keeps the style's own.</div><span class="badge" data-applies="now">Applies now</span></div>
             <select id="accent-select" aria-labelledby="t-accent" aria-describedby="d-accent">
               <option value="system">GNOME accent</option>
               <option value="#3584e4">Blue</option>
@@ -437,7 +447,7 @@
 
           <h3 class="group-title">Shared folders</h3>
           <div class="row">
-            <div><div class="row-title">Shared folders in macOS</div><div class="row-sub">Shared folders are in Finder under Windows/Quince-share. Drag files from Files onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
+            <div><div class="row-title">Shared folders in macOS</div><div class="row-sub">Shared folders are in Finder under Linux/Quince-share. Drag files from Files onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
             <button class="btn" id="open-shared">Show in Finder</button>
           </div>
           <div id="share-drives"></div>

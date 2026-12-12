@@ -2,6 +2,8 @@
 # P8 A2: packaging/appimage/AppRun on a fake APPDIR with stub binaries and a stub systemctl.
 # Everything lives under $TMPDIR; nothing touches the real ~/.local or systemd.
 set -u
+# The caller's Quince and XDG locations must never reach AppRun: `uninstall --purge` deletes QUINCE_ROOT.
+unset QUINCE_ROOT XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
 root=${1:-.}
 AR=$root/packaging/appimage/AppRun
 rc=0
@@ -33,7 +35,7 @@ cat >"$t/bin/ldconfig" <<'LC'
 cat "$T/ldconf"
 LC
 chmod +x "$t/bin/systemctl" "$t/bin/ldconfig"
-printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
+printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n\tlibxkbcommon.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 for c in 0:0x8086 1:0x10de; do mkdir -p "$t/sys/class/drm/card${c%%:*}/device"; echo "${c#*:}" >"$t/sys/class/drm/card${c%%:*}/device/vendor"; done
 : >"$t/dev/kvm"; : >"$t/dev/udmabuf"
 DEST=$H/.local/share/quince/app/Quince.AppImage
@@ -126,7 +128,7 @@ ar XDG_RUNTIME_DIR="$R" -- stop-post >/dev/null; [[ ! -s $t/fuselog ]] || fail "
 rm -rf "$R" "$M" "$t/fuselog"
 rm -f "$t/dev/fuse" "$t/bin/fusermount3"; ar -- install >/dev/null
 for n in quince quince-debug quince-launch quince-manager; do [[ $(readlink "$H/.local/bin/$n") == "$DEST" ]] || fail "symlink $n"; done
-grep -q "Exec=$DEST quince-manager" "$H/.local/share/applications/quince-manager.desktop" || fail desktop
+grep -q "Exec=$DEST quince-manager" "$H/.local/share/applications/io.github.xzzero.Quince.desktop" || fail desktop
 [[ -f $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail icon
 [[ $(cat "$DEST") == "$(cat "$t/src.AppImage")" && -x $DEST ]] || fail "installed copy"
 has "$out" "MISSING\|OK" install-runs-check
@@ -151,7 +153,7 @@ rm -f "$H/.local/bin"/quince*
 UD="$t/dä-ü"; ar XDG_DATA_HOME="$UD" -- install >/dev/null; code=$?
 [[ $code == 0 ]] || fail "unicode install exit $code"
 grep -qxF "ExecStart=$UD/quince/app/Quince.AppImage quinced" "$U" || fail "unicode ExecStart: $(grep ExecStart "$U")"
-grep -qxF "Exec=$UD/quince/app/Quince.AppImage quince-manager" "$UD/applications/quince-manager.desktop" || fail "unicode Exec"
+grep -qxF "Exec=$UD/quince/app/Quince.AppImage quince-manager" "$UD/applications/io.github.xzzero.Quince.desktop" || fail "unicode Exec"
 printf '[Service]\nExecStart=@QUINCED_PATH@' >"$A/usr/share/quince/quinced.service.in"   # no trailing newline
 ar XDG_DATA_HOME="$UD" -- install >/dev/null; grep -qxF "ExecStart=$UD/quince/app/Quince.AppImage quinced" "$U" || fail "no-newline template"
 cp "$root/packaging/systemd/quinced.service.in" "$A/usr/share/quince/"
@@ -173,7 +175,7 @@ printf '[Desktop Entry]\nName=foreign\n' >"$H/.local/share/applications/quince.f
 [[ $code == 0 ]] || fail "uninstall exit $code: $out"
 [[ -e $H/.local/share/quince/vms/x ]] || fail "uninstall removed data"
 [[ $(readlink "$H/.local/bin/quince") == /elsewhere ]] || fail "foreign link removed"
-[[ ! -e $H/.local/bin/quince-manager && ! -e $DEST && ! -e $U && ! -e $H/.local/share/applications/quince-manager.desktop && ! -e $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail "uninstall left files"
+[[ ! -e $H/.local/bin/quince-manager && ! -e $DEST && ! -e $U && ! -e $H/.local/share/applications/io.github.xzzero.Quince.desktop && ! -e $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail "uninstall left files"
 grep -q "disable" "$t/syslog" && grep -q "daemon-reload" "$t/syslog" || fail "uninstall systemctl calls"
 has "$out" "kept" uninstall-reports
 # uninstall_integrate_remove (M6): the ssh entry goes, and the launchers quinced wrote; a foreign file stays.
@@ -197,6 +199,7 @@ out=$(ar -- uninstall --purge --yes); code=$?
 printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 out=$(ar -- check); code=$?
 has "$out" "sudo apt install .*libwebkitgtk-6.0-4" check-apt; has "$out" "MISSING.*libwebkitgtk-6.0.so.4" check-missing
+has "$out" "sudo apt install .*libxkbcommon0" check-apt-xkb; has "$out" "MISSING.*libxkbcommon.so.0" check-missing-xkb   # P6 N2a
 grep -q wl-clipboard <<<"$out" && fail "check names wl-clipboard"
 # check_host_libs (I1): every host library the bundle lists is checked; only the missing one is reported.
 printf 'libz.so.1\nlibquincetest.so.9\nlibvulkan.so.1\n' >"$A/usr/share/quince/host-libs.txt"

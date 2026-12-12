@@ -66,6 +66,16 @@ async function wizard(state) {
     await w.button("Check").click(); await settle();
     check(w.exposed.S.step === "access" && w.status().startsWith("Quince can't check this right now"), "unknown: " + w.status());
   }
+  {   // the wizard honours the Manager's style: data-style for the four, none for Orchard or an unknown name
+    for (const [style, want] of [["evergreen", "evergreen"], ["orchard", undefined], ["fluent", undefined]]) {
+      const w = load(file, { fetch: async (url) => reply(url.endsWith("/api/settings/theme") ? { theme: "light", accent: "system", accent_system: "#3584e4", style } : {}),
+        before: (doc) => { for (const st of ["welcome", "runtime", "review", "install"]) { const li = doc.createElement("li"); li.dataset.step = st; doc.getElementById("steps").appendChild(li); } } });
+      await settle();
+      const root = w.document.documentElement;
+      check(root.dataset.style === want && root.dataset.theme === "light", `setup style ${style}: ${root.dataset.style}`);
+      check((root.style._props["--accent"] === undefined) === (want !== undefined), `setup style ${style}: a style keeps its accent, Orchard takes GNOME's: ${root.style._props["--accent"]}`);
+    }
+  }
   const src = require("fs").readFileSync(file, "utf8");
   check(/s\.state === "ready"\) \{ setTimeout\(\(\) => go\("access"\)/.test(src), "a finished setup goes to the access step");
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
