@@ -100,6 +100,23 @@ badp=$(printf "b:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\
 bash $chk policy-ok <<<"$good"$'\n'"${good/a:/c:}" >/dev/null || fail "policy: two good packages rejected"
 out=$(bash $chk policy-ok <<<"$good"$'\n'"$badp") && fail "policy: bad second package accepted"; grep -qx "bad: b" <<<"$out" || fail "policy: the bad package is not named: $out"
 
+# SDL: every backend the wrapper turns on has its dev packages in build-deps-apt.txt (CI has only that list).
+wr=$root/scripts/cmake-sdl-wrapper.sh; deps=$root/scripts/build-deps-apt.txt
+mapfile -t _on < <(grep -o "\-DSDL_[A-Z0-9_]*=ON" "$wr" | sed "s/^-DSDL_//; s/=ON$//" | sort -u)
+[[ ${#_on[@]} -ge 6 ]] || fail "sdl wrapper: backends not pinned"
+for b in "${_on[@]}"; do
+  case $b in
+    X11) need="libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libgl-dev" ;;
+    WAYLAND) need="libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev libgles-dev" ;;
+    WAYLAND_LIBDECOR) need="libdecor-0-dev" ;;
+    KMSDRM) need="libdrm-dev libgbm-dev" ;;
+    DBUS) need="libdbus-1-dev" ;;
+    IBUS) need="libibus-1.0-dev" ;;
+    *) fail "sdl wrapper: backend $b has no package mapping in the test"; continue ;;
+  esac
+  for p in $need; do grep -qx "$p" "$deps" || fail "sdl backend $b: $p missing from build-deps-apt.txt"; done
+done
+
 # The checked-in files.
 m=$root/packaging/qemu-manifest.json
 jq -e . "$m" >/dev/null || fail "qemu-manifest.json is not JSON"
