@@ -208,7 +208,7 @@ inline std::optional<nlohmann::json> run_job(const std::string& path, const nloh
     const Reply started = request("POST", path, token, body.dump(), left_ms(), port);
     if (start_status) *start_status = started.status;
     const auto reply = nlohmann::json::parse(started.body, nullptr, false);
-    if (started.status == 0|| reply.is_discarded()) return std::nullopt;
+    if (started.status == 0 || reply.is_discarded()) return std::nullopt;
     if (started.status != 202 || !reply.contains("job")) return reply;
     const std::string status_path = "/api/jobs?id=" + std::to_string(reply["job"].get<uint64_t>());
     while (left_ms() > 0) {

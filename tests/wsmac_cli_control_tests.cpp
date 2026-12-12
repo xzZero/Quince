@@ -219,7 +219,9 @@ static int run() {
         }});
     router.add({"POST", "/api/instances/clone", [&](const HttpRequest& r, const nlohmann::json& j) {   // P4 C1
         record(r);
-        if (j.value("new_name", "") == "busy") return json_response(409, {{"ok", false}, {"error", "An instance named busy exists."}});
+        if (j.value("new_name", "") == "busy") return json_response(409, {{"ok", false}, {"error", "Busy, try again."}});
+        if (j.value("new_name", "") == "taken") return json_response(409, {{"ok", false}, {"error", "An instance named taken exists."}});
+        if (j.value("new_name", "") == "down") return json_response(503, {{"ok", false}, {"error", "Busy, try again."}});
         return json_response(200, {{"ok", true}});
     }});
     router.add({"GET", "/api/instances/snapshots", [&](const HttpRequest& r, const nlohmann::json&) {
@@ -376,7 +378,9 @@ static int run() {
         auto ex = ctl({"--export", "a", "rel.tar"}, tok, port);
         std::filesystem::current_path(saved);
         CHECK(ex.rc == 0 && nlohmann::json::parse(last_body).at("file") == (std::filesystem::absolute(w) / "rel.tar").string());
-        CHECK(ctl({"--clone", "a", "busy"}, tok, port).rc == 5);
+        CHECK(ctl({"--clone", "a", "busy"}, tok, port).rc == 5 && ctl({"--clone", "a", "down"}, tok, port).rc == 5);
+        CHECK(ctl({"--clone", "a", "taken"}, tok, port).rc == 1);   // another 409 is a refusal
+        CHECK(ctl({"-l"}, tok, free_port()).rc == 255 && ctl({"-l", "-o"}, tok, free_port()).rc == 255 && ctl({"--shutdown"}, tok, free_port()).rc == 255);
         CHECK(ctl({"--clone", "a", "b"}, tok, port).rc == 0);
         CHECK(ctl({"--snapshot", "a"}, tok, free_port()).rc == 255);
         std::filesystem::remove_all(w);
@@ -385,7 +389,7 @@ static int run() {
     {   // P3 L1
         auto lv = ctl({"-l", "-v"}, tok, port);
         CHECK(lv.rc == 0 && has(lv.out, "  NAME            STATE      MACOS      GPU\n"));
-        CHECK(has(lv.out, "* wsmac-default   Running    tahoe      \n") && has(lv.out, "  sonoma-2        Stopped    sonoma     \n"));
+        CHECK(has(lv.out, "* wsmac-default   Running    tahoe\n") && has(lv.out, "  sonoma-2        Stopped    sonoma\n"));
         auto l = ctl({"-l"}, tok, port);
         CHECK(l.rc == 0 && has(l.out, "* wsmac-default\n") && has(l.out, "  sonoma-2\n") && !has(l.out, "Running"));
         auto on = ctl({"--list", "--online"}, tok, port);
@@ -621,7 +625,7 @@ static int run() {
     }
 
     auto down = ctl({"--status"}, tok, port);
-    CHECK(down.rc == 1 && has(down.err, std::to_string(port)));
+    CHECK(down.rc == 255 && has(down.err, std::to_string(port)));
     auto ver_down = ctl({"--version"}, tok, port);                 // works without the service
     CHECK(ver_down.rc == 0 && has(ver_down.out, "Quince version: 0.1.0") && !has(ver_down.out, "quinced"));
 
