@@ -78,6 +78,13 @@ bash $chk policy-ok <<<"$src" && fail "policy: dpkg-status-only version accepted
 bash $chk policy-ok <<<"${src/Candidate: 2/Candidate: 3}" && fail "policy: installed != candidate accepted"
 printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n        500 http://s/ noble/main amd64 Packages\n" | bash $chk policy-ok || fail "policy: snapshot-sourced version rejected"
 
+# closure: only packages dpkg reports installed (an uninstalled alternative such as make must not be installed beside make-guile).
+printf '#!/bin/sh\nshift 3; for p; do case $p in make) echo "un \t$p";; *) echo "ii \t$p";; esac; done\n' >$t/fake-dpkg-query; chmod +x $t/fake-dpkg-query
+echo build-essential >$t/pkgs
+c=$(DPKG_QUERY=$t/fake-dpkg-query bash $chk closure $t/pkgs) || fail "closure: failed"
+grep -qx gcc <<<"$c" || fail "closure: an installed package is missing"
+grep -qx make <<<"$c" && fail "closure: a package dpkg does not have installed is kept"
+
 # Batched policy: two packages in one output, the second one bad, is named; both good passes.
 good=$(printf "a:\n  Installed: 1\n  Candidate: 1\n  Version table:\n *** 1 500\n        500 http://s/ noble/main amd64 Packages\n        100 /var/lib/dpkg/status\n")
 badp=$(printf "b:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://s/ noble/main amd64 Packages\n")

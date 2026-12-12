@@ -21,7 +21,9 @@ closure() {
   local out
   out=$(apt-cache depends --recurse --installed --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances $(cat "${1:?PKGLIST}")) \
     || { echo "apt-cache depends failed" >&2; return 1; }
-  grep -E '^[a-z0-9]' <<<"$out" | sort -u
+  # Alternatives (make | make-guile) and virtual names appear in the walk too: keep only packages dpkg has installed,
+  # or installing the closure asks for both of two conflicting alternatives.
+  grep -E '^[a-z0-9]' <<<"$out" | sort -u | xargs -r "${DPKG_QUERY:-dpkg-query}" -W -f='${db:Status-Abbrev}\t${Package}\n' 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ { print $2 }'
 }
 case ${1:-} in
   lists)
