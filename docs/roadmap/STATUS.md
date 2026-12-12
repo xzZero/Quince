@@ -97,7 +97,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P5 | W1 | Sleep ledger (ported in P1, T1 done; T2 in W2 Step 8, deferred) | done (T1) | 6706aed | 2026-12-12 |
 | P5 | W3 | `first_run_work_may_start` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
 | P5 | W4 | `should_relaunch` (ported in P3, T1 done; T2 in Z1) | done (T1) | 6706aed | 2026-12-12 |
-| P5 | H1 | Linux quince-bench, P1-c T2 re-check (Step 7), `wsmac-main` thread name, `env.latency_end` | todo | - | 2026-12-12 |
+| P5 | H1 | Linux quince-bench, P1-c T2 re-check (Step 7), `wsmac-main` thread name, `env.latency_end` | done (T1); Step 7 T2 pending (queued behind the alpha); wsmac_storage_move_tests deferred to a quiet host (Z1) | e579e1b | 2026-12-12 |
 | P5 | H2 | Baseline benchmark (T2, alone) | todo | - | 2026-12-12 |
 | P5 | K1 | Disk layout, cache and aio on the HDD | todo | - | 2026-12-12 |
 | P5 | D2 | Idle CPU of the guest watcher | todo | - | 2026-12-12 |
