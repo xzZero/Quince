@@ -43,6 +43,10 @@
     {
       "name": "reims-ctl-kernel70.patch",
       "sha256": "91e858d2c71ee2dce7f461f01dbb642b1c54fd53b59c029068ea49aeae7a53b8"
+    },
+    {
+      "name": "reims-ctl-scope-off.patch",
+      "sha256": "239b6cf4feb486cad6d4699eb1bd0ca880a5ab1735888288e71c5b3f0158bad3"
     }
   ],
   "stripped_sha256": "d603d9800bf122f78ef8d63dff26c8bd39233037142cf83ee291cc221392849d",

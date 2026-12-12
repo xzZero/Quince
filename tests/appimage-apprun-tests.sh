@@ -12,7 +12,7 @@ trap 'rm -rf "$t"' EXIT
 
 A=$t/appdir; H=$t/home; mkdir -p "$A/usr/bin" "$A/usr/share/quince" "$A/usr/share/icons/hicolor/48x48/apps" "$t/bin" "$H" "$t/sys/class/drm" "$t/dev"
 for n in quince quinced quince-manager quince-launch quince-debug; do
-  printf '#!/bin/sh\necho "STUB %s $*"\necho "K70=${QUINCE_REIMS_KERNEL_70-unset} LD=${LD_LIBRARY_PATH-unset} QEMU=${REIMS_CTL_QEMU-unset}"\necho $$ >"${PIDFILE:-/dev/null}"\n' "$n" >"$A/usr/bin/$n"
+  printf '#!/bin/sh\necho "STUB %s $*"\necho "K70=${QUINCE_REIMS_KERNEL_70-unset} LD=${LD_LIBRARY_PATH-unset} QEMU=${REIMS_CTL_QEMU-unset} SCOPE=${REIMS_CTL_SCOPE-unset}"\necho $$ >"${PIDFILE:-/dev/null}"\n' "$n" >"$A/usr/bin/$n"
   chmod +x "$A/usr/bin/$n"
 done
 cp "$root/packaging/systemd/quinced.service.in" "$A/usr/share/quince/"
@@ -74,6 +74,8 @@ rm -rf "$t/sys/class/drm/card2"
 # apprun_no_ld_library_path
 has "$(ar ARGV0=quince -- )" "LD=unset" no-ld
 has "$(ar ARGV0=quince -- )" "QEMU=$A/usr/lib/quince/runtime/bin/qemu-system-x86_64" qemu-env
+has "$(ar ARGV0=quinced -- )" "SCOPE=off" scope-off-for-quinced
+has "$(ar ARGV0=quinced REIMS_CTL_SCOPE=on -- )" "SCOPE=off" scope-off-wins
 
 # install_unit_execstart
 mkdir -p "$(dirname "$DEST")"; echo old >"$DEST"; 

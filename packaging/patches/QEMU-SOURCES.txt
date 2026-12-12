@@ -41,6 +41,10 @@ reims-ctl (built from reims-vgpu 3731afd): reims-ctl-kernel70.patch
   reims-ctl-kernel70.patch 91e858d2c71ee2dce7f461f01dbb642b1c54fd53b59c029068ea49aeae7a53b8
   (Quince L-001: with QUINCE_REIMS_KERNEL_70=1, reims-ctl accepts Linux below 7.2 for a non-AMD GPU and
   says so in doctor. SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms))
+  reims-ctl-scope-off.patch 239b6cf4feb486cad6d4699eb1bd0ca880a5ab1735888288e71c5b3f0158bad3
+  (Quince P8: with REIMS_CTL_SCOPE=off, reims-ctl starts QEMU as a plain child of the caller, not in a systemd user
+  scope: the AppImage's QEMU runs from quinced's FUSE mount and must end with quinced. SPDX-License-Identifier:
+  GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's terms))
 
 Build helpers (part of the corresponding source): scripts/cmake-sdl-wrapper.sh: SDL3's configure gets
 -DSDL_X11_XTEST=OFF (QEMU does not use SDL's X11 window; no libxtst-dev needed). SPDX-License-Identifier: Apache-2.0
