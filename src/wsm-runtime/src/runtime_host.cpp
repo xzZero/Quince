@@ -217,7 +217,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         fs::rename((fs::path(vm_dir()) / "qemu.pid").string(), (fs::path(vm_dir()) / "qemu.pid.stale-").string() + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), ec);
         if (ec) { err = "WSMac couldn't preserve the stale runtime process record."; return false; }
     }
-    // L-05: changed memory must fit in the host's free memory and swap, or QEMU fails with a bare error.
+    // L-05: changed memory must fit in the host's available RAM (MemAvailable), or QEMU fails with a bare error.
     const uint64_t want_mib = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{}).memory_mib;
     uint64_t last_mib = 0;
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
@@ -306,8 +306,9 @@ void RuntimeHost::apply_profile() {
         if (w.rfind("runtime.graphics", 0) == 0 && !graphics_warned.exchange(true))
             append_log(runtime_log(root_), "quince.conf: " + w + "\n");
     // K5: the instance's macOS decides whether reims Metal works (Tahoe), else the fallback display.
-    std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
-    if (graphics != cfg.runtime_graphics)   // P4 V2: once per start, why reims Metal is off
+    const MacosProfile* profile = macos_profile(instance_macos(current()));
+    std::string graphics = graphics_for(profile, cfg.runtime_graphics);
+    if (!profile || !profile->reims_metal)   // P4 V2, L-403: each start says why reims Metal is off, whatever the config says
         append_log(runtime_log(root_), instance_macos_name(current()) + " has no reims GPU driver; using the fallback display.\n");
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {

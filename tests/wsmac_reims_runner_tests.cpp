@@ -264,6 +264,10 @@ int main(int argc, char** argv) {
         CHECK(set_at != npos && l.find("start seq-1") != npos && set_at < l.find("start seq-1"));
         const std::string why = "macOS Sequoia has no reims GPU driver; using the fallback display.";
         CHECK(l.find(why) != npos && l.find(why) == l.rfind(why));
+        conf("vmware-svga");   // final review I5: the log fires for Sequoia even when the config already says vmware-svga
+        l = start_instance("seq-2", "sequoia");
+        CHECK(l.find(why) != npos && l.find(why) == l.rfind(why));
+        conf("reims-vgpu");
         l = start_instance("tahoe-c", "tahoe");
         CHECK(l.find("--graphics vmware-svga") == npos && l.find("start tahoe-c") != npos && l.find("no reims GPU driver") == npos);
         unsetenv("XDG_CONFIG_HOME");

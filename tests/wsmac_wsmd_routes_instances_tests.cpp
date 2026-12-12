@@ -293,8 +293,9 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         const bool clone_refused = in_setup(clone(R"({"name":"quince-default","new_name":"clone-2"})"));
         const bool export_refused = in_setup(post("/api/instances/export", json{{"name", "quince-default"}, {"file", (base / "setup.tar").string()}}.dump()));
         const bool unregister_refused = in_setup(post("/api/instances/unregister", R"({"name":"quince-default"})"));
+        const bool list_refused = in_setup(router.dispatch(req("GET", "/api/instances/snapshots?name=quince-default", H)));   // final review M7
         fs::remove(setup_mark);
-        CHECK(snap_refused && clone_refused && export_refused && unregister_refused && calls.empty());
+        CHECK(snap_refused && clone_refused && export_refused && unregister_refused && list_refused && calls.empty());
         auto listed = json::parse(router.dispatch(req("GET", "/api/instances/snapshots?name=quince-default", H)).body);
         CHECK(listed.at("ok") == true && listed.at("snapshots").empty() && calls.size() == 1 && calls[0].rfind("snapshot -l ", 0) == 0);
         const auto taken = clone(R"({"name":"quince-default","new_name":"sonoma"})");   // reims-ctl lists sonoma
@@ -345,17 +346,24 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         setenv("REIMS_CTL_CONFIG_DIR", rc.c_str(), 1);
         const auto bad = wsm::runtime::vm_paths(root_path, "imp-bad");
         CHECK(!fs::exists(bad->vm_dir()) && !fs::exists(bad->config_dir()));   // I1: no empty config folder either
-        // In place: register_vm refuses a dir holding '; the user's files stay, Quince's folder goes.
-        const fs::path user_dir = base / "it's";
+        // In place: the registration fails; the user's files stay, Quince's folder goes.
+        const fs::path user_dir = base / "user-dir";
         make_vm(user_dir, "inp-bad", 54300);
+        setenv("REIMS_CTL_CONFIG_DIR", (base / "no-such-rc").c_str(), 1);
         const auto p = post("/api/instances/import-in-place", json{{"name", "inp-bad"}, {"dir", user_dir.string()}}.dump());
         CHECK(p.status == 202 && wait_for(p).at("result").value("ok", true) == false);
+        setenv("REIMS_CTL_CONFIG_DIR", rc.c_str(), 1);
         CHECK(fs::exists(user_dir / "vm.toml") && fs::exists(user_dir / "disk.qcow2") && fs::exists(user_dir / "OVMF_VARS.fd"));
         CHECK(!fs::exists(wsm::runtime::vm_paths(root_path, "inp-bad")->config_dir()));
     }
     {   // M1, M2, M4: bad paths and names answer 400 before a job.
         CHECK(post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "a\nb.tar").string()}}.dump()).status == 400);
         CHECK(post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "a\x7f.tar").string()}}.dump()).status == 400);
+        // Final review M1: register_vm refuses a ', so a path holding one is refused before any job.
+        const fs::path quoted = base / "it's";
+        make_vm(quoted, "inp-q", 54301);
+        CHECK(post("/api/instances/import-in-place", json{{"name", "inp-q"}, {"dir", quoted.string()}}.dump()).status == 400);
+        CHECK(post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "it's.tar").string()}}.dump()).status == 400);
         CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", "rel/dir"}}.dump()).status == 400);
         CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", (vms / "sonoma").string()}}.dump()).status == 400);
         CHECK(post("/api/instances/import", json{{"name", "imp-x"}, {"file", e_tar.string()}, {"dir", (vms / "imp-y").string()}}.dump()).status == 400);
@@ -393,6 +401,29 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(l.at("instances").size() == 6);   // quince-default, sonoma, imp-1, inp-1, imp-2, cl-1
         for (const auto& i : l.at("instances"))   // P4 V2: the clone of a Tahoe instance keeps reims Metal
             if (i.at("name") == "cl-1") CHECK(i.value("graphics", "") == "reims-vgpu");
+    }
+    {   // Final review I1: an in-place import without wsmac-instance.json keeps the macos record seeded before it.
+        const fs::path dir = base / "in-place-seq";
+        make_vm(dir, "inp-seq", 54400);
+        const auto seq = *wsm::runtime::vm_paths(root_path, "inp-seq");
+        fs::create_directories(seq.config_dir());
+        std::ofstream(seq.config_dir() / "macos") << "sequoia\n";
+        CHECK(job_ok(post("/api/instances/import-in-place", json{{"name", "inp-seq"}, {"dir", dir.string()}}.dump())));
+        CHECK(wsm::runtime::recorded_macos(seq) == "sequoia");
+        // Parked V2 tests: /api/instances graphics for Sequoia, an unknown macOS, and [runtime] graphics = vmware-svga.
+        const auto graphics_of = [&](const std::string& name) {
+            const json l = json::parse(router.dispatch(req("GET", "/api/instances", H)).body);
+            for (const auto& i : l.at("instances"))
+                if (i.at("name") == name) return i.value("graphics", "") + "/" + i.value("macos", "");
+            return std::string("missing");
+        };
+        CHECK(graphics_of("inp-seq") == "vmware-svga/sequoia");
+        CHECK(graphics_of("inp-1") == "vmware-svga/unknown");   // in place, no record
+        CHECK(graphics_of("quince-default") == "reims-vgpu/tahoe");
+        fs::create_directories(base / "config" / "quince");
+        std::ofstream(base / "config" / "quince" / "quince.conf") << "[runtime]\ngraphics = vmware-svga\n";
+        CHECK(graphics_of("quince-default") == "vmware-svga/tahoe");
+        fs::remove(base / "config" / "quince" / "quince.conf");
     }
     return 0;
 }

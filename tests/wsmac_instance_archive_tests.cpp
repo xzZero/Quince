@@ -412,6 +412,16 @@ static int run(const fs::path& root) {
     const auto clone2 = *vm_paths(root, "clone-2");
     CHECK(!clone_instance(vm, clone2, broken, 54302, err) && err == "qemu-img couldn't copy the disk: full");
     CHECK(!fs::exists(clone2.vm_dir()) && !fs::exists(clone2.config_dir()));
+    // Parked V2 test: the clone records the source's slug: a default without a record is Tahoe; an unknown source records none.
+    const auto def = *vm_paths(root, "quince-default");
+    fs::create_directories(def.vm_dir());
+    for (const char* f : {"disk.qcow2", "opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd", "vm.toml"}) fs::copy_file(vm.vm_dir() / f, def.vm_dir() / f);
+    fs::remove(def.config_dir() / "macos");
+    const auto clone3 = *vm_paths(root, "clone-3");
+    CHECK(clone_instance(def, clone3, copy, 54303, err) && slurp(clone3.config_dir() / "macos") == "tahoe\n");
+    fs::remove(vm.config_dir() / "macos");   // src-1 is not the default: its macOS is unknown
+    const auto clone4 = *vm_paths(root, "clone-4");
+    CHECK(clone_instance(vm, clone4, copy, 54304, err) && !fs::exists(clone4.config_dir() / "macos"));
     return 0;
 }
 

@@ -214,9 +214,9 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (f == j.end() || !f->is_string() || f->get<std::string>().empty()) return std::nullopt;
         const std::filesystem::path p(f->get<std::string>());
         // run_reims splits qemu-img and tar arguments at '"' (split_reims_args): no path may hold one,
-        // nor NUL or another control character (M1).
+        // nor NUL or another control character (M1), nor ' (register_vm refuses it; final review M1).
         for (const unsigned char c : f->get<std::string>())
-            if (c == '"' || c < 0x20 || c == 0x7f) return std::nullopt;
+            if (c == '"' || c == '\'' || c < 0x20 || c == 0x7f) return std::nullopt;
         if (!p.is_absolute()) return std::nullopt;
         return p;
     };
@@ -331,16 +331,19 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                     if (in_place && !wsm::runtime::mark_in_place(vm, err))
                         return wsm::http::json_response(200, json{{"ok", false}, {"error", err}});
                     // L-320: the export's macOS, as setup records it; none when the export doesn't name a known one.
+                    // Final review I1: in place without wsmac-instance.json, a record already there (a T2 seed's) stays.
+                    const auto macos = wsm::runtime::exported_macos(dir);
+                    const bool keep_record = in_place && macos.empty();
                     std::error_code mec;
-                    std::filesystem::remove(vm.config_dir() / "macos", mec);
-                    if (const auto macos = wsm::runtime::exported_macos(dir); !macos.empty()) {
+                    if (!keep_record) std::filesystem::remove(vm.config_dir() / "macos", mec);
+                    if (!macos.empty()) {
                         std::filesystem::create_directories(vm.config_dir(), mec);
                         std::ofstream(vm.config_dir() / "macos") << macos << "\n";
                     }
                     json result = register_checked(name, dir);
                     if (!result.value("ok", false)) {   // M7 (A1 review): nothing of the failed import stays (I1: nor its config folder)
                         std::error_code ec;
-                        std::filesystem::remove(vm.config_dir() / "macos", ec);
+                        if (!keep_record) std::filesystem::remove(vm.config_dir() / "macos", ec);
                         if (in_place) {
                             std::filesystem::remove(wsm::runtime::in_place_mark(vm), ec);
                         } else {   // import_instance's own cleanup: the six members, then dir if now empty
@@ -383,6 +386,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!name || !wsm::runtime::valid_instance_name(*name)) return fail_with(400, "Bad Request", "Give an instance name.");
         if (!known(*name).listed) return fail_with(404, "Not Found", "No instance named " + *name + ".");
         if (wsm::runtime::running_instance(ctx.root) == name) return fail_with(409, "Conflict", "Stop " + *name + " first.");
+        if (setup_busy(ctx, *wsm::runtime::vm_paths(ctx.root, *name))) return fail_with(409, "Conflict", "macOS is still being set up.");   // final review M7
         std::vector<std::string> list;
         std::string err;
         if (!snapshot_list(*wsm::runtime::vm_paths(ctx.root, *name), qemu_img_tool(), list, err))
