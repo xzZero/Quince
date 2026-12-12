@@ -11,6 +11,8 @@
 // fd, so a symlink in a share never leads out of it or into a protected path.
 #include "wsm/share_policy.hpp"
 
+#include <sys/stat.h>
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -22,6 +24,10 @@
 #include <vector>
 
 namespace wsm::runtime {
+
+// COPY's source check on the opened fd (L-106): a regular file, the one `seen` (dev, ino) the path
+// check saw, and not hard-linked unless links_ok. The name may be swapped (MOVE) between the two.
+bool copy_source_ok(int fd, const struct stat& seen, bool links_ok);
 
 class WebDavServer {
 public:

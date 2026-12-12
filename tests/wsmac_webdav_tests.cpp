@@ -4,6 +4,7 @@
 #include "wsm/webdav_server.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -240,6 +241,16 @@ int main() {
     CHECK(status(get("/t/Quince-share/hl")) == 403);
     fs::remove(tmpA / "hl2");
     fs::remove(tmpA / "hl");
+    {   // L-106 review: COPY re-checks the opened fd, so a name swapped (MOVE) between its stat and open fails.
+        struct stat seen{}, other{};
+        CHECK(::stat((tmpA / "plain.txt").c_str(), &seen) == 0 && ::stat(home.c_str(), &other) == 0);
+        const int fd = ::open((tmpA / "plain.txt").c_str(), O_RDONLY | O_CLOEXEC);
+        CHECK(fd >= 0 && copy_source_ok(fd, seen, false) && !copy_source_ok(fd, other, true));   // another file: refused
+        fs::create_hard_link(tmpA / "plain.txt", tmp / "plain-link");                          // now hard-linked
+        CHECK(!copy_source_ok(fd, seen, false) && copy_source_ok(fd, seen, true));
+        fs::remove(tmp / "plain-link");
+        ::close(fd);
+    }
 
     // share_root_canonical
     CHECK(default_share_folder(root) == home / "Quince-share");

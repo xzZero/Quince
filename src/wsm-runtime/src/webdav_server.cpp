@@ -397,7 +397,7 @@ bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dn
     }
     if (!S_ISREG(st.st_mode) || (st.st_nlink > 1 && !links_ok)) return false;   // L-106: a hard link may be a protected file
     Fd in(openat(sdir, sname.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-    if (!in.ok()) return false;
+    if (!in.ok() || !copy_source_ok(in.fd, st, links_ok)) return false;
     Fd out(openat(ddir, dname.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777));
     return out.ok() && copy_bytes(in.fd, out.fd);
 }
@@ -508,6 +508,12 @@ bool dest_target(const Request& r, const std::string& token, const std::vector<S
 }
 
 } // namespace
+
+bool copy_source_ok(int fd, const struct stat& seen, bool links_ok) {
+    struct stat st{};
+    return ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_dev == seen.st_dev && st.st_ino == seen.st_ino &&
+           (st.st_nlink == 1 || links_ok);
+}
 
 WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
 WebDavServer::~WebDavServer() { stop(); }
