@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -437,6 +438,12 @@ wl_keyboard_listener make_keyboard_listener() {
     k.keymap = [](void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
         auto* h = static_cast<Impl*>(data);
         UniqueFd owned(fd);
+        // L1: a file shorter than `size` would SIGBUS on read, so check it before mapping.
+        struct stat sb{};
+        if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || size == 0 || ::fstat(fd, &sb) != 0 || sb.st_size < static_cast<off_t>(size)) {
+            if (!std::exchange(h->bad_keymap_logged, true)) std::fprintf(stderr, "keyboard: the compositor's keymap was not usable; keys go as positional keys\n");
+            return;
+        }
         void* map = format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size > 0 ? ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
         xkb_keymap* km = nullptr;
         if (map != MAP_FAILED) {
