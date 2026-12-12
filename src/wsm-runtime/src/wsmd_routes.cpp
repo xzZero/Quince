@@ -871,6 +871,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "pc-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
                     {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys},
+                    {"input.scrollDirection", cfg.scroll_natural ? "natural" : "traditional"},
                     {"experimental.textInput", cfg.experimental.text_input},
                     {"experimental.horizontalScroll", cfg.experimental.horizontal_scroll},
                     {"experimental.quietWatcher", cfg.experimental.quiet_watcher},
@@ -943,6 +944,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             case ConfResult::Saved: break;
         }
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
+        if (key == "input.scrollDirection" && ctx.apply_scroll) ctx.apply_scroll(value == "natural");   // WSMac B-6: at once
         if (key == "automount.allowHardLinks") ctx.share.set_allow_hard_links(value == "true");   // L-106: at once
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});

@@ -235,7 +235,9 @@ int main() {
         owner_events,
         [&] {   // a new host: the keyboard setting's shortcut inhibitor, then every open window on it
             if (quitting.load()) return;
-            streamer_p->set_keyboard(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).keyboard);
+            const auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+            streamer_p->set_keyboard(cfg.keyboard);
+            streamer_p->set_natural_scroll(cfg.scroll_natural);   // WSMac B-6 [input] scrollDirection
             streamer_p->start();
             streamer_p->rescale();
         });
@@ -256,6 +258,7 @@ int main() {
         streamer.rescale();
     };
     ctx.apply_keyboard = [&](const wsm::runtime::KeyboardMap& k) { streamer.set_keyboard(k); };
+    ctx.apply_scroll = [&](bool natural) { streamer.set_natural_scroll(natural); };
     ctx.pick_folder = [] { return wsm::runtime::portal_pick("Choose a folder to share", wsm::runtime::kDirectoryOption); };
     ctx.pick_app = [] { return wsm::runtime::portal_pick("Choose a macOS app or installer", wsm::runtime::kInstallerFilter); };
     ctx.pick_storage = [] { return wsm::runtime::portal_pick("Choose where Quince keeps macOS", wsm::runtime::kDirectoryOption); };
