@@ -250,6 +250,7 @@ P7 iOS, P8 release and packaging.
 | `tests/appimage-apprun-tests.sh` | builds | P8 | tests `packaging/appimage/AppRun` on a fake APPDIR; added by P8 A2 |
 | `tests/verify-release-tests.sh` | builds | P8 | tests `packaging/verify-release.sh` on fake drafts; added by P8 V1 |
 | `tests/packaging-checklist-tests.sh` | builds | P8 | greps the release checklist (gates 1-9) and the notes template; added by P8 D1 |
+| `tests/release-workflow-tests.sh` | builds | P8 | new in P8 W1: lints `.github/workflows/release.yml` (draft only, pinned actions, order, drift from `qemu-build.yml`) |
 | `tests/fixtures/reims-rust-toolchain.toml` | builds | P8 | copy of reims-vgpu rust-toolchain.toml at REIMS_REV; added by P8 B2 |
 | `tests/quince-asset-tree-tests.sh` | builds | P1 | new in P1 K1: checks the staged `share/quince` tree against `tests/fixtures/asset-tree.txt` |
 | `tests/quince_test_sandbox_check.cpp` | builds | P0 | new: asserts the test env stays under `QUINCE_DEV_ROOT` |
@@ -407,5 +408,5 @@ P7 iOS, P8 release and packaging.
 | `packaging/wsm-setup.iss` | delete | P0 | Inno Setup; P8 AppImage or user install script |
 | `.github/workflows/ci.yml` | port | P0 | `ubuntu-latest`, headless tests; K1: `QUINCE_MIN_TESTS` 41 |
 | `.github/workflows/qemu-build.yml` | replace | P8 | Linux QEMU build, owner-dispatched (P8 B3) |
-| `.github/workflows/release.yml` | delete | P0 | Windows release; P8 adds a Linux one |
+| `.github/workflows/release.yml` | replace | P8 | Windows file deleted in P0; Linux file P8 W1 (draft release only) |
 | `.github/actions/build-qemu-reims/` | delete | P0 | Windows QEMU build action |
