@@ -35,12 +35,12 @@ if [ -z "$token" ]; then
 fi
 
 # L-215: the host maps /Volumes/<share> by name. A real macOS volume with a share's name is not
-# that share: only C2's link (to /Users/wsm/Windows/<name>) counts.
+# that share: only C2's link (to /Users/wsm/Linux/<name>) counts.
 on_real_volume() {
     case $1 in /Volumes/*) ;; *) return 1 ;; esac
     v=${1#/Volumes/}
     v=${v%%/*}
-    [ "$(readlink "/Volumes/$v" 2>/dev/null)" != "/Users/wsm/Windows/$v" ]
+    [ "$(readlink "/Volumes/$v" 2>/dev/null)" != "/Users/wsm/Linux/$v" ]
 }
 cwd=$PWD
 on_real_volume "$cwd" && cwd=/   # relative arguments then map to nothing on the host

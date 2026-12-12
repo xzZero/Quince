@@ -416,13 +416,13 @@ int main() {
     CHECK(eff.size() == 2 && eff[0].name == "Same" && eff[1].name == "Same-2" && eff[1].access == DriveAccess::ReadWrite);
     // Host path to the guest's path, only inside a share (by component).
     const std::vector<Share> guest_shares{{"Quince-share", tmpA, DriveAccess::ReadWrite}};
-    CHECK(share_guest_path(guest_shares, tmpA / "a b" / "c.txt") == "$HOME/Windows/Quince-share/a b/c.txt");
-    CHECK(share_guest_path(guest_shares, tmpA) == "$HOME/Windows/Quince-share");
+    CHECK(share_guest_path(guest_shares, tmpA / "a b" / "c.txt") == "$HOME/Linux/Quince-share/a b/c.txt");
+    CHECK(share_guest_path(guest_shares, tmpA) == "$HOME/Linux/Quince-share");
     CHECK(share_guest_path(guest_shares, fs::path(tmpA.string() + "2") / "x").empty());   // prefix trick
     CHECK(share_guest_path(guest_shares, tmp / "elsewhere.txt").empty());
     const std::vector<Share> nested{{"t", tmp, DriveAccess::ReadOnly}, {"proj", tmp / "proj", DriveAccess::ReadWrite}};
-    CHECK(share_guest_path(nested, tmp / "proj" / "x") == "$HOME/Windows/proj/x");
-    CHECK(share_guest_path(nested, tmp / "projects" / "y") == "$HOME/Windows/t/projects/y");
+    CHECK(share_guest_path(nested, tmp / "proj" / "x") == "$HOME/Linux/proj/x");
+    CHECK(share_guest_path(nested, tmp / "projects" / "y") == "$HOME/Linux/t/projects/y");
     // P2 review L2: names are kept, so a missing folder never hands its name to another share.
     const auto named = effective_shares({{tmp / "gone" / "Same", DriveAccess::ReadWrite}, {tmp / "b" / "Same", DriveAccess::ReadWrite}});
     CHECK(named.size() == 1 && named[0].name == "Same-2");

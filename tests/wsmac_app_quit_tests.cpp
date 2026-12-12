@@ -49,7 +49,7 @@ int main() {
 
     // P2 review L7: only a leading $HOME stays live in guest paths.
     using wsm::runtime::dq_home;
-    CHECK(dq_home("$HOME/Windows/S/$HOMEx.txt") == "\"$HOME/Windows/S/\\$HOMEx.txt\"");
+    CHECK(dq_home("$HOME/Linux/S/$HOMEx.txt") == "\"$HOME/Linux/S/\\$HOMEx.txt\"");
     CHECK(dq_home("$HOME") == "\"$HOME\"" && dq_home("$HOMEDIR/x") == "\"\\$HOMEDIR/x\"");
     CHECK(dq_home("/a/$HOME/`b`\"c\\") == "\"/a/\\$HOME/\\`b\\`\\\"c\\\\\"");
 
@@ -57,14 +57,14 @@ int main() {
     // (macOS refuses that over SSH and zsh then aborted the whole line). /Volumes is C2's.
     using wsm::runtime::home_links_script;
     const std::string links = home_links_script(
-        {{"Windows Desktop", ""}, {"Windows Documents", "$HOME/Windows/a$(b) c/Docs"}});
+        {{"Windows Desktop", ""}, {"Windows Documents", "$HOME/Linux/a$(b) c/Docs"}});
     CHECK(links.find("Windows/*") == npos && links.find("Windows\"/*") == npos && links.find("ls ") == npos);
     CHECK(links.find("/Volumes") == npos);   // one owner: wsmac-guest-setup.sh
-    CHECK(links.find("\"$HOME/Windows/a\\$(b) c/Docs\"") != npos && links.find("a$(b)") == npos);   // quoted, never run
+    CHECK(links.find("\"$HOME/Linux/a\\$(b) c/Docs\"") != npos && links.find("a$(b)") == npos);   // quoted, never run
     // Made without looking inside the volume; one with no share is removed only when it points
-    // into ~/Windows (P0 left links into C/ and G/).
-    CHECK(links.find("ln -sfn \"$HOME/Windows/a\\$(b) c/Docs\" \"$HOME/Windows Documents\"") != npos && links.find("[ -d") == npos);
-    CHECK(links.find("[ -L \"$HOME/Windows Desktop\" ] && case \"$(readlink \"$HOME/Windows Desktop\")\" in \"$HOME/Windows/\"*) rm -f \"$HOME/Windows Desktop\";; esac") != npos);
+    // into ~/Linux (P0 left links into C/ and G/).
+    CHECK(links.find("ln -sfn \"$HOME/Linux/a\\$(b) c/Docs\" \"$HOME/Windows Documents\"") != npos && links.find("[ -d") == npos);
+    CHECK(links.find("[ -L \"$HOME/Windows Desktop\" ] && case \"$(readlink \"$HOME/Windows Desktop\")\" in \"$HOME/Linux/\"*|\"$HOME/Windows/\"*) rm -f \"$HOME/Windows Desktop\";; esac") != npos);
     // Each step stands alone: nothing aborts the rest.
     CHECK(links.find("exit") == npos && links.find("set -e") == npos);
     CHECK(home_links_script({}) == "true");
