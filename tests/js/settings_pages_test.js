@@ -105,10 +105,25 @@ function world(over = {}) {
   $("theme-select").value = "system"; await $("theme-select").onchange(); await settle();
   check(messages.at(-1) === "theme:system", "window follows GNOME again: " + messages.at(-1));
   $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
-  // One style (Quince, from Orchard): no data-style and no Style row; an old theme file with a style field still loads.
-  s.theme.style = "orchard";
+  // Style: five colour styles in a labelled select (Orchard first, the default); data-style on the root, none for Orchard.
+  const indexHtml = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
+  const sel = (indexHtml.match(/<select id="style-select"[^>]*>[\s\S]*?<\/select>/) || [""])[0];
+  check(/aria-labelledby="t-style"/.test(sel) && /aria-describedby="d-style"/.test(sel) && /id="t-style">Style</.test(indexHtml) && /id="d-style">[^<]{10,}</.test(indexHtml), "Style select is labelled and described");
+  check(JSON.stringify([...sel.matchAll(/<option value="([^"]+)">([^<]+)</g)].map((m) => m[1] + ":" + m[2])) ===
+    JSON.stringify(["orchard:Orchard", "pear:Pear", "graphite:Graphite", "evergreen:Evergreen", "high-contrast:High contrast"]), "five styles: " + sel);
   await w.ctx.refreshTheme(); await settle();
-  check(root.dataset.style === undefined && root.dataset.theme === "light", "the old style field is ignored: " + root.dataset.style);
+  check(root.dataset.style === undefined && $("style-select").value === "orchard", "no style field: Orchard, no data-style: " + root.dataset.style);
+  s.theme.style = "pear";
+  await w.ctx.refreshTheme(); await settle();
+  check(root.dataset.style === "pear" && $("style-select").value === "pear" && root.dataset.theme === "light", "the stored style applies: " + root.dataset.style);
+  $("style-select").value = "graphite"; await $("style-select").onchange(); await settle();
+  check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.style === "graphite") && root.dataset.style === "graphite", "Style select saves and applies now");
+  check(!("--accent" in root.style._props), "a style keeps its own accent over GNOME's: " + root.style._props["--accent"]);
+  $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
+  check(root.style._props["--accent"] === w.ctx.uiAccent("#ffb900", false, "graphite") && root.dataset.style === "graphite", "a preset accent overrides the style's, fitted to its surfaces: " + root.style._props["--accent"]);
+  $("accent-select").value = "system"; await $("accent-select").onchange(); await settle();
+  $("style-select").value = "orchard"; await $("style-select").onchange(); await settle();
+  check(root.dataset.style === undefined && root.style._props["--accent"] === w.ctx.uiAccent("#2190a4", false), "Orchard removes data-style and takes GNOME's accent again: " + root.dataset.style);
 
   // ---- ports (UI-6): forwarded and excluded ports, a switch edits excludePorts ----
   w.ctx.location.hash = "#settings/ports"; fire(w.ctx, "hashchange"); await settle();
