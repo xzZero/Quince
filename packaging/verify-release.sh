@@ -143,11 +143,15 @@ check_bundle() {
   mkdir "$b" && tar -xJf "$dir/$bun" -C "$b" --no-same-owner 2>/dev/null || { no "$bun does not unpack"; return; }
   [[ -z $(find "$b" ! -type f ! -type d -print -quit) ]] || no "bundle holds a link or special file"
   for n in qemu-subprojects.tar.xz cargo-vendor.tar.xz source-map.txt SOURCES.txt SHA256SUMS; do [[ -f $b/$n ]] || no "bundle lacks $n"; done
+  # a partial bundle (make-source-bundle.sh QUINCE_BUNDLE_PARTIAL=1) is never a release; the runtime sources and build script must be in
+  [[ ! -e $b/PARTIAL ]] || no "bundle is marked PARTIAL: $(head -c 200 "$b/PARTIAL" 2>/dev/null)"
+  for n in build/packaging/build-appimage.sh type2-runtime/REBUILD.txt; do [[ -f $b/$n ]] || no "bundle lacks $n"; done
+  for n in type2-runtime-*.tar.gz fuse-*.tar.xz squashfuse-*.tar.gz; do compgen -G "$b/type2-runtime/$n" >/dev/null || no "bundle lacks type2-runtime/$n"; done
   # pinned archives: the four repo revisions and WSMac's firmware submodules
   local revs
   mapfile -t revs < <(sed -n 's/^[A-Z0-9_]*_REV=\([0-9a-f]\{7\}\)[0-9a-f]*$/\1/p' "$root/scripts/reims-pins.env" 2>/dev/null)
   (( ${#revs[@]} == 4 )) || no "scripts/reims-pins.env: read ${#revs[@]} revisions, want 4"
-  for r in "${revs[@]}" b52ca86 4bd064d 8ca302e 2970e56; do # shortcut: ROM pins are copied from the plan, move to reims-pins.env when G1 pins them
+  for r in "${revs[@]}" b52ca86 4bd064d 8ca302e 2970e56 8cf17ae e230f47 cfff805; do # shortcut: ROM pins are copied from make-source-bundle.sh, move to reims-pins.env when both read one table
     compgen -G "$b/archives/*$r*" >/dev/null || no "bundle has no archive for pinned revision $r"
   done
   # exactly the manifest's patches, byte for byte

@@ -410,6 +410,10 @@ P7 iOS, P8 release and packaging.
 | `packaging/appimage/quince.desktop` | builds | P8 | the AppImage desktop entry; added by P8 A1 |
 | `packaging/appimage/excludelist.local` | builds | P8 | system prerequisites never bundled (decision 3); added by P8 A1 |
 | `packaging/verify-release.sh` | builds | P8 | verifies a downloaded draft: SHA256SUMS, gate, runtime, GPL bundle, secrets, version, notices, glibc, no updater; added by P8 V1 |
+| `packaging/make-source-bundle.sh` | builds | P8 | makes Quince-<version>-gpl-sources.tar.xz, pinned and deterministic; added by P8 G1 |
+| `packaging/lock-ubuntu-sources.sh` | builds | P8 | writes ubuntu-sources.lock from the staged libraries (dpkg -S, apt-get source --print-uris); added by P8 G1 |
+| `packaging/ubuntu-sources.lock` | builds | P8 | Ubuntu source package of each bundled library, sha256 of the .dsc; added by P8 G1 |
+| `tests/source-bundle-tests.sh` | builds | P8 | tests the source bundle and lock scripts on a fake cache; added by P8 G1 |
 | `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
@@ -440,7 +444,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/qemu/whpx-wsm.patch` | delete | P0 | WHPX |
 | `packaging/release-key-pins.psd1` | delete | P0 | PowerShell Windows release signing pins (beta.1) |
 | `packaging/release-local.ps1` | delete | P0 | PowerShell Windows release (beta.1); P8 adds a Linux one |
-| `packaging/source-map.txt` | delete | P0 | maps the Windows QEMU folder (MSYS2 DLLs) to the GPL source bundle; P8 writes the Linux one |
+| `packaging/source-map.txt` | replace | P8 | Windows file deleted in P0; Linux file P8 G1: maps every file under usr/lib/quince/ to its source in the GPL bundle |
 | `packaging/stage-utils.ps1` | delete | P0 | PowerShell |
 | `packaging/tests/` | delete | P0 | PowerShell packaging tests |
 | `packaging/user-path.ps1` | delete | P0 | PowerShell |
