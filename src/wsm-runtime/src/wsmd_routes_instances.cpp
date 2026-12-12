@@ -88,8 +88,13 @@ RunTool qemu_img_tool(WsmdContext& ctx, std::chrono::milliseconds limit) {
 std::optional<HttpResponse> space_refusal(WsmdContext& ctx, const VmPaths& vm, const std::filesystem::path& dir, uint64_t copies) {
     std::string out;
     const int rc = qemu_img_tool(ctx, std::chrono::minutes(2))("info --backing-chain --output=json \"" + (vm.vm_dir() / "disk.qcow2").string() + "\"", out);
-    const auto at = out.find_first_of("[{");
-    json chain = rc == 0 && at != std::string::npos ? json::parse(out.substr(at), nullptr, false) : json();
+    // The JSON starts on the first line that begins with [ or {: run_reims merges stderr, and a warning before it may hold either.
+    size_t at = 0;
+    while (at < out.size() && out[at] != '[' && out[at] != '{') {
+        const auto nl = out.find('\n', at);
+        at = nl == std::string::npos ? out.size() : nl + 1;
+    }
+    json chain = rc == 0 && at < out.size() ? json::parse(out.substr(at), nullptr, false) : json();
     if (chain.is_object()) chain = json::array({chain});
     uint64_t actual = 0;
     bool ok = chain.is_array() && !chain.empty();

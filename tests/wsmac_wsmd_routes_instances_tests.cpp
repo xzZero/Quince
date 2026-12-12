@@ -349,6 +349,19 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         CHECK(slurp(qbin / "qemu-img.log").find("info --backing-chain --output=json " + disk.string()) != std::string::npos);
         fs::remove(disk.string() + ".backing");
         fs::remove(backing);
+        // A warning line (stderr is merged) holding [ and { before the JSON: the chain is still read.
+        struct statvfs v{};
+        CHECK(::statvfs(base.c_str(), &v) == 0);
+        const uint64_t half = static_cast<uint64_t>(v.f_bavail) * v.f_frsize / 2;
+        ctx.qemu_img = [half](const std::string& args, std::string& out) {
+            out = "qemu-img: warning: [x] {y} is deprecated\n[{\"actual-size\": 4096}, {\"actual-size\": " + std::to_string(half) + "}]\n";
+            return args.rfind("info ", 0) == 0 ? 0 : 1;
+        };
+        const auto w = post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "ovl.tar").string()}}.dump());
+        if (w.status == 202) wait_for(w);
+        ctx.qemu_img = nullptr;
+        const uint64_t need = 2 * (4096 + half) + (1ull << 30), gb = 1000000000ull;
+        CHECK(w.status == 409 && error_of(w).find(": " + std::to_string((need + gb - 1) / gb) + " GB needed, ") != std::string::npos);
         CHECK(!fs::exists(base / "ovl.tar") && !fs::exists(vms / "c-ovl"));
     }
     // An export through the production qemu-img path (fake_qemu_img at the root's dev path).
