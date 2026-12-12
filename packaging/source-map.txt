@@ -1,0 +1,26 @@
+# Where each file shipped under usr/lib/quince/ in the Quince AppImage has its source in the GPL source bundle
+# (Quince-<version>-gpl-sources.tar.xz; its SOURCES.txt lists every entry named here). Replaces the Windows map (P0).
+# Format: <path in the AppImage, shell glob allowed>  <source entries, space separated>
+#   archives/..., type2-runtime/..., ubuntu-sources/...  pinned archives and source packages of the bundle
+#   qemu-subprojects.tar.xz, cargo-vendor.tar.xz         meson subprojects and Rust crates the builds use
+#   patches/                                             the manifest's patches, applied in QEMU-SOURCES.txt order
+#   build/                                               build-qemu-reims.sh, its pins and packaging scripts
+#   notice                                               the licence asks for no source (Quince's own code is in the repository)
+# The bundled libraries (usr/lib/quince/runtime/lib/*) are mapped one per line from packaging/ubuntu-sources.lock
+# when the bundle is made; they are appended to this file in the bundle's copy.
+usr/lib/quince/runtime/bin/qemu-system-x86_64  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz archives/reims-vgpu-3731afd9b13416a24f74ec27a90b3913aef2dcc0.tar.gz archives/metal2vulkan-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699.tar.gz qemu-subprojects.tar.xz cargo-vendor.tar.xz patches/ build/
+usr/lib/quince/runtime/bin/qemu-img  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz qemu-subprojects.tar.xz patches/ build/
+usr/lib/quince/runtime/bin/reims-vgpu-compile  archives/reims-vgpu-3731afd9b13416a24f74ec27a90b3913aef2dcc0.tar.gz archives/metal2vulkan-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699.tar.gz cargo-vendor.tar.xz patches/ build/
+usr/lib/quince/runtime/bin/reims-ctl  archives/reims-vgpu-3731afd9b13416a24f74ec27a90b3913aef2dcc0.tar.gz cargo-vendor.tar.xz patches/ build/
+usr/lib/quince/runtime/bin/reims-util  archives/reims-util-7867384c0ab703b4c6aae36cbbb1a35fcffc8321.tar.gz cargo-vendor.tar.xz build/
+usr/lib/quince/runtime/share/qemu/bios*.bin  archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/vgabios*.bin  archives/seabios-b52ca86e094d19b58e2304417787e96b940e39c6.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/pxe-*.rom  archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/efi-*.rom  archives/ipxe-4bd064de239dab2426b31c9789a1f4d78087dc63.tar.gz archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/qboot.rom  archives/qboot-8ca302e86d685fa05b16e2b208888243da319941.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/edk2-*  archives/edk2-2970e5699ba6267f3384ffab20f96647578aebc8.tar.gz archives/openssl-8cf17aaeb4599f8af87fefd810b5b5fee90fe69e.tar.gz archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/firmware/*  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/share/qemu/keymaps/*  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz qemu-subprojects.tar.xz
+usr/lib/quince/runtime/share/qemu/dtb/*  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz qemu-subprojects.tar.xz
+usr/lib/quince/runtime/share/qemu/*  archives/qemu-reims-vgpu-4571bc5fecb039e8cfd6837e077810fbe074e11b.tar.gz
+usr/lib/quince/runtime/lib/*  ubuntu-sources/ (the lines appended below)
