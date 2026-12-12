@@ -7,8 +7,6 @@
 
 > **Update 2026-12-12:** beta.1 and beta.2 are published and the plan below is cut down. See sections 1 and 8.
 
-> **Update 2026-12-12:** beta.1 and beta.2 are published and the plan is cut down. See sections 1 and 8.
-
 **Goal:** after 0.1.0-alpha.1, the coordinator ships the next releases without more planning:
 0.1.0-alpha.2, alpha.N drops as phases land, 0.1.0-beta.1 (P4, P5, P6 complete), 0.1.0 (P8 rest, unsigned), then 0.2.0
 (iOS, USB/serial, Bluetooth). Every one of them is built and tested locally and published from the
