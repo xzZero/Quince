@@ -29,7 +29,7 @@ quince_t2_env() {
     # umask, not -m: -m sets only the last component's mode, and the parents must be 0700 too.
     (umask 077 && mkdir -p "$dir/config" "$dir/data" "$dir/cache" "$dir/tmp" "$QUINCE_ROOT") || return 1
 
-    if [ "$lane" != a ]; then
+    if [ "$lane" != a ] && [ -z "${QUINCE_T2_UNSEEDED:-}" ]; then
         # Seeded by P1 V1 Step 4b's recipe (P4 T0's `lane up` automates it later).
         if ! REIMS_CTL_CONFIG_DIR=$QUINCE_ROOT/runtime/config/reims-ctl XDG_DATA_HOME=$QUINCE_ROOT/runtime \
                 "$QUINCE_ROOT/cache/cargo/bin/reims-ctl" list 2>/dev/null | grep -qw "quince-$lane" ||

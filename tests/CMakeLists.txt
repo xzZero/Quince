@@ -152,6 +152,8 @@ add_test(NAME quinced_display_libs COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURREN
 # W0 (X-I5): lane a gets the session display, lanes b and c stay headless (stub systemd-run).
 list(APPEND _sh_registered quince-t2-env-tests.sh)
 add_test(NAME quince_t2_env_lanes COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-env-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
+list(APPEND _sh_registered quince-t2-lane-tests.sh)
+add_test(NAME quince_t2_lane_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-lane-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-lane.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
 # W0: lazy Wayland display lookup.
 add_executable(quince_wayland_display_tests quince_wayland_display_tests.cpp)
 target_link_libraries(quince_wayland_display_tests PRIVATE quince-wayland)

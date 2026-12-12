@@ -157,6 +157,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/clipboard_bridge.hpp` | builds | P3 | new in P3 W5: `pick_text_mime`, `ClipboardEcho`, `deliver_selection` (capped pipe read), `kClipboardMax`, the clipboard-off flag |
 | `src/wsm-runtime/src/wayland_display.cpp` | builds | P3 | new in P3 W0 |
 | `tests/quince-t2-env-tests.sh` | builds | P3 | new in P3 W0: lane a keeps the display, lane b unsets it (stubs) |
+| `tests/quince-t2-lane-tests.sh` | builds | P4 | new in P4 T0: stub-based tests of quince-t2-lane.sh |
 | `tests/quince_wayland_display_tests.cpp` | builds | P3 | new in P3 W0 |
 | `src/quince-manager/` | builds | P3 | new in P3 M1: `quince-manager` (WebKitGTK 6, libadwaita) and its display-free `quince-manager-logic`; replaces `wsm_manager_launcher.cpp` |
 | `tests/quince_manager_tests.cpp` | builds | P3 | new in P3 M1: proxy checks, navigation, bridge, L-326 quit marker and wait |
@@ -282,8 +283,9 @@ P7 iOS, P8 release and packaging.
 | `tests/t2/installer-t2.ps1` | delete | P0 | PowerShell, Inno installer |
 | `tests/t2/quince-conformance.sh` | builds | P2 | new in P2 B4: manual T2 conformance run (M2.2 cases), not in CTest or CI; P2 done B4 |
 | `tests/t2/quince-t2-env.sh` | builds | P2 | new in P2 B4: T2 lane environment and transient quinced start; P2 done B4 |
+| `tests/t2/quince-t2-lane.sh` | builds | P4 | new in P4 T0: freeze, seed, lane up/env/run/down, disk lock |
 | `tests/t2/send-ctrl-c.ps1` | delete | P0 | PowerShell |
-| `tests/t2/storage_move_t2.cpp` | port | P4 | P3 D1 ported it early (SIGKILL crash, symlinks; `storage_move_t2` target, EXCLUDE_FROM_ALL) for its own T2; P4 keeps the row and its T2 runs |
+| `tests/t2/storage_move_t2.cpp` | port | P4 | P3 D1 ported it early (SIGKILL crash, symlinks; `storage_move_t2` target, EXCLUDE_FROM_ALL) for its own T2; P4 keeps the row and its T2 runs; P4 done T0 |
 | `tests/t2/wsmac-conformance.ps1` | delete | P0 | PowerShell; P2 rewrites the conformance run (tests/t2/quince-conformance.sh); P2 done B4 |
 | `tests/wsm-stage-installer-tests.sh` | builds | P0 | guest script test; P2 done P2-L114 |
 | `tests/wsm_app_sync_tests.cpp` | port | P1 | drop its `updater.hpp` use; P1 done E2 |
