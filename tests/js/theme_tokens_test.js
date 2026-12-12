@@ -22,8 +22,10 @@ function resolve(map) {
 const lightRaw = block(":root");
 const got = { light: resolve(lightRaw), dark: resolve({ ...lightRaw, ...block(':root[data-theme="dark"]') }) };
 
-check(!/\[data-style|data-style=/.test(css), "styles.css has no data-style");
-check(!/:root\[data-style/.test(css) && !/fluent/i.test(css.split("\n").filter((l) => /^\s*--/.test(l)).join("\n")), "no Fluent tokens");
+// The snapshot is Orchard (no data-style). The other styles are the four data-style blocks, nothing else (Fluent is gone).
+const styleNames = [...css.matchAll(/data-style="([^"]*)"/g)].map((m) => m[1]);
+check(styleNames.length > 0 && styleNames.every((n) => ["pear", "graphite", "evergreen", "high-contrast"].includes(n)), "only the four data-style names: " + [...new Set(styleNames)]);
+check(!/fluent/i.test(css.split("\n").filter((l) => /^\s*--/.test(l)).join("\n")), "no Fluent tokens");
 if (process.env.QUINCE_UPDATE_SNAPSHOT) fs.writeFileSync(snapFile, JSON.stringify(got, null, 2) + "\n");
 check(fs.existsSync(snapFile), "theme_tokens.snapshot.json exists");
 if (fs.existsSync(snapFile)) {

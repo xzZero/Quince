@@ -43,7 +43,8 @@ header (or `quince --quit`) to shut macOS down and stop `quinced`.
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
 | Theme | Settings > Appearance | Follow GNOME | Light, Dark or Follow GNOME (the desktop's light or dark style). Stored in the state file `theme`. Now. |
-| Accent colour | Settings > Appearance | GNOME accent | The GNOME accent (GNOME 47 and later), or a preset `#rrggbb`, for switches, main buttons and the selected page. Quince lightens or darkens it until it is readable. Stored with the theme. Now. |
+| Style | Settings > Appearance | Orchard | The Manager's colours: Orchard, Pear, Graphite, Evergreen or High contrast (black and white, 2 px borders), each in light and dark. Independent of the theme; Mac app windows keep their own look. Stored with the theme (`style=`); an unknown value reads as Orchard. Now. |
+| Accent colour | Settings > Appearance | GNOME accent | The GNOME accent (GNOME 47 and later), or a preset `#rrggbb`, for switches, main buttons and the selected page. With a style other than Orchard, GNOME accent keeps the style's own accent; a preset still replaces it. Quince lightens or darkens it until it is readable. Stored with the theme. Now. |
 | Mac app size | Settings > Appearance | Auto | Auto (the desktop's scaling), or 100 % to 250 % in 25 % steps (the API also takes 275 % and 300 %). Stored in the state file `ui-scale`. Now. |
 
 ## Keyboard
@@ -227,7 +228,7 @@ translateShortcuts = true
 | `GET`/`POST /api/settings/idle-shutdown` | `{"enabled": bool}` | A JSON bool only. Now. |
 | `GET`/`POST /api/settings/clipboard` | `{"enabled": bool}` | Now. |
 | `GET`/`POST /api/settings/file-associations` | `{"enabled": bool}` | Now. |
-| `GET`/`POST /api/settings/theme` | `{"theme": "system"\|"light"\|"dark", "accent": "system"\|"#rrggbb"}` | Accent `^#[0-9a-f]{6}$`; a missing field is kept. `GET` adds `accent_system` (GNOME's accent, else `#3584e4`); `POST` answers `{"ok": true}` only. Now. |
+| `GET`/`POST /api/settings/theme` | `{"theme": "system"\|"light"\|"dark", "accent": "system"\|"#rrggbb", "style": "orchard"\|"pear"\|"graphite"\|"evergreen"\|"high-contrast"}` | Accent `^#[0-9a-f]{6}$`; style one of the five (else 400); a missing field is kept. `GET` adds `accent_system` (GNOME's accent, else `#3584e4`); `POST` answers `{"ok": true}` only. Now. |
 | `GET`/`POST /api/settings/ui-scale` | `{"setting": "auto" \| 100..300}` | A whole number in steps of 25, or `"auto"`. `GET` answers `{"setting", "scale"}` (the percentage in use); `POST` answers `{"ok": true}` only. Now. |
 | `POST /api/apps/pin` | `{"id", "pinned": bool}` | An app in the library; GNOME's `favorite-apps` through gsettings (500 with the reason when it can't). Answers `{"ok": true}` only. Now. |
 | `GET`/`POST /api/settings/resources` | `{"memory_mib", "cpus", "restart"}` | Whole numbers; 4096 ≤ memory ≤ host − 4096 MiB; 2 ≤ cores ≤ min(16, host); `restart` a bool. Checked before the job starts (400 at once); then a job whose result has `applies`. |

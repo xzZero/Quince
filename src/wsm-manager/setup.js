@@ -14,8 +14,9 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = document.documentElement;
   const dark = t.theme === "dark" || (t.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   root.dataset.theme = dark ? "dark" : "light";
-  root.dataset.style = t.style === "orchard" ? "orchard" : "fluent";   // UI-B
-  const accent = t.accent === "system" ? t.accent_system : t.accent;
+  const styled = ["pear", "graphite", "evergreen", "high-contrast"].includes(t.style);
+  if (styled) root.dataset.style = t.style;
+  const accent = t.accent !== "system" ? t.accent : styled ? "" : t.accent_system;   // a style keeps its own accent, as in app.js
   if (!/^#[0-9a-f]{6}$/i.test(accent || "")) return;
   const lum = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
     .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);

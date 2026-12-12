@@ -1243,7 +1243,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         };
         const auto theme = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
         auto t = theme();
-        CHECK(t.at("theme") == "system" && t.at("accent") == "system" && t.at("accent_system") == "#9141ac" && !t.contains("style"));
+        CHECK(t.at("theme") == "system" && t.at("accent") == "system" && t.at("accent_system") == "#9141ac" && t.at("style") == "orchard");
         CHECK(!gs_calls.empty() && gs_calls.back() == std::vector<std::string>({"get", "org.gnome.desktop.interface", "accent-color"}));
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"dark","accent":"#3FB6FF"})")).status == 200);
         t = theme();
@@ -1253,6 +1253,20 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
             CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
         CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a bad value leaves the file alone
+        // Style: an allowlist of five colour styles, default orchard; an unknown value in the file (an old "fluent") reads as orchard.
+        CHECK(theme().at("style") == "orchard");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"style":"Pear"})")).status == 200);
+        CHECK(theme().at("style") == "pear" && theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");
+        for (const char* s : {"graphite", "evergreen", "high-contrast", "orchard"}) {
+            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), nlohmann::json{{"style", s}}.dump())).status == 200);
+            CHECK(theme().at("style") == s);
+        }
+        for (const char* bad : {R"({"style":"fluent"})", R"({"style":""})", R"({"style":1})", R"({"style":"pear\naccent=#000000"})"})
+            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
+        CHECK(theme().at("style") == "orchard" && theme().at("accent") == "#3fb6ff");
+        std::ofstream(fs::path(ctx.root) / "runtime/config/theme") << "theme=dark\naccent=system\nstyle=fluent\n";
+        CHECK(theme().at("style") == "orchard" && theme().at("theme") == "dark");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light","accent":"#3fb6ff"})")).status == 200);
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
         for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
                  {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
