@@ -43,6 +43,11 @@ static int run(const fs::path& tmp) {
     CHECK(a.find("-vnc 'unix:") != npos && a.find("/vnc.sock,display=gfx'") != npos);
     CHECK(a.find("127.0.0.1:") == npos && a.find("/cap.sock,server=on,wait=off") != npos);
     CHECK(a.find("/in.sock,server=on,wait=off") != npos && a.find('\\') == npos);
+    // P5 K1: no cache option unless asked (QEMU default: writeback); direct comes after the L2 cache line.
+    CHECK(a.find("cache.direct") == npos);
+    const auto direct = wsmac_qemu_extra_args(d, true);
+    CHECK(direct.find(" -set drive.disk.cache.direct=on") != npos && direct.find("aio") == npos);
+    CHECK(direct.find("cache.direct=on") > direct.find("l2-cache-size=32M"));
     CHECK(runtime_socket_problem(d).empty());
     CHECK(runtime_socket_problem("").find("XDG_RUNTIME_DIR") != npos);
     CHECK(runtime_socket_problem("/" + std::string(98, 'p')).find("too long") != npos);   // 99 + 9 = 108 bytes

@@ -299,7 +299,7 @@ public:
     // clipboard_on lets the host skip reading the selection while off.
     void set_clipboard_enabled(bool on) { clip_on_.store(on); }
     void set_guest_clipboard(const std::string& text);
-    // The host shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
+    // The host shares in macOS at ~/Linux/<name> and /Volumes/<name> (WebDavServer's URL);
     // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
     // The shares now served, to map a host path to its path in macOS (share_guest_path).

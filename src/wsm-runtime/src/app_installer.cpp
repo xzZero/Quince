@@ -5,6 +5,7 @@
 #include "wsm/paths.hpp"
 #include "wsm/secret_file.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -28,7 +30,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kInbox = "Library/Caches/WSM/inbox";
-constexpr uint32_t kCopyTimeoutMs = 2 * 60 * 60 * 1000;   // an Xcode .xip is over 10 GB
 
 std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -64,12 +65,13 @@ std::string stem_of(const std::string& name) {
     return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 }
 
-// Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino).
+// Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino)
+// and not hard-linked (L-106).
 // O_NONBLOCK: a FIFO swapped in after the check must not hang the worker (it is then refused).
 int open_checked(const fs::path& p, uint64_t dev, uint64_t ino) {
     const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     struct stat st{};
-    if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_dev) == dev &&
+    if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 && static_cast<uint64_t>(st.st_dev) == dev &&
         static_cast<uint64_t>(st.st_ino) == ino)
         return fd;
     if (fd >= 0) ::close(fd);
@@ -84,6 +86,32 @@ bool is_png(const fs::path& p) {
 }
 
 } // namespace
+
+bool snapshot_tree(int dirfd, std::map<std::string, std::string>& out, const std::string& prefix) {
+    const int dup = ::fcntl(dirfd, F_DUPFD_CLOEXEC, 3);   // fdopendir owns its fd
+    DIR* d = dup >= 0 ? ::fdopendir(dup) : nullptr;
+    if (!d) { if (dup >= 0) ::close(dup); return false; }
+    ::rewinddir(d);
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* e = ::readdir(d);
+        if (!e) { ok = errno == 0; break; }
+        const std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        struct stat st{};
+        if (::fstatat(::dirfd(d), n.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) { ok = false; break; }
+        if (S_ISREG(st.st_mode) && st.st_nlink > 1) { ok = false; break; }
+        out[prefix + n] = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino);
+        if (S_ISDIR(st.st_mode)) {
+            const int sub = ::openat(::dirfd(d), n.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            ok = sub >= 0 && snapshot_tree(sub, out, prefix + n + "/");
+            if (sub >= 0) ::close(sub);
+        }
+    }
+    ::closedir(d);
+    return ok;
+}
 
 std::optional<InstallKind> install_kind_of(const fs::path& p) {
     const std::string n = lower(p.filename().string());
@@ -114,6 +142,17 @@ std::variant<InstallSource, std::string> check_install_source(const std::string&
     const auto holds = [&](const fs::path& p) { return *kind == InstallKind::App && path_is_protected(p, {canonical}); };
     if (path_is_protected(canonical, protected_paths) || std::any_of(protected_paths.begin(), protected_paths.end(), holds))
         return std::string("Quince doesn't read files from that folder.");
+    // L-106: a hard link may be a protected file under another name: none as the source, nor (a
+    // .app, which tar packs whole) anywhere inside it. A folder that can't be read through fails closed.
+    bool linked = !S_ISDIR(st.st_mode) && st.st_nlink > 1;
+    if (*kind == InstallKind::App) {
+        for (fs::recursive_directory_iterator it(canonical, ec), end; !linked && !ec && it != end; it.increment(ec)) {
+            struct stat e{};
+            linked = ::lstat(it->path().c_str(), &e) != 0 || (!S_ISDIR(e.st_mode) && e.st_nlink > 1);
+        }
+        linked = linked || ec;
+    }
+    if (linked) return std::string("Quince doesn't install hard-linked files: one may be a protected file under another name.");
     // 4. Without the user's own pick, only a file in a shared folder.
     if (!chosen_by_user && share_guest_path(shares, canonical).empty())
         return std::string("That file isn't in a shared folder. Choose it in Quince to install it.");
@@ -236,19 +275,45 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
             pack = dir / ("wsm-pack-" + hex + ".tar");
             const int made = ::open(pack.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
             if (made >= 0) ::close(made);
-            // "./<name>": a folder named "-x.app" is never read as an option. tar keeps symlinks as links.
-            const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", src.canonical.parent_path().string(),
-                                                           "./" + src.canonical.filename().string()});
-            const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(10));
+            // L-104: tar packs the checked folder itself, held open here and handed over as its stdin
+            // (-C /proc/self/fd/0), so a folder swapped in at that path after the check is never read.
+            const int held = ::open(src.canonical.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            struct stat hst{};
+            const bool same = held >= 0 && ::fstat(held, &hst) == 0 && static_cast<uint64_t>(hst.st_dev) == src.dev &&
+                              static_cast<uint64_t>(hst.st_ino) == src.ino;
+            if (!same) {
+                if (held >= 0) ::close(held);
+                fs::remove(pack, ec);
+                fail("That folder changed after it was checked. Try again.");
+                return;
+            }
+            // Members "./<name>/...", as packing by path made them; the name is escaped for tar's sed
+            // replacement (\, & and the | delimiter); S: symlink targets stay as they are.
+            const std::string name = src.canonical.filename().string();
+            std::string esc;
+            for (char c : name) esc += (c == '\\' || c == '&' || c == '|') ? std::string("\\") + c : std::string(1, c);
+            std::map<std::string, std::string> before, after;
+            const bool walked = snapshot_tree(held, before);
+            SpawnOptions o;
+            o.stdio = {held, -1, -1};
+            const pid_t pid = made < 0 || !walked || name.find('\n') != std::string::npos
+                                  ? -1
+                                  : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", "/proc/self/fd/0",
+                                                 "--transform", "s|^\\.|./" + esc + "|S", "."}, o);
+            const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, kInstallCopyTimeout);   // L-112: as long as the copy may take
             if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
             struct stat st{};
+            // L-104: re-walk the held folder; a hard link or a swapped entry since the first walk voids the pack.
+            const bool stable = walked && rc == 0 && snapshot_tree(held, after) && after == before;
+            ::close(held);
+            if (rc == 0 && !stable) { fs::remove(pack, ec); fail("That folder changed while it was packed, or holds a hard link. Try again."); return; }
             if (rc == 0 && ::stat(pack.c_str(), &st) == 0) fd = open_checked(pack, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
             if (fd < 0) { fs::remove(pack, ec); fail("The app folder couldn't be packed for copying."); return; }
         } else {
             fd = open_checked(src.canonical, src.dev, src.ino);
             if (fd < 0) { fail("That file changed after it was checked. Try again."); return; }
         }
-        const bool copied = guest_copy_to(*g, fd, std::string(kInbox) + "/" + src.remote_name, kCopyTimeoutMs);
+        const bool copied = guest_copy_to(*g, fd, std::string(kInbox) + "/" + src.remote_name, static_cast<uint32_t>(kInstallCopyTimeout.count()));
         ::close(fd);
         if (!pack.empty()) fs::remove(pack, ec);
         if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }

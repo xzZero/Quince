@@ -44,6 +44,7 @@ struct Experimental {
 
 struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
+    bool automount_allow_hard_links = false;   // automount.allowHardLinks: L-106, WebDAV serves hard-linked files
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
     bool interop_append_host_path = true;      // interop.appendHostPath: D3
     std::vector<std::string> interop_allow = {"xdg-open", "code"};   // interop.allow
@@ -58,6 +59,7 @@ struct WsmacConfig {
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
     std::string runtime_graphics = "reims-vgpu";   // runtime.graphics: reims-vgpu, or vmware-svga for the CLI-only mode (ruling 11)
+    std::string runtime_disk_cache = "writeback";   // runtime.diskCache: writeback (QEMU default) or direct (O_DIRECT, P5 K1); file only
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
     Experimental experimental;                 // [experimental]
     std::vector<std::string> warnings;
@@ -152,6 +154,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             else warn("'" + value + "' is not true or false; default kept");
         };
         if (key == "automount.enabled") set_bool(cfg.automount_enabled);
+        else if (key == "automount.allowHardLinks") set_bool(cfg.automount_allow_hard_links);
         else if (key == "interop.enabled") set_bool(cfg.interop_enabled);
         else if (key == "interop.appendHostPath") set_bool(cfg.interop_append_host_path);
         else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
@@ -222,6 +225,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         } else if (key == "runtime.graphics") {
             if (value == "reims-vgpu" || value == "vmware-svga") cfg.runtime_graphics = value;
             else warn("'" + value + "' is not reims-vgpu or vmware-svga; reims-vgpu used");
+        } else if (key == "runtime.diskCache") {
+            if (value == "writeback" || value == "direct") cfg.runtime_disk_cache = value;
+            else warn("'" + value + "' is not writeback or direct; writeback used");
         } else if (key == "keyboard.preset") {
             if (value == "pc-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not pc-style or mac-style; default kept");
@@ -255,6 +261,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
 struct WsmacSettableKey { const char* key; bool now; };
 inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"automount.enabled", false},          // guest setup at each share mount
+    {"automount.allowHardLinks", true},    // L-106: given to the WebDAV server when saved
     {"interop.enabled", true},             // read per interop request
     {"interop.appendHostPath", false},     // guest setup
     {"network.localhostForwarding", false},// the port watcher's session

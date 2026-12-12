@@ -473,7 +473,7 @@ const PAGES = [
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshWsmacConfig().then(refreshPorts), refreshRules()] },
-  { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
+  { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount hard links file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
   { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
   { id: "interop", title: "Interop", words: "command line interop linux apps code files path default user", refresh: () => [refreshWsmacConfig()] },
@@ -1025,7 +1025,7 @@ async function refreshIdleShutdown() {
 bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settings/idle-shutdown", { method: "POST", json: { enabled: on } }), "Couldn't change the setting.");
 
 // Shared folders (TD-06, spec 9): by default one folder, read-write; others only when the user
-// adds them here. Each share is ~/Windows/<name> in macOS. Linux has no whole-drive shares ("/" is
+// adds them here. Each share is ~/Linux/<name> in macOS. Linux has no whole-drive shares ("/" is
 // refused); a whole home folder needs confirm_home (quinced answers 409 needs_confirm first).
 const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
 const SENSITIVE_FOLDER_RW = "This folder is your home folder, a hidden folder in it, or outside it. macOS will be able to change any file in it, including programs and settings.";
@@ -1051,7 +1051,7 @@ async function refreshShareDrives() {
     const title = document.createElement("div"); title.className = "row-title";
     title.textContent = d.path;
     const sub = document.createElement("div"); sub.className = "row-sub";
-    sub.textContent = d.name ? `In macOS: Windows/${d.name}` : "Not available now";
+    sub.textContent = d.name ? `In macOS: Linux/${d.name}` : "Not available now";
     text.append(title, sub);
     const sel = document.createElement("select"); sel.className = "drive-access";
     sel.setAttribute("aria-label", `${d.path} in macOS`);
@@ -1085,7 +1085,7 @@ async function refreshShareDrives() {
 // answers 400 with the reason. interop.allow is shown, never written (a security boundary,
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
-const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
+const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-hardlinks": "automount.allowHardLinks", "cfg-forwarding": "network.localhostForwarding",
   "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendHostPath",
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",

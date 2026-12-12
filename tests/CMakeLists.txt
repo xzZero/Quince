@@ -172,6 +172,10 @@ list(APPEND _sh_registered quince-t2-env-tests.sh)
 add_test(NAME quince_t2_env_lanes COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-env-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
 list(APPEND _sh_registered quince-t2-lane-tests.sh)
 add_test(NAME quince_t2_lane_tests COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/quince-t2-lane-tests.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-lane.sh" "${PROJECT_SOURCE_DIR}/tests/t2/quince-t2-env.sh")
+# P5 K1: the disk-chain helper parses, and its dry run prints the exact qemu-img, probe and quince-bench lines.
+add_test(NAME bench_disk_chain_syntax COMMAND "${QUINCE_TEST_BASH}" -n "${PROJECT_SOURCE_DIR}/scripts/bench-disk-chain.sh")
+list(APPEND _sh_registered bench-disk-chain-tests.sh)
+add_test(NAME bench_disk_chain_dry COMMAND "${QUINCE_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/bench-disk-chain-tests.sh" "${PROJECT_SOURCE_DIR}/scripts/bench-disk-chain.sh")
 # W0: lazy Wayland display lookup.
 add_executable(quince_wayland_display_tests quince_wayland_display_tests.cpp)
 target_link_libraries(quince_wayland_display_tests PRIVATE quince-wayland)

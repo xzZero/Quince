@@ -318,7 +318,7 @@ void RuntimeHost::apply_profile() {
         graphics = saved.graphics;   // so -display below matches the graphics the VM really has
     }
     const std::string sockets = runtime_socket_dir(root_);
-    const ExtraArgs own{false, {}, sockets, graphics == "vmware-svga"};
+    const ExtraArgs own{false, {}, sockets, graphics == "vmware-svga", cfg.runtime_disk_cache == "direct"};
     // Without a safe socket dir ("") only the display option is managed (added, or removed again).
     const bool has_display = std::find(saved.extra_args.begin(), saved.extra_args.end(), "-display") != saved.extra_args.end();
     // This replaces the whole list, so any other extra args go too (as WSMac's H1 rule does).

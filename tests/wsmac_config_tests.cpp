@@ -44,6 +44,8 @@ int main() {
     CHECK(d.automount_enabled && d.interop_enabled && d.interop_append_host_path && d.network_localhost_forwarding);
     CHECK(d.interop_allow == std::vector<std::string>({"xdg-open", "code"}));
     CHECK(d.network_exclude_ports.empty());
+    CHECK(!d.automount_allow_hard_links);   // L-106: hard links refused by default
+    CHECK(parse_wsmac_config("[automount]\nallowHardLinks = true\n").automount_allow_hard_links);
     CHECK(d.user_default == "wsm");
     CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
     CHECK(d.warnings.empty());
@@ -143,6 +145,8 @@ int main() {
     CHECK(wsmac_config_value_error("user.default", "a\nb").find("control character") != std::string::npos);
     CHECK(wsmac_config_value_error("proxy.mode", "auto\r").find("control character") != std::string::npos);
     CHECK(!wsmac_config_value_error("automount.enabled", "yes").empty());
+    CHECK(wsmac_config_value_error("automount.allowHardLinks", "true").empty() && !wsmac_config_value_error("automount.allowHardLinks", "1").empty());
+    CHECK(wsm::runtime::find_settable_key("automount.allowHardLinks")->now);
     CHECK(!wsmac_config_value_error("user.default", "Root").empty());
     CHECK(wsm::runtime::find_settable_key("interop.enabled")->now && !wsm::runtime::find_settable_key("proxy.mode")->now);
 
@@ -257,6 +261,15 @@ int main() {
         }
         const auto set = wsm::runtime::set_wsmac_config_value("", "experimental", "quietWatcher", "true");
         CHECK(set == "[experimental]\nquietWatcher = true\n" && parse_wsmac_config(set).experimental.quiet_watcher);
+    }
+
+    {   // P5 K1: runtime.diskCache = writeback (default, no QEMU option) | direct; file only, never shipped on without numbers.
+        CHECK(parse_wsmac_config("").runtime_disk_cache == "writeback");
+        const auto dc = parse_wsmac_config("[runtime]\ndiskCache = direct\n");
+        CHECK(dc.runtime_disk_cache == "direct" && dc.warnings.empty());
+        const auto bad = parse_wsmac_config("[runtime]\ndiskCache = native\n");
+        CHECK(bad.runtime_disk_cache == "writeback" && has_warning(bad.warnings, "runtime.diskCache: 'native' is not writeback or direct"));
+        CHECK(!wsm::runtime::find_settable_key("runtime.diskCache") && !wsmac_config_value_error("runtime.diskCache", "direct").empty());
     }
 
     // A missing file gives the defaults without warnings; an existing one is read.

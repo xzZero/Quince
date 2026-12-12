@@ -159,7 +159,7 @@ int main() {
         wsm::runtime::append_log(runtime_log, std::string("warning: reims-ctl is not the version Quince expects (") +
                                  wsm::runtime::kReimsCtlVersion + "); see docs/reims-ctl-contract.md\n");
 
-    // The host folders in macOS (~/Windows/<share>). A random token, made once per data root, is
+    // The host folders in macOS (~/Linux/<share>). A random token, made once per data root, is
     // the only way in; off when runtime/config/share-off exists.
     const fs::path share_token_file = config_dir / "share-token";
     std::string share_token;
@@ -181,6 +181,7 @@ int main() {
     // H5: tokens, the runtime, Quince's own binaries and autostart folders, never shared.
     share.set_protected_paths(wsm::runtime::share_protected_paths(root_path, wsm::core::exe_dir(), assets));
     share.set_enabled(!fs::exists(share_off_file));
+    share.set_allow_hard_links(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).automount_allow_hard_links);   // L-106
     if (std::string serr; !share.start(serr)) std::cerr << "[quinced] Host folders not shared: " << serr << "\n";
 
     const auto guest_ssh = [&wsm_root]() -> std::optional<wsm::runtime::GuestSsh> { return wsm::runtime::guest_ssh_for_root(wsm_root); };
@@ -325,7 +326,11 @@ int main() {
     // forward holds off the idle pause, and /api/forwards lists the ports.
     wsm::runtime::PortForwarder forwarder(
         guest_ssh, wsm::runtime::spawn_owned_ssh, [&] { return guest_link.connected(); },
-        [] { return wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()); },
+        [&] {   // the forwarder reads this every loop, so a hand edit of allowHardLinks lands within a few seconds while it runs, otherwise at next start
+            auto cfg = wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path());
+            share.set_allow_hard_links(cfg.automount_allow_hard_links);
+            return cfg;
+        },
         [&](const std::string& s) { wsm::runtime::append_log(runtime_log, "forward: " + s + "\n"); });
     ctx.forwarded_ports = [&] { return forwarder.forwarded(); };
     ctx.extra_busy = [&] { return forwarder.active(); };

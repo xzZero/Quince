@@ -141,6 +141,13 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   check(!/id="cfg-interop-allow"[^>]*>\s*<(input|select|button)/.test(html), "the allowlist is no input");
   check(!/Not available yet/.test(html) && !/class="segmented"/.test(html), "the disabled Light mode button is gone");
 
+  // L-106: "Allow hard links in shared folders" is off by default, posts automount.allowHardLinks, and warns why.
+  check($("cfg-hardlinks").getAttribute("aria-checked") === "false" && $("cfg-hardlinks").textContent === "Off", "hard links shown off");
+  await $("cfg-hardlinks").click(); await settle();
+  const hl = posts[posts.length - 1];
+  check(hl.key === "automount.allowHardLinks" && hl.value === true, "hard-link switch posts: " + JSON.stringify(hl));
+  check($("cfg-hardlinks").getAttribute("aria-checked") === "true", "hard links shown on");
+  check(/id="cfg-hardlinks"[^>]*aria-labelledby="t-hardlinks"/.test(html) && /Allow hard links in shared folders/.test(html) && /expose a private file/.test(html), "hard-link switch labelled with its warning");
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("settings_test");
 })().catch((e) => { console.error("settings_test: " + (e && e.stack || e)); process.exit(1); });

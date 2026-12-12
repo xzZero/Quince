@@ -807,6 +807,11 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         // writes_value: GET after POST shows it; the comment and the file-only key are kept.
         auto ok = post(R"({"key":"automount.enabled","value":false})");
         CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "next-start");
+        // L-106: allowHardLinks is off by default and reaches the WebDAV server at once.
+        CHECK(g.at("values").at("automount.allowHardLinks") == false && g.at("applies").at("automount.allowHardLinks") == "now" && !share.allow_hard_links());
+        auto hl = post(R"({"key":"automount.allowHardLinks","value":true})");
+        CHECK(hl.status == 200 && nlohmann::json::parse(hl.body).at("applies") == "now" && share.allow_hard_links());
+        CHECK(post(R"({"key":"automount.allowHardLinks","value":false})").status == 200 && !share.allow_hard_links());
         CHECK(post(R"({"key":"proxy.mode","value":"manual"})").status == 200);
         CHECK(post(R"({"key":"proxy.server","value":"127.0.0.1:3128"})").status == 200);
         CHECK(post(R"({"key":"network.excludePorts","value":"5432,6379"})").status == 200);
