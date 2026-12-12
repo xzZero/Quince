@@ -19,7 +19,7 @@ namespace wsm::runtime {
 // Appends one [[vm]] table (name, dir as a TOML literal string) to reims-ctl's registry
 // (docs/reims-ctl-contract.md: reims-ctl has no import verb). Refuses a bad or existing name and a
 // dir holding a quote; the file is then unchanged. Drops the "vm = []" reims-ctl saves once its registry
-// is empty (L-810), and writes through a temp file and a rename.
+// is empty (L-810). Refuses, changing nothing, a registry that exists but can't be read (write_registry).
 bool register_vm(const std::filesystem::path& registry_file, std::string_view name, const std::filesystem::path& dir,
                  std::string& err);
 
@@ -29,6 +29,17 @@ bool register_vm(const std::filesystem::path& registry_file, std::string_view na
 bool mark_in_place(const VmPaths& vm, std::string& err);
 std::string unregister_args(const VmPaths& vm);   // delete_args(vm, keep_files = marked in place)
 std::filesystem::path in_place_mark(const VmPaths& vm);
+
+// L-810: reims-ctl's registry file, whole. A missing file is empty; any other failure is false (err).
+bool read_registry(const std::filesystem::path& file, std::string& text, std::string& err);
+// Atomically: a new temp file beside it (O_EXCL, O_NOFOLLOW) with the old file's mode, fsync, rename.
+// A registry that is a symlink stays one: the file it leads to is replaced.
+bool write_registry(const std::filesystem::path& file, const std::string& text, std::string& err);
+
+// L-810: an instance whose folder is not <root>/runtime/reims-ctl/vms/<name> (imported in place, or
+// from a tar into another "dir") records that absolute folder here; VmPaths::vm_dir() reads it.
+bool record_instance_dir(const VmPaths& vm, const std::filesystem::path& dir, std::string& err);
+std::filesystem::path instance_dir_mark(const VmPaths& vm);
 
 // Exactly disk.qcow2, opencore.qcow2, OVMF_CODE.fd, OVMF_VARS.fd, vm.toml and wsmac-instance.json.
 // Alpha T2: OVMF_CODE.fd is the firmware the imported vm.toml boots from; like opencore.qcow2 it

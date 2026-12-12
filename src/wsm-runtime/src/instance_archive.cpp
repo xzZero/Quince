@@ -15,6 +15,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -156,12 +158,58 @@ bool archive_types_ok(const std::vector<ArchiveMember>& members, std::string& er
 
 } // namespace
 
+bool read_registry(const fs::path& file, std::string& text, std::string& err) {
+    text.clear();
+    const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT) return true;   // reims-ctl reads a missing registry as no VMs
+    bool ok = fd >= 0;
+    char buf[65536];
+    for (ssize_t n; ok && (n = ::read(fd, buf, sizeof buf)) != 0;) {
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) ok = false;
+        else text.append(buf, static_cast<size_t>(n));
+    }
+    if (fd >= 0) ::close(fd);
+    if (!ok) { text.clear(); err = "Quince couldn't read " + file.string() + "."; }
+    return ok;
+}
+
+bool write_registry(const fs::path& file, const std::string& text, std::string& err) {
+    err = "Quince couldn't write " + file.string() + ".";
+    std::error_code ec, lec;   // lec: a missing file is no error here
+    // A registry that is a symlink keeps it: the file it leads to is replaced (reims-ctl's own save
+    // would replace the link with a file).
+    const fs::path target = fs::is_symlink(fs::symlink_status(file, lec)) ? fs::canonical(file, ec) : file;
+    if (ec) return false;
+    struct stat st{};
+    const mode_t mode = ::stat(target.c_str(), &st) == 0 ? (st.st_mode & 07777) : 0644;
+    static std::atomic<unsigned> seq{0};
+    const fs::path tmp = target.string() + ".quince-" + std::to_string(::getpid()) + "-" + std::to_string(seq++);
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, mode) == 0;
+    for (size_t at = 0; ok && at < text.size();) {
+        const ssize_t n = ::write(fd, text.data() + at, text.size() - at);
+        if (n < 0 && errno == EINTR) continue;
+        ok = n > 0;
+        if (ok) at += static_cast<size_t>(n);
+    }
+    ok = ok && ::fsync(fd) == 0;
+    ok = ::close(fd) == 0 && ok;
+    ok = ok && ::rename(tmp.c_str(), target.c_str()) == 0;
+    if (!ok) { ::unlink(tmp.c_str()); return false; }
+    err.clear();
+    return true;
+}
+
 bool register_vm(const fs::path& registry_file, std::string_view name, const fs::path& dir, std::string& err) {
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
     const std::string d = dir.string();
     if (d.empty() || d.find_first_of("'\"\r\n") != std::string::npos) { err = "The instance folder's path can't be used."; return false; }
+    std::string old;
+    if (!read_registry(registry_file, old, err)) return false;   // I1: never rewrite what wasn't read
     std::string text;   // the registry without a top-level "vm = []"
-    for (std::istringstream in(read_text(registry_file)); !in.eof();) {
+    for (std::istringstream in(old); !in.eof();) {
         std::string line;
         std::getline(in, line);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -177,30 +225,28 @@ bool register_vm(const fs::path& registry_file, std::string_view name, const fs:
     }
     while (!text.empty() && text.front() == '\n') text.erase(0, 1);
     text += (text.empty() ? "" : "\n") + std::string("[[vm]]\nname = \"") + std::string(name) + "\"\ndir = '" + d + "'\n";
-    // Temp file + rename, as reims-ctl saves it: a failed write leaves the registry as it was.
-    const fs::path tmp = registry_file.string() + ".quince-tmp";
-    std::error_code ec;
-    bool written;
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        written = static_cast<bool>((f << text).flush());
-    }
-    if (written) fs::rename(tmp, registry_file, ec);
-    if (!written || ec) {
-        fs::remove(tmp, ec);
-        err = "Quince couldn't write " + registry_file.string() + ".";
-        return false;
-    }
-    return true;
+    return write_registry(registry_file, text, err);
 }
 
 fs::path in_place_mark(const VmPaths& vm) { return vm.config_dir() / ("imported-in-place-" + vm.name); }
+fs::path instance_dir_mark(const VmPaths& vm) { return vm.config_dir() / ("instance-dir-" + vm.name); }
 
 bool mark_in_place(const VmPaths& vm, std::string& err) {
     std::error_code ec;
     fs::create_directories(vm.config_dir(), ec);
     std::ofstream f(in_place_mark(vm), std::ios::binary | std::ios::trunc);
     if (!(f << "1\n").flush()) { err = "Quince couldn't record that " + vm.name + " is in your own folder."; return false; }
+    return true;
+}
+
+bool record_instance_dir(const VmPaths& vm, const fs::path& dir, std::string& err) {
+    std::error_code ec;
+    fs::create_directories(vm.config_dir(), ec);
+    std::ofstream f(instance_dir_mark(vm), std::ios::binary | std::ios::trunc);
+    if (!dir.is_absolute() || !(f << dir.string() << "\n").flush()) {
+        err = "Quince couldn't record " + vm.name + "'s folder.";
+        return false;
+    }
     return true;
 }
 

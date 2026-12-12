@@ -13,7 +13,8 @@
 //   list --json, gpus   reims-ctl's output shapes; list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1);
 //                  like reims-ctl, list fails ("duplicate key") on a top-level vm = ... beside a [[vm]] table (L-810)
 //   delete <vm> ...  drops its [[vm]] table from that vms.toml and saves the rest, "vm = []" once none is
-//                  left, as reims-ctl's Registry::save does (L-810); no folder is deleted
+//                  left, as reims-ctl's Registry::save does (L-810); without --keep-files its folder goes
+//                  when it holds a vm.toml; logged to calls.log when that file exists
 //   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
 //                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
 //                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -163,6 +165,18 @@ int main(int argc, char** argv) {
         if (rest.find("[[vm]]") == std::string::npos) rest = "vm = []\n";
         FILE* f = std::fopen(registry_path().c_str(), "wb");
         if (!f || std::fputs(rest.c_str(), f) < 0 || std::fclose(f) != 0) return 1;
+        // As reims-ctl: without --keep-files, the folder goes when it holds a vm.toml. Logged to calls.log.
+        bool keep = false;
+        for (int i = 3; i < argc; ++i) keep = keep || std::strcmp(argv[i], "--keep-files") == 0;
+        const size_t d = text.find("dir = '", at), e = d == std::string::npos ? d : text.find('\'', d + 7);
+        const std::filesystem::path dir = e == std::string::npos ? "" : text.substr(d + 7, e - d - 7);
+        std::error_code ec;
+        if (!keep && !dir.empty() && std::filesystem::is_regular_file(dir / "vm.toml", ec)) std::filesystem::remove_all(dir, ec);
+        if (FILE* log = exists(self_dir() + "calls.log") ? std::fopen((self_dir() + "calls.log").c_str(), "ab") : nullptr) {
+            for (int i = 1; i < argc; ++i) std::fprintf(log, i > 1 ? " %s" : "%s", argv[i]);
+            std::fprintf(log, "\n");
+            std::fclose(log);
+        }
         std::printf("%s deleted\n", argv[2]);
         return 0;
     }

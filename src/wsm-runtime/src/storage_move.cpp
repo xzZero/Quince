@@ -580,7 +580,7 @@ void mark_move_proven(const fs::path& root) {
     const auto name = running_instance(root);
     if (!name) return;
     pid_t pid = 0;
-    std::ifstream(root / "runtime" / "reims-ctl" / "vms" / *name / "qemu.pid") >> pid;
+    if (const auto vm = vm_paths(root, *name)) std::ifstream(vm->vm_dir() / "qemu.pid") >> pid;   // L-810: an instance in its own folder too
     const auto vms = real(from_u8(j->at("to").get<std::string>()) / "vms");
     bool from_new = false;
     std::error_code ec;
