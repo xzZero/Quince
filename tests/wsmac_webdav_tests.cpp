@@ -226,6 +226,12 @@ int main() {
         CHECK(status(get(p)) >= 400);                                     // traversal_refused
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/%2e%2e/plain.txt")) >= 400);
     CHECK(fs::exists(tmpA / "plain.txt") && !fs::exists(tmp / "plain.txt"));
+    // L-106: a hard link to a protected file is that file: never served, copied or listed.
+    fs::create_hard_link(home / ".ssh/id_ed25519", tmpA / "hl");
+    CHECK(status(get("/t/Quince-share/hl")) == 403 && status(req("HEAD", "/t/Quince-share/hl")) == 403);
+    CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) >= 403 && !fs::exists(tmpA / "hl2"));
+    CHECK(propfind_names("/t/Quince-share/").count("hl") == 0 && propfind_names("/t/Quince-share/").count("plain.txt") == 1);
+    fs::remove(tmpA / "hl");
 
     // share_root_canonical
     CHECK(default_share_folder(root) == home / "Quince-share");

@@ -123,6 +123,14 @@ static int run(const fs::path& tmp) {
         const auto prot_in = share_protected_paths(root, S / "Box.app" / "bin", tmp / "ui");
         CHECK(std::holds_alternative<std::string>(check_install_source((S / "Box.app").string(), true, shares, prot_in)));
         CHECK(std::holds_alternative<InstallSource>(check_install_source((S / "Box.app").string(), true, shares, prot)));
+        // L-106: a hard-linked file may be a protected one: refused as the source, and inside a .app.
+        fs::create_hard_link(home / ".ssh" / "x.dmg", S / "hl.dmg");
+        CHECK(std::holds_alternative<std::string>(check_install_source((S / "hl.dmg").string(), true, shares, prot)));
+        fs::create_directories(S / "Linked.app" / "Contents");
+        fs::create_hard_link(home / ".ssh" / "x.dmg", S / "Linked.app" / "Contents" / "key");
+        CHECK(std::holds_alternative<std::string>(check_install_source((S / "Linked.app").string(), true, shares, prot)));
+        fs::remove(S / "hl.dmg");
+        fs::remove_all(S / "Linked.app");
     }
 
     // The runtime: a vm.toml and a qemu.pid naming this process, whose exe is "Quince's QEMU".

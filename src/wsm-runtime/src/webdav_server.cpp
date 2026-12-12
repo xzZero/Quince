@@ -389,7 +389,7 @@ bool copy_at(int sdir, const std::string& sname, int ddir, const std::string& dn
         Fd d(openat(ddir, dname.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         return d.ok() && for_each_entry(s.fd, [&](const std::string& n) { return copy_at(s.fd, n, d.fd, n); });
     }
-    if (!S_ISREG(st.st_mode)) return false;
+    if (!S_ISREG(st.st_mode) || st.st_nlink > 1) return false;   // L-106: a hard link may be a protected file
     Fd in(openat(sdir, sname.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (!in.ok()) return false;
     Fd out(openat(ddir, dname.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, st.st_mode & 0777));
@@ -737,9 +737,9 @@ void WebDavServer::serve(int s) {
                     for_each_entry(target.fd, [&](const std::string& n) {
                         struct stat cst{};
                         if (is_mac_litter(n) || is_put_temp(n) || fstatat(target.fd, n.c_str(), &cst, AT_SYMLINK_NOFOLLOW) != 0) return true;
-                        // Symlinks, devices and FIFOs are never served, so never listed; nor is a protected entry.
+                        // Symlinks, devices, FIFOs and hard-linked files are never served, so never listed; nor is a protected entry.
                         const bool d = S_ISDIR(cst.st_mode);
-                        if ((!d && !S_ISREG(cst.st_mode)) || path_is_protected(fs::path(dir_final) / n, guarded)) return true;
+                        if ((!d && (!S_ISREG(cst.st_mode) || cst.st_nlink > 1)) || path_is_protected(fs::path(dir_final) / n, guarded)) return true;
                         body += prop_entry(href + "/" + url_encode_segment(n) + (d ? "/" : ""), n, d,
                                            d ? 0 : static_cast<uint64_t>(cst.st_size), cst.st_mtime, 0, 0, false, d ? std::string() : mime_of(n));
                         return true;
@@ -773,7 +773,7 @@ void WebDavServer::serve(int s) {
                 out = status_response(code);
             } else if (S_ISDIR(st.st_mode)) {
                 out = response(200, "OK", "<html><body>Quince: Linux folders for macOS.</body></html>", "text/html");
-            } else if (!S_ISREG(st.st_mode)) {
+            } else if (!S_ISREG(st.st_mode) || st.st_nlink > 1) {   // L-106: a hard link may be a protected file
                 out = response(403, "Forbidden");
             } else {
                 const uint64_t size = static_cast<uint64_t>(st.st_size);

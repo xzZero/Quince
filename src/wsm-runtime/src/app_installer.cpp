@@ -64,12 +64,13 @@ std::string stem_of(const std::string& name) {
     return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 }
 
-// Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino).
+// Opens a regular file without following a final symlink; -1 unless it is the same file (dev, ino)
+// and not hard-linked (L-106).
 // O_NONBLOCK: a FIFO swapped in after the check must not hang the worker (it is then refused).
 int open_checked(const fs::path& p, uint64_t dev, uint64_t ino) {
     const int fd = ::open(p.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     struct stat st{};
-    if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && static_cast<uint64_t>(st.st_dev) == dev &&
+    if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 && static_cast<uint64_t>(st.st_dev) == dev &&
         static_cast<uint64_t>(st.st_ino) == ino)
         return fd;
     if (fd >= 0) ::close(fd);
@@ -114,6 +115,17 @@ std::variant<InstallSource, std::string> check_install_source(const std::string&
     const auto holds = [&](const fs::path& p) { return *kind == InstallKind::App && path_is_protected(p, {canonical}); };
     if (path_is_protected(canonical, protected_paths) || std::any_of(protected_paths.begin(), protected_paths.end(), holds))
         return std::string("Quince doesn't read files from that folder.");
+    // L-106: a hard link may be a protected file under another name: none as the source, nor (a
+    // .app, which tar packs whole) anywhere inside it. A folder that can't be read through fails closed.
+    bool linked = !S_ISDIR(st.st_mode) && st.st_nlink > 1;
+    if (*kind == InstallKind::App) {
+        for (fs::recursive_directory_iterator it(canonical, ec), end; !linked && !ec && it != end; it.increment(ec)) {
+            struct stat e{};
+            linked = ::lstat(it->path().c_str(), &e) != 0 || (!S_ISDIR(e.st_mode) && e.st_nlink > 1);
+        }
+        linked = linked || ec;
+    }
+    if (linked) return std::string("Quince doesn't install hard-linked files: one may be a protected file under another name.");
     // 4. Without the user's own pick, only a file in a shared folder.
     if (!chosen_by_user && share_guest_path(shares, canonical).empty())
         return std::string("That file isn't in a shared folder. Choose it in Quince to install it.");
