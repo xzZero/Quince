@@ -12,13 +12,13 @@ trap 'rm -rf "$t"' EXIT
 h() { sha256sum "$1" | cut -d' ' -f1; }
 V=0.1.0-alpha.1
 APP=Quince-$V-x86_64.AppImage BUN=Quince-$V-gpl-sources.tar.xz SUMS=SHA256SUMS-$V.txt
-revs=(4571bc5 3731afd 0b0ac58 7867384 b52ca86 4bd064d 8ca302e 2970e56)
+revs=(4571bc5 3731afd 0b0ac58 7867384 b52ca86 4bd064d 8ca302e 2970e56 8cf17ae e230f47 cfff805)
 
 # mkcase NAME PRE POST: PRE (eval) edits $c/tree, $c/b (the bundle's content) or $c/root before packing; POST edits $c/dir after.
 mkcase() {
   c=$t/$1; rm -rf "$c"
   mkdir -p "$c/root/packaging/patches" "$c/root/scripts" "$c/dir" "$c/tree/usr/bin" "$c/tree/usr/lib/quince/runtime/"{bin,lib} \
-    "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1" "$c/b/"{archives,ubuntu-sources,patches}
+    "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1" "$c/b/"{archives,ubuntu-sources,patches,type2-runtime,build/packaging}
   cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$c/root/packaging/"
   echo 'project(Quince VERSION 0.1.0 LANGUAGES C CXX)' >"$c/root/CMakeLists.txt"
   printf 'REIMS_REV=3731afd9b13416a24f74ec27a90b3913aef2dcc0\nQEMU_REV=4571bc5fecb039e8cfd6837e077810fbe074e11b\nM2V_REV=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699\nUTIL_REV=7867384c0ab703b4c6aae36cbbb1a35fcffc8321\n' >"$c/root/scripts/reims-pins.env"
@@ -43,6 +43,8 @@ mkcase() {
   # the bundle
   for r in "${revs[@]}"; do echo "$r" >"$c/b/archives/src-$r.tar.gz"; done
   echo sub >"$c/b/qemu-subprojects.tar.xz"; echo vend >"$c/b/cargo-vendor.tar.xz"
+  echo ba >"$c/b/build/packaging/build-appimage.sh"; echo rb >"$c/b/type2-runtime/REBUILD.txt"
+  for f in type2-runtime-fedfad5.tar.gz fuse-3.15.0.tar.xz squashfuse-0.5.2.tar.gz; do echo "$f" >"$c/b/type2-runtime/$f"; done
   U=$c/b/ubuntu-sources
   echo orig >"$U/foo_1.2.orig.tar.xz"; echo deb >"$U/foo_1.2-3.debian.tar.xz"
   printf 'Source: foo\nChecksums-Sha256:\n %s 5 foo_1.2.orig.tar.xz\n %s 4 foo_1.2-3.debian.tar.xz\nFiles:\n x 1 y\n' "$(h "$U/foo_1.2.orig.tar.xz")" "$(h "$U/foo_1.2-3.debian.tar.xz")" >"$U/foo_1.2-3.dsc"
@@ -86,6 +88,10 @@ mkcase no_archive 'rm "$c/b/archives/src-4571bc5.tar.gz"'; expect no_archive 1 "
 mkcase no_ubuntu_src 'rm "$c/b/ubuntu-sources/foo_1.2-3.dsc"'; expect no_ubuntu_src 1 "FAIL GPL source bundle"
 mkcase unlocked_lib 'echo so >"$c/tree/usr/lib/quince/runtime/lib/libbar.so.2"'; expect unlocked_lib 1 "FAIL GPL source bundle" "libbar.so.2"
 mkcase bundle_symlink 'ln -s /etc/passwd "$c/b/ln"'; expect bundle_symlink 1 "FAIL GPL source bundle"
+mkcase partial_marker 'echo "QUINCE_BUNDLE_PARTIAL=1" >"$c/b/PARTIAL"'; expect partial_marker 1 "FAIL GPL source bundle" "PARTIAL"
+mkcase no_build_appimage 'rm "$c/b/build/packaging/build-appimage.sh"'; expect no_build_appimage 1 "FAIL GPL source bundle" "build-appimage.sh"
+mkcase no_rebuild_txt 'rm "$c/b/type2-runtime/REBUILD.txt"'; expect no_rebuild_txt 1 "FAIL GPL source bundle" "REBUILD.txt"
+mkcase no_fuse_src 'rm "$c/b/type2-runtime/fuse-3.15.0.tar.xz"'; expect no_fuse_src 1 "FAIL GPL source bundle" "fuse-"
 mkcase key 'printf -- "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n" >"$c/tree/usr/share/quince/k.txt"'; expect key 1 "FAIL secrets" "k.txt"
 ! grep -q 'abc' <<<"$last" || fail "key: output shows the match"
 mkcase token 'echo "ghp_0123456789abcdefghijklmnopqrstuvwxyz" >"$c/tree/usr/share/quince/t.txt"'; expect token 1 "FAIL secrets"

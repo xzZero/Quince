@@ -25,11 +25,22 @@ bash "$mk" --print-pins >"$t/pins.real" || { fail "--print-pins"; exit 1; }
 while read -r kind a b c d; do
   case $kind in
     archives|type2-runtime) echo "fake $a" >"$t/cache/$a"; echo "$kind $a $b $(sha "$t/cache/$a") $d" >>"$t/pins" ;;
-    generated) echo "fake $a" >"$t/cache/$a"; echo "$kind $a $(sha "$t/cache/$a")" >>"$t/pins" ;;
+    generated) echo "fake $a" | xz -6 -T1 >"$t/cache/$a"; echo "$kind $a $(xz -dc "$t/cache/$a" | sha256sum | cut -d' ' -f1)" >>"$t/pins" ;;
     *) echo "$kind $a $b $c $d" >>"$t/pins" ;;
   esac
 done <"$t/pins.real"
 [[ -s $t/pins ]] || fail "empty pin table"
+# a real (tiny) QEMU archive: the script reads QEMU's .wrap files from it. mkqemu [EXTRA-WRAP-NAME...]
+qn=$(awk '$1=="archives" && $2 ~ /^qemu-reims-vgpu-/ {print $2}' "$t/pins"); qa=$t/cache/$qn
+mkqemu() {
+  local w=$t/qw x; rm -rf "$w"; mkdir -p "$w/q/subprojects"
+  while read -r k n u r; do [[ $k == subproject ]] && printf '[wrap-git]\nurl = %s\nrevision = %s\ndepth = 1\n' "$u" "$r" >"$w/q/subprojects/$n.wrap"; done <"$t/pins"
+  : >"$w/q/subprojects/slirp.wrap"; : >"$w/q/subprojects/anyhow-1-rs.wrap"
+  for x in "$@"; do : >"$w/q/subprojects/$x.wrap"; done
+  tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$w" -czf "$qa" q
+  sed -i "s/^\(archives $qn [^ ]* \)[0-9a-f]\{64\}/\1$(sha "$qa")/" "$t/pins"
+}
+mkqemu
 
 # fake Ubuntu source: libfoo.so.1 from foo 1.0-1
 echo fakeorig >"$t/cache/ubuntu-sources/foo_1.0.orig.tar.xz"; echo fakedeb >"$t/cache/ubuntu-sources/foo_1.0-1.debian.tar.xz"
@@ -40,12 +51,13 @@ Checksums-Sha256:
  $(sha "$t/cache/ubuntu-sources/foo_1.0.orig.tar.xz") 8 foo_1.0.orig.tar.xz
  $(sha "$t/cache/ubuntu-sources/foo_1.0-1.debian.tar.xz") 8 foo_1.0-1.debian.tar.xz
 D
-echo "libfoo.so.1 libfoo1 foo 1.0-1 http://archive.invalid/pool/main/f/foo/foo_1.0-1.dsc $(sha "$t/cache/ubuntu-sources/foo_1.0-1.dsc")" >"$fx/packaging/ubuntu-sources.lock"
+echo "libfoo.so.1 libfoo1 foo 1.0-1 http://archive.ubuntu.com/ubuntu/pool/main/f/foo/foo_1.0-1.dsc $(sha "$t/cache/ubuntu-sources/foo_1.0-1.dsc")" >"$fx/packaging/ubuntu-sources.lock"
 echo lib >"$t/libs/libfoo.so.1"
 
+renv=()   # extra VAR=value words for run
 run() { # run OUTDIR [extra args]: prints stderr to $t/err
   local out=$1; shift
-  QUINCE_BUNDLE_OFFLINE=1 QUINCE_BUNDLE_TEST_PINS=$t/pins bash "$mk" 9.9.9-test --cache "$t/cache" --out "$out" "$@" 2>"$t/err" >"$t/outlog"
+  env -u CI -u GITHUB_ACTIONS "${renv[@]}" QUINCE_BUNDLE_OFFLINE=1 QUINCE_BUNDLE_TEST_PINS=$t/pins bash "$mk" 9.9.9-test --cache "$t/cache" --out "$out" "$@" 2>"$t/err" >"$t/outlog"
 }
 tb() { echo "$1/Quince-9.9.9-test-gpl-sources.tar.xz"; }
 
@@ -95,6 +107,64 @@ echo broken >"$t/cache/ubuntu-sources/foo_1.0.orig.tar.xz"
 run "$t/out5" --libs "$t/libs" && fail "a corrupt Ubuntu source file was accepted"
 grep -q 'SHA-256 mismatch' "$t/err" || fail "corrupt Ubuntu source: no SHA-256 mismatch"
 echo fakeorig >"$t/cache/ubuntu-sources/foo_1.0.orig.tar.xz"
+
+# --- 3b release, partial, lock host, wraps, uncompressed pins, names
+[[ ! -e $x/PARTIAL ]] || fail "a normal bundle has a PARTIAL marker"
+renv=(QUINCE_BUNDLE_PARTIAL=1)
+run "$t/outp" --libs "$t/libs" || fail "partial build: $(cat "$t/err")"
+tar -xJf "$(tb "$t/outp")" -O PARTIAL 2>/dev/null | grep -q PARTIAL || fail "a partial bundle has no PARTIAL marker"
+renv=(QUINCE_BUNDLE_PARTIAL=1 CI=1)
+run "$t/outq" --libs "$t/libs" && fail "PARTIAL accepted with CI=1"
+grep -q 'CI or GITHUB_ACTIONS' "$t/err" || fail "CI=1 refusal: $(cat "$t/err")"
+renv=(QUINCE_BUNDLE_PARTIAL=1 GITHUB_ACTIONS=true)
+run "$t/outq" --libs "$t/libs" && fail "PARTIAL accepted with GITHUB_ACTIONS"
+renv=(QUINCE_BUNDLE_PARTIAL=1)
+run "$t/outq" --libs "$t/libs" --release && fail "PARTIAL accepted with --release"
+grep -q -- '--release refuses QUINCE_BUNDLE_PARTIAL' "$t/err" || fail "--release PARTIAL refusal: $(cat "$t/err")"
+renv=()
+run "$t/outq" --libs "$t/libs" --release && fail "--release accepted the test pin table / offline"
+grep -q -- '--release refuses' "$t/err" || fail "--release refusal of the test variables: $(cat "$t/err")"
+for v in QUINCE_UBUNTU_LOCK QUINCE_BUNDLE_OFFLINE; do
+  env -u CI -u GITHUB_ACTIONS "$v=1" bash "$mk" 9.9.9-test --release --libs "$t/libs" --runtime "$t/cache/x" --cache "$t/cache" --out "$t/outq" 2>"$t/err" >/dev/null && fail "--release accepted $v"
+  grep -q -- "--release refuses $v" "$t/err" || fail "--release does not refuse $v: $(cat "$t/err")"
+done
+env -u CI -u GITHUB_ACTIONS bash "$mk" 9.9.9-test --release --cache "$t/cache" --out "$t/outq" 2>"$t/err" >/dev/null && fail "--release without --libs"
+grep -q -- '--release needs --libs' "$t/err" || fail "--release needs --libs: $(cat "$t/err")"
+echo notruntime >"$t/rt"
+run "$t/outq" --libs "$t/libs" --runtime "$t/rt" && fail "a runtime that is not the pinned one was accepted"
+grep -q 'not the pinned runtime' "$t/err" || fail "runtime check: $(cat "$t/err")"
+
+# a lock URL on another host
+cp "$fx/packaging/ubuntu-sources.lock" "$t/lock.good"
+sed -i 's#http://archive.ubuntu.com/#http://evil.example/#' "$fx/packaging/ubuntu-sources.lock"
+run "$t/outq" --libs "$t/libs" && fail "a lock URL on another host was accepted"
+grep -q 'evil.example' "$t/err" || fail "lock host refusal does not name the URL: $(cat "$t/err")"
+cp "$t/lock.good" "$fx/packaging/ubuntu-sources.lock"
+# an escape other than %2b in a source name
+sed -i 's#foo_1.0-1.dsc#foo%2f1.0-1.dsc#' "$fx/packaging/ubuntu-sources.lock"
+run "$t/outq" --libs "$t/libs" && fail "a malformed % name was accepted"
+grep -q 'malformed source file name' "$t/err" || fail "malformed name: $(cat "$t/err")"
+cp "$t/lock.good" "$fx/packaging/ubuntu-sources.lock"
+# a QEMU wrap nobody pinned or skipped
+mkqemu evil-new
+run "$t/outq" --libs "$t/libs" && fail "an unknown .wrap was accepted"
+grep -q 'evil-new.wrap' "$t/err" || fail "unknown wrap: $(cat "$t/err")"
+mkqemu
+run "$t/outq" --libs "$t/libs" || fail "the good wraps are refused again: $(cat "$t/err")"
+# a pinned subproject whose wrap names another revision
+sed -i 's/^revision = .*/revision = 0000000000000000000000000000000000000000/' "$t/qw/q/subprojects/dtc.wrap"
+tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$t/qw" -czf "$qa" q; sed -i "s/^\(archives $qn [^ ]* \)[0-9a-f]\{64\}/\1$(sha "$qa")/" "$t/pins"
+run "$t/outq" --libs "$t/libs" && fail "a wrap with another revision was accepted"
+mkqemu
+# generated files are pinned by their uncompressed tar stream: a recompression passes, other content fails
+g=$t/cache/qemu-subprojects.tar.xz; cp "$g" "$t/g.keep"
+xz -dc "$t/g.keep" | xz -9e >"$g"
+cmp -s "$g" "$t/g.keep" && fail "the recompression test changed nothing"
+run "$t/outr" --libs "$t/libs" || fail "a recompressed cache file is refused: $(cat "$t/err")"
+echo other | xz >"$g"
+run "$t/outq" --libs "$t/libs" && fail "other content of a generated file was accepted"
+grep -q 'uncompressed' "$t/err" || fail "generated pin mismatch: $(cat "$t/err")"
+cp "$t/g.keep" "$g"
 
 # --- 4 lock-ubuntu-sources.sh with fake dpkg, dpkg-query and apt-get
 b=$t/bin; sysd=$t/sys; st=$t/staged; mkdir -p "$b" "$sysd/pulseaudio" "$st"
