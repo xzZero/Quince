@@ -1,9 +1,9 @@
 {
-  "comment": "The pinned reproducible Linux QEMU build (P8 B3). packaging/qemu-gate.sh --dir <qemu-reims tree> refuses any other tree. stripped_sha256 is bin/qemu-system-x86_64 as built by .github/workflows/qemu-build.yml at 422999d; runs 48919732081 and 48919740992 gave byte-identical SHA256SUMS. files pins every other file except SHA256SUMS.",
+  "comment": "The pinned Linux QEMU build (P8 B3). packaging/qemu-gate.sh --dir <qemu-reims tree> refuses any other tree. stripped_sha256 is bin/qemu-system-x86_64 of the runner artifact of run 48933932501 (qemu-build.yml at b2b56f1); run 48933950441 gave a byte-identical tree. Run 48933941361 of the same commit gave another qemu-system-x86_64 (5e55be1c...): the binary is not bit-reproducible (L-807), so the release ships this pinned artifact. files pins every other file except SHA256SUMS.",
   "provenance": "runner",
   "source_runs": [
-    "48919732081",
-    "48919740992"
+    "48933932501",
+    "48933950441"
   ],
   "sources": {
     "reims-vgpu": "3731afd9b13416a24f74ec27a90b3913aef2dcc0",
@@ -43,14 +43,18 @@
     {
       "name": "reims-ctl-kernel70.patch",
       "sha256": "91e858d2c71ee2dce7f461f01dbb642b1c54fd53b59c029068ea49aeae7a53b8"
+    },
+    {
+      "name": "reims-ctl-scope-off.patch",
+      "sha256": "239b6cf4feb486cad6d4699eb1bd0ca880a5ab1735888288e71c5b3f0158bad3"
     }
   ],
-  "stripped_sha256": "d603d9800bf122f78ef8d63dff26c8bd39233037142cf83ee291cc221392849d",
+  "stripped_sha256": "92ac35b1c7848e57aaf7f05ccc3e7a9e9b1fb5c6f671be3e65fea37f9e97afa3",
   "files": {
     "bin/qemu-img": "211884b6481f6cb1d7b0d1f7c499b3e1d01e436d639466aec3858103dc868fd2",
-    "bin/reims-ctl": "248421424cea759edf7e1b7eb1ad8eabedbac6ce6140e791e20d41e170711b21",
+    "bin/reims-ctl": "ae5b4639c97020be683dbe05b23033627582dab31e0b7fe00e2ce01b32fb5278",
     "bin/reims-util": "878b6ca7ae7358300408f9e68dc1dda404570a21f45e23597dec3a712f0a09bf",
-    "bin/reims-vgpu-compile": "8ee6869a2978f2ca1e81d44238cd7335e88be0d8f6f1a0ac7bbacb34d199c652",
+    "bin/reims-vgpu-compile": "ffd4375655964046f9e7ce6df626d4115a43e91357a971861c6e7e32cf498621",
     "share/qemu/QEMU,cgthree.bin": "a99f3a06fdac5cf5d72bd0fd24647d897302c3ff8e918add65168185f8cbdf4d",
     "share/qemu/QEMU,tcx.bin": "92da99a770ab24f96c33c78382940cac8b25e88cb110634c1b32aa2d8cb852e7",
     "share/qemu/ast27x0_bootrom.bin": "f46fbeb7adbc300d65aef4862fc4566208aae9b34be3eceecb5aa5ae4ea3c535",

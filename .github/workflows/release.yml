@@ -6,8 +6,10 @@ name: Quince release
 # Job build (contents: read) builds, verifies (verify-release.sh) and uploads the assets, and outputs the hash of
 # SHA256SUMS. Job release (contents: write) executes nothing from the artifact: it checks that hash and the sums
 # with coreutils, then creates the draft. Nothing from rustup, cargo, QEMU or the Quince build runs there.
-# QEMU is rebuilt with qemu-build.yml's line and must hash to packaging/qemu-manifest.json (qemu-gate.sh): the
-# bundled libraries and the Ubuntu source lock then come from this runner and the same apt snapshot.
+# QEMU is not rebuilt (L-807: qemu-system-x86_64 is not bit-reproducible): the build job downloads the artifact of
+# the run packaging/qemu-manifest.json pins (source_runs[0]), and qemu-gate.sh fails the release unless every file
+# hashes as the manifest says, so a substituted artifact fails closed. Artifacts expire (90 days): re-pin before then.
+# The Rust trees are still fetched (build-qemu-reims.sh --sources-only) for the Cargo manifests of the GPL bundle.
 on:
   push:
     tags: ['v*']
@@ -29,11 +31,12 @@ jobs:
   build:
     name: Build and verify the assets
     runs-on: ubuntu-24.04
-    # qemu-build.yml run 48919732081 took 15 min for QEMU alone; with Quince, tests, bundle and AppImage about
+    # QEMU is downloaded, not built; with Quince, tests, bundle and AppImage about
     # an hour is expected.
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read   # download-artifact reads the pinned run's artifact
     outputs:
       version: ${{ steps.version.outputs.version }}
       sums_sha256: ${{ steps.verify.outputs.sums_sha256 }}
@@ -122,11 +125,33 @@ jobs:
           "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain none
           "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" --profile minimal
 
-      # Exactly qemu-build.yml's line (drift-checked).
-      - name: Build patched QEMU
-        run: scripts/build-qemu-reims.sh --jobs 4
+      # The Rust trees at the pinned revisions in CI_WORK: the GPL bundle and the lock read their Cargo manifests.
+      - name: Fetch the pinned Rust trees
+        run: scripts/build-qemu-reims.sh --sources-only
 
-      # A tree that differs from the pin fails the release: the pinned build was not reproduced.
+      - name: Read the QEMU pin
+        id: pin
+        run: |
+          run=$(jq -r '.source_runs[0]' packaging/qemu-manifest.json)
+          [[ $run =~ ^[0-9]+$ ]] || { echo "packaging/qemu-manifest.json pins no run: run qemu-build.yml and pin it first"; exit 1; }
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+      # The artifact of the pinned run (it expires 90 days after the run: docs/release/alpha-checklist.md).
+      - name: Fetch the pinned QEMU build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: qemu-reims-*
+          run-id: ${{ steps.pin.outputs.run }}
+          github-token: ${{ github.token }}
+          path: qemu-dl
+
+      - name: Unpack the pinned QEMU build
+        run: |
+          [[ $(ls qemu-dl | wc -l) == 1 ]] || { echo "the pinned run has not exactly one qemu-reims artifact"; ls qemu-dl; exit 1; }
+          mkdir -p build   # Configure runs later (after the GUI packages): build/ may not exist yet
+          tar --no-same-owner -xf qemu-dl/*/qemu-reims.tar -C build
+
+      # A tree that differs from the manifest fails the release: the artifact is not the pinned one.
       - name: QEMU ship gate
         run: |
           cat build/qemu-reims/SHA256SUMS

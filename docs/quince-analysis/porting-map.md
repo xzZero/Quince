@@ -431,6 +431,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/patches/qemu-usb-kbd-1ms.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-reims-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later |
 | `packaging/patches/reims-ctl-kernel70.patch` | builds | P8 | new in P8 B1; from .quince-dev/src/patches (L-001 workaround); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
+| `packaging/patches/reims-ctl-scope-off.patch` | builds | P8 | new in P8 (REIMS_CTL_SCOPE=off: plain QEMU launch for the AppImage); licence: GPL-2.0-or-later OR LGPL-3.0-or-later |
 | `packaging/patches/qemu-usbdk-backend.patch` | delete | P0 | Windows usbdk; Linux uses QEMU usb-host |
 | `packaging/patches/qemu-vnc-60hz-refresh.patch` | port | P0 | keep if it applies to the Linux build (spec 5.2) |
 | `packaging/patches/qemu-whpx-keep-vcpu0.patch` | delete | P0 | WHPX |

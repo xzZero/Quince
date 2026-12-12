@@ -27,6 +27,7 @@ grep -q '^UBUNTU_SNAPSHOT=[0-9]\{8\}T[0-9]\{6\}Z$' "$pins" || fail "UBUNTU_SNAPS
 b=$root/scripts/build-qemu-reims.sh
 ! grep -qiE 'msys|whpx|\.exe' "$b" || fail "build script names msys, whpx or .exe"
 dry=$(WORK=$root/build/dry-should-not-exist QUINCE_BUILD_DRY=1 bash "$b" 2>&1) || fail "dry run exit"
+grep -qF "CARGO_PROFILE_RELEASE_RUSTFLAGS=-Zthreads=1" <<<"$dry" && grep -qF "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1" <<<"$dry" || fail "dry run: deterministic rustc flags missing"
 got=$(grep -o '^patch [a-z0-9-]*\.patch' <<<"$dry" | cut -d' ' -f2)
 [[ $got == "$(grep -oE '^ *[a-z0-9-]+\.patch [0-9a-f]{64}$' "$list" | awk '{print $1}')" ]] || fail "dry run patch order differs from QEMU-SOURCES.txt"
 for s in 'CMAKE=' '--remap-path-prefix=' '-ffile-prefix-map' '$ORIGIN/../lib' 'SOURCE_DATE_EPOCH='; do grep -qF -- "$s" <<<"$dry" || fail "dry run lacks $s"; done

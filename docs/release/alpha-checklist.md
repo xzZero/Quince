@@ -15,14 +15,20 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
    A workflow-only PR, if one is ever needed again, carries `.github/workflows/qemu-build.yml`, `scripts/reims-pins.env`,
    `scripts/build-qemu-reims.sh`, `scripts/check-apt-snapshot.sh`, `scripts/build-deps-apt.txt`, `scripts/cmake-sdl-wrapper.sh`
    and `packaging/patches/`.
-2. **Dispatch `qemu-build.yml` twice and pin the result: done.** Runs 48919732081 and 48919740992 on 422999d gave identical
-   `SHA256SUMS`; `packaging/qemu-manifest.json` pins them (927f8a4) and `packaging/qemu-gate.sh` prints `qemu-gate: ok` on the
-   extracted tree. `UBUNTU_SNAPSHOT` in `scripts/reims-pins.env` is final (`20261211T000000Z`) and must not change: a new
-   value means two new runs and a new pin. A new pin only if a pinned input changes: dispatch twice on one commit
-   (`gh workflow run qemu-build.yml --ref <branch>`; each run takes about 15 min), download both with
-   `gh run download <id> -D ~/Working_2/.quince-dev/cache/p8/qemu-<id>`, check the two `SHA256SUMS` are identical, fill the
-   manifest (`provenance: runner`, `source_runs`, `stripped_sha256`, `files`), and guest-test that QEMU (gate 4).
-3. **Merge the pin**: it is on the P8 branch (927f8a4) and merges with step 1.
+2. **Dispatch `qemu-build.yml` twice and pin the result (done; again only if a pinned input changes).** The pin needs a
+   matching pair of runs (L-807).
+   1. Dispatch on one commit: `gh workflow run qemu-build.yml --ref <branch>` (or Actions tab, Quince QEMU build,
+      Run workflow). Each run takes about 15 min. List the run ids with `gh run list --workflow qemu-build.yml -L 3`.
+   2. `UBUNTU_SNAPSHOT` in `scripts/reims-pins.env` is final (`20261211T000000Z`) and must not change: a new value means
+      new runs and a new pin.
+   3. Download them: `gh run download <id> -D ~/Working_2/.quince-dev/cache/p8/qemu-<id>`. Each holds `qemu-reims.tar`; extract it.
+      Two `SHA256SUMS` must be identical (dispatch a third run if the first two differ, L-807; if no two match, stop and record it).
+   4. Fill `packaging/qemu-manifest.json`: `provenance: runner`, `source_runs: ["<id1>","<id2>"]`, `stripped_sha256` = the hash of
+      `bin/qemu-system-x86_64` from `SHA256SUMS`, `files` = every other `SHA256SUMS` line as `path: sha256`.
+      `packaging/qemu-gate.sh --dir <extracted qemu-reims>` must print `qemu-gate: ok`.
+   5. Guest-test that QEMU (gate 4's setup stick and audio checks).
+2a. **The pin is in the repo** (B3: runs 48933932501 and 48933950441, `qemu-system-x86_64` 92ac35b1...). `release.yml` does not rebuild QEMU: it downloads that run's artifact, which GitHub deletes on **2027-03-12** (90 days after the run). Cut the release before then, or re-pin as in step 2 (a matching pair; L-807 says builds can differ). HUMAN-QUEUE P8-A1.
+3. **Merge the pin** (commit `build(qemu): pin the reproducible runner build`, with the run ids and hashes in the body).
 4. **Tag** `v0.1.0-alpha.1` on the merged commit and push the tag.
 5. **`release.yml` makes the draft** (three assets). The first run WILL attach a fourth, `ubuntu-sources-runner.lock`, with a
    warning, because the committed lock comes from a local host (HUMAN-QUEUE P8-R1). Then: commit that file as

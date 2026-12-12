@@ -11,6 +11,7 @@ self=$(dirname "$(readlink -f "$0")")
 export APPDIR
 # The wrapper (A1): it gives QEMU, and the qemu-img reims-ctl finds beside it, the bundled libraries.
 export REIMS_CTL_QEMU=$APPDIR/usr/lib/quince/bin/qemu-system-x86_64
+export REIMS_CTL_SCOPE=off   # QEMU stays a child of quinced: it runs from the FUSE mount and must end with it
 tools="quince quinced quince-manager quince-launch quince-debug"
 unit=quinced.service
 

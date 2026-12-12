@@ -10,8 +10,9 @@ fail() { echo "FAIL $*"; rc=1; }
 [[ -f $w ]] || { echo "FAIL $w missing"; exit 1; }
 
 # The step names, in this order (other steps may sit between them).
-names=("Check out source" "Resolve version" "Install build packages (snapshot)" "Install Rust" "Build patched QEMU" "QEMU ship gate"
-  "Install GUI build packages (snapshot)" "Configure" "Build native targets" "Run headless tests" "Fetch pinned AppImage tools" "Lock Ubuntu sources"
+names=("Check out source" "Resolve version" "Install build packages (snapshot)" "Install Rust" "Fetch the pinned Rust trees"
+  "Fetch the pinned QEMU build" "Unpack the pinned QEMU build" "QEMU ship gate" "Install GUI build packages (snapshot)"
+  "Configure" "Build native targets" "Run headless tests" "Fetch pinned AppImage tools" "Lock Ubuntu sources"
   "Make GPL source bundle" "Build AppImage" "Write checksums" "Verify assets" "Create draft release")
 mapfile -t got < <(sed -n 's/^ *- name: //p' "$w")
 i=0
@@ -37,9 +38,10 @@ grep -A1 '^permissions:' "$w" | grep -qx '  contents: read' || fail "workflow pe
 grep -A1 '^    permissions:' <<<"$build" | grep -qx '      contents: read' || fail "build job permissions are not contents: read"
 grep -A1 '^    permissions:' <<<"$rel" | grep -qx '      contents: write' || fail "release job permissions are not contents: write"
 ! grep -qE 'write-all|: write' <<<"$build" || fail "a write permission in the build job"
+grep -qE "^      actions: read" <<<"$build" || fail "build job lacks actions: read (download of the pinned run)"
 ! grep -E 'write-all|: write' <<<"$rel" | grep -vqx '      contents: write' || fail "a write permission other than contents: write"
 # The token only in the release job; the checkouts keep no credentials.
-! grep -qE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build" || fail "a token in the build job"
+[[ $(grep -cE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build") == 1 ]] && grep -qx '          github-token: ${{ github.token }}' <<<"$build" || fail "the build job uses the token anywhere but the artifact download"
 n=$(grep -c 'uses: actions/checkout@' "$w")
 [[ $n -ge 2 && $(grep -A2 'uses: actions/checkout@' "$w" | grep -c 'persist-credentials: false') == "$n" ]] || fail "a checkout without persist-credentials: false"
 ! grep -qE 'continue-on-error: *true|always\(\)' "$w" || fail "continue-on-error or always()"
@@ -88,8 +90,10 @@ fi
 grep -q 'verify-release.sh --dir dist --tag "v$VERSION" --excludelist "$TOOLS/excludelist"' "$w" || fail "verify-release does not check dist/"
 
 # Drift: the QEMU build line and the apt snapshot block are the ones qemu-build.yml uses (WSMac A2-14).
-bl() { grep -E '^ +run: scripts/build-qemu-reims.sh' "$1"; }
-[[ -n $(bl "$q") && "$(bl "$w")" == "$(bl "$q")" ]] || fail "QEMU build line differs from qemu-build.yml"
+# QEMU is downloaded, not built: the pinned run comes from the manifest and the artifact is gated.
+! grep -qE "^ +run: scripts/build-qemu-reims.sh --jobs" "$w" || fail "release.yml rebuilds QEMU (L-807: it ships the pinned artifact)"
+grep -qE "^ +run: scripts/build-qemu-reims.sh --sources-only" "$w" || fail "no --sources-only step for the Cargo manifests"
+grep -q "jq -r .\.source_runs\[0\]. packaging/qemu-manifest.json" "$w" && grep -q "run-id: \${{ steps.pin.outputs.run }}" "$w" && grep -q "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" <<<"$build" || fail "the QEMU artifact is not downloaded by the run id of the manifest"
 apt() { sed -n '/sudo rm -f \/etc\/apt\/sources.list.d\/\*/,/check-apt-snapshot.sh packages/p' "$1"; }
 [[ -n $(apt "$q") && "$(apt "$w")" == "$(apt "$q")" ]] || fail "apt snapshot block differs from qemu-build.yml"
 # C1: the GUI -dev packages are not in the shared block and are installed only after the ship gate (QEMU's SDL3

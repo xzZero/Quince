@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Reproducible Linux KVM build of reims QEMU, reims-ctl and reims-util from the pins in
 # scripts/reims-pins.env, with exactly the patches in packaging/patches/QEMU-SOURCES.txt.
-#   scripts/build-qemu-reims.sh [--jobs N] [--check-sources]
+#   scripts/build-qemu-reims.sh [--jobs N] [--check-sources] [--sources-only]
+#   --sources-only: fetch and patch only the Rust trees (reims-vgpu, metal2vulkan, reims-util) into WORK and stop: release.yml
+#   reads their Cargo manifests for the GPL bundle and the lock while it uses the pinned QEMU build instead of rebuilding it.
 # Inputs (environment): RUSTUP_HOME and CARGO_HOME (under ~/Working_2, anywhere with CI=true),
 #   WORK (default build/qemu-reims-src; emptied at the start), OUT (default build/qemu-reims),
 #   REIMS_SRC / M2V_SRC / UTIL_SRC / QEMU_SRC: local clones to fetch from instead of GitHub
@@ -30,12 +32,13 @@ WORK_GIVEN="${WORK+1}"
 WORK="${WORK:-$REPO/build/qemu-reims-src}"
 OUT="${OUT:-$REPO/build/qemu-reims}"
 JOBS="$(nproc)"
-CHECK_ONLY=
+CHECK_ONLY= SOURCES_ONLY=
 while (( $# )); do
   case $1 in
     --jobs) JOBS=${2:?--jobs N}; shift 2 ;;
     --check-sources) CHECK_ONLY=1; shift ;;
-    *) die "usage: build-qemu-reims.sh [--jobs N] [--check-sources]" ;;
+    --sources-only) SOURCES_ONLY=1; shift ;;
+    *) die "usage: build-qemu-reims.sh [--jobs N] [--check-sources] [--sources-only]" ;;
   esac
 done
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--jobs needs a positive number"
@@ -93,6 +96,10 @@ fi
 CARGO_HOME_V=${CARGO_HOME:-"<CARGO_HOME>"}
 CMAKE="$REPO/scripts/cmake-sdl-wrapper.sh"
 RUSTFLAGS="--remap-path-prefix=$WORK=/quince-src --remap-path-prefix=$CARGO_HOME_V=/cargo"
+# Deterministic codegen: the crate's .cargo/config.toml sets rustflags -Zthreads=0 (parallel front end, as many threads as cores) for the
+# release profile, which gave different code in ~30 functions from two runs of one commit (P8 B3). One front-end thread and one codegen
+# unit, through the profile's own environment overrides, so RUSTFLAGS (the path maps) and the crate's other settings stay as they are.
+PROFILE_ENV="CARGO_PROFILE_RELEASE_RUSTFLAGS=-Zthreads=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1"
 # QEMU's features: exactly what Quince runs (q35 + KVM, usb-host passthrough, user networking, VNC and
 # qemu-img), nothing the host happens to have. reims-vgpu's own Makefile adds the target list and
 # --enable-reims-vgpu. vvfat (setup's payload stick) and PulseAudio (-audiodev pa; PipeWire hosts run
@@ -108,6 +115,7 @@ if [[ ${QUINCE_BUILD_DRY:-} == 1 ]]; then
   echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
   echo "CMAKE=$CMAKE"
   echo "RUSTFLAGS=$RUSTFLAGS"
+  echo "$PROFILE_ENV"
   echo "QEMU_CONFIGURE=$QEMU_CONFIGURE"
   echo "make QEMU_CONFIGURE=$QEMU_CONFIGURE_MAKE"
   echo "reims-ctl: no clang (no arm64 Ambrosia module)"
@@ -180,6 +188,12 @@ apply "$REIMS" "${REIMS_PATCHES[@]}" "${CTL_PATCHES[@]}"
 ctl_util_rev=$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";.*/\1/p' "$REIMS/crates/reims-ctl/src/reims_util.rs")
 [[ $ctl_util_rev == "$UTIL_REV" ]] || die "UTIL_REV $UTIL_REV differs from reims-ctl's reims_util::REV $ctl_util_rev"
 
+if [[ -n $SOURCES_ONLY ]]; then
+  checkout "$WORK/reims-util" "${UTIL_SRC:-$UTIL_URL}" "$UTIL_REV"
+  say "sources only: $WORK"
+  exit 0
+fi
+
 # vendor/qemu: a clone of QEMU_SRC at QEMU_REV, or the submodule.
 QEMU="$REIMS/vendor/qemu"
 if [[ -n ${QEMU_SRC:-${REIMS_SRC:+$REIMS_SRC/vendor/qemu}} ]]; then
@@ -200,7 +214,7 @@ fi
 apply "$QEMU" "${QEMU_PATCHES[@]}"
 
 say "building QEMU (make qemu, $JOBS jobs)"
-(cd "$REIMS" && make -j"$JOBS" qemu CARGO_TARGET_DIR="$REIMS/target" \
+(cd "$REIMS" && env $PROFILE_ENV make -j"$JOBS" qemu CARGO_TARGET_DIR="$REIMS/target" \
   QEMU_CONFIGURE="$QEMU_CONFIGURE_MAKE")
 BUILD="$REIMS/build/qemu"
 [[ -x $BUILD/qemu-system-x86_64 && -x $BUILD/reims-vgpu-compile ]] || die "make qemu left no qemu-system-x86_64 and reims-vgpu-compile"
