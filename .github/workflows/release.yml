@@ -6,9 +6,9 @@ name: Quince release
 # Job build (contents: read) builds, verifies (verify-release.sh) and uploads the assets, and outputs the hash of
 # SHA256SUMS. Job release (contents: write) executes nothing from the artifact: it checks that hash and the sums
 # with coreutils, then creates the draft. Nothing from rustup, cargo, QEMU or the Quince build runs there.
-# QEMU is not rebuilt (L-807: qemu-system-x86_64 is not bit-reproducible): the build job downloads the artifact of
-# the run packaging/qemu-manifest.json pins (source_runs[0]), and qemu-gate.sh fails the release unless every file
-# hashes as the manifest says, so a substituted artifact fails closed. Artifacts expire (90 days): re-pin before then.
+# QEMU is not rebuilt (L-807: qemu-system-x86_64 is not bit-reproducible): the build job downloads qemu-reims.tar from
+# the prerelease qemu-pin-<source_runs[0]> of packaging/qemu-manifest.json (R-2), and qemu-gate.sh fails the release unless
+# its SHA256SUMS and every file hash as the manifest says, so a substituted build fails closed.
 # The Rust trees are still fetched (build-qemu-reims.sh --sources-only) for the Cargo manifests of the GPL bundle.
 on:
   push:
@@ -36,7 +36,6 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
-      actions: read   # download-artifact reads the pinned run's artifact
     outputs:
       version: ${{ steps.version.outputs.version }}
       sums_sha256: ${{ steps.verify.outputs.sums_sha256 }}
@@ -134,22 +133,23 @@ jobs:
         run: |
           run=$(jq -r '.source_runs[0]' packaging/qemu-manifest.json)
           [[ $run =~ ^[0-9]+$ ]] || { echo "packaging/qemu-manifest.json pins no run: run qemu-build.yml and pin it first"; exit 1; }
-          echo "run=$run" >>"$GITHUB_OUTPUT"
+          echo "tag=qemu-pin-$run" >>"$GITHUB_OUTPUT"
 
-      # The artifact of the pinned run (it expires 90 days after the run: docs/release/alpha-checklist.md).
+      # R-2 (D-1): the owner's prerelease qemu-pin-<run> holds that run's qemu-reims.tar and SHA256SUMS and does not
+      # expire like the run's artifact (docs/release/alpha-checklist.md step 2a). Its SHA256SUMS must list exactly the
+      # manifest's hashes before anything is unpacked: a wrong hash fails closed here.
       - name: Fetch the pinned QEMU build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: qemu-reims-*
-          run-id: ${{ steps.pin.outputs.run }}
-          github-token: ${{ github.token }}
-          path: qemu-dl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN_TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          gh release download "$PIN_TAG" -R "$GITHUB_REPOSITORY" -p qemu-reims.tar -p SHA256SUMS -D qemu-dl
+          bash packaging/qemu-gate.sh --sums qemu-dl/SHA256SUMS
 
       - name: Unpack the pinned QEMU build
         run: |
-          [[ $(ls qemu-dl | wc -l) == 1 ]] || { echo "the pinned run has not exactly one qemu-reims artifact"; ls qemu-dl; exit 1; }
           mkdir -p build   # Configure runs later (after the GUI packages): build/ may not exist yet
-          tar --no-same-owner -xf qemu-dl/*/qemu-reims.tar -C build
+          tar --no-same-owner -xf qemu-dl/qemu-reims.tar -C build
 
       # A tree that differs from the manifest fails the release: the artifact is not the pinned one.
       - name: QEMU ship gate

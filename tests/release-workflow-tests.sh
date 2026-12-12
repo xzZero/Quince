@@ -38,10 +38,10 @@ grep -A1 '^permissions:' "$w" | grep -qx '  contents: read' || fail "workflow pe
 grep -A1 '^    permissions:' <<<"$build" | grep -qx '      contents: read' || fail "build job permissions are not contents: read"
 grep -A1 '^    permissions:' <<<"$rel" | grep -qx '      contents: write' || fail "release job permissions are not contents: write"
 ! grep -qE 'write-all|: write' <<<"$build" || fail "a write permission in the build job"
-grep -qE "^      actions: read" <<<"$build" || fail "build job lacks actions: read (download of the pinned run)"
+! grep -qE "^      actions:" <<<"$build" || fail "build job keeps an actions permission (R-2: QEMU comes from the pin release)"
 ! grep -E 'write-all|: write' <<<"$rel" | grep -vqx '      contents: write' || fail "a write permission other than contents: write"
 # The token only in the release job; the checkouts keep no credentials.
-[[ $(grep -cE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build") == 1 ]] && grep -qx '          github-token: ${{ github.token }}' <<<"$build" || fail "the build job uses the token anywhere but the artifact download"
+[[ $(grep -cE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build") == 1 ]] && grep -qx '          GH_TOKEN: ${{ github.token }}' <<<"$build" || fail "the build job uses the token anywhere but the pin release download"
 n=$(grep -c 'uses: actions/checkout@' "$w")
 [[ $n -ge 2 && $(grep -A2 'uses: actions/checkout@' "$w" | grep -c 'persist-credentials: false') == "$n" ]] || fail "a checkout without persist-credentials: false"
 ! grep -qE 'continue-on-error: *true|always\(\)' "$w" || fail "continue-on-error or always()"
@@ -56,7 +56,8 @@ inrun=$(awk '
 ! grep -qF '${{' <<<"$inrun" || fail "\${{ }} inside a run block"
 
 # Draft only: one gh release call, with --draft, and nothing that publishes, edits or pushes.
-[[ $(grep -c 'gh release' <<<"$flat") == 1 ]] || fail "not exactly one 'gh release' call"
+[[ $(grep -c 'gh release' <<<"$rel") == 1 && $(grep -c 'gh release create' <<<"$flat") == 1 ]] || fail "not exactly one 'gh release' call in the release job"
+! grep 'gh release' <<<"$build" | grep -vq 'gh release download "$PIN_TAG" ' || fail "the build job uses gh release for more than the pin download"
 grep -qE 'gh release create .* --draft( |$)' <<<"$flat" || fail "gh release create without --draft"
 ! grep -qE 'gh release (edit|upload|delete)|--draft=false|draft: false|"draft": *false|git push|softprops/' "$w" || fail "a step publishes, edits or pushes"
 ! grep -qE 'api\.github\.com|gh api .*(-X|--method|-f |-F |--field|--raw-field|--input)' "$w" || fail "a GitHub API write or direct API call"
@@ -80,7 +81,7 @@ grep -q 'lock-ubuntu-sources.sh' "$w" && grep -q 'snapshot.ubuntu.com/ubuntu/%s'
 grep -q 'cmp -s .*committed' "$w" || fail "the runner lock is not compared with the committed one"
 
 # Order: gate before the AppImage, lock before the bundle, checksums and verify before upload and release.
-g=$(line 'packaging/qemu-gate.sh') a=$(line 'build-appimage.sh .*--sources "$RUNNER_TEMP/bundle"') l=$(line 'lock-ubuntu-sources.sh')
+g=$(line 'packaging/qemu-gate.sh --dir') a=$(line 'build-appimage.sh .*--sources "$RUNNER_TEMP/bundle"') l=$(line 'lock-ubuntu-sources.sh')
 b=$(line 'make-source-bundle.sh') s=$(line 'sha256sum "Quince-') v=$(line 'verify-release.sh') u=$(line 'actions/upload-artifact@')
 r=$(line 'gh release create')
 for x in g a l b s v u r; do [[ -n ${!x} ]] || fail "order: no line for $x"; done
@@ -93,7 +94,14 @@ grep -q 'verify-release.sh --dir dist --tag "v$VERSION" --excludelist "$TOOLS/ex
 # QEMU is downloaded, not built: the pinned run comes from the manifest and the artifact is gated.
 ! grep -qE "^ +run: scripts/build-qemu-reims.sh --jobs" "$w" || fail "release.yml rebuilds QEMU (L-807: it ships the pinned artifact)"
 grep -qE "^ +run: scripts/build-qemu-reims.sh --sources-only" "$w" || fail "no --sources-only step for the Cargo manifests"
-grep -q "jq -r .\.source_runs\[0\]. packaging/qemu-manifest.json" "$w" && grep -q "run-id: \${{ steps.pin.outputs.run }}" "$w" && grep -q "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333" <<<"$build" || fail "the QEMU artifact is not downloaded by the run id of the manifest"
+# R-2 (D-1): QEMU comes from the owner's non-expiring prerelease qemu-pin-<source_runs[0]>, never from a run's artifact.
+# Its SHA256SUMS is checked against the manifest (qemu-gate.sh --sums) before the tar is unpacked; the tree is gated after.
+grep -q "jq -r .\.source_runs\[0\]. packaging/qemu-manifest.json" "$w" && grep -qF 'echo "tag=qemu-pin-$run"' "$w" \
+  && grep -qF 'gh release download "$PIN_TAG" -R "$GITHUB_REPOSITORY" -p qemu-reims.tar -p SHA256SUMS -D qemu-dl' <<<"$build" \
+  || fail "the QEMU build is not fetched from the qemu-pin-<run> release of the manifest"
+! grep -q 'actions/download-artifact' <<<"$build" || fail "the build job still downloads an Actions artifact"
+sl=$(line 'qemu-gate.sh --sums qemu-dl/SHA256SUMS') xl=$(line 'tar --no-same-owner -xf qemu-dl/qemu-reims.tar')
+[[ -n $sl && -n $xl && -n $g ]] && (( sl < xl && xl < g )) || fail "order: SHA256SUMS check ${sl:-none}, unpack ${xl:-none}, tree gate ${g:-none}"
 apt() { sed -n '/sudo rm -f \/etc\/apt\/sources.list.d\/\*/,/check-apt-snapshot.sh packages/p' "$1"; }
 [[ -n $(apt "$q") && "$(apt "$w")" == "$(apt "$q")" ]] || fail "apt snapshot block differs from qemu-build.yml"
 # C1: the GUI -dev packages are not in the shared block and are installed only after the ship gate (QEMU's SDL3
