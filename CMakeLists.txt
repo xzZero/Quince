@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 project(Quince VERSION 0.1.0 LANGUAGES C CXX)
 # The version every binary reports (quince --version, the Manager, /api/health): the project version plus the
 # pre-release suffix. Empty the suffix for a final release; build-appimage.sh and verify-release.sh check it.
-set(QUINCE_VERSION_SUFFIX "-alpha.1" CACHE STRING "Pre-release suffix of the version, with its leading -")
+set(QUINCE_VERSION_SUFFIX "-beta.1" CACHE STRING "Pre-release suffix of the version, with its leading -")
 set(QUINCE_VERSION "${PROJECT_VERSION}${QUINCE_VERSION_SUFFIX}")
 
 set(CMAKE_CXX_STANDARD 20)
