@@ -112,9 +112,16 @@ constexpr const char* kUsage =
     "  --help              Show this help\n";
 
 // The JSON reply of a call, or nothing after printing why to err.
+bool g_unreachable = false;   // the last call() got no reply: exit 255
+int g_status = 0;               // its HTTP status
+int call_failed() { return g_unreachable ? 255 : g_status == 503 ? 5 : 1; }
+// One exit-code rule (dynamic-resources design): 5 only for "Busy, try again." on 409 or any 503.
+int refused_code(int status, const std::string& why) { return (status == 409 && why == "Busy, try again.") || status == 503 ? 5 : 1; }
 std::optional<json> call(const std::string& method, const std::string& path, const std::string& token, uint16_t port,
                          uint32_t timeout_ms, std::ostream& err, const std::string& body = {}) {
     const auto reply = wsm::api::request(method, path, token, body, timeout_ms, port);
+    g_unreachable = reply.status == 0;
+    g_status = reply.status;
     if (reply.status == 0) {
         err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n";
         return std::nullopt;
@@ -136,14 +143,15 @@ std::optional<json> call(const std::string& method, const std::string& path, con
 
 int stop(const std::string& path, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     // /api/vm/stop is a job (P1 C3); /api/vm/terminate answers at once. run_job takes both.
-    const auto j = wsm::api::run_job(path, json::object(), token, kLongTimeoutMs, port);
+    int status = 0;
+    const auto j = wsm::api::run_job(path, json::object(), token, kLongTimeoutMs, port, {}, &status);
     if (!j) {
         err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ", or " << path << " did not finish.\n";
-        return 1;
+        return 255;
     }
     if (!j->is_object() || !j->value("ok", false)) {
         err << "quince: " << path << " failed: " << j->value("error", std::string("unknown error")) << "\n";
-        return 1;
+        return refused_code(status, j->value("error", std::string()));
     }
     out << "The macOS runtime is stopped.\n";
     return 0;
@@ -164,11 +172,11 @@ std::string column(const std::string& text, size_t width) {
 
 int list_instances(bool verbose, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const auto j = call("GET", "/api/instances", token, port, 30000, err);
-    if (!j) return 1;
+    if (!j) return call_failed();
     const std::string def = j->value("default", std::string());
     const auto items = j->contains("instances") && (*j)["instances"].is_array() ? (*j)["instances"] : json::array();
     if (items.empty()) { out << "No macOS instance is installed yet.\n"; return 0; }
-    if (verbose) out << "  " << column("NAME", 16) << column("STATE", 11) << "MACOS\n";
+    if (verbose) out << "  " << column("NAME", 16) << column("STATE", 11) << column("MACOS", 11) << "GPU\n";
     for (const auto& i : items) {
         if (!i.is_object()) continue;
         const std::string name = i.value("name", std::string());
@@ -176,14 +184,17 @@ int list_instances(bool verbose, const std::string& token, uint16_t port, std::o
         if (!verbose) { out << name << "\n"; continue; }
         std::string state = i.value("state", std::string("unknown"));
         if (!state.empty()) state[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(state[0])));
-        out << column(name, 16) << column(state, 11) << i.value("macos", std::string()) << "\n";
+        const std::string g = i.value("graphics", std::string());   // V2, optional: absent on an older quinced
+        const std::string gpu = g == "reims-vgpu" ? "reims Metal" : g == "vmware-svga" ? "fallback" : "";   // no trailing spaces
+        const std::string macos = i.value("macos", std::string());
+        out << column(name, 16) << column(state, 11) << (gpu.empty() ? macos : column(macos, 11) + gpu) << "\n";
     }
     return 0;
 }
 
 int list_versions(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const auto j = call("GET", "/api/versions", token, port, 30000, err);
-    if (!j) return 1;
+    if (!j) return call_failed();
     out << "  " << column("NAME", 11) << column("FRIENDLY NAME", 16) << "GPU\n";
     if (j->contains("versions") && (*j)["versions"].is_array())
         for (const auto& v : (*j)["versions"]) {
@@ -200,7 +211,7 @@ int list_versions(const std::string& token, uint16_t port, std::ostream& out, st
 // H11-2: GET /api/usb/devices. WHERE is bus:port (stable across a re-enumeration) or bus:addr.
 int list_usb(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const auto j = call("GET", "/api/usb/devices", token, port, 30000, err);
-    if (!j) return 1;
+    if (!j) return call_failed();
     out << "  " << column("ID", 11) << column("KIND", 11) << column("WHERE", 13) << "STATE\n";
     if (j->contains("devices") && (*j)["devices"].is_array())
         for (const auto& d : (*j)["devices"]) {
@@ -234,9 +245,10 @@ int instance_job(const Options& o, const std::string& token, uint16_t port, std:
     }
     if (o.verb == Verb::ImportInPlace) { path = "/api/instances/import-in-place"; body["dir"] = absolute_utf8(o.args.at(0)); }
     if (o.verb == Verb::Clone) { path = "/api/instances/clone"; body["new_name"] = o.args.at(0); }   // P4 V2
-    const auto j = wsm::api::run_job(path, body, token, 36000000, port);   // an export of a large disk takes hours
-    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 1; }
-    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+    int status = 0;
+    const auto j = wsm::api::run_job(path, body, token, 36000000, port, {}, &status);   // an export of a large disk takes hours
+    if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return refused_code(status, j->value("error", std::string())); }
     if (j->contains("hint") && (*j)["hint"].is_string()) out << (*j)["hint"].get<std::string>() << "\n";
     out << "Done.\n";
     return 0;
@@ -258,18 +270,19 @@ int resource_command(const Options& o, const std::string& token, uint16_t port, 
     } else {
         // An omitted value keeps the current one.
         const auto cur = call("GET", "/api/settings/resources", token, port, 10000, err);
-        if (!cur) return 1;
+        if (!cur) return call_failed();
         path = "/api/settings/resources";
         body = {{"cpus", o.cpus.value_or(cur->value("cpus", 0))}, {"memory_mib", o.memory_mib.value_or(cur->value("memory_mib", 0ull))},
                 {"restart", o.restart}};
     }
-    const auto j = wsm::api::run_job(path, body, token, 36000000, port);   // a copy of a large disk takes hours
+    int status = 0;
+    const auto j = wsm::api::run_job(path, body, token, 36000000, port, {}, &status);   // a copy of a large disk takes hours
     if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
     if (!j->value("ok", false)) {
         if (j->value("cancelled", false)) { err << "quince: no folder was chosen.\n"; return 1; }
         const std::string why = j->value("error", std::string("unknown error"));
         err << "quince: " << why << "\n";
-        return why == "Busy, try again." ? 5 : 1;
+        return refused_code(status, why);
     }
     if (j->value("warn_overcommit", false))
         err << "quince: warning: the disk can now grow larger than the free space on its drive. If the drive fills up, macOS pauses.\n";
@@ -290,12 +303,12 @@ int resource_command(const Options& o, const std::string& token, uint16_t port, 
 }
 
 int repair(const std::string& name, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
-    if (!call("POST", "/api/setup/repair", token, port, 30000, err, json{{"vm", name}}.dump())) return 1;
+    if (!call("POST", "/api/setup/repair", token, port, 30000, err, json{{"vm", name}}.dump())) return call_failed();
     std::string last;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(2));
         const auto p = call("GET", "/api/setup/progress", token, port, 10000, err);
-        if (!p) return 1;
+        if (!p) return call_failed();
         const std::string line = p->value("title", std::string()) + " " + p->value("detail", std::string());
         if (line != last) { out << line << std::endl; last = line; }   // L-308: shown at once when redirected
         if (!p->value("busy", false)) {
@@ -322,7 +335,7 @@ int config_command(const Options& o, const std::string& token, uint16_t port, st
         const std::string& value = o.args[2];
         const json body{{"key", o.args[1]}, {"value", value == "true" ? json(true) : value == "false" ? json(false) : json(value)}};
         const auto j = call("POST", "/api/settings/wsmacconfig", token, port, 10000, err, body.dump());
-        if (!j) return 1;
+        if (!j) return call_failed();
         out << "applies: " << (j->value("applies", "") == "now" ? "now" : "next start") << "\n";
         return 0;
     }
@@ -378,7 +391,7 @@ int run_file_access(const Options& o, const std::string& token, uint16_t port, s
     if (*now == want) return 0;
     if (o.file_access_on)
         out << "This lets any SSH login to the Mac read all of its files. Only this computer can log in, with Quince's key.\n";
-    if (!call("POST", "/api/settings/file-access/open", token, port, 35000, err, "{}")) return 1;
+    if (!call("POST", "/api/settings/file-access/open", token, port, 35000, err, "{}")) return call_failed();
     out << "Opened System Settings in macOS.\n" << wsm::runtime::file_access_steps(o.file_access_on) << "\n"
         << "Waiting for the change..." << std::endl;
     for (int i = 0; i < polls; ++i) {
@@ -559,18 +572,19 @@ int keychain_command(const Options& o, const std::string& token, uint16_t port, 
 int snapshot_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     if (o.verb == Verb::Snapshot && o.args.empty()) {
         const auto j = call("GET", "/api/instances/snapshots?name=" + *o.instance, token, port, 60000, err);
-        if (!j) return 1;
+        if (!j) return call_failed();
         const auto list = j->contains("snapshots") && (*j)["snapshots"].is_array() ? (*j)["snapshots"] : json::array();
         if (list.empty()) out << *o.instance << " has no snapshots.\n";
         for (const auto& s : list) if (s.is_string()) out << s.get<std::string>() << "\n";
         return 0;
     }
+    int status = 0;
     const char* action = o.verb == Verb::Snapshot ? "create" : o.verb == Verb::Restore ? "restore" : "delete";
     const auto j = wsm::api::run_job("/api/instances/snapshot",
                                      json{{"name", *o.instance}, {"snapshot", o.args.at(0)}, {"action", action}}, token,
-                                     3 * 60 * 60 * 1000, port);
+                                     3 * 60 * 60 * 1000, port, {}, &status);
     if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
-    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+    if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return refused_code(status, j->value("error", std::string())); }
     out << "Done.\n";
     return 0;
 }
@@ -691,7 +705,7 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     }
     case Verb::Status: {
         const auto j = call("GET", "/api/vm/status", token, port, 10000, err);
-        if (!j) return 1;
+        if (!j) return call_failed();
         out << "State: " << j->value("state", std::string("unknown")) << "\n";
         if (j->contains("ssh_port") && (*j)["ssh_port"].is_number_integer())
             out << "SSH port: " << (*j)["ssh_port"].get<int>() << "\n";
@@ -749,7 +763,7 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         return run_xcode_install(o, token, port, out, err);
     case Verb::SetDefault: {
         const auto j = call("POST", "/api/instances/default", token, port, 30000, err, json{{"name", *o.instance}}.dump());
-        if (!j) return 1;
+        if (!j) return call_failed();
         out << *o.instance << " is now the default instance.\n";
         return 0;
     }
