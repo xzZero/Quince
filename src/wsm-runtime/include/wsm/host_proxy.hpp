@@ -171,5 +171,8 @@ inline HostProxy choose_host_proxy(const HostProxySettings& s, const std::functi
 using GsettingsRunner = std::function<std::string(const std::vector<std::string>&)>;
 HostProxy read_host_proxy(const GsettingsRunner& run);
 HostProxy read_host_proxy();
+// Replaces the no-argument form's runner for the whole process (tests: never the real dconf). Set it before
+// any thread reads the proxy; empty restores /usr/bin/gsettings.
+void set_default_gsettings_runner(GsettingsRunner run);
 
 } // namespace wsm::runtime

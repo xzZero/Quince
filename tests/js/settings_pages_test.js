@@ -48,8 +48,14 @@ function world(over = {}) {
     if (path === "/api/settings/storage") return s.storage ? reply(s.storage) : reply("Not Found", 404);
     if (path === "/api/settings/disk" && init.method === "POST") return job({ ok: true, applies: "now", warn_overcommit: true });
     if (path === "/api/settings/disk") return s.disk ? reply(s.disk) : reply("Not Found", 404);
-    if (path === "/api/settings/storage/move")
-      return s.holdMove ? job({ ok: false, error: "Cancelled." }, { hold: true }) : job({ ok: true, path: "/mnt/data/Quince-Runtime", same_volume: false });
+    if (path === "/api/settings/storage/move") {
+      if (s.holdMove) return job({ ok: false, error: "Cancelled." }, { hold: true });
+      // The picker's job answers with the move job it started (final review M4); the Manager follows it.
+      const picker = s.nextJob++, move = s.nextJob++;
+      s.jobs[move] = { state: "done", result: { ok: true, path: "/mnt/data/Quince-Runtime", same_volume: false } };
+      s.jobs[picker] = { state: "done", result: { ok: true, job: move } };
+      return reply({ job: picker }, 202);
+    }
     if (path === "/api/settings/storage/cleanup") return job({ ok: true, freed_bytes: 30 * GiB });
     if (path === "/api/vm/compact") return reply({ ok: true, scheduled: true });
     if (path === "/api/settings/resources" && init.method === "POST") {

@@ -87,33 +87,37 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
                                                   {"move", move}, {"not_moved", not_moved}});
     }, 30s, true, false});
 
-    r.add({"POST", "/api/settings/storage/move", [&ctx, refuse, share_roots, protect, serial_controlled, running_here](
-                                                     const HttpRequest&, const json& j) {
-        // D1: a location per instance and external drives come later, as these optional fields.
-        if (j.contains("instance") || j.contains("allow_removable")) return refuse(400, "Not supported yet.");
+    // Checks a destination and starts the serial move job (202 with its id), or the refusal.
+    const auto start_move = [&ctx, refuse, share_roots, protect, serial_controlled, running_here](const fs::path& dest) {
         const fs::path root(ctx.root);
-        std::optional<fs::path> dest;
-        if (j.contains("destination")) {
-            if (!j["destination"].is_string() || j["destination"].get<std::string>().empty()) return refuse(400, "destination must be a folder path.");
-            dest = fs::path(j["destination"].get<std::string>());
-        }
         if (const auto running = running_here()) return refuse(409, one_vm_message(*running));
         if (std::filesystem::exists(move_journal_path(root)))
             return refuse(409, read_move_journal(root) ? "A storage move is already in progress. Resume it or roll it back." : kMoveJournalDamaged);
-        if (dest)
-            if (const auto why = check_move_destination(root, *dest, share_roots(), real_move_env()); !why.empty())
-                return refuse(400, why);
+        if (const auto why = check_move_destination(root, dest, share_roots(), real_move_env()); !why.empty())
+            return refuse(400, why);
         return serial_controlled("storage-move", [&ctx, dest, share_roots, protect](JobControl& c) -> json {
             const fs::path root(ctx.root);
-            auto picked = dest;
-            if (!picked) {   // W7: the portal's folder picker
-                const auto s = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();
-                if (s.empty()) return {{"ok", false}, {"cancelled", true}};
-                picked = fs::path(s);
-            }
-            protect({picked->lexically_normal() / "Quince-Runtime", runtime_storage_path(root)});
-            return move_storage(root, *picked, share_roots(), real_move_env(), &c);
+            protect({dest.lexically_normal() / "Quince-Runtime", runtime_storage_path(root)});
+            return move_storage(root, dest, share_roots(), real_move_env(), &c);
         });
+    };
+    // W7 / final review M4: with no destination the portal's picker runs in its own (non-serial) job, as
+    // add-folder's does, so setup and VM jobs never wait on an open dialog. Its result is the move's
+    // start: {"ok":true,"job":<move job>} (the Manager follows it), a refusal, or cancelled.
+    const auto pick_then_move = as_job(ctx, fixed_kind("storage-dialog"), [&ctx, start_move](const HttpRequest&, const json&) {
+        const auto s = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();
+        if (s.empty()) return wsm::http::json_response(200, json{{"ok", false}, {"cancelled", true}});
+        return start_move(fs::path(s));
+    });
+    r.add({"POST", "/api/settings/storage/move", [refuse, start_move, pick_then_move, running_here](const HttpRequest& req, const json& j) {
+        // D1: a location per instance and external drives come later, as these optional fields.
+        if (j.contains("instance") || j.contains("allow_removable")) return refuse(400, "Not supported yet.");
+        if (!j.contains("destination")) {
+            if (const auto running = running_here()) return refuse(409, one_vm_message(*running));
+            return pick_then_move(req, j);
+        }
+        if (!j["destination"].is_string() || j["destination"].get<std::string>().empty()) return refuse(400, "destination must be a folder path.");
+        return start_move(fs::path(j["destination"].get<std::string>()));
     }, kDefault, true, false});
 
     r.add({"POST", "/api/settings/storage/move/resume", [&ctx, refuse, protect, serial_controlled, running_here](const HttpRequest&, const json&) {

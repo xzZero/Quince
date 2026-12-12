@@ -2,6 +2,7 @@
 // mounter, the share mount through the fake ssh (the share token stays out of argv), and the
 // interop token file.
 #include "wsm/guest_link.hpp"
+#include "wsm/host_proxy.hpp"
 #include "wsm/interop_token.hpp"
 
 #include <sys/stat.h>
@@ -295,7 +296,7 @@ static int run(const fs::path& base) {
 }
 
 int main() {
-    setenv("QUINCE_NO_GSETTINGS", "1", 1);   // N2: the default gsettings runner stays off in tests
+    wsm::runtime::set_default_gsettings_runner([](const std::vector<std::string>&) { return std::string(); });   // N2: never the real dconf
     const fs::path base = fs::temp_directory_path() / ("wsmac-guest-link-" + std::to_string(::getpid()));
     std::error_code ec;
     fs::remove_all(base, ec);

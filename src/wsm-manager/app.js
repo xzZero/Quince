@@ -70,10 +70,13 @@ async function api(path, opts = {}) {
 async function apiJob(path, json, onProgress) {
   const r = await api(path, { method: "POST", json });
   if (!r || !r.job) return r;
+  let id = r.job;
   for (;;) {
     await new Promise((done) => setTimeout(done, 300));
-    const s = await api("/api/jobs?id=" + r.job);
-    if (onProgress) onProgress(s, r.job);   // percent, stage and cancellable, when the job reports them
+    const s = await api("/api/jobs?id=" + id);
+    if (onProgress) onProgress(s, id);   // percent, stage and cancellable, when the job reports them
+    // A picker job (storage move) answers with the job it started: follow that one.
+    if (s.state === "done" && s.result && s.result.ok && typeof s.result.job === "number") { id = s.result.job; continue; }
     if (s.state === "done") return s.result || {};
     if (s.state === "failed" || s.ok === false) return { ok: false, error: s.error || "The operation failed." };
   }

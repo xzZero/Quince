@@ -291,10 +291,21 @@ std::string gnome_accent(WsmdContext& ctx) {
 } // namespace
 
 HostProxy host_proxy_for(WsmdContext& ctx) {
-    return read_host_proxy([&ctx](const std::vector<std::string>& args) {
+    // M3: up to 4 gsettings reads of 2 s each, from exclusive routes the Settings page calls often: reuse a recent one.
+    static std::mutex mu;
+    static const WsmdContext* who = nullptr;
+    static std::chrono::steady_clock::time_point at;
+    static HostProxy cached;
+    std::lock_guard<std::mutex> l(mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (who == &ctx && now - at < ctx.host_proxy_ttl) return cached;
+    cached = read_host_proxy([&ctx](const std::vector<std::string>& args) {
         std::string out;
         return run_gsettings(ctx, args, &out, std::chrono::seconds(2)) == 0 ? out : std::string();
     });
+    who = &ctx;
+    at = now;
+    return cached;
 }
 
 bool auto_start_enabled(WsmdContext& ctx) {
@@ -466,7 +477,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto selected = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error)) {
+            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error, ctx.free_bytes)) {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             }
         }
@@ -703,6 +714,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
         const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
+        std::error_code ec;   // as POST /api/shares: the portal may hand back a file or a vanished folder
+        if (!p.is_absolute() || !std::filesystem::is_directory(p, ec))
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "Choose an existing folder on this computer."}});
         if (!valid_share_path(p)) return wsm::http::json_response(400, {{"ok", false}, {"error", kShareRefused}});
         auto entries = load_shares(std::filesystem::path(ctx.root));
         if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
@@ -1119,7 +1133,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                                   {"command", std::string("ssh ") + wsm::product::kGuestHostKeyAlias}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths, move_wait](const HttpRequest& req, const json& j) {
         const auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
         if (!j.is_object() || j.size() != 1) return fail(400, "Send enabled (true or false) or port (a whole number).");
         if (j.contains("enabled")) {
@@ -1135,6 +1149,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
         }
         if (!j.contains("port") || !j["port"].is_number_integer()) return fail(400, "port must be a whole number.");
+        if (auto w = move_wait()) return *w;   // I1: vm.toml must not change under a storage move
         // Settings map: 1024..65535, not Quince's own ports or a ports.rules host port, free on 127.0.0.1 and ::1.
         const long long port = j["port"].get<long long>();
         const auto vm = ctx.runtime.current();
