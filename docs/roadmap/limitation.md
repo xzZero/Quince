@@ -88,6 +88,10 @@ WSMac history: see upstream.
 
 - **L-404 A clone keeps its source's macOS host name and serial.** `clone_instance` copies the disk and the OpenCore image as they are, so both instances have the same macOS computer name and the same SMBIOS serial (WSMac D-5). The MAC and the SSH port are new. Two of them on the same network show the same name, and Apple services may treat them as one Mac. Workaround: in the clone, change System Settings > General > Sharing > Local hostname, and do not sign both into the same Apple Account. Fix: not planned for P4.
 
+### P6
+
+Numbered from L-601 (P6 plan, Global Constraints).
+
 ### P8
 
 - **L-801 Kernel-7.0 workaround is tested on 7.0.0-34 and 7.0.0-44 only.** With `QUINCE_REIMS_KERNEL_70=1` the shipped patches (`qemu-reims-kernel70.patch`, `reims-ctl-kernel70.patch`) keep guest RAM on 4 KiB pages and accept Linux below 7.2 (L-001). Below 7.0 it is unknown. Workaround: use kernel 7.0.0-34 or -44, or 7.2 or later. Fix: retest on other kernels as hosts report them.

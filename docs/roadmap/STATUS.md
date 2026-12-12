@@ -131,6 +131,18 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P4 | C1 | CLI instance verbs (snapshot, restore, clone), GPU column, one exit-code rule | done | 0f3da74, fix 246ce28 | 2026-12-12 |
 | P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
 | P4 | Z1 | Phase close: merge of P3, T1 121/121, report, draft PR (V1 Sonoma and T2 pending) | in progress | see git log | 2026-12-12 |
+| P6 | S0 | Phase start, inputs checked | done | (this commit) | 2026-12-12 |
+| P6 | U2 | Instance name on the library page | todo | - | 2026-12-12 |
+| P6 | N1b | Horizontal scroll as Shift + vertical wheel | todo | - | 2026-12-12 |
+| P6 | N2a | Host keymap, key routing and `zwp_text_input_v3` | todo | - | 2026-12-12 |
+| P6 | N2b | Text channel (pasteboard helper, ordered queue) | todo | - | 2026-12-12 |
+| P6 | X0 | [T2] Text channel spike | todo | - | 2026-12-12 |
+| P6 | G2 | Fractional scaling (Mac windows, cursor, Manager) | todo | - | 2026-12-12 |
+| P6 | UI-9 | Keyboard-only pass of the Manager | todo | - | 2026-12-12 |
+| P6 | N4 | [T2/T3] Input matrix (US, German) | todo | - | 2026-12-12 |
+| P6 | Z1 | Report, PR | todo | - | 2026-12-12 |
+| P6 | U4 | Setup error, diagnostics export | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
+| P6 | U5 | Force quit | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
 
 P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
 
@@ -140,6 +152,8 @@ P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (
 P2 start (S0, 2026-12-11): branch `phase/P2-cli` at dff559e (P1 #5 and the beta.1 sync #6 merged); `git merge-base HEAD upstream/main` fails. Baseline: 73 CTest tests, all pass (build dir `~/Working_2/.quince-dev/tmp/p2-build`). Real names of I1 to I25 are in the plan's Inputs table; A3 is not needed (I8 present).
 
 P3 start (S0, 2026-12-11): branch `phase/P3-desktop` at 37c6fee (the last reviewed P2 commit). P2 is NOT merged into main yet (PR xzZero/Quince#8 open), so the "P1 and P2 merged" prerequisite is waived by controller ruling. `git merge-base HEAD upstream/main` fails. Real names (J1-J25, K1-K8) were recorded from this branch's code; `origin/phase/P2-cli` already has one newer commit (947241f, online installer L-114) and may gain more (long-job idle fix), so re-check J/K names that touch setup or idle at the next sync. J22 (golden image and lane script) and J23 (api_port, per-root sockets) both exist, so V1, D1 and D2 keep their lane tags. Owner queue: HUMAN-QUEUE "P3 (a)-(e)".
+
+P6 start (S0, 2026-12-12): branch `phase/P6-ui-input` at 3cda2c3 (the P6 plan on `phase/P8-release` 79cffac); `git merge-base HEAD upstream/main` fails. Build dir `~/Working_2/.quince-dev/tmp/p6-build`, TMPDIR `~/Working_2/.quince-dev/tmp/p6-tmp` (both ledgered). Inputs I1-I6 re-checked with the plan's grep: unchanged (`keymap` closes the fd at `wayland_host.cpp:416`, `wl_cursor_theme_load` at :1007, `kGuestPasteCommand` in `clipboard_bridge.hpp:24`, `wheel-left` in `input_map.hpp:38`, `rt-version` in the Manager). Guest input source: no source sets one (`git grep "HIToolbox\|AppleSelectedInputSources\|InputSource" -- src` finds nothing), so the guest keeps whatever input source macOS setup chose (not checked on a real guest: T2 pending (queued)); N2's positional keys assume ABC/US (O-1: owner accepted 2026-12-12, the guest input source stays ABC/US). Manager tasks U2 and UI-9 run in `Quince-P6M` (`feature/P6-manager`).
 
 ## Phase assignments from the beta.1 import
 
