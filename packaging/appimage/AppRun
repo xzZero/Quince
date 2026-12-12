@@ -47,7 +47,7 @@ app_dir=$data_home/quince/app
 dest=$app_dir/Quince.AppImage
 bindir=${HOME:-}/.local/bin
 unit_file=$config_home/systemd/user/$unit
-desktop_file=$data_home/applications/quince-manager.desktop
+desktop_file=$data_home/applications/io.github.xzzero.Quince.desktop
 links="quince quince-debug quince-launch quince-manager"
 
 sctl() { systemctl --user "$@"; }
@@ -121,7 +121,7 @@ do_install() {
       elif [[ $line == NoNewPrivileges=yes ]] && fuse_ok; then :
       else printf '%s\n' "$line"; fi
     done <"$tpl"; } >"$unit_file" || { bail; return 1; }
-  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || { bail; return 1; }
+  printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\nStartupWMClass=io.github.xzzero.Quince\n' "$dest" >"$desktop_file" || { bail; return 1; }
   for f in "$APPDIR"/usr/share/icons/hicolor/*/apps/quince.png; do
     [[ -f $f ]] || continue
     sz=${f#"$APPDIR"/usr/share/icons/hicolor/}; sz=${sz%%/*}
@@ -164,7 +164,7 @@ do_uninstall() {
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
   done
-  for n in "$unit_file" "$desktop_file" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
+  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
   rm -f "$data_home"/icons/hicolor/*/apps/quince.png
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload
