@@ -103,6 +103,7 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   // drawn with the instance from before the switch and stayed so).
   check(!rowOf(w, "wsmac-default").textContent.includes("In use"), "old default not marked In use: " + rowOf(w, "wsmac-default").textContent);
   check(w.document.activeElement === rowOf(w, "work"), "focus still on the new default's row: " + (w.document.activeElement && w.document.activeElement.id));
+  check($("lib-instance").textContent === "macOS instance: work · Default · 4 instances", "library line follows Make default: " + $("lib-instance").textContent);
 
   // ---- a refusal (409) shows wsmacd's error; focus stays on the row ----
   s.refuse = "macOS runs in wsmac-default. Shut it down first.";
@@ -134,12 +135,27 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   await settle(); await rt(w); await settle();
   check($("rt-instance").hidden === true, "runtime_card_hides_single_instance");
 
+  // ---- P6 U2: the library names the instance its apps belong to; with several, whether it is the default ----
+  s = world();
+  w = load(file, { fetch: s.fetch }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("lib-instance").textContent === "macOS instance: wsmac-default · Default · 4 instances" && !$("lib-instance").hidden, "library_names_default_instance: " + $("lib-instance").textContent);
+  s.active = "imp"; await rt(w); await settle();
+  check($("lib-instance").textContent === "macOS instance: imp · Default is wsmac-default · 4 instances", "library_names_non_default_instance: " + $("lib-instance").textContent);
+  s.active = ""; await rt(w); await settle();
+  check($("lib-instance").hidden === true, "library_line_hidden_without_instance");
+  s = world({ list: [world().list[0]] });
+  w = load(file, { fetch: s.fetch }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("lib-instance").textContent === "macOS instance: wsmac-default" && !$("lib-instance").hidden, "library_names_single_instance: " + $("lib-instance").textContent);
+
   // a failed count request is retried on the next poll
   s = world({ active: "work" }); let fail = true; const f0 = s.fetch;
   s.fetch = async (u, i) => (fail && u.endsWith("/api/instances") ? reply({}, 500) : f0(u, i));
   w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
   await settle(); await rt(w); await settle();
   check($("rt-instance").hidden === true, "hidden while the count is unknown");
+  check($("lib-instance").textContent === "macOS instance: work" && !$("lib-instance").hidden, "library names the instance while the count is unknown");
   fail = false; await rt(w); await settle();
   check($("rt-instance").textContent === "Instance: work" && !$("rt-instance").hidden, "runtime_card_retries_failed_count: " + $("rt-instance").textContent);
 

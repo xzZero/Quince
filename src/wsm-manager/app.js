@@ -136,6 +136,13 @@ function makeTile(app, i, firstPaint) {
   if (state.justInstalled.has(app.id)) { node.classList.add("pop"); state.justInstalled.delete(app.id); }
   node.addEventListener("click", () => app.builtin ? addBuiltin(app) : openApp(app));
   node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!app.builtin) showMenu(e.clientX, e.clientY, app); });
+  // P6 UI-9: the menu key and Shift+F10 open the menu at the tile, also where the browser sends no contextmenu for them.
+  node.addEventListener("keydown", (e) => {
+    if (app.builtin || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+    e.preventDefault();
+    const r = node.getBoundingClientRect();
+    showMenu(r.left, r.bottom, app);
+  });
   return node;
 }
 
@@ -418,10 +425,16 @@ document.addEventListener("drop", (e) => {
   document.body.classList.remove("dropping");
 });
 
+// P6 UI-9: closing System Apps (Esc or its button) puts focus back on the folder tile.
+$("system-apps").addEventListener("close", () => $("shelf").querySelector(".system-folder")?.focus());
+
 // ---------- context menu ----------
 function showMenu(x, y, app) {
   const m = $("menu");
+  if (state.menuFor === app && !m.hidden) return;   // the key and a contextmenu event for the same press
   state.menuFor = app; state.menuFrom = document.activeElement;
+  // P6 UI-9: a modal dialog makes the rest of the page inert, so the menu of a System Apps tile opens inside it.
+  ($("system-apps").open ? $("system-apps") : document.body).appendChild(m);
   m.hidden = false;
   m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px";
   m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + "px";
@@ -435,6 +448,7 @@ function hideMenu() {
 }
 // A role="menu": Up and Down move between the items and wrap (A2-6 keyboard walk).
 $("menu").addEventListener("keydown", (e) => {
+  if (e.key === "Tab") { hideMenu(); return; }   // P6 UI-9: Tab leaves the menu from its tile, closing it
   const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
   if (!step) return;
   e.preventDefault();
@@ -459,7 +473,10 @@ $("menu").addEventListener("click", async (e) => {
     }
     await api("/api/apps/remove", { method: "POST", json: { id: app.id } });
     toast(`Removed ${app.name}.`);
-    refreshApps();
+    await refreshApps();
+    // P6 UI-9: the removed tile had focus; give it to the first tile instead of the page.
+    const a = document.activeElement;
+    if (!a || a === document.body || !a.isConnected) ($("shelf").querySelector(".tile") || $("add-app")).focus();
   }
 });
 document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) hideMenu(); });
@@ -539,7 +556,7 @@ $("open-settings").onclick = () => setSettings(true);
 $("close-settings").onclick = () => setSettings(false);
 document.addEventListener("keydown", (e) => {
   const open = !$("settings").hidden;
-  if (e.key === "Escape") { if (state.menuFor) { hideMenu(); return; } if (open) leaveSettings(); return; }
+  if (e.key === "Escape") { if (state.menuFor) { e.preventDefault(); hideMenu(); return; } if (open) leaveSettings(); return; }   // with the menu open, Esc closes it only (not the dialog under it)
   if (!open) return;
   if (e.key === "ArrowLeft" && e.altKey) { e.preventDefault(); leaveSettings(); }
   else if ((e.key === "f" || e.key === "F") && e.ctrlKey) { e.preventDefault(); $("settings-search").focus(); }
@@ -553,7 +570,7 @@ $("settings-nav").addEventListener("keydown", (e) => {
   e.preventDefault();
   links[Math.max(0, Math.min(links.length - 1, to))]?.focus();
 });
-$("settings-search").addEventListener("input", () => {
+function filterNav() {
   const words = $("settings-search").value.toLowerCase().split(/\s+/).filter(Boolean);
   let shown = 0;
   for (const p of PAGES) {
@@ -563,8 +580,11 @@ $("settings-search").addEventListener("input", () => {
     if (hit && !absent.has(p.id)) shown++;   // final review I3: a hidden page is no result
   }
   $("search-empty").hidden = shown > 0;
-});
+}
+$("settings-search").addEventListener("input", filterNav);
 $("settings-search").addEventListener("keydown", (e) => {
+  // P6 UI-9: Esc in a filled search field clears it; Esc again leaves Settings.
+  if (e.key === "Escape" && $("settings-search").value) { e.preventDefault(); e.stopPropagation(); $("settings-search").value = ""; filterNav(); return; }
   if (e.key !== "Enter") return;
   const first = PAGES.find((p) => !$("nav-" + p.id).hidden);
   if (first) location.hash = "#settings/" + first.id;
@@ -1345,7 +1365,7 @@ const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused
 async function refreshInstances(focusName) {
   let r, v;
   [r, v] = await Promise.all([api("/api/instances").catch(() => null), api("/api/versions").catch(() => null)]);   // each on its own
-  if (r && Array.isArray(r.instances)) state.instanceCount = r.instances.length;
+  if (r && Array.isArray(r.instances)) { state.instanceCount = r.instances.length; state.defaultInstance = r.default; renderInstanceLine(); }
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
   // Each version is a row with its GPU text; "Select" shows the no-Metal note.
   if (versions.length) {
@@ -1572,6 +1592,18 @@ function toast(msg, tone = "") {
   toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
 }
 
+// P6 U2: the library names the macOS instance its apps belong to (wsmacd's, /api/vm/status "instance").
+// With several instances it says whether that one is the default; the runtime card names it then only.
+function renderInstanceLine() {
+  const name = state.instance, n = state.instanceCount, def = state.defaultInstance;
+  let more = "";
+  if (n >= 2) more = (!def || def === name ? " · Default" : ` · Default is ${def}`) + ` · ${n} instances`;
+  $("lib-instance").textContent = `macOS instance: ${name}${more}`;
+  $("lib-instance").hidden = !name;
+  $("rt-instance").textContent = `Instance: ${name}`;
+  $("rt-instance").hidden = !name || !(n >= 2);
+}
+
 // ---------- polling ----------
 async function refreshApps() {
   try { state.apps = await api("/api/apps"); if (!Array.isArray(state.apps)) state.apps = []; } catch { state.apps = []; }
@@ -1584,10 +1616,10 @@ async function refreshRuntime() {
     state.runtime = vm.vm_exists === false ? "not_installed" : vm.state;
     state.instance = vm.instance || "";   // the instance wsmacd runs (B-1)
     state.graphics = vm.graphics; state.display = vm.display;
-    // P6 U2: name the instance only when there is more than one; the list is asked for on a change of name.
-    if (state.instance !== wasInstance || state.instanceCount === undefined) { const l = await api("/api/instances").catch(() => null); if (l && Array.isArray(l.instances)) state.instanceCount = l.instances.length; }   // a failed ask is retried on the next poll
-    $("rt-instance").textContent = `Instance: ${state.instance}`;
-    $("rt-instance").hidden = !state.instance || !(state.instanceCount >= 2);
+    // P6 U2: the list is asked for on a change of name (and by the Instances page); a failed ask is retried on the next poll.
+    // shortcut: a default changed with the CLI while wsmacd keeps its instance shows on the next change of name or Instances visit.
+    if (state.instance !== wasInstance || state.instanceCount === undefined) { const l = await api("/api/instances").catch(() => null); if (l && Array.isArray(l.instances)) { state.instanceCount = l.instances.length; state.defaultInstance = l.default; } }
+    renderInstanceLine();
     renderBanners();
     // States and Make default follow a start or stop; "In use" follows a switch of wsmacd's instance.
     if (currentPage === "instances" && (state.runtime !== was || state.instance !== wasInstance)) refreshInstances();

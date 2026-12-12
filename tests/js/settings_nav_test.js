@@ -87,6 +87,14 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   check($("nav-resources").hidden === false && $("nav-network").hidden === true, "every word must match");
   $("settings-search").value = "zebra"; fire($("settings-search"), "input");
   check($("search-empty").hidden === false, "no match note shown");
+  // P6 UI-9: Esc in a filled search field clears it and stays in Settings (it stops before the leave handler);
+  // Esc in the empty field goes on to leave.
+  let stopped = false;
+  const esc = () => { stopped = false; return fire($("settings-search"), "keydown", { key: "Escape", stopPropagation() { stopped = true; } }); };
+  esc();
+  check($("settings-search").value === "" && PAGES.every((p) => $("nav-" + p).hidden === false) && $("search-empty").hidden === true && stopped && !$("settings").hidden, "search_escape_clears_first");
+  esc();
+  check(!stopped, "search_escape_empty_goes_on");
   $("settings-search").value = ""; fire($("settings-search"), "input");
   check(PAGES.every((p) => $("nav-" + p).hidden === false) && $("search-empty").hidden === true, "empty search shows all");
 

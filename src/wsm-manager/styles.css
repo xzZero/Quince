@@ -286,6 +286,7 @@ select { padding-right: var(--sp-2); min-width: 160px; }
 .lib-actions { display: flex; gap: var(--sp-2); align-items: center; }
 
 /* runtime state: a dot and a line of text */
+.lib-instance { margin: var(--sp-1) 0 0; }
 .pill { margin: var(--sp-1) 0 0; display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--ink-2); min-height: 22px; }
 .orb { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .pill[data-tone="ready"] .orb { background: var(--ok); }
