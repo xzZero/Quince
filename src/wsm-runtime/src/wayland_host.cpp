@@ -632,7 +632,8 @@ const wl_registry_listener kRegistry = {
             h->act.reset(bind<xdg_activation_v1>(reg, name, &xdg_activation_v1_interface, 1));
         else if (i == wl_data_device_manager_interface.name && ver >= 3 && !h->ddm)
             h->ddm.reset(bind<wl_data_device_manager>(reg, name, &wl_data_device_manager_interface, 3));
-        else if (i == zwp_text_input_manager_v3_interface.name && !h->tim)
+        // [experimental] textInput off: the manager is never bound, so the compositor and IBus see no text-input client.
+        else if (i == zwp_text_input_manager_v3_interface.name && !h->tim && h->ev.text_input_on && h->ev.text_input_on())
             h->tim.reset(bind<zwp_text_input_manager_v3>(reg, name, &zwp_text_input_manager_v3_interface, 1));
         else if (i == zwp_keyboard_shortcuts_inhibit_manager_v1_interface.name && !h->inhm)
             h->inhm.reset(bind<zwp_keyboard_shortcuts_inhibit_manager_v1>(
@@ -1127,7 +1128,7 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
         im->ddev.reset(wl_data_device_manager_get_data_device(im->ddm.get(), im->seat.get()));
         wl_data_device_add_listener(im->ddev.get(), &kDataDevice, im.get());
     }
-    if (im->tim && im->seat) {   // N2a: no text-input manager: dead keys go through xkb compose only
+    if (im->tim && im->seat) {   // N2a: only with textInput on (tim unbound otherwise); without it dead keys go through xkb compose only
         im->ti.reset(zwp_text_input_manager_v3_get_text_input(im->tim.get(), im->seat.get()));
         zwp_text_input_v3_add_listener(im->ti.get(), &kTextInput, im.get());
     }

@@ -599,6 +599,54 @@ static void german_key_info() {
     xkb_context_unref(ctx);
 }
 
+// P6 N2a review: with [experimental] textInput off the host never binds zwp_text_input_manager_v3 (so it
+// never creates a zwp_text_input_v3), and mutter/IBus see the same client as before. The peer advertises
+// the manager and a seat, then records everything the client sends.
+static std::string client_requests(bool text_on) {
+    int sv[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) { std::perror("socketpair"); ++failures; return {}; }
+    int client = ::fcntl(sv[0], F_DUPFD, 3);
+    ::close(sv[0]);
+    ::setenv("WAYLAND_SOCKET", std::to_string(client).c_str(), 1);
+    std::string got;
+    std::thread peer([fd = sv[1], &got] {
+        read_some(fd, 24);   // get_registry + sync
+        std::vector<uint32_t> m;
+        put(m, 2, 0, global(1, "wl_compositor", 4));
+        put(m, 2, 0, global(2, "wl_shm", 1));
+        put(m, 2, 0, global(3, "xdg_wm_base", 2));
+        put(m, 2, 0, global(4, "wp_viewporter", 1));
+        put(m, 2, 0, global(5, "wl_seat", 5));
+        put(m, 2, 0, global(6, "zwp_text_input_manager_v3", 1));
+        put(m, 3, 0, {1});   // wl_callback.done
+        put(m, 1, 1, {3});   // wl_display.delete_id
+        if (::write(fd, m.data(), m.size() * 4) < 0) std::perror("peer write");
+        char buf[4096];
+        for (;;) {   // until the client has been quiet for 500 ms
+            pollfd p{fd, POLLIN, 0};
+            if (::poll(&p, 1, 500) <= 0) break;
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n <= 0) break;
+            got.append(buf, size_t(n));
+        }
+        ::close(fd);
+    });
+    HostEvents ev;
+    ev.text_input_on = [text_on] { return text_on; };
+    auto host = WaylandHost::connect("wayland-quince-test", ev);
+    peer.join();
+    ::unsetenv("WAYLAND_SOCKET");
+    CHECK(host != nullptr);
+    host.reset();
+    return got;
+}
+static void text_input_only_when_on() {
+    const std::string off = client_requests(false), on = client_requests(true);
+    CHECK(off.find("wl_seat") != std::string::npos);                          // the peer saw the binds
+    CHECK(off.find("zwp_text_input_manager_v3") == std::string::npos);        // off: no text-input object at all
+    CHECK(on.find("zwp_text_input_manager_v3") != std::string::npos);         // on: bound (the test sees binds)
+}
+
 int main() {
     frame_pacer();
     frame_replaced_counts_skipped();
@@ -614,6 +662,7 @@ int main() {
     scale_change_refreshes_viewport();
     lazy_desktop();
     german_key_info();
+    text_input_only_when_on();
     if (failures == 0) std::puts("ok");
     return failures ? 1 : 0;
 }
