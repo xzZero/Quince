@@ -60,6 +60,19 @@ cp -r "$t/tree" "$t/t5"; chmod u+s "$t/t5/bin/qemu-img"; DIR=$t/t5 expect good 1
 cp -r "$t/tree" "$t/t6"; chmod o+w "$t/t6/share/qemu/bios.bin"; DIR=$t/t6 expect good 1 "world-writable"
 cp -r "$t/tree" "$t/t7"; ln -s /etc "$t/t7/share/qemu/out"; DIR=$t/t7 expect good 1 "leaves the tree"
 
+# R-2: --sums checks the pin release's SHA256SUMS (build-qemu-reims.sh's format) against the manifest before
+# anything is unpacked; a planted wrong hash, a missing or an extra line fails closed.
+(cd "$t/tree" && find bin share -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) >"$t/sums"
+sums() { "$gate" --sums "$1" --manifest "$t/good.json" --sources "$t/sources.txt" --patches "$t/patches" 2>&1; }
+out=$(sums "$t/sums") || fail "sums: the tree's own SHA256SUMS refused: $out"
+sed '1s/^./0/; 1s/^00/11/' "$t/sums" >"$t/sums.bad"; out=$(sums "$t/sums.bad") && fail "sums: a planted wrong hash passed"
+grep -q "differs from the manifest" <<<"$out" || fail "sums: no reason for the wrong hash: $out"
+sed '$d' "$t/sums" >"$t/sums.short"; sums "$t/sums.short" >/dev/null && fail "sums: a missing line passed"
+{ cat "$t/sums"; echo "$(printf 'a%.0s' {1..64})  bin/extra"; } >"$t/sums.extra"; sums "$t/sums.extra" >/dev/null && fail "sums: an extra line passed"
+sums "$t/nope" >/dev/null && fail "sums: a missing SHA256SUMS passed"
+mk placeholder_s '.stripped_sha256=("0"*64)'
+"$gate" --sums "$t/sums" --manifest "$t/placeholder_s.json" --sources "$t/sources.txt" --patches "$t/patches" >/dev/null 2>&1 && fail "sums: a placeholder manifest passed"
+
 # check-apt-snapshot.sh: the lists allowlist and the policy parser.
 chk=$root/scripts/check-apt-snapshot.sh; L=$t/lists; mkdir -p $L/partial; touch $L/lock $L/archive.ubuntu.com_ubuntu_dists_noble_InRelease $L/archive.ubuntu.com_ubuntu_dists_noble-security_main_binary-amd64_Packages
 LISTS=$L bash $chk lists ID1 >/dev/null || fail "apt lists: real-named set rejected"
