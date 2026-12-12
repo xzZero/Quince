@@ -3,6 +3,7 @@
 #include <fstream>
 #include <vector>
 #include <cstring>
+#include <cstdlib>
 #include <algorithm>
 
 namespace wsm::runtime {
@@ -36,7 +37,8 @@ fs::path existing_ancestor(fs::path p) {
     return p;
 }
 
-bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error) {
+bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error,
+                            const std::function<uint64_t(const fs::path&)>& free_bytes) {
     std::vector<fs::path> created_links;
     try {
         auto target = fs::absolute(destination).lexically_normal();
@@ -55,8 +57,8 @@ bool select_runtime_storage(const fs::path& root, const fs::path& destination, s
         }
         fs::create_directories(target);
         if (!fs::is_empty(target)) { error = "Choose an empty folder for the new runtime."; return false; }
-        const auto space = fs::space(target);
-        if (space.available < 59700000000ull) { error = "The selected drive needs about 59.7 GB of free space."; return false; }
+        const uint64_t available = free_bytes ? free_bytes(target) : fs::space(target).available;
+        if (available < 59700000000ull) { error = "The selected drive needs about 59.7 GB of free space."; return false; }
         const char* names[] = {"vms", "installers", "tmp"};
         for (size_t i = 0; i < 3; ++i) {
             fs::create_directories(target / names[i]);

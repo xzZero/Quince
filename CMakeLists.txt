@@ -24,6 +24,7 @@ add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE "${PROJECT_SOURCE_DIR}/vendor")
 
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 
 add_subdirectory(src/wsm-proto)
 add_subdirectory(src/wsm-core)
@@ -48,6 +49,7 @@ add_custom_target(quince-assets ALL
 
 add_subdirectory(src/wsm-runtime)
 add_subdirectory(src/wsmac-cli)
+add_subdirectory(src/quince-manager)
 
 enable_testing()
 add_subdirectory(tests)

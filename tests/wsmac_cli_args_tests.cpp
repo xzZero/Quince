@@ -280,18 +280,21 @@ int main() {
               is_error({"--clone", "a", "b", "c"}));
     }
     CHECK(P({"--quit"}).opt.verb == Verb::Quit && is_error({"--quit", "now"}));   // P5 Q1
-    {   // FW M-8: verbs whose quinced routes come in P4 are named (main exits 2); the rest run.
-        const auto later = [](const Args& a) { return wsmac::later_release_verb(P(a).opt); };
-        CHECK(later({"--export", "a", "f.tar"}) == "--export" && later({"--import", "a", "f.tar"}) == "--import" &&
-              later({"--import-in-place", "a", "d"}) == "--import-in-place" && later({"--clone", "a", "b"}) == "--clone" &&
-              later({"--snapshot", "a"}) == "--snapshot" && later({"--restore", "a", "s"}) == "--restore" &&
-              later({"--snapshot-delete", "a", "s"}) == "--snapshot-delete" && later({"--unregister", "a"}) == "--unregister" &&
-              later({"--set-default", "a"}) == "--set-default" && later({"--move-storage", "--resume"}) == "--move-storage" &&
-              later({"--resize-disk", "160G"}) == "--resize-disk" && later({"-l"}) == "--list" &&
-              later({"-l", "-v"}) == "--list" && later({"-l", "--usb"}) == "--list --usb");
-        for (const Args& a : {Args{"-l", "-o"}, Args{"--status"}, Args{"--devtools", "--accept-license"}, Args{"--repair", "a"},
-                              Args{"--set-resources", "--cpus", "4"}, Args{"uname"}, Args{"--keychain-unlock"}})
-            CHECK(!later(a));
+    {   // P4 C1: the instance verbs run (no "later release" gate any more).
+        CHECK(is_error({"--clone", "a"}) && P({"--clone", "a", "b"}).opt.verb == Verb::Clone);
+        CHECK(P({"--snapshot", "a"}).opt.args.empty() && P({"--snapshot", "a", "s"}).opt.args == Args{"s"} && P({"--snapshot", "a", "s"}).opt.verb == Verb::Snapshot);
+        CHECK(is_error({"--restore", "a"}) && P({"--restore", "a", "s"}).opt.verb == Verb::Restore);
+    }
+
+    {   // G1: quince --config list | get <key> | set <key> <value>, the whole command line (usage errors: rc 2).
+        auto s = P({"--config", "set", "network.localhostForwarding", "false"});
+        CHECK(s.error.empty() && s.opt.verb == Verb::Config && (s.opt.args == Args{"set", "network.localhostForwarding", "false"}));
+        CHECK(P({"--config", "list"}).opt.verb == Verb::Config && (P({"--config", "list"}).opt.args == Args{"list"}));
+        CHECK((P({"--config", "get", "user.default"}).opt.args == Args{"get", "user.default"}));
+        CHECK(is_error({"--config", "set", "network.localhostForwarding"}) && is_error({"--config"}) &&
+              is_error({"--config", "get"}) && is_error({"--config", "list", "x"}) && is_error({"--config", "drop", "a"}) &&
+              is_error({"--status", "--config", "list"}) && is_error({"--config", "set", "a", "b", "c"}));
+        CHECK(P({"--config", "set", "user.default", ""}).error.empty());   // an empty value is the server's to judge
     }
 
     std::cout << "wsmac_cli_args_tests passed\n";

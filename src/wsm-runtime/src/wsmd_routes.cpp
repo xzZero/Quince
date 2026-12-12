@@ -1,6 +1,8 @@
 // quinced's API routes on the ApiRouter (P1 Task A5a): the core group. Bodies are JSON objects
 // (schema: docs/superpowers/plans/2026-12-06-P1-security.md). The interop (P2), desktop (P3) and
-// instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase.
+// instances (P4) groups are in wsmd_routes_{interop,desktop,instances}.cpp, built by their phase; the
+// storage group (P3 D1) is in wsmd_routes_storage.cpp, registered at the end of register_wsmd_routes.
+#include "wsm/conf_file.hpp"
 #include "wsm/wsmd_routes.hpp"
 #include "wsmd_routes_internal.hpp"
 #include "wsm/macos_profile.hpp"
@@ -17,6 +19,8 @@
 #include "wsm/guest_app_path.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/guest_ssh.hpp"
+#include "wsm/integrate.hpp"
+#include "wsm/ssh_tools.hpp"
 #include "wsm/http_message.hpp"
 #include "wsm/log_file.hpp"
 #include "wsm/paths.hpp"
@@ -27,10 +31,12 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/version.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/wsmac_config.hpp"
 #include "wsm/resource_change.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -92,28 +98,6 @@ std::string json_escape_str(const std::string& s) {
     return out;
 }
 
-// Registry lookup under apps_mu (the installer thread writes the registry too).
-bool find_app(WsmdContext& ctx, const std::string& id, AppBundleInfo& info) {
-    std::lock_guard<std::mutex> lock(ctx.apps_mu);
-    return ctx.apps.find(id, info);
-}
-
-// L-319: the library is the selected instance's app list; call after every select.
-void follow_instance_apps(WsmdContext& ctx) {
-    std::lock_guard<std::mutex> lock(ctx.apps_mu);
-    ctx.apps = AppRegistry(instance_apps_file(ctx.runtime.current()));
-    ctx.apps.load();
-}
-
-// {"qcode":"[a-z0-9_]{1,32}"}; nullopt when the pattern does not match.
-std::optional<std::string> qcode_field(const json& j) {
-    std::string q = j.at("qcode").get<std::string>();
-    if (q.empty() || q.size() > 32) return std::nullopt;
-    for (char c : q)
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return std::nullopt;
-    return q;
-}
-
 // The shares as the API shows them (TD-06, owner's policy of 2026-12-07):
 // {"ok":true,"shares":[{"path","mode","name","drive"}],"default":<path>}; "drive" is the whole
 // filesystem ("/"). "name" is the share's folder in macOS, "" when it isn't served now.
@@ -134,33 +118,6 @@ HttpResponse shares_reply(const WsmdContext& ctx) {
     }
     return wsm::http::json_response(200, {{"ok", true}, {"shares", list}, {"default", u8(default_share_folder(root))}});
 }
-
-// Long operations run as jobs (TD-04): the request answers 202 {"ok":true,"job":<id>} at once,
-// and the job's result is the JSON body the route used to return. A job of the same kind that
-// is still running is joined instead of started twice.
-
-using JobKind = std::function<std::string(const json&)>;
-
-JobKind fixed_kind(const char* kind) {
-    return [kind](const json&) { return std::string(kind); };
-}
-
-// serial: the job changes VM, disk or setup state. It never runs beside setup or a serial
-// job of another kind (L-106); both checks run inside exclusive routes, so they cannot race.
-Handler as_job(WsmdContext& ctx, JobKind kind, Handler work, bool serial = false) {
-    return [&ctx, kind = std::move(kind), work = std::move(work), serial](const HttpRequest& req, const json& j) {
-        if (serial && ctx.provisioner.busy()) return busy_response();
-        const uint64_t id = ctx.jobs.start(kind(j), [work, req, j] {
-            const HttpResponse r = work(req, j);
-            json body = json::parse(r.body, nullptr, false);
-            return body.is_discarded() ? json{{"ok", false}, {"error", "Internal error."}} : body;
-        }, serial);
-        if (id == 0) return busy_response();
-        return wsm::http::json_response(202, {{"ok", true}, {"job", id}});
-    };
-}
-
-Handler serial_job(WsmdContext& ctx, JobKind kind, Handler work) { return as_job(ctx, std::move(kind), std::move(work), true); }
 
 // quince.conf with the [proxy] credentials (user:password@ in a proxy URL) replaced by <redacted>.
 std::string redact_config(const std::string& text) {
@@ -229,7 +186,9 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     // tar writes into the existing file and keeps its mode, so the archive is 0600 from the start.
     const int made = ok ? ::open(out.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
     if (made >= 0) ::close(made);
-    const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-czf", out.string(), "-C", stage.string(), "."}, {.unset_env = kHeadlessUnsetEnv});
+    std::vector<std::string> tar_unset = kHeadlessUnsetEnv;   // and options a user's environment could add to tar
+    tar_unset.insert(tar_unset.end(), {"TAR_OPTIONS", "POSIXLY_CORRECT"});
+    const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-czf", out.string(), "-C", stage.string(), "."}, {.env = {{"LC_ALL", "C"}}, .unset_env = tar_unset});
     const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(2));
     if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
     fs::remove_all(stage, ec);
@@ -274,13 +233,188 @@ bool open_with_default(WsmdContext& ctx, const std::filesystem::path& p) {
     return spawn_detached({"/usr/bin/xdg-open", p.string()}) > 0;
 }
 
+// argv without a shell (3 s); its exit code, -1 when it did not run.
+// Its output (a few bytes) is read after it exits, so it cannot fill the pipe.
+int run_capture(const std::vector<std::string>& argv, std::string* out,
+                std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+    int fd = -1;
+    SpawnOptions o;
+    o.stdout_read = &fd;
+    const pid_t pid = spawn_owned(argv, o);
+    if (pid < 0) return -1;
+    const auto rc = wait_owned(pid, timeout);
+    if (!rc) kill_owned(pid, std::chrono::milliseconds(200));
+    if (out) {
+        out->clear();
+        char buf[4096];
+        for (ssize_t n; (n = ::read(fd, buf, sizeof buf)) != 0;) {
+            if (n < 0) { if (errno == EINTR) continue; break; }
+            out->append(buf, static_cast<size_t>(n));
+        }
+    }
+    ::close(fd);
+    return rc.value_or(-1);
+}
+
+// ctx.gsettings, else /usr/bin/gsettings <args>.
+int run_gsettings(WsmdContext& ctx, const std::vector<std::string>& args, std::string* out,
+                  std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+    if (ctx.gsettings) return ctx.gsettings(args, out);
+    std::vector<std::string> argv = {ctx.gsettings_bin.empty() ? "/usr/bin/gsettings" : ctx.gsettings_bin};
+    argv.insert(argv.end(), args.begin(), args.end());
+    return run_capture(argv, out, timeout);
+}
+
+// Why the dash could not be read or changed. quinced started outside a desktop session (a plain systemd --user start) has no
+// session bus, so gsettings cannot work (L-327).
+std::string dash_error() {
+    return std::getenv("DBUS_SESSION_BUS_ADDRESS") ? "Couldn't change the dash. GNOME Shell's settings aren't available."
+        : "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session.";
+}
+
+// GNOME's accent-color name as a palette colour (the nine presets of the Appearance page); GNOME's own default blue
+// (#3584e4) otherwise (final review M1).
+std::string gnome_accent(WsmdContext& ctx) {
+    static const std::vector<std::pair<std::string, std::string>> palette = {
+        {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
+        {"red", "#e62d42"}, {"pink", "#d56199"}, {"purple", "#9141ac"}, {"slate", "#6f8396"}};
+    std::string out;
+    if (run_gsettings(ctx, {"get", "org.gnome.desktop.interface", "accent-color"}, &out) != 0) return "#3584e4";
+    for (const auto& [name, hex] : palette) if (out.find("'" + name + "'") != std::string::npos) return hex;
+    return "#3584e4";
+}
+
 } // namespace
+
+HostProxy host_proxy_for(WsmdContext& ctx) {
+    // M3: up to 4 gsettings reads of 2 s each, from exclusive routes the Settings page calls often: reuse a recent one.
+    static std::mutex mu;
+    static const WsmdContext* who = nullptr;
+    static std::chrono::steady_clock::time_point at;
+    static HostProxy cached;
+    std::lock_guard<std::mutex> l(mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (who == &ctx && now - at < ctx.host_proxy_ttl) return cached;
+    cached = read_host_proxy([&ctx](const std::vector<std::string>& args) {
+        std::string out;
+        return run_gsettings(ctx, args, &out, std::chrono::seconds(2)) == 0 ? out : std::string();
+    });
+    who = &ctx;
+    at = now;
+    return cached;
+}
 
 bool auto_start_enabled(WsmdContext& ctx) {
     return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
 }
 
+std::string ui_scale_setting(const std::string& root) {
+    std::ifstream f(std::filesystem::path(root) / "runtime" / "config" / "ui-scale");
+    std::string v;
+    std::getline(f, v);
+    while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+    if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return "auto";
+    const int pct = std::stoi(v);
+    return pct >= 100 && pct <= 300 && pct % 25 == 0 ? v : "auto";
+}
+
+float ui_scale_factor(const std::string& setting) {
+    return setting == "auto" ? 1.0f : std::clamp(static_cast<float>(std::atoi(setting.c_str())) / 100.0f, 1.0f, 3.0f);
+}
+
+std::optional<std::string> portal_response_path(const std::string& line, const std::string& handle) {
+    const std::string head = handle + ": org.freedesktop.portal.Request.Response (uint32 ";
+    if (handle.empty() || line.rfind(head, 0) != 0) return std::nullopt;
+    if (line.compare(head.size(), 2, "0,") != 0) return std::string();   // 1 cancelled, 2 failed
+    const auto at = line.find("'uris': <[", head.size());
+    if (at == std::string::npos || at + 11 > line.size()) return std::string();
+    // GVariant text: the string is in '...' (or "..." when it holds a '), backslash escapes inside.
+    const char quote = line[at + 10];
+    if (quote != '\'' && quote != '"') return std::string();
+    std::string uri;
+    size_t i = at + 11;
+    for (; i < line.size() && line[i] != quote; ++i) {
+        if (line[i] == '\\' && i + 1 < line.size()) ++i;
+        uri += line[i];
+    }
+    if (i >= line.size() || uri.rfind("file:///", 0) != 0) return std::string();
+    std::string path;
+    for (size_t k = 7; k < uri.size(); ++k) {   // strict percent decoding; no NUL or control byte
+        unsigned char c = static_cast<unsigned char>(uri[k]);
+        if (c == '%') {
+            if (k + 2 >= uri.size() || !std::isxdigit(static_cast<unsigned char>(uri[k + 1])) ||
+                !std::isxdigit(static_cast<unsigned char>(uri[k + 2]))) return std::string();
+            c = static_cast<unsigned char>(std::stoi(uri.substr(k + 1, 2), nullptr, 16));
+            k += 2;
+        }
+        if (c < 0x20 || c == 0x7f) return std::string();
+        path += static_cast<char>(c);
+    }
+    return path;
+}
+
+std::string portal_pick(const std::string& title, const std::string& options) {
+    // The Response signal is watched before the request is made, so it cannot be missed.
+    int mon_fd = -1;
+    const pid_t mon = spawn_owned({"/usr/bin/gdbus", "monitor", "--session", "--dest", "org.freedesktop.portal.Desktop"},
+                                  {.stdout_read = &mon_fd});
+    if (mon < 0) return {};
+    std::string buf, picked;
+    const auto read_line = [&](std::chrono::steady_clock::time_point until, std::string& line) {
+        for (;;) {
+            if (const auto nl = buf.find('\n'); nl != std::string::npos) {
+                line = buf.substr(0, nl);
+                buf.erase(0, nl + 1);
+                return true;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
+            pollfd p{mon_fd, POLLIN, 0};
+            if (left <= 0 || ::poll(&p, 1, static_cast<int>(std::min<long long>(left, 1000))) < 0) return false;
+            if (!(p.revents & (POLLIN | POLLHUP))) continue;
+            char tmp[4096];
+            const ssize_t n = ::read(mon_fd, tmp, sizeof tmp);
+            if (n <= 0 || buf.size() > (1u << 20)) return false;
+            buf.append(tmp, static_cast<size_t>(n));
+        }
+    };
+    std::string line;
+    if (read_line(std::chrono::steady_clock::now() + std::chrono::seconds(5), line)) {   // "Monitoring signals ..."
+        int call_fd = -1;
+        const pid_t call = spawn_owned({"/usr/bin/gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+                                        "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                                        "org.freedesktop.portal.FileChooser.OpenFile", "", title,
+                                        options}, {.stdout_read = &call_fd});
+        std::string reply;
+        if (call >= 0) {
+            char tmp[1024];
+            for (ssize_t n; reply.size() < 4096 && (n = ::read(call_fd, tmp, sizeof tmp)) != 0;) {
+                if (n < 0) { if (errno == EINTR) continue; break; }
+                reply.append(tmp, static_cast<size_t>(n));
+            }
+            ::close(call_fd);
+            if (!wait_owned(call, std::chrono::seconds(10))) kill_owned(call, std::chrono::milliseconds(200));
+        }
+        // (objectpath '/org/freedesktop/portal/desktop/request/1_42/t',)
+        const auto a = reply.find("'/org/freedesktop/portal/desktop/request/");
+        const auto b = a == std::string::npos ? a : reply.find('\'', a + 1);
+        const std::string handle = b == std::string::npos ? std::string() : reply.substr(a + 1, b - a - 1);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        while (!handle.empty() && read_line(until, line))
+            if (const auto got = portal_response_path(line, handle)) { picked = *got; break; }
+    }
+    ::close(mon_fd);
+    kill_owned(mon, std::chrono::milliseconds(200));
+    return picked;
+}
+
 void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    // M1 (P3 D1): a storage move in progress (or a damaged record of one) holds starts, setup and
+    // every resource, GPU and disk change: macOS must not start on half-moved files.
+    const auto move_wait = [&ctx]() -> std::optional<HttpResponse> {
+        const auto why = wsm::runtime::move_block_reason(std::filesystem::path(ctx.root));
+        if (why.empty()) return std::nullopt;
+        return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
+    };
     const Handler index_page = [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         std::string html = read_file_text((std::filesystem::path(ctx.ui_dir) / "index.html").string());
@@ -336,10 +470,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(ctx.runtime.current().setup_running())) {
             error = "Stop setup before changing its storage location.";
         } else {
-            const auto selected = ctx.pick_folder ? ctx.pick_folder() : std::string();   // no picker until P3
+            const auto selected = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error)) {
+            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error, ctx.free_bytes)) {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             }
         }
@@ -353,11 +487,12 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, false, false});
 
-    r.add({"POST", "/api/setup/begin", [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/setup/begin", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         if (ctx.jobs.serial_busy()) return busy_response();   // never beside a VM job (L-106)
+        if (auto w = move_wait()) return *w;
         if (ctx.runtime.reims_ctl_state() == "missing")   // TD-07: checked at wsmacd startup
-            return http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"WSMac's reims-ctl is missing or broken. Repair the WSMac installation.\"}");
+            return http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"Quince's reims-ctl is missing or broken. Repair the Quince installation.\"}");
         const auto bad = [](const std::string& why) {
             return http_response(400, "Bad Request", json{{"ok", false}, {"error", why}}.dump());
         };
@@ -400,9 +535,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/setup/repair", [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/setup/repair", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         if (ctx.jobs.serial_busy()) return busy_response();
+        if (auto w = move_wait()) return *w;   // I1: it starts macOS itself
         // Re-runs macOS's first-boot setup for WSM (account, key, auto-login, sudo) on an
         // installed runtime. Body: {"vm","ssh_port"}, both optional (default: the selected instance, 2322);
         // another VM is for testing the step on a copy. Progress: GET /api/setup/progress.
@@ -511,15 +647,44 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    // Shared folders and drives (TD-06, owner's policy of 2026-12-07). POST replaces the list:
-    // {"shares":[{"path":"H:\\WSMac-share","mode":"rw"},{"path":"C:\\","mode":"ro"}]}. Each path is
-    // an existing local folder or drive root; a whole drive is only ever shared this way.
+    // Shared folders (TD-06, owner's policy of 2026-12-07, spec 9). POST replaces the list:
+    // {"shares":[{"path":"/home/u/Quince-share","mode":"rw"},{"path":"/mnt/data","mode":"ro"}],
+    // "confirm_home":bool}. Each path is an existing folder that P1's share policy allows.
     r.add({"GET", "/api/shares", [&ctx](const HttpRequest& req, const json& j) { return shares_reply(ctx); }, kDefault, false, false});
 
-    r.add({"POST", "/api/shares", [&ctx](const HttpRequest& req, const json& j) {
+    // Both ways to add a share (this list and "Add folder…") save through here: a list that newly
+    // adds $HOME needs confirmed (409 needs_confirm, with the folder's "path" so the Manager can
+    // send it again with confirm_home), and the reply then carries the write warning (spec 9).
+    const auto save_share_list = [&ctx](const std::vector<ShareEntry>& entries, bool confirmed) {
+        const std::filesystem::path root(ctx.root);
+        const auto home = canonical_share_root(wsm::core::home_dir());
+        const auto is_home = [&home](const ShareEntry& e) { return home && canonical_share_root(e.path) == home; };
+        const auto before = load_shares(root);
+        const auto added = std::find_if(entries.begin(), entries.end(), is_home);
+        const bool adds_home = added != entries.end() && std::none_of(before.begin(), before.end(), is_home);
+        if (adds_home && !confirmed) {
+            const auto s = added->path.u8string();
+            return wsm::http::json_response(409, {{"ok", false}, {"needs_confirm", true},
+                                                  {"path", std::string(reinterpret_cast<const char*>(s.data()), s.size())},
+                                                  {"error", "Share your whole home folder with macOS? Mac apps can then read every file in it."}});
+        }
+        std::string err;
+        if (!save_shares(root, entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
+        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
+        if (!adds_home) return shares_reply(ctx);
+        json body = json::parse(shares_reply(ctx).body);
+        body["warning"] = "Your whole home folder is shared. With read and write, macOS can change any file in your home folder, "
+                          "including programs and settings.";
+        return wsm::http::json_response(200, body);
+    };
+    static constexpr const char* kShareRefused = "This folder can't be shared: it is the whole file system, a system folder, or it "
+                                                 "holds keys or settings (such as ~/.ssh or Quince's own data).";
+
+    r.add({"POST", "/api/shares", [save_share_list](const HttpRequest& req, const json& j) {
         const auto bad = [](const char* why) { return wsm::http::json_response(400, {{"ok", false}, {"error", why}}); };
         const auto list = j.find("shares");
         if (list == j.end() || !list->is_array() || list->size() > 32) return bad("Expected a list of shares.");
+        if (j.contains("confirm_home") && !j["confirm_home"].is_boolean()) return bad("confirm_home must be true or false.");
         std::vector<ShareEntry> entries;
         for (const auto& s : *list) {
             DriveAccess a = DriveAccess::Off;
@@ -529,30 +694,30 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const std::string text = s["path"].get<std::string>();
             const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
             std::error_code ec;
-            if (!valid_share_path(p) || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder or drive on this PC.");
+            if (!p.is_absolute() || !std::filesystem::is_directory(p, ec)) return bad("Choose an existing folder on this computer.");
+            if (!valid_share_path(p)) return bad(kShareRefused);   // P1 policy, surfaced
             entries.push_back({p, a});
         }
-        std::string err;
-        if (!save_shares(std::filesystem::path(ctx.root), entries, err)) return wsm::http::json_response(500, {{"ok", false}, {"error", err}});
-        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
-        return shares_reply(ctx);
+        return save_share_list(entries, j.value("confirm_home", false));
     }, kDefault, true, false});
 
-    // Adds a folder the user picks: read-write, but read-only on the Windows drive, in the user
-    // folder or as a whole drive until they change it (default_share_access).
-    r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx](const HttpRequest& req, const json& j) {
-        const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // no picker until P3
+    // Adds a folder the user picks in the portal: read-only until they change it, except the
+    // default folder (default_share_access). A job: its result is what POST /api/shares answers,
+    // including needs_confirm for $HOME (then the Manager sends the list with confirm_home).
+    r.add({"POST", "/api/shares/add-folder", as_job(ctx, fixed_kind("share-folder-dialog"), [&ctx, save_share_list](const HttpRequest& req, const json& j) {
+        if (j.is_object() && j.contains("confirm_home") && !j["confirm_home"].is_boolean())
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "confirm_home must be true or false."}});
+        const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
         const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
-        const std::filesystem::path root(ctx.root);
-        auto entries = load_shares(root);
+        std::error_code ec;   // as POST /api/shares: the portal may hand back a file or a vanished folder
+        if (!p.is_absolute() || !std::filesystem::is_directory(p, ec))
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "Choose an existing folder on this computer."}});
+        if (!valid_share_path(p)) return wsm::http::json_response(400, {{"ok", false}, {"error", kShareRefused}});
+        auto entries = load_shares(std::filesystem::path(ctx.root));
         if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
             entries.push_back({p, default_share_access(p)});
-        std::string err;
-        if (!valid_share_path(p) || !save_shares(root, entries, err))
-            return wsm::http::json_response(200, {{"ok", false}, {"error", err.empty() ? "Choose a folder on this PC." : err}});
-        if (ctx.remount_share) ctx.remount_share();   // remount: links and C2 table follow
-        return shares_reply(ctx);
+        return save_share_list(entries, j.is_object() && j.value("confirm_home", false));
     }), kDefault, true, false});
 
     r.add({"POST", "/api/share", [&ctx](const HttpRequest& req, const json& j) {
@@ -620,17 +785,23 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         // L-230: QEMU runs on while macOS shuts down, so a stop in progress is reported as one.
         if (ctx.jobs.running("vm-stop") || ctx.jobs.running("vm-terminate")) state = "stopping";
         const auto vm = ctx.runtime.current();
+        const auto slug = instance_macos(vm);
+        const auto* prof = macos_profile(slug);
         const json body{{"state", state}, {"working_set_mb", rt.working_set_mb},
                         {"vm_exists", std::filesystem::exists(vm.vm_toml())}, {"instance", rt.instance},
-                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"pid", rt.pid},
+                        {"macos_name", wsm::runtime::instance_macos_name(vm)}, {"macos", slug},
+                        {"macos_version", prof ? prof->major : 0}, {"pid", rt.pid},
                         {"ssh_port", runtime_ssh_port(ctx.root, rt.instance)}, {"qmp_reachable", rt.qmp_reachable},
                         {"guest_connected", connected}, {"vcpus", vcpus}, {"ram_mb", ram_mb},
-                        {"graphics", graphics_for(macos_profile(instance_macos(vm)), load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
+                        // P3 W7: Mac windows on the desktop now, and whether a host display is connected (never connects).
+                        {"open_windows", ctx.open_windows ? ctx.open_windows() : size_t{0}},
+                        {"display", ctx.display_connected && ctx.display_connected()},
+                        {"graphics", graphics_for(prof, load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
         resp = wsm::http::json_response(200, body);
         return resp;
     }, kDefault, false, false});
 
-    r.add({"POST", "/api/vm/start", serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/vm/start", [move_wait, start = serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         ctx.guest_link.note_activity();
         std::string start_err;
@@ -642,7 +813,10 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                  "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
         }
         return resp;
-    }), kDefault, true, false});
+    })](const HttpRequest& req, const json& j) {
+        if (auto w = move_wait()) return *w;   // an unfinished storage move
+        return start(req, j);
+    }, kDefault, true, false});
 
     r.add({"POST", "/api/vm/sleep", serial_job(ctx, fixed_kind("vm-sleep"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
@@ -692,9 +866,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string ports;
         for (const auto p : cfg.network_exclude_ports) ports += (ports.empty() ? "" : ",") + std::to_string(p);
         json applies = json::object();
-        for (const auto& k : kWsmacSettableKeys) applies[k.key] = k.now ? "now" : "restart";
+        for (const auto& k : kWsmacSettableKeys) applies[k.key] = k.now ? "now" : "next-start";
         json keyboard_map = json::object();   // KB-2: what each key sends now, for the Manager's key test
-        json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "windows-style"},
+        json values{{"keyboard.preset", cfg.keyboard.mac_style ? "mac-style" : "pc-style"},
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
                     {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys}};
         for (int i = 0; i < 7; ++i) {
@@ -704,13 +878,22 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         values.update(json{{"automount.enabled", cfg.automount_enabled}, {"interop.enabled", cfg.interop_enabled},
                         {"interop.appendHostPath", cfg.interop_append_host_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
-                        {"user.default", cfg.user_default}, {"proxy.mode", cfg.proxy_mode},
+                        {"user.default", cfg.user_default}, {"runtime.graphics", cfg.runtime_graphics}, {"proxy.mode", cfg.proxy_mode},
                         {"proxy.server", cfg.proxy_server}, {"proxy.bypass", cfg.proxy_bypass},
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"
                                                       : std::to_string(cfg.max_disk_bytes >> 30) + "G"}});
+        // N2: what the mode gives now (Automatic: the environment, then GNOME). Credentials never get here (host_proxy.cpp).
+        const auto eff = effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [&ctx] { return host_proxy_for(ctx); });
+        std::string proxy_effective;
+        if (!eff.http.empty()) proxy_effective += "http " + eff.http;
+        if (!eff.https.empty()) proxy_effective += (proxy_effective.empty() ? "" : ", ") + std::string("https ") + eff.https;
+        if (proxy_effective.empty()) proxy_effective = "No proxy";
+        else for (const auto& b : eff.bypass) proxy_effective += (&b == &eff.bypass.front() ? "; skipped for " : ", ") + b;
+        if (cfg.proxy_mode == "auto") for (const auto& w : eff.warnings) proxy_effective += ". " + w;   // a manual entry may hold credentials
         return wsm::http::json_response(200, json{
             {"path", path_utf8(path)},
+            {"proxy_effective", proxy_effective},
             {"values", values},
             {"keyboard_map", keyboard_map},
             {"interop_allow", cfg.interop_allow},
@@ -718,42 +901,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             {"applies", applies}});
     }, kDefault, true, false});
 
-    // The whole file ("" when missing); false when it exists but can't be read.
-    const auto read_wsmacconfig = [](const std::filesystem::path& path, std::string& text) {
-        text.clear();
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec)) return true;
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return false;
-        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        return true;
-    };
-    const auto write_wsmacconfig = [](const std::filesystem::path& path, const std::string& text) {
-        // L3: a symlinked .wsmacconfig keeps its link; the file it points to is replaced.
-        auto write_to = path;
-        {
-            std::error_code ec;
-            if (std::filesystem::is_symlink(path, ec))
-                if (const auto target = wsm::runtime::share_final_path(path)) write_to = std::filesystem::path(*target);
-        }
-        // Temp file next to it, then one replace: a crash never leaves half a config.
-        const std::string tmp = write_to.string() + ".wsmac-tmp";
-        {
-            std::error_code ec;
-            std::filesystem::create_directories(write_to.parent_path(), ec);
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            out << text;
-            if (!out.flush()) return false;
-        }
-        if (std::rename(tmp.c_str(), write_to.c_str()) != 0) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-        return true;
-    };
-
-    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8, read_wsmacconfig, write_wsmacconfig](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/wsmacconfig", [&ctx, path_utf8](const HttpRequest& req, const json& j) {
         auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
         if (!j.contains("key") || !j["key"].is_string() || !j.contains("value")) return fail(400, "Send a key and a value.");
         const std::string key = j["key"].get<std::string>();
@@ -761,26 +909,36 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const std::string value = v.is_boolean() ? (v.get<bool>() ? "true" : "false") : v.is_string() ? v.get<std::string>() : std::string("\x01");
         if (const auto why = wsmac_config_value_error(key, value); !why.empty()) return fail(400, key + ": " + why);
         const auto path = wsmac_config_path();
-        std::string text;
-        if (!read_wsmacconfig(path, text)) return fail(500, "WSMac can't read " + path_utf8(path) + ".");
         const auto dot = key.find('.');
-        // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
-        // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
-        bool capture_turned_on = false;
-        if (key == "keyboard.preset" && value == "mac-style") {
-            const auto before = parse_wsmac_config(text).keyboard;
-            capture_turned_on = !before.mac_style && !before.capture_system_keys;
+        // Read, change and write under conf_mutex(), as the ports routes do.
+        bool capture_turned_on = false, keyboard = false;
+        std::string refusal;
+        WsmacConfig next;
+        switch (update_conf_file(path, [&](std::string& text) {
+            // L-603: the host desktop keeps Super+letter shortcuts unless Capture is on, so the switch to mac-style
+            // turns it on in the same write. Only the switch: the user may turn it off again afterwards.
+            if (key == "keyboard.preset" && value == "mac-style") {
+                const auto before = parse_wsmac_config(text).keyboard;
+                capture_turned_on = !before.mac_style && !before.capture_system_keys;
+            }
+            text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
+            if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
+            // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
+            keyboard = key.rfind("keyboard.", 0) == 0;
+            next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
+            if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end()) {
+                refusal = key + ": this change leaves no Command key. Set another key to command first.";
+                return false;
+            }
+            return true;
+        })) {
+            case ConfResult::CannotRead: return fail(500, "Quince can't read " + path_utf8(path) + ".");
+            case ConfResult::Refused: return fail(400, refusal);
+            case ConfResult::CannotWrite: return fail(500, "Quince can't write " + path_utf8(path) + ".");
+            case ConfResult::Saved: break;
         }
-        text = set_wsmac_config_value(text, key.substr(0, dot), key.substr(dot + 1), value);
-        if (capture_turned_on) text = set_wsmac_config_value(text, "keyboard", "captureSystemKeys", "true");
-        // KB-1: the whole [keyboard] must still leave a Command key; checked on the new text.
-        const bool keyboard = key.rfind("keyboard.", 0) == 0;
-        const auto next = keyboard ? parse_wsmac_config(text) : WsmacConfig{};
-        if (keyboard && std::find(next.warnings.begin(), next.warnings.end(), kKeyboardNoCommand) != next.warnings.end())
-            return fail(400, key + ": this change leaves no Command key. Set another key to command first.");
-        if (!write_wsmacconfig(path, text)) return fail(500, "WSMac can't write " + path_utf8(path) + ".");
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"},
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});
     }, kDefault, true, false});
 
@@ -794,9 +952,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             std::ofstream out(path, std::ios::binary);
             out << "# Quince settings: [section] lines and key = value lines.\n"
                    "# A line starting with # or ; is a comment. See docs/settings.md for every key.\n";
-            if (!out.flush()) return wsm::http::json_response(500, json{{"ok", false}, {"error", "WSMac can't create " + path_utf8(path) + "."}});
+            if (!out.flush()) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince can't create " + path_utf8(path) + "."}});
         }
-        if (!open_with_default(ctx, path)) return wsm::http::json_response(500, json{{"ok", false}, {"error", "WSMac couldn't open " + path_utf8(path) + "."}});
+        if (!open_with_default(ctx, path)) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't open " + path_utf8(path) + "."}});
         return wsm::http::json_response(200, json{{"ok", true}, {"path", path_utf8(path)}});
     }, kDefault, true, false});
 
@@ -828,13 +986,19 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/auto-start", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const bool enabled = j.at("enabled").get<bool>();
+    // Every settings switch takes exactly a JSON bool (Settings map); anything else is 400.
+    const auto bool_body = [](const json& j) -> std::optional<bool> {
+        if (!j.is_object() || !j.contains("enabled") || !j["enabled"].is_boolean()) return std::nullopt;
+        return j["enabled"].get<bool>();
+    };
+    const auto need_bool = [] { return wsm::http::json_response(400, json{{"ok", false}, {"error", "enabled must be true or false."}}); };
+    r.add({"POST", "/api/settings/auto-start", [&ctx, bool_body, need_bool](const HttpRequest& req, const json& j) {
+        const auto enabled = bool_body(j);
+        if (!enabled) return need_bool();
         // The unit's enabled state is the setting (no marker file).
-        const bool ok = configure_startup(ctx, enabled);
-        resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true}" : "{\"ok\":false}");
-        return resp;
+        if (!configure_startup(ctx, *enabled))
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "systemctl --user couldn't change quinced.service."}});
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/settings/idle-shutdown", [&ctx](const HttpRequest& req, const json& j) {
@@ -845,63 +1009,65 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/idle-shutdown", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const bool on = j.at("enabled").get<bool>();
+    r.add({"POST", "/api/settings/idle-shutdown", [&ctx, bool_body, need_bool](const HttpRequest& req, const json& j) {
+        const auto on = bool_body(j);
+        if (!on) return need_bool();
         std::error_code iec;
         const auto marker = std::filesystem::path(ctx.root) / "runtime/config/idle-shutdown";
-        if (on) { std::filesystem::create_directories(marker.parent_path(), iec); std::ofstream(marker) << "on\n"; }
-        else std::filesystem::remove(marker, iec);
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
+        if (*on) {
+            std::filesystem::create_directories(marker.parent_path(), iec);
+            if (!(std::ofstream(marker) << "on\n")) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't save the setting."}});
+        } else if (!std::filesystem::remove(marker, iec) && iec) {
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't save the setting."}});
+        }
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
     }, kDefault, true, false});
 
-    r.add({"GET", "/api/settings/resources", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
+    // Settings map: memory 4096 <= m <= host - 4096 MiB (Linux keeps 4 GB), cpus 2 <= c <= min(16, host).
+    const auto host_mib_now = [] { return static_cast<long long>(wsm::core::host_total_ram_bytes() >> 20); };
+    const auto max_cpus_now = [] { return std::max(2, std::min(static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN)), 16)); };
+    r.add({"GET", "/api/settings/resources", [&ctx, host_mib_now, max_cpus_now](const HttpRequest& req, const json& j) {
         int cpus = 4; uint64_t mib = 5120;
         ctx.runtime.resources(cpus, mib);
-        const uint64_t host_mib = wsm::core::host_total_ram_bytes() >> 20;
-        const int host_cpus = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
-        // Leave Linux at least 4 GB (or a third of a small PC's memory); macOS needs 4 GB.
-        const uint64_t max_mib = std::max<uint64_t>(4096, std::min<uint64_t>(host_mib - std::max<uint64_t>(4096, host_mib / 3), 65536)) / 1024 * 1024;
-        const int max_cpus = std::max(2, std::min(host_cpus, 16));
-        resp = http_response(200, "OK", "{\"cpus\":" + std::to_string(cpus) + ",\"memory_mib\":" + std::to_string(mib) +
-                             ",\"host_cpus\":" + std::to_string(host_cpus) + ",\"host_mib\":" + std::to_string(host_mib) +
-                             ",\"max_cpus\":" + std::to_string(max_cpus) + ",\"max_mib\":" + std::to_string(max_mib) +
-                             ",\"host_commit_free_mib\":" + std::to_string(wsm::core::host_avail_ram_bytes() >> 20) +
-                             ",\"running\":" + (ctx.runtime.status().pid ? "true" : "false") + "}");
-        return resp;
+        const long long host_mib = host_mib_now();
+        return wsm::http::json_response(200, json{{"cpus", cpus}, {"memory_mib", mib}, {"host_cpus", sysconf(_SC_NPROCESSORS_ONLN)},
+                                                  {"host_mib", host_mib}, {"max_cpus", max_cpus_now()},
+                                                  // Same cap as POST: below 8 GB of host memory it is under 4096, so no size is offered.
+                                                  {"max_mib", std::max(0LL, host_mib - 4096) / 1024 * 1024},
+                                                  {"host_commit_free_mib", wsm::core::host_avail_ram_bytes() >> 20},
+                                                  {"running", ctx.runtime.status().pid != 0}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/resources", serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Body: {"cpus","memory_mib"}. Checked against this PC; applied at the next start.
-        const long long cpus = j.at("cpus").get<long long>(), mib = j.at("memory_mib").get<long long>();
-        const uint64_t host_mib = wsm::core::host_total_ram_bytes() >> 20;
-        const long long host_cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        const long long max_mib = static_cast<long long>(std::max<uint64_t>(4096, std::min<uint64_t>(host_mib - std::max<uint64_t>(4096, host_mib / 3), 65536)));
-        std::string res_err;
-        if (cpus < 2 || cpus > std::min<long long>(16, std::max<long long>(2, host_cpus))) res_err = "Choose between 2 and " + std::to_string(std::min<long long>(16, std::max<long long>(2, host_cpus))) + " CPU cores.";
-        else if (mib < 4096 || mib > max_mib) res_err = "Choose between 4 GB and " + std::to_string(max_mib / 1024) + " GB of memory.";
-        const auto restart_it = j.find("restart");
-        if (res_err.empty() && restart_it != j.end() && !restart_it->is_boolean()) res_err = "restart must be true or false.";
-        if (!res_err.empty())
-            return http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
+    // Checked before the job starts, so a bad body is a 400 at once (never a job that fails).
+    r.add({"POST", "/api/settings/resources", [host_mib_now, max_cpus_now, move_wait, job = serial_job(ctx, fixed_kind("resources"), [&ctx](const HttpRequest& req, const json& j) {
         // R1: saved for the next start, or applied now by a restart the user agreed to.
         int old_cpus = 0;
         uint64_t old_mib = 0;
         ctx.runtime.resources(old_cpus, old_mib);
-        const int new_cpus = static_cast<int>(cpus);
-        const uint64_t new_mib = static_cast<uint64_t>(mib / 256 * 256);
+        const int new_cpus = j.at("cpus").get<int>();
+        const uint64_t new_mib = j.at("memory_mib").get<uint64_t>() / 256 * 256;
         wsm::runtime::RestartSteps s;
         s.running = [&ctx] { return ctx.runtime.status().pid != 0; };
         s.stop = [&ctx](std::string& e) { return ctx.runtime.shutdown(e); };
         s.apply = [&ctx, new_cpus, new_mib](std::string& e) { return ctx.runtime.set_resources(new_cpus, new_mib, e); };
         s.undo = [&ctx, old_cpus, old_mib](std::string& e) { return ctx.runtime.set_resources(old_cpus, old_mib, e); };
         s.start = [&ctx](std::string& e) { return ctx.runtime.ensure_running(e); };
-        const json out = wsm::runtime::apply_change(s, restart_it != j.end() && restart_it->get<bool>());
+        const json out = wsm::runtime::apply_change(s, j.value("restart", false));
         return wsm::http::json_response(out.at("ok") == true ? 200 : 400, out);
-    }), kDefault, true, false});
+    })](const HttpRequest& req, const json& j) {
+        const auto bad = [](const std::string& why) { return wsm::http::json_response(400, json{{"ok", false}, {"error", why}}); };
+        if (!j.is_object() || !j.contains("cpus") || !j["cpus"].is_number_integer() || !j.contains("memory_mib") || !j["memory_mib"].is_number_integer())
+            return bad("Send cpus and memory_mib as whole numbers.");
+        if (j.contains("restart") && !j["restart"].is_boolean()) return bad("restart must be true or false.");
+        const long long cpus = j["cpus"].get<long long>(), mib = j["memory_mib"].get<long long>(), cap = host_mib_now() - 4096;
+        const int max_cpus = max_cpus_now();
+        if (cpus < 2 || cpus > max_cpus) return bad("Choose between 2 and " + std::to_string(max_cpus) + " CPU cores.");
+        if (mib < 4096) return bad("Memory must be at least 4 GB: macOS needs it.");
+        if (mib > cap) return bad(cap < 4096 ? "This computer has too little memory for macOS: it needs 8 GB or more."
+                                             : "Memory can be at most " + std::to_string(cap / 1024) + " GB: Linux keeps 4 GB.");
+        if (auto w = move_wait()) return *w;
+        return job(req, j);
+    }, kDefault, true, false});
 
     // P3 R3 (TD-52): the selected instance's GPU. "auto" or reims-ctl's number (from 1); applied
     // at the next start, like the resources. A refused GPU at start falls back on its own.
@@ -917,8 +1083,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(200, json{{"gpus", list}, {"selected", sel ? json(*sel) : json("auto")}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/gpu", [&ctx, gpu_list](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/gpu", [&ctx, gpu_list, move_wait](const HttpRequest& req, const json& j) {
         auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+        if (auto w = move_wait()) return *w;
         const auto vm = ctx.runtime.current();
         std::string choice;
         if (j.contains("gpu") && j["gpu"].is_string() && j["gpu"] == "auto") choice = "auto";
@@ -930,8 +1097,70 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (choice.empty()) return fail(400, "Choose \"auto\" or a GPU from the list.");
         if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the GPU applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
-        if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "WSMac couldn't save the GPU choice.");
-        return wsm::http::json_response(200, json{{"ok", true}});
+        if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "Quince couldn't save the GPU choice.");
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
+    }, kDefault, true, false});
+
+    // P3 N3: Settings > SSH. The switch is only access from this computer (P2's Include block);
+    // Remote Login in macOS stays on because Quince itself runs over SSH. Paths and fingerprints
+    // only: no key material is ever read into an answer.
+    const auto ssh_paths = [&ctx](std::ostream& err) {
+        const auto env = [](const char* n) { const char* v = std::getenv(n); return std::string(v ? v : ""); };
+        return wsmac::integrate_paths(env("HOME"), env("XDG_CONFIG_HOME"), env("XDG_DATA_HOME"), ctx.root,
+                                      wsm::core::exe_dir() / wsm::product::kUserCliExe, err);
+    };
+    // "SHA256:..." of the first key in a .pub or known_hosts file ("" when there is none).
+    const auto fingerprint = [](const std::filesystem::path& f) -> std::string {
+        std::string out;
+        std::error_code ec;
+        if (!std::filesystem::exists(f, ec) || run_capture({wsm::runtime::system_tool("ssh-keygen"), "-lf", f.string()}, &out) != 0) return {};
+        std::istringstream line(out.substr(0, out.find('\n')));
+        std::string bits, fp;
+        line >> bits >> fp;
+        return fp.rfind("SHA256:", 0) == 0 ? fp : std::string{};
+    };
+    r.add({"GET", "/api/settings/ssh", [&ctx, ssh_paths, fingerprint](const HttpRequest& req, const json& j) {
+        std::ostringstream err;
+        const auto p = ssh_paths(err);
+        const std::string key = wsm::runtime::ssh_private_key_path(ctx.root);
+        return wsm::http::json_response(200, json{{"enabled", p && wsmac::integrated(*p)}, {"port", runtime_ssh_port(ctx.root, ctx.runtime.current().name)},
+                                                  {"key", key}, {"key_fingerprint", key.empty() ? "" : fingerprint(key + ".pub")},
+                                                  {"host_key_fingerprint", fingerprint(wsm::runtime::guest_known_hosts(ctx.root))},
+                                                  {"command", std::string("ssh ") + wsm::product::kGuestHostKeyAlias}});
+    }, kDefault, true, false});
+
+    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths, move_wait](const HttpRequest& req, const json& j) {
+        const auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+        if (!j.is_object() || j.size() != 1) return fail(400, "Send enabled (true or false) or port (a whole number).");
+        if (j.contains("enabled")) {
+            if (!j["enabled"].is_boolean()) return fail(400, "enabled must be true or false.");
+            std::ostringstream err;
+            const auto p = ssh_paths(err);
+            const bool ok = p && (j["enabled"].get<bool>() ? wsmac::integrate(*p, err) : wsmac::integrate_remove(*p, err));
+            if (!ok) {
+                std::string why = err.str();
+                while (!why.empty() && why.back() == '\n') why.pop_back();
+                return fail(500, why.empty() ? "Quince couldn't change ~/.ssh/config." : why);
+            }
+            return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
+        }
+        if (!j.contains("port") || !j["port"].is_number_integer()) return fail(400, "port must be a whole number.");
+        if (auto w = move_wait()) return *w;   // I1: vm.toml must not change under a storage move
+        // Settings map: 1024..65535, not Quince's own ports or a ports.rules host port, free on 127.0.0.1 and ::1.
+        const long long port = j["port"].get<long long>();
+        const auto vm = ctx.runtime.current();
+        if (port < 1024 || port > 65535) return fail(400, "Choose a port between 1024 and 65535.");
+        if (port == wsm::core::api_port() || port == wsm::core::webdav_port()) return fail(400, "Port " + std::to_string(port) + " is one of Quince's own ports.");
+        for (const int rule : tcp_rule_ports())
+            if (rule == port) return fail(400, "Port " + std::to_string(port) + " is a host port in your port rules.");
+        if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the port applies at the next start.");
+        for (const int other : other_instances_ssh_ports(ctx.root, vm))
+            if (other == port) return fail(400, "Port " + std::to_string(port) + " is the SSH port of another macOS instance.");
+        if (port != runtime_ssh_port(ctx.root, vm.name) && !tcp_port_free(static_cast<int>(port)))
+            return fail(400, "Port " + std::to_string(port) + " is already in use on this computer.");
+        if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
+        if (ctx.runtime.reims_command(wsm::runtime::set_ssh_port_args(vm, static_cast<int>(port))) != 0) return fail(500, "Quince couldn't save the SSH port.");
+        return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/setup/frame", [&ctx](const HttpRequest& req, const json& j) {
@@ -994,6 +1223,49 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
+    // UI-1: the Manager's theme ("system" follows GNOME's light/dark) and accent ("system" is GNOME's accent-color, or
+    // #rrggbb), as lines in runtime/config/theme. Per-user UI state, so not a quince.conf key.
+    const auto theme_file = std::filesystem::path(ctx.root) / "runtime/config/theme";
+    const auto read_theme = [theme_file] {
+        json t{{"theme", "system"}, {"accent", "system"}};
+        std::ifstream in(theme_file);
+        for (std::string line; std::getline(in, line);) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "theme" || k == "accent") t[k] = v;   // an old file's style line is ignored
+        }
+        return t;
+    };
+    r.add({"GET", "/api/settings/theme", [&ctx, read_theme](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#3584e4");   // GNOME is asked only when it is used
+        return wsm::http::json_response(200, t);
+    }, kDefault, true, false});
+    r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file](const HttpRequest& req, const json& j) {
+        json t = read_theme();
+        const auto valid_accent = [](const std::string& v) {
+            return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
+        };
+        const auto take = [&](const char* key, const auto& ok) {
+            const auto f = j.find(key);
+            if (f == j.end()) return true;
+            if (!f->is_string() || !ok(f->get<std::string>())) return false;
+            std::string v = f->get<std::string>();
+            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            t[key] = v;
+            return true;
+        };
+        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
+                        take("accent", valid_accent);
+        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb)."}});
+        std::error_code ec;
+        std::filesystem::create_directories(theme_file.parent_path(), ec);
+        if (!wsm::core::write_secret_file(theme_file, "theme=" + t["theme"].get<std::string>() + "\naccent=" + t["accent"].get<std::string>() + "\n"))
+            return wsm::http::json_response(500, json{{"ok", false}, {"error", "Couldn't save the theme."}});
+        return wsm::http::json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+
     r.add({"GET", "/api/apps", [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         std::lock_guard<std::mutex> lock(ctx.apps_mu);
@@ -1041,6 +1313,38 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, true, false});
 
+    // P3 M3: Pin to dash. Adds or removes quince.<id>.desktop in GNOME Shell's favorite-apps; nothing else in the list changes.
+    r.add({"POST", "/api/apps/pin", [&ctx](const HttpRequest& req, const json& j) {
+        const auto id = j.find("id"), pinned = j.find("pinned");
+        if (id == j.end() || !id->is_string() || pinned == j.end() || !pinned->is_boolean())
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "id and pinned are required."}});
+        AppBundleInfo app;
+        if (!wsm::runtime::valid_desktop_bundle_id(id->get<std::string>()) || !find_app(ctx, id->get<std::string>(), app))
+            return wsm::http::json_response(404, {{"ok", false}, {"error", "That app isn't in the library."}});
+        const std::string entry = std::string(wsm::product::kAppIdPrefix) + app.id + ".desktop";
+        static std::mutex dash_mu;   // get then set is one change: two quick pins must not lose one
+        std::lock_guard<std::mutex> dash_lock(dash_mu);
+        std::string cur;
+        if (run_gsettings(ctx, {"get", "org.gnome.shell", "favorite-apps"}, &cur) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
+        std::vector<std::string> favs;   // the quoted names of the GVariant list "['a.desktop', 'b.desktop']"
+        for (size_t at = 0; (at = cur.find('\'', at)) != std::string::npos;) {
+            const size_t end = cur.find('\'', at + 1);
+            if (end == std::string::npos) break;
+            favs.push_back(cur.substr(at + 1, end - at - 1));
+            at = end + 1;
+        }
+        const auto have = std::find(favs.begin(), favs.end(), entry);
+        if (pinned->get<bool>() == (have != favs.end())) return wsm::http::json_response(200, {{"ok", true}});   // nothing to change
+        if (pinned->get<bool>()) favs.push_back(entry); else favs.erase(have);
+        std::string value = "[";
+        for (size_t i = 0; i < favs.size(); ++i) value += (i ? ", '" : "'") + favs[i] + "'";
+        value += "]";
+        if (run_gsettings(ctx, {"set", "org.gnome.shell", "favorite-apps", value}, nullptr) != 0)
+            return wsm::http::json_response(500, {{"ok", false}, {"error", dash_error()}});
+        return wsm::http::json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
     r.add({"POST", "/api/apps/install", [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         const std::string file = j.at("path").get<std::string>();
@@ -1076,7 +1380,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         uint64_t job = ctx.installer.start_builtin(app, true);
         resp = http_response(job ? 200 : 409, job ? "OK" : "Conflict",
                              job ? "{\"ok\":true,\"job\":" + std::to_string(job) + "}"
-                                 : std::string("{\"ok\":false,\"error\":\"WSMac is busy adding another app. Try again when it finishes.\"}"));
+                                 : std::string("{\"ok\":false,\"error\":\"Quince is busy adding another app. Try again when it finishes.\"}"));
         return resp;
     }, kDefault, true, false});
 
@@ -1117,6 +1421,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!status) return http_response(404, "Not Found", "{\"ok\":false,\"error\":\"Unknown job.\"}");
         return wsm::http::json_response(200, *status);
     }, kDefault, false, false});
+
+    register_storage_routes(r, ctx, [&ctx](const std::string& command, std::string* out) { return run_guest_command(ctx, command, out); });
+    register_instance_routes(r, ctx);
 }
 
 } // namespace wsm::runtime

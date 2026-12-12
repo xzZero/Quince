@@ -11,9 +11,11 @@
 #include "wsm/runtime_storage.hpp"
 #include "wsm/drive_kind.hpp"
 #include "wsm/ssh_port.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -161,6 +163,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     auto home_page = router.dispatch(req("GET", "/", {{"host", host}}));
     CHECK(home_page.status == 200 && home_page.body == "ok");
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", host}})).status == 401);                          // AC: no token
+    CHECK(router.dispatch(req("GET", "/api/settings/ssh", {{"host", host}})).status == 401 && router.dispatch(req("POST", "/api/settings/ssh", {{"host", host}}, "{}")).status == 401);
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", host}, {"origin", "https://evil.example"}, {"authorization", "Bearer " + token}})).status == 403);  // AC: other origin
     CHECK(router.dispatch(req("GET", "/api/health", {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)}, {"authorization", "Bearer " + token}})).status == 403);  // guest
     {   // alpha integration: no settings or resource route is guest-reachable (the desktop and
@@ -169,12 +172,12 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
                                {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
         for (const char* p : {"/api/settings/wsmacconfig", "/api/settings/file-access",
                               "/api/settings/auto-start",
-                              "/api/settings/idle-shutdown", "/api/settings/resources", "/api/settings/gpu"})
+                              "/api/settings/idle-shutdown", "/api/settings/resources", "/api/settings/gpu", "/api/settings/ssh"})
             CHECK(router.dispatch(req("GET", p, guest)).status == 403);
         for (const char* p : {"/api/settings/wsmacconfig", "/api/settings/wsmacconfig/open",
                               "/api/settings/file-access/open", "/api/settings/auto-start",
                               "/api/settings/idle-shutdown", "/api/settings/resources",
-                              "/api/settings/gpu"})
+                              "/api/settings/gpu", "/api/settings/ssh"})
             CHECK(router.dispatch(req("POST", p, guest, "{}")).status == 403);
     }
     auto h = router.dispatch(req("GET", "/api/health", H));
@@ -189,6 +192,18 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":false})")).status == 200);
         CHECK(startup_set == std::vector<bool>{false});
         CHECK(!fs::exists(root_path / "runtime/config/auto-start"));
+        // G1: the reply says when it applies (Settings map: now); the fake gets exactly the bool sent.
+        auto on = router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":true})"));
+        CHECK(on.status == 200 && nlohmann::json::parse(on.body).at("applies") == "now");
+        CHECK((startup_set == std::vector<bool>{false, true}));
+        CHECK(router.dispatch(req("POST", "/api/settings/auto-start", with(H, json_ct), R"({"enabled":1})")).status == 400);
+        CHECK(startup_set.size() == 2);
+        // Free memory when idle: a bool too, applied now.
+        CHECK(router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":"yes"})")).status == 400);
+        auto idle = router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":true})"));
+        CHECK(idle.status == 200 && nlohmann::json::parse(idle.body).at("applies") == "now");
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/idle-shutdown", H)).body).at("enabled") == true);
+        CHECK(router.dispatch(req("POST", "/api/settings/idle-shutdown", with(H, json_ct), R"({"enabled":false})")).status == 200);
     }
     CHECK(router.dispatch(req("GET", "/api/apps/icon?id=%zz", H)).status == 400);                               // TD-02 regression
     CHECK(router.dispatch(req("GET", "/ui/..%2Findex.html", {{"host", host}})).status == 404);
@@ -205,7 +220,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(router.dispatch(req("POST", "/api/interop/exec", with(H, json_ct), "{}")).status == 404);            // P2 group not built
     CHECK(router.dispatch(req("POST", "/api/settings/ports", with(H, json_ct), "{}")).status == 404);          // P3 (beta.1 import)
     CHECK(router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), "{}")).status == 404);         // P2 (beta.1 import)
-    CHECK(router.dispatch(req("GET", "/api/instances", H)).status == 404);                                      // P4
+    CHECK(router.dispatch(req("GET", "/api/instances", H)).status != 404);                                      // P4 R1: built
     CHECK(router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")).status == 404);          // updater deleted
     CHECK(router.dispatch(req("GET", "/api/apps", H)).status == 200);                                           // A6 library route is core
     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
@@ -235,7 +250,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(nlohmann::json::parse(vs.body).at("graphics") == "reims-vgpu" && !nlohmann::json::parse(vs.body).contains("reims_metal"));   // K5
     {
         auto j = nlohmann::json::parse(vs.body);
-        CHECK(vs.status == 200 && j["guest_connected"] == false && !j.contains("open_windows") && !j.contains("compositor_gpu"));
+        // P3 W7: open_windows and display are back (0 and false without the desktop group); no compositor_gpu.
+        CHECK(vs.status == 200 && j["guest_connected"] == false && j["open_windows"] == 0 && j["display"] == false && !j.contains("compositor_gpu"));
     }
     // Share policy (owner, 2026-12-07): one shared folder by default, no whole filesystem.
     auto shares = router.dispatch(req("GET", "/api/shares", H));
@@ -265,6 +281,68 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(bad_share(R"({"shares":"/"})"));
     CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);                            // unchanged
     CHECK(remounts == 1);
+    {   // G1 (spec 9, P1 share policy): $HOME only by explicit opt-in, with the write warning; a
+        // folder inside ~/.ssh is refused with the policy's reason; nothing is saved on a refusal.
+        const auto with_list = [&](nlohmann::json list, bool confirm) {
+            nlohmann::json body{{"shares", list}};
+            if (confirm) body["confirm_home"] = true;
+            return router.dispatch(req("POST", "/api/shares", with(H, json_ct), body.dump()));
+        };
+        nlohmann::json list = opt_in.at("shares");
+        list.push_back({{"path", home.string()}, {"mode", "rw"}});
+        auto ask = with_list(list, false);
+        CHECK(ask.status == 409 && nlohmann::json::parse(ask.body).at("needs_confirm") == true);
+        CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body && remounts == 1);
+        auto yes = with_list(list, true);
+        const auto yj = nlohmann::json::parse(yes.body);
+        CHECK(yes.status == 200 && yj.at("warning").get<std::string>().find("home folder") != std::string::npos && remounts == 2);
+        CHECK(yj.at("shares").size() == 3 && yj.at("shares")[2].at("warn_write") == true);
+        auto again = with_list(list, false);   // already shared: no second question
+        CHECK(again.status == 200 && !nlohmann::json::parse(again.body).contains("warning"));
+        fs::create_directories(home / ".ssh" / "keys");
+        nlohmann::json ssh = opt_in.at("shares");
+        ssh.push_back({{"path", (home / ".ssh" / "keys").string()}, {"mode", "ro"}});
+        auto refused = with_list(ssh, true);
+        CHECK(refused.status == 400 && nlohmann::json::parse(refused.body).at("error").get<std::string>().find("keys or settings") != std::string::npos);
+        CHECK(with_list(opt_in.at("shares"), false).status == 200);   // home not shared again
+        {   // Review I1: "Add folder…" goes through the same gate. The route is a job, so the 409 is its result.
+            std::string picked = home.string();
+            ctx.pick_folder = [&picked] { return picked; };
+            const auto add = [&](const std::string& body) {
+                auto started = router.dispatch(req("POST", "/api/shares/add-folder", with(H, json_ct), body));
+                if (started.status != 202) return nlohmann::json{{"ok", "not a job"}};
+                const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+                nlohmann::json t;
+                for (int i = 0; i < 100; ++i) {
+                    t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                    if (t.at("state") != "running") break;
+                    std::this_thread::sleep_for(20ms);
+                }
+                return t.at("result");
+            };
+            const int before = remounts;
+            auto asked = add("{}");
+            CHECK(asked.at("ok") == false && asked.at("needs_confirm") == true && asked.at("path") == home.string());
+            CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body && remounts == before);   // nothing saved
+            auto confirmed = add(R"({"confirm_home":true})");
+            CHECK(confirmed.at("ok") == true && confirmed.at("warning").get<std::string>().find("home folder") != std::string::npos);
+            CHECK(confirmed.at("shares").back().at("path") == home.string() && confirmed.at("shares").back().at("mode") == "ro");
+            picked = (home / ".ssh" / "keys").string();   // M7: the policy's reason, as POST /api/shares gives it
+            auto refused_pick = add("{}");
+            CHECK(refused_pick.at("ok") == false && refused_pick.at("error").get<std::string>().find("keys or settings") != std::string::npos);
+            std::ofstream(home / "a-file.txt") << "x";   // final review: a picked file (or a gone folder) is not a share
+            for (const auto& p : {home / "a-file.txt", home / "gone"}) {
+                picked = p.string();
+                auto not_dir = add("{}");
+                CHECK(not_dir.at("ok") == false && not_dir.at("error") == "Choose an existing folder on this computer.");
+            }
+            fs::remove(home / "a-file.txt");
+            ctx.pick_folder = nullptr;
+            CHECK(with_list(opt_in.at("shares"), false).status == 200);   // back to the list above
+        }
+        CHECK(router.dispatch(req("GET", "/api/shares", H)).body == saved.body);
+        remounts = 1;
+    }
     auto share_off = router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":false})"));
     CHECK(share_off.status == 200 && remounts == 2 && fs::exists(share_off_file) && !share.enabled());
     CHECK(router.dispatch(req("POST", "/api/share", with(H, json_ct), R"({"enabled":true})")).status == 200 && !fs::exists(share_off_file));
@@ -341,6 +419,10 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(vs2.at("instance") == "sonoma" && vs2.at("ssh_port") == 53299 && vs2.at("vcpus") == 2);
         CHECK(vs2.at("macos_name") == "macOS Sonoma");   // L-313: the Manager's label
         CHECK(vs2.at("graphics") == "vmware-svga");      // K5: Sonoma runs the fallback display
+        CHECK(vs2.at("macos") == "sonoma" && vs2.at("macos_version") == 14);   // B1: the same keys as an /api/instances item
+        std::ofstream(sonoma.config_dir() / "macos", std::ios::trunc) << "nosuch";
+        CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).at("macos_version") == 0);   // unknown slug
+        std::ofstream(sonoma.config_dir() / "macos", std::ios::trunc) << "sonoma";
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/setup/progress", H)).body).at("instance") == "sonoma");
         CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"vm":"Bad_Name"})")).status == 400);
         // L-318: setup's manual key, click and frame routes drive the selected instance's QMP socket.
@@ -393,7 +475,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/health", H)).body).at("reims_ctl") == "unchecked");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Missing);
         auto missing = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
-        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "WSMac's reims-ctl is missing or broken. Repair the WSMac installation.");
+        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "Quince's reims-ctl is missing or broken. Repair the Quince installation.");
         fs::create_directories(root_path / "cache" / "cargo" / "bin");
         fs::copy_file(fake_reims, root_path / "cache" / "cargo" / "bin" / "reims-ctl");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Mismatch);
@@ -475,12 +557,114 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"gpu":"x"})").status == 400);
         CHECK(post(R"({"gpu":0})").status == 400);   // reims-ctl numbers GPUs from 1
         CHECK(post(R"({"gpu":3})").status == 400);   // not in the list
+        CHECK(post(R"({"gpu":9})").status == 400);
+        CHECK(post(R"({"gpu":"1"})").status == 400);   // an index is a number, not text
+        auto chosen = post(R"({"gpu":"auto"})");   // G1: the reply says when it applies
+        CHECK(chosen.status == 200 && nlohmann::json::parse(chosen.body).at("applies") == "next-start");
         const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
         fs::create_directories(pid_file.parent_path());
         std::ofstream(pid_file) << getpid();
         auto running = post(R"({"gpu":2})");
         CHECK(running.status == 409);
         fs::remove(pid_file);
+    }
+    {   // P3 N3: Settings > SSH on a sandbox HOME (never the real ~/.ssh): the P2 Include block, the
+        // port (next start) and the fingerprints; no key material in any answer.
+        const fs::path ssh_config = home / ".ssh" / "config";
+        const auto get = [&] { return router.dispatch(req("GET", "/api/settings/ssh", H)); };
+        const auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/ssh", with(H, json_ct), body)); };
+        const auto vm = runtime.current();
+        fs::create_directories(vm.guest_dir());
+        const fs::path key = vm.guest_dir() / "id_ed25519";
+        fs::remove(key);
+        fs::remove(key.string() + ".pub");
+        const bool have_keygen = std::system(("/usr/bin/ssh-keygen -q -t ed25519 -N '' -C n3 -f '" + key.string() + "' >/dev/null 2>&1").c_str()) == 0;
+        CHECK(have_keygen);
+        if (have_keygen) std::ofstream(vm.guest_dir() / "known_hosts") << "quince-guest " << slurp(key.string() + ".pub");
+        CHECK(slurp(key.string()).find("BEGIN OPENSSH PRIVATE KEY") != std::string::npos);
+        const std::string original = "Host keep\n    User me\n";
+        fs::create_directories(ssh_config.parent_path());
+        std::ofstream(ssh_config) << original;
+        auto g = get();
+        CHECK(g.status == 200);
+        auto gj = nlohmann::json::parse(g.body);
+        CHECK(gj.at("enabled") == false && gj.at("command") == "ssh quince-guest");
+        CHECK(gj.at("port") == wsm::runtime::runtime_ssh_port(root) && gj.at("key") == key.string());
+        CHECK(gj.at("key_fingerprint").get<std::string>().rfind("SHA256:", 0) == 0);
+        CHECK(gj.at("host_key_fingerprint").get<std::string>().rfind("SHA256:", 0) == 0);
+        CHECK(g.body.find("PRIVATE KEY") == std::string::npos);
+        CHECK(post(R"({"enabled":"yes"})").status == 400 && post("{}").status == 400);
+        auto on = post(R"({"enabled":true})");
+        CHECK(on.status == 200 && nlohmann::json::parse(on.body).at("applies") == "now");
+        CHECK(slurp(ssh_config.string()).find("# >>> quince >>>") == 0 && slurp(ssh_config.string()).find(original) != std::string::npos);
+        CHECK(nlohmann::json::parse(get().body).at("enabled") == true);
+        CHECK(get().body.find("PRIVATE KEY") == std::string::npos);
+        CHECK(post(R"({"enabled":false})").status == 200);
+        CHECK(slurp(ssh_config.string()) == original);
+        CHECK(nlohmann::json::parse(get().body).at("enabled") == false);
+        // The port: Settings map 1024..65535, not Quince's own, not a ports.rules host port, free now.
+        const fs::path calls = root_path / "cache" / "cargo" / "bin" / "calls.log";
+        std::ofstream(calls).close();
+        CHECK(post(R"({"port":80})").status == 400);
+        CHECK(post(R"({"port":17621})").status == 400);
+        CHECK(post(R"({"port":17622})").status == 400);
+        CHECK(post(R"({"port":65536})").status == 400 && post(R"({"port":"2522"})").status == 400 && post(R"({"port":2522.5})").status == 400);
+        {   // An ephemeral port, so it differs from the instance's own (which is never probed).
+            const int s = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            socklen_t alen = sizeof a;
+            a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            CHECK(bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && listen(s, 1) == 0 && getsockname(s, reinterpret_cast<sockaddr*>(&a), &alen) == 0);
+            const int busy = ntohs(a.sin_port);
+            CHECK(post("{\"port\":" + std::to_string(busy) + "}").status == 400);   // in use
+            close(s);
+        }
+        {   // H1: another instance's vm.toml holds the port, so the bind probe (stopped) says free but it is refused.
+            const fs::path other = root_path / "runtime" / "reims-ctl" / "vms" / "n3-other";
+            fs::create_directories(other);
+            std::ofstream(other / "vm.toml") << "name = \"n3-other\"\n[network]\nssh_port = 2533\n";
+            CHECK(post(R"({"port":2533})").status == 400);
+            fs::remove_all(other);
+        }
+        CHECK(slurp(calls.string()).empty());   // nothing was saved by a refusal
+        auto set = post(R"({"port":2522})");
+        CHECK(set.status == 200 && nlohmann::json::parse(set.body).at("applies") == "next-start");
+        CHECK(slurp(calls.string()) == "set " + vm.name + " --ssh-port 2522\n");
+        fs::remove(calls);
+    }
+    {   // G1 (Settings map): memory 4096 <= m <= host - 4096 MiB, cpus 2 <= c <= min(16, host); a bad
+        // body is refused at once (400), before any job; a good one says when it applies.
+        auto post = [&](const nlohmann::json& body) { return router.dispatch(req("POST", "/api/settings/resources", with(H, json_ct), body.dump())); };
+        const auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).at("error").get<std::string>(); };
+        const auto res = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/resources", H)).body);
+        const auto host_mib = res.at("host_mib").get<long long>();
+        const int cpus_ok = std::min(2, res.at("max_cpus").get<int>());
+        CHECK(res.at("max_mib").get<long long>() == std::max(0LL, host_mib - 4096) / 1024 * 1024);   // review M2: the same cap as POST
+        auto low = post({{"memory_mib", 2048}, {"cpus", 2}});
+        CHECK(low.status == 400 && error_of(low).find("at least 4 GB") != std::string::npos);
+        CHECK(post({{"memory_mib", host_mib - 4096 + 256}, {"cpus", 2}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 1}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 17}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 2.5}}).status == 400);
+        CHECK(post({{"memory_mib", "4096"}, {"cpus", 2}}).status == 400);
+        CHECK(post({{"memory_mib", 4096}, {"cpus", 2}, {"restart", "yes"}}).status == 400);
+        if (host_mib >= 8192) {   // a host that can run macOS at all
+            const fs::path toml = fs::path(runtime.vm_dir()) / "vm.toml";   // an installed runtime (reims-ctl is the fake)
+            fs::create_directories(toml.parent_path());
+            const bool had_toml = fs::exists(toml);
+            if (!had_toml) std::ofstream(toml) << "";
+            auto ok = post({{"memory_mib", 4096}, {"cpus", cpus_ok}});
+            CHECK(ok.status == 202);
+            const auto id = nlohmann::json::parse(ok.body).at("job").get<uint64_t>();
+            nlohmann::json t;
+            for (int i = 0; i < 100; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                std::this_thread::sleep_for(50ms);
+            }
+            CHECK(t.at("state") == "done" && t.at("result").at("ok") == true && t.at("result").at("applies") == "next-start");
+            if (!had_toml) fs::remove(toml);
+        }
     }
     {   // UI: Open quince.conf opens exactly the user's file (never a path from the request), creates
         // it with a comment header when missing, and is not for the guest.
@@ -594,7 +778,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(g.at("values").at("automount.enabled") == true && g.at("values").at("proxy.mode") == "auto");
         CHECK(g.at("values").at("network.excludePorts") == "" && g.at("values").at("user.default") == "wsm");
         CHECK(g.at("interop_allow") == nlohmann::json::array({"code"}));   // shown, read-only
-        CHECK(g.at("applies").at("interop.enabled") == "now" && g.at("applies").at("automount.enabled") == "restart");
+        CHECK(g.at("applies").at("interop.enabled") == "now" && g.at("applies").at("automount.enabled") == "next-start");
         // rejects_unknown_key, rejects_bad_value, and interop.allow stays file-only.
         CHECK(post(R"({"key":"bogus.key","value":"1"})").status == 400);
         CHECK(post(R"({"key":"interop.allow","value":"code,explorer"})").status == 400);
@@ -607,7 +791,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"value":"x"})").status == 400);
         // writes_value: GET after POST shows it; the comment and the file-only key are kept.
         auto ok = post(R"({"key":"automount.enabled","value":false})");
-        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "restart");
+        CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "next-start");
         CHECK(post(R"({"key":"proxy.mode","value":"manual"})").status == 200);
         CHECK(post(R"({"key":"proxy.server","value":"127.0.0.1:3128"})").status == 200);
         CHECK(post(R"({"key":"network.excludePorts","value":"5432,6379"})").status == 200);
@@ -617,6 +801,16 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(g.at("warnings").empty());
         CHECK(slurp(conf).rfind("# mine\n[interop]\nallow = code\n[automount]\nenabled = false\n", 0) == 0);
         CHECK(!fs::exists(profile / "quince" / "quince.conf.wsmac-tmp"));
+        {   // G1: interop.allow is file only, and says so; runtime.graphics is settable for the next start.
+            auto allow = post(R"({"key":"interop.allow","value":"code"})");
+            CHECK(allow.status == 400 && nlohmann::json::parse(allow.body).at("error").get<std::string>().find("file only") != std::string::npos);
+            auto gfx = post(R"({"key":"runtime.graphics","value":"vmware-svga"})");
+            CHECK(gfx.status == 200 && nlohmann::json::parse(gfx.body).at("applies") == "next-start");
+            CHECK(post(R"({"key":"runtime.graphics","value":"x"})").status == 400);
+            g = get();
+            CHECK(g.at("values").at("runtime.graphics") == "vmware-svga" && g.at("applies").at("runtime.graphics") == "next-start");
+            CHECK(post(R"({"key":"runtime.graphics","value":"reims-vgpu"})").status == 200);
+        }
         // L3: a symlinked quince.conf stays a link; the value lands in its target
         fs::remove(conf);
         std::ofstream(profile / "real.ini", std::ios::binary) << "[user]\ndefault=a\n";
@@ -636,12 +830,12 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/wsmacconfig", with(H, json_ct), body)); };
         auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body); };
         auto g = get();
-        CHECK(g.at("values").at("keyboard.preset") == "windows-style" && g.at("values").at("keyboard.leftCtrl") == "default");
+        CHECK(g.at("values").at("keyboard.preset") == "pc-style" && g.at("values").at("keyboard.leftCtrl") == "default");
         CHECK(g.at("values").at("keyboard.translateShortcuts") == false && g.at("values").at("keyboard.captureSystemKeys") == false);
         CHECK(g.at("applies").at("keyboard.preset") == "now" && g.at("applies").at("keyboard.captureSystemKeys") == "now");
         // keyboard_map: what each key sends after the preset and overrides (the Manager's key test).
-        CHECK(g.at("keyboard_map") == nlohmann::json({{"leftCtrl", "command"}, {"rightCtrl", "command"}, {"leftWin", "control"},
-                                                       {"rightWin", "control"}, {"leftAlt", "option"}, {"rightAlt", "option"},
+        CHECK(g.at("keyboard_map") == nlohmann::json({{"leftCtrl", "command"}, {"rightCtrl", "command"}, {"leftSuper", "control"},
+                                                       {"rightSuper", "control"}, {"leftAlt", "option"}, {"rightAlt", "option"},
                                                        {"capsLock", "capsLock"}}));
         auto ok = post(R"({"key":"keyboard.preset","value":"mac-style"})");
         CHECK(ok.status == 200 && nlohmann::json::parse(ok.body).at("applies") == "now");
@@ -661,24 +855,24 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"key":"keyboard.capsLock","value":"escape"})").status == 200);
         g = get();
         CHECK(g.at("values").at("keyboard.preset") == "mac-style" && g.at("values").at("keyboard.capsLock") == "escape");
-        CHECK(g.at("keyboard_map").at("leftCtrl") == "control" && g.at("keyboard_map").at("leftWin") == "command");
+        CHECK(g.at("keyboard_map").at("leftCtrl") == "control" && g.at("keyboard_map").at("leftSuper") == "command");
         CHECK(g.at("keyboard_map").at("capsLock") == "escape");
         // Refused: unknown keys and values, and a change that would leave no Command key.
         CHECK(post(R"({"key":"keyboard.leftShift","value":"command"})").status == 400);
-        CHECK(post(R"({"key":"keyboard.leftWin","value":"cmd"})").status == 400);
+        CHECK(post(R"({"key":"keyboard.leftSuper","value":"cmd"})").status == 400);
         CHECK(post(R"({"key":"keyboard.preset","value":"linux"})").status == 400);
-        CHECK(post(R"({"key":"keyboard.leftWin","value":"option"})").status == 200);   // right Win is still Command
+        CHECK(post(R"({"key":"keyboard.leftSuper","value":"option"})").status == 200);   // right Win is still Command
         const auto applied_before = applied.size();
-        auto refused = post(R"({"key":"keyboard.rightWin","value":"none"})");
+        auto refused = post(R"({"key":"keyboard.rightSuper","value":"none"})");
         CHECK(refused.status == 400 &&
               nlohmann::json::parse(refused.body).at("error").get<std::string>().find("no Command key") != std::string::npos);
         CHECK(applied.size() == applied_before);   // nothing applied
-        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftWin = option\n");
+        CHECK(slurp(conf) == "# mine\n[keyboard]\npreset = mac-style\ncaptureSystemKeys = false\ntranslateShortcuts = true\ncapsLock = escape\nleftSuper = option\n");
         // Other keys do not touch the keyboard.
         CHECK(post(R"({"key":"user.default","value":"kb"})").status == 200 && applied.size() == applied_before);
-        // Back to windows-style: Capture stays as it is (L-603, kept simple).
+        // Back to pc-style: Capture stays as it is (L-603, kept simple).
         CHECK(post(R"({"key":"keyboard.captureSystemKeys","value":true})").status == 200);
-        CHECK(post(R"({"key":"keyboard.preset","value":"windows-style"})").status == 200);
+        CHECK(post(R"({"key":"keyboard.preset","value":"pc-style"})").status == 200);
         CHECK(get().at("values").at("keyboard.captureSystemKeys") == true && applied.back().capture_system_keys);
         ctx.apply_keyboard = nullptr;
     }
@@ -728,6 +922,151 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(res.contains("host_commit_free_mib") && res.at("host_mib").get<uint64_t>() > 0 && res.at("host_cpus").get<int>() > 0);
         auto cfg = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body);
         CHECK(cfg.at("applies").at("resources.maxDiskSize") == "now" && cfg.at("values").contains("resources.maxDiskSize"));
+    }
+    {   // alpha integration (storage and disk routes, P3 D1): not guest-reachable.
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
+                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        for (const char* p : {"/api/settings/storage", "/api/settings/disk"})
+            CHECK(router.dispatch(req("GET", p, guest)).status == 403);
+        for (const char* p : {"/api/settings/storage/move", "/api/settings/storage/move/resume",
+                              "/api/settings/storage/move/rollback", "/api/settings/storage/cleanup", "/api/settings/disk",
+                              "/api/vm/compact"})
+            CHECK(router.dispatch(req("POST", p, guest, "{}")).status == 403);
+    }
+    {   // Dynamic resources M4 (storage, move journal and disk part; moved back from the P4 test by P3 D1).
+        const auto post = [&](const std::string& path, const std::string& body) { return router.dispatch(req("POST", path, with(H, json_ct), body)); };
+        const auto error_of = [](const wsm::http::HttpResponse& r) { return nlohmann::json::parse(r.body).value("error", ""); };
+        auto storage_reply = router.dispatch(req("GET", "/api/settings/storage", H));
+        CHECK(storage_reply.status == 200);
+        auto sj = nlohmann::json::parse(storage_reply.body);
+        CHECK(sj.at("ok") == true && sj.contains("path") && sj.contains("used_bytes") && sj.at("free_bytes").get<uint64_t>() > 0 &&
+              sj.at("move").is_null() && sj.at("not_moved").is_array());
+        // D1: later features are refused, not silently ignored.
+        const std::string dest = (base / "storage-dest").string();
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}, {"instance", "a"}}.dump()).status == 400);
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}, {"allow_removable", true}}.dump()).status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":"relative"})").status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":5})").status == 400);
+        CHECK(post("/api/settings/storage/move", R"({"destination":"/usr/quince"})").status == 400);
+        // ~/Quince-share (the default share) is never storage.
+        const auto in_share = post("/api/settings/storage/move", nlohmann::json{{"destination", (home / wsm::product::kShareName / "x").string()}}.dump());
+        CHECK(in_share.status == 400 && error_of(in_share).find("shared") != std::string::npos);
+        const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
+        fs::create_directories(pid_file.parent_path());
+        std::ofstream(pid_file) << getpid();
+        auto running = post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump());
+        CHECK(running.status == 409 && error_of(running).find("Stop ") == 0);
+        fs::remove(pid_file);
+        CHECK(!fs::exists(dest));
+        {   // final review M4: no destination: the picker runs in its own non-serial job; its result is the move's start.
+            const auto result_of = [&](const wsm::http::HttpResponse& started) {
+                const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+                nlohmann::json st;
+                for (int i = 0; i < 200; ++i) {
+                    st = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                    if (st.at("state") != "running") break;
+                    std::this_thread::sleep_for(10ms);
+                }
+                return st;
+            };
+            std::string pick;
+            ctx.pick_storage = [&] { return pick; };
+            auto started = post("/api/settings/storage/move", "{}");
+            auto st = result_of(started);
+            CHECK(started.status == 202 && st.at("kind") == "storage-dialog" && st.at("result").at("cancelled") == true);
+            pick = "/usr/quince";   // the picked folder gets the same checks as a destination
+            st = result_of(post("/api/settings/storage/move", "{}"));
+            CHECK(st.at("result").at("ok") == false && !st.at("result").contains("job"));
+            ctx.pick_storage = nullptr;
+        }
+        CHECK(post("/api/settings/storage/move/resume", "{}").status == 409);
+        CHECK(post("/api/settings/storage/move/rollback", "{}").status == 409);
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
+        // pending_journal_blocks_start_and_setup
+        const auto journal = wsm::runtime::move_journal_path(root_path);
+        fs::create_directories(journal.parent_path());
+        std::ofstream(journal) << R"({"state":"copying","to":"/x/Quince-Runtime","src":[],"files":[],"dirs":[]})";
+        auto blocked = post("/api/vm/start", "{}");
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        blocked = post("/api/setup/begin", R"({"license_accepted":true})");
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        blocked = post("/api/setup/repair", "{}");   // I1: it starts macOS itself
+        CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);   // not switched
+        {   // final review M7: nor a compaction (the move copies the disk)
+            std::string why;
+            CHECK(!runtime.compact(why) && why == wsm::runtime::kMoveUnfinished);
+        }
+        CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump()).status == 409);   // one at a time
+        // M1: resource, GPU and disk changes wait for the move too (instance routes: P4)
+        for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
+                 {"/api/settings/resources", R"({"cpus":2,"memory_mib":4096})"},
+                 {"/api/settings/gpu", R"({"gpu":"auto"})"},
+                 {"/api/settings/disk", R"({"size_gib":160})"},
+                 {"/api/settings/ssh", R"({"port":2299})"}}) {   // final review I1: reims-ctl set writes vm.toml
+            blocked = post(path, body);
+            if (blocked.status != 409 || error_of(blocked) != wsm::runtime::kMoveUnfinished) std::cerr << path << ": " << blocked.body << "\n";
+            CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+        }
+        sj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/storage", H)).body);
+        CHECK(sj.at("move").at("state") == "copying");
+        {   // I3: a switch can be rolled back (here the plain folders were not switched yet)
+            nlohmann::json sw = {{"state", "switching"}, {"to", (base / "nowhere" / "Quince-Runtime").string()},
+                                 {"src", nlohmann::json::array()}, {"old", nlohmann::json::array()}, {"files", nlohmann::json::array()},
+                                 {"dirs", nlohmann::json::array()}};
+            for (const auto& l : {root_path / "runtime/reims-ctl/vms", root_path / "runtime/reims-ctl/installers", root_path / "cache/tmp"}) {
+                fs::create_directories(l);
+                sw["src"].push_back(l.string());
+                sw["old"].push_back(l.string() + ".pre-move");
+            }
+            std::ofstream(journal, std::ios::trunc) << sw.dump();
+            const auto rb = post("/api/settings/storage/move/rollback", "{}");
+            CHECK(rb.status == 202);
+            const auto id = nlohmann::json::parse(rb.body).at("job").get<uint64_t>();
+            nlohmann::json st;
+            for (int i = 0; i < 200; ++i) {
+                st = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (st.at("state") != "running") break;
+                std::this_thread::sleep_for(10ms);
+            }
+            if (st.value("result", nlohmann::json::object()).value("ok", false) != true) std::cerr << st.dump() << "\n";
+            CHECK(st.at("state") == "done" && st.at("result").at("ok") == true && !fs::exists(journal));
+            fs::create_directories(journal.parent_path());
+        }
+        std::ofstream(journal, std::ios::trunc) << R"({"state":"switched","proven":false,"to":"/x/Quince-Runtime","src":[]})";
+        CHECK(error_of(post("/api/settings/storage/cleanup", "{}")) == "Start macOS once from the new location first.");
+        CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
+        fs::remove(journal);
+
+        // Disk: the selected instance's numbers; bad sizes and a running VM without restart refused.
+        const auto disk = runtime.current().vm_dir() / "disk.qcow2";
+        {
+            std::string hdr(32, '\0');
+            hdr[0] = 'Q'; hdr[1] = 'F'; hdr[2] = 'I'; hdr[3] = '\xfb'; hdr[7] = 3;
+            const uint64_t size = 128ull << 30;
+            for (int i = 0; i < 8; ++i) hdr[24 + i] = static_cast<char>((size >> (8 * (7 - i))) & 0xff);
+            std::ofstream(disk, std::ios::binary) << hdr;
+        }
+        auto dj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/disk", H)).body);
+        CHECK(dj.at("virtual_bytes") == 128ull << 30 && dj.at("used_source") == "host" && dj.at("nearly_full") == false &&
+              dj.at("max_bytes").get<uint64_t>() >= (64ull << 30) && dj.at("grow_pending") == false &&
+              dj.at("host_free_bytes").get<uint64_t>() > 0);
+        CHECK(post("/api/settings/disk", R"({"size_gib":"160"})").status == 400);
+        CHECK(post("/api/settings/disk", R"({"size_gib":160,"restart":"yes"})").status == 400);
+        auto smaller = post("/api/settings/disk", R"({"size_gib":100})");
+        CHECK(smaller.status == 400 && error_of(smaller).find("smaller") != std::string::npos);
+        const uint64_t max_gib = dj.at("max_bytes").get<uint64_t>() >> 30;   // resources.maxDiskSize
+        auto too_big = post("/api/settings/disk", nlohmann::json{{"size_gib", max_gib + 1}}.dump());
+        CHECK(too_big.status == 400 && error_of(too_big).find("resources.maxDiskSize") != std::string::npos);
+        std::ofstream(pid_file) << getpid();
+        CHECK(post("/api/settings/disk", R"({"size_gib":160})").status == 409);
+        fs::remove(pid_file);
+        fs::remove(disk);
+        // Free up space: scheduled for the next idle time.
+        const auto compact = post("/api/vm/compact", "{}");
+        CHECK(compact.status == 200 && nlohmann::json::parse(compact.body).at("scheduled") == true);
+        CHECK(fs::exists(root_path / "runtime" / "config" / "compact-pending"));
+        fs::remove(root_path / "runtime" / "config" / "compact-pending");
     }
     {   // A6 / P4 X1: the app install routes. The source is checked first; the Manager's drop-in (no
         // accept_license) keeps WSM's silent Xcode licence (Q-P4-2); the CLI's explicit fields reach
@@ -851,6 +1190,122 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.request_quit = nullptr;
         CHECK(router.dispatch(req("POST", "/api/quit", with(H, json_ct), "{}")).status == 501);
     }
+    {   // P3 N2: GET /api/settings/wsmacconfig shows the proxy Automatic finds (env, then GNOME via ctx.gsettings; never the real dconf).
+        for (const char* v : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}) unsetenv(v);
+        std::string mode = "'manual'\n";
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            std::string v;
+            if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy" && argv[2] == "mode") v = mode;
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy.http" && argv[2] == "host") v = "'proxy.corp'\n";
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy.http" && argv[2] == "port") v = "8080\n";
+            else if (argv.size() == 3 && argv[1] == "org.gnome.system.proxy" && argv[2] == "ignore-hosts") v = "['localhost', '*.corp']\n";
+            if (out) *out = v;
+            return v.empty() ? 1 : 0;
+        };
+        const auto eff = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body).at("proxy_effective").get<std::string>(); };
+        const auto ttl = ctx.host_proxy_ttl;
+        ctx.host_proxy_ttl = std::chrono::milliseconds(0);   // an earlier GET's reading is not reused
+        CHECK(eff() == "http proxy.corp:8080; skipped for localhost, *.corp");
+        ctx.host_proxy_ttl = ttl;   // final review M3: within the TTL GNOME is not asked again
+        mode = "'none'\n";
+        CHECK(eff() == "http proxy.corp:8080; skipped for localhost, *.corp");
+        ctx.host_proxy_ttl = std::chrono::milliseconds(0);
+        mode = "'auto'\n";
+        CHECK(eff().rfind("No proxy. Your system uses an automatic proxy script", 0) == 0);
+        mode = "'none'\n";
+        CHECK(eff() == "No proxy");
+        ctx.gsettings = nullptr;
+        ctx.host_proxy_ttl = ttl;
+    }
+    {   // P3 M3 (M2 review): the Linux theme route. Theme and accent persist; "system" accent is GNOME's accent-color.
+        std::string accent_color = "'purple'\n";
+        int gs_rc = 0;
+        std::vector<std::vector<std::string>> gs_calls;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            gs_calls.push_back(argv);
+            if (out) *out = accent_color;
+            return gs_rc;
+        };
+        const auto theme = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/theme", H)).body); };
+        auto t = theme();
+        CHECK(t.at("theme") == "system" && t.at("accent") == "system" && t.at("accent_system") == "#9141ac" && !t.contains("style"));
+        CHECK(!gs_calls.empty() && gs_calls.back() == std::vector<std::string>({"get", "org.gnome.desktop.interface", "accent-color"}));
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"dark","accent":"#3FB6FF"})")).status == 200);
+        t = theme();
+        CHECK(t.at("theme") == "dark" && t.at("accent") == "#3fb6ff");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"theme":"light"})")).status == 200);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a missing field is kept
+        for (const char* bad : {R"({"theme":"blue"})", R"({"accent":"#12345"})", R"({"accent":"#gggggg"})", R"({"theme":1})"})
+            CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), bad)).status == 400);
+        CHECK(theme().at("theme") == "light" && theme().at("accent") == "#3fb6ff");   // a bad value leaves the file alone
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
+        for (const auto& [name, hex] : std::vector<std::pair<std::string, std::string>>{
+                 {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
+                 {"red", "#e62d42"}, {"pink", "#d56199"}, {"slate", "#6f8396"}}) {
+            accent_color = "'" + name + "'\n";
+            CHECK(theme().at("accent_system") == hex);
+        }
+        accent_color = "'chartreuse'\n";
+        CHECK(theme().at("accent_system") == "#3584e4");   // an unknown name: the default
+        accent_color = "'red'\n"; gs_rc = 1;
+        CHECK(theme().at("accent_system") == "#3584e4");   // no gsettings or no key: the default
+        ctx.gsettings = nullptr;
+        // The default runner, against a fake gsettings script of this test (never the real dconf): argv, output, exit code, hang.
+        const fs::path gs_log = base / "gsettings.log", gs_bin = base / "fake-gsettings";
+        std::ofstream(gs_bin) << "#!/bin/sh\necho \"$@\" >> \"" << gs_log.string() << "\"\n"
+            "[ \"$1\" = get ] && echo \"'teal'\"\n[ -n \"$FAKE_GS_HANG\" ] && sleep 30\nexit ${FAKE_GS_RC:-0}\n";
+        fs::permissions(gs_bin, fs::perms::owner_all);
+        ctx.gsettings_bin = gs_bin.string();   // from here on, no route can reach the real gsettings
+        CHECK(theme().at("accent_system") == "#2190a4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"#3FB6FF"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#3584e4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
+        setenv("FAKE_GS_RC", "1", 1);
+        CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
+        CHECK(theme().at("accent_system") == "#3584e4");   // a failing gsettings: the default
+        unsetenv("FAKE_GS_RC");
+        setenv("FAKE_GS_HANG", "1", 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(theme().at("accent_system") == "#3584e4" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
+        unsetenv("FAKE_GS_HANG");
+    }
+    {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.
+        wsm::runtime::AppBundleInfo a;
+        a.id = "com.apple.Safari";
+        a.name = "Safari";
+        a.bundle_path = "/Applications/Safari.app";
+        { std::lock_guard<std::mutex> l(apps_mu); apps.upsert(a); }
+        std::string favorites = "['org.gnome.Nautilus.desktop']";
+        std::vector<std::vector<std::string>> sets;
+        ctx.gsettings = [&](const std::vector<std::string>& argv, std::string* out) {
+            if (argv.size() == 3 && argv[0] == "get") { if (out) *out = favorites + "\n"; return 0; }
+            sets.push_back(argv);
+            if (argv.size() == 4 && argv[0] == "set") favorites = argv[3];
+            return 0;
+        };
+        auto pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);
+        CHECK(sets.size() == 1 && sets[0] == std::vector<std::string>({"set", "org.gnome.shell", "favorite-apps",
+            "['org.gnome.Nautilus.desktop', 'quince.com.apple.Safari.desktop']"}));
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+        CHECK(pin.status == 200 && sets.size() == 1);   // already pinned: nothing written
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":false})"));
+        CHECK(pin.status == 200 && sets.size() == 2 && favorites == "['org.gnome.Nautilus.desktop']");
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.example.Nope","pinned":true})"));
+        CHECK(pin.status == 404 && sets.size() == 2);
+        pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari"})"));
+        CHECK(pin.status == 400 && sets.size() == 2);
+        ctx.gsettings = nullptr;
+        {   // gsettings failing with no session bus (quinced started outside a desktop session): a clear error, not a bare 500
+            const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+            const std::string keep = saved ? saved : "";
+            unsetenv("DBUS_SESSION_BUS_ADDRESS");
+            setenv("FAKE_GS_RC", "1", 1);
+            pin = router.dispatch(req("POST", "/api/apps/pin", with(H, json_ct), R"({"id":"com.apple.Safari","pinned":true})"));
+            CHECK(pin.status == 500 && nlohmann::json::parse(pin.body).at("error").get<std::string>().find("desktop session") != std::string::npos);
+            unsetenv("FAKE_GS_RC");
+            if (saved) setenv("DBUS_SESSION_BUS_ADDRESS", keep.c_str(), 1);
+        }
+    }
     return 0;
 }
 
@@ -885,6 +1340,7 @@ static int storage_then_begin(const std::filesystem::path& base, const std::file
                                   [](bool) { return true; }, [] { return false; },
                                   [] { return std::vector<uint16_t>{}; }, {},
                                   [&] { while (picker_open) std::this_thread::sleep_for(20ms); return picked.string(); }};
+    ctx.free_bytes = [](const fs::path&) -> uint64_t { return 100000000000ull; };   // do not depend on the host disk
     CHECK(runtime.check_reims_ctl() != wsm::runtime::ReimsVersion::Missing);
 
     const std::string token(64, 'f');

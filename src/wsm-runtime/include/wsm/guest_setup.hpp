@@ -42,7 +42,8 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
 
 // guest_exec(g, "/bin/sh -s", timeout_ms, nullptr, &stdin_text): the exit code, or -1 when ssh
 // could not start or timeout_ms passed (ssh is then killed).
-int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeout_ms = 60000);
+// spawn: a tracked spawner (WindowStreamer, P3 W2), else detail::spawn_ssh.
+int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeout_ms = 60000, const GuestSpawn* spawn = nullptr);
 
 // Security review DI1: whole guest output the window streamer keeps (a command's result, the
 // window list) stops at this many bytes.

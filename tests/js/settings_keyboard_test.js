@@ -8,13 +8,13 @@ const file = process.argv[2];
 process.on("unhandledRejection", (e) => { if (!/at renderApps /.test(String(e && e.stack || e))) { console.error(e); process.exit(1); } });
 
 const PRESET = {
-  "windows-style": { leftCtrl: "command", rightCtrl: "command", leftWin: "control", rightWin: "control", leftAlt: "option", rightAlt: "option", capsLock: "capsLock" },
-  "mac-style": { leftCtrl: "control", rightCtrl: "control", leftWin: "command", rightWin: "command", leftAlt: "option", rightAlt: "option", capsLock: "capsLock" },
+  "pc-style": { leftCtrl: "command", rightCtrl: "command", leftSuper: "control", rightSuper: "control", leftAlt: "option", rightAlt: "option", capsLock: "capsLock" },
+  "mac-style": { leftCtrl: "control", rightCtrl: "control", leftSuper: "command", rightSuper: "command", leftAlt: "option", rightAlt: "option", capsLock: "capsLock" },
 };
-const KEYS = Object.keys(PRESET["windows-style"]);
+const KEYS = Object.keys(PRESET["pc-style"]);
 
 function world() {
-  const s = { values: { "keyboard.preset": "windows-style", "keyboard.translateShortcuts": false, "keyboard.captureSystemKeys": false }, posts: [], refuse: null };
+  const s = { values: { "keyboard.preset": "pc-style", "keyboard.translateShortcuts": false, "keyboard.captureSystemKeys": false }, posts: [], refuse: null };
   for (const k of KEYS) s.values["keyboard." + k] = "default";
   const map = () => {
     const m = { ...PRESET[s.values["keyboard.preset"]] };
@@ -55,19 +55,19 @@ function world() {
   check($("page-keyboard").hidden === false && $("nav-keyboard").getAttribute("aria-current") === "page", "Keyboard page opens");
 
   // Values from the file.
-  check($("kb-preset").value === "windows-style", "preset shown: " + $("kb-preset").value);
+  check($("kb-preset").value === "pc-style", "preset shown: " + $("kb-preset").value);
   check(KEYS.every((k) => $("kb-" + k).value === "default"), "every key follows the preset");
-  check($("kb-leftCtrl-now").textContent === "Sends Command" && $("kb-leftWin-now").textContent === "Sends Control", "what each key sends: " + $("kb-leftCtrl-now").textContent);
+  check($("kb-leftCtrl-now").textContent === "Sends Command" && $("kb-leftSuper-now").textContent === "Sends Control", "what each key sends: " + $("kb-leftCtrl-now").textContent);
   check($("cfg-kb-translate").getAttribute("aria-checked") === "false" && $("cfg-kb-capture").getAttribute("aria-checked") === "false", "both switches off by default");
 
   // Preset picker: saved at once, the keys' "Sends" text follows.
   $("restart-banner").hidden = true;   // as index.html has it
   $("kb-preset").value = "mac-style"; await $("kb-preset").onchange(); await settle();
   check(s.posts.some((b) => b.key === "keyboard.preset" && b.value === "mac-style"), "preset saved");
-  check($("kb-leftCtrl-now").textContent === "Sends Control" && $("kb-leftWin-now").textContent === "Sends Command", "mac-style shown: " + $("kb-leftCtrl-now").textContent);
+  check($("kb-leftCtrl-now").textContent === "Sends Control" && $("kb-leftSuper-now").textContent === "Sends Command", "mac-style shown: " + $("kb-leftCtrl-now").textContent);
   check($("restart-banner").hidden === true, "no restart banner: it applies at once");
   // L-603: the switch to mac-style turned Capture on; the page says so and shows the switch on.
-  check($("toast").textContent === "Send Windows shortcuts to macOS was turned on for the Mac layout." && $("toast").dataset.tone !== "bad",
+  check($("toast").textContent === "Send desktop shortcuts to macOS was turned on for the Mac layout." && $("toast").dataset.tone !== "bad",
     "capture note: " + $("toast").textContent);
   check($("cfg-kb-capture").getAttribute("aria-checked") === "true", "capture shown on after mac-style");
 
@@ -77,10 +77,10 @@ function world() {
   check($("kb-capsLock-now").textContent === "Sends Escape", "override shown: " + $("kb-capsLock-now").textContent);
 
   // A refused change (no Command key left): the error shows and the control goes back to the file's value.
-  s.refuse = "keyboard.rightWin: this mapping leaves no Command key";
-  $("kb-rightWin").value = "none"; await $("kb-rightWin").onchange(); await settle();
+  s.refuse = "keyboard.rightSuper: this mapping leaves no Command key";
+  $("kb-rightSuper").value = "none"; await $("kb-rightSuper").onchange(); await settle();
   check($("toast").textContent === s.refuse && $("toast").dataset.tone === "bad", "refusal shown: " + $("toast").textContent);
-  check($("kb-rightWin").value === "default", "control back to the file's value: " + $("kb-rightWin").value);
+  check($("kb-rightSuper").value === "default", "control back to the file's value: " + $("kb-rightSuper").value);
   s.refuse = null;
 
   // The two switches.
@@ -141,6 +141,6 @@ function world() {
   check(/<input id="kb-test"[^>]*aria-describedby="d-kb-test kb-test-result"/.test(html), "test field described by its result");
   check(/id="kb-test-result"[^>]*role="status"[^>]*aria-live="polite"/.test(html), "result read by Narrator");
   check(/id="cfg-kb-translate"[^>]*role="switch"/.test(html) && /id="cfg-kb-capture"[^>]*role="switch"/.test(html), "switches");
-  check(/Win\+L/.test(html), "the page says Win+L stays with Windows");
+  check(/may keep some keys/.test(html), "the page says the desktop may keep some keys");
   done("settings_keyboard_test");
 })();

@@ -6,9 +6,10 @@
 #include "wsm/storage_move.hpp"
 #include "wsm/vm_toml.hpp"
 
-#include <windows.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,6 +40,8 @@ int checks() {
     CHECK(disk_grow_error(128 * GiB, 160 * GiB + 1, 2048 * GiB).find("whole GB") != std::string::npos);
     CHECK(disk_grow_error(128 * GiB, 4096 * GiB, 2048 * GiB).find("2048 GB") != std::string::npos);
     // nearly_full_at_80_percent
+    // want + 1 GiB of MemAvailable is the line (the brief's 9000 is below 8192 + 1024, so 9216 is used)
+    CHECK(memory_start_error(8192, 9216).empty() && !memory_start_error(8192, 9216 - 2048).empty());
     CHECK(disk_nearly_full(80 * GiB, 100 * GiB) && !disk_nearly_full(79 * GiB, 100 * GiB) && !disk_nearly_full(1, 0));
     const std::string df = "Filesystem     1024-blocks     Used Available Capacity iused ifree %iused  Mounted on\n"
                            "/dev/disk3s5    131070000 40000000  90000000    31%  1 2 0%   /System/Volumes/Data\n";
@@ -46,7 +49,7 @@ int checks() {
     CHECK(!parse_df_used("") && !parse_df_used("df: /x: No such file or directory\n"));
     // commit_check_refuses
     CHECK(memory_start_error(6144, 8192).empty());
-    CHECK(memory_start_error(6144, 7000).find("Windows has 6 GB") == 0);
+    CHECK(memory_start_error(6144, 7000).find("This computer has 6 GB") == 0);
     return 0;
 }
 
@@ -130,7 +133,7 @@ int host_grow(const fs::path& base, const fs::path& fake_qemu_img) {
     const auto root = base / "root";
     const auto bin = root / "runtime/reims-ctl/qemu/current/bin";
     fs::create_directories(bin);
-    fs::copy_file(fake_qemu_img, bin / "qemu-img.exe");
+    fs::copy_file(fake_qemu_img, bin / "qemu-img");
     RuntimeHost runtime(root.string());
     const auto vm = runtime.current().vm_dir();
     fs::create_directories(vm);
@@ -138,7 +141,7 @@ int host_grow(const fs::path& base, const fs::path& fake_qemu_img) {
     write_qcow2(disk, 128 * GiB);
     std::string err;
     // grow_refused_while_running: a live qemu.pid (this process) stands in for QEMU
-    std::ofstream(vm / "qemu.pid") << GetCurrentProcessId();
+    std::ofstream(vm / "qemu.pid") << getpid();
     CHECK(!runtime.grow_disk(160 * GiB, err) && err.find("Stop macOS first") == 0);
     fs::remove(vm / "qemu.pid");
     CHECK(!fs::exists(bin / "qemu-img.log"));
@@ -188,7 +191,7 @@ int mark_waits_for_start(const fs::path& base, const fs::path& fake_reims) {
     const auto root = base / "dl2";
     const auto bin = root / "cache" / "cargo" / "bin";
     fs::create_directories(bin);
-    fs::copy_file(fake_reims, bin / "reims-ctl.exe");
+    fs::copy_file(fake_reims, bin / "reims-ctl");
     RuntimeHost runtime(root.string());
     const VmPaths vm = runtime.current();
     fs::create_directories(vm.vm_dir());
@@ -196,10 +199,10 @@ int mark_waits_for_start(const fs::path& base, const fs::path& fake_reims) {
     std::ofstream(bin / "start-gate") << "1";   // the fake's "start" waits while this file exists
     bool start_ok = false;
     std::thread start([&] { std::string e; start_ok = runtime.ensure_running(e); });
-    for (int i = 0; i < 400 && !fs::exists(bin / "start-entered"); ++i) Sleep(25);
+    for (int i = 0; i < 400 && !fs::exists(bin / "start-entered"); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
     const bool entered = fs::exists(bin / "start-entered");
     std::thread mark([&] { runtime.set_maintenance(vm, true); });
-    Sleep(500);   // the start still waits at the gate: the mark must not be written yet
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the start still waits at the gate: the mark must not be written yet
     const bool marked_during_start = fs::exists(vm.maintenance_running());
     fs::remove(bin / "start-gate");
     start.join();
@@ -217,8 +220,8 @@ int mark_waits_for_start(const fs::path& base, const fs::path& fake_reims) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) { std::cerr << "usage: wsmac_resource_change_tests <fake_qemu_img.exe> <fake_reims_ctl.exe>\n"; return 2; }
-    const auto base = fs::temp_directory_path() / ("wsmac-resource-tests-" + std::to_string(GetCurrentProcessId()));
+    if (argc < 3) { std::cerr << "usage: wsmac_resource_change_tests <fake_qemu_img> <fake_reims_ctl>\n"; return 2; }
+    const auto base = fs::temp_directory_path() / ("wsmac-resource-tests-" + std::to_string(getpid()));
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base);

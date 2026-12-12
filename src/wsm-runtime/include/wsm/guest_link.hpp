@@ -120,7 +120,8 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
 // share_mount_commands line (the share URL with its token is never in argv), then the guest setup
 // (helpers, /Volumes/<share> links, interop token) from asset_dir()/guest/agent. on is ANDed with
 // [automount] enabled. A URL with a quote or backslash is refused.
-void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on);
+// spawn: a tracked spawner for both ssh calls (WindowStreamer, P3 W2), else detail::spawn_ssh.
+void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn = nullptr);
 
 // One worker with a latest-state queue: flapping edges never mount concurrently, and only the
 // newest state runs once the worker is free.

@@ -1,23 +1,25 @@
 // T2 harness for the storage move (L-321): runs the same job bodies wsmacd runs
 // (move_storage, resume_move, rollback_move, cleanup_move with real_move_env) on an isolated
-// data root, without the service, so it can run while the owner's wsmacd holds the single-
-// instance mutex and API port. Not a CTest test: it fills gigabytes on real drives.
+// data root, without the service, so it can run beside the owner's quinced. Not a CTest test: it
+// fills gigabytes on real drives. Build: cmake --build <build> --target storage_move_t2.
 //
 //   storage_move_t2 setup    <root> <storage> <MiB per big file>
 //   storage_move_t2 move     <root> <folder> [crash=<step>:<n>] [cancel=<percent>]
 //   storage_move_t2 resume   <root> [crash=<step>:<n>]
 //   storage_move_t2 rollback <root>
-//   storage_move_t2 prove    <root>     (what the first ssh sign-in does: mark_move_proven)
+//   storage_move_t2 prove    <root>     (the first sign-in: mark_move_proven, with this process as
+//                                        move-a's QEMU holding its disk from the new place open)
 //   storage_move_t2 cleanup  <root>     ("Delete old copy")
 //   storage_move_t2 state    <root>
-// crash=<step>:<n> ends the process (TerminateProcess) at the n-th MoveEnv::keep_going call for
-// <step> ("file", "copied", "switching", "link-dir", "link"), as a crash or power loss would.
+// crash=<step>:<n> ends the process (SIGKILL) at the n-th MoveEnv::keep_going call for <step>
+// ("file", "copied", "switching", "link-dir", "link"), as a crash or power loss would.
 #include "wsm/job_runner.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/storage_move.hpp"
 
-#include <windows.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -43,9 +45,17 @@ void fill(const fs::path& p, uint64_t mib, uint64_t seed) {
 }
 
 int setup(const fs::path& root, const fs::path& storage, uint64_t mib) {
-    std::string err;
-    fs::create_directories(root);
-    if (!select_runtime_storage(root, storage, err)) { std::cerr << "select_runtime_storage: " << err << "\n"; return 1; }
+    // What setup's select_runtime_storage leaves, without its 59.7 GB free-space check.
+    if (fs::exists(storage) && !fs::is_empty(storage)) { std::cerr << storage << " is not empty\n"; return 1; }
+    const fs::path links[3] = {root / "runtime/reims-ctl/vms", root / "runtime/reims-ctl/installers", root / "cache/tmp"};
+    const char* names[3] = {"vms", "installers", "tmp"};
+    for (int i = 0; i < 3; ++i) {
+        fs::create_directories(storage / names[i]);
+        fs::create_directories(links[i].parent_path());
+        if (!make_storage_link(links[i], storage / names[i])) { std::cerr << "make_storage_link " << links[i] << " failed\n"; return 1; }
+    }
+    fs::create_directories(root / "runtime/config");
+    std::ofstream(root / "runtime/config/storage-path.txt") << storage.string() << "\n";
     const auto vms = root / "runtime/reims-ctl/vms", inst = root / "runtime/reims-ctl/installers";
     for (const char* name : {"move-a", "move-b"}) {
         const auto vm = vms / name;
@@ -66,8 +76,7 @@ int setup(const fs::path& root, const fs::path& storage, uint64_t mib) {
     const auto outside = root.parent_path() / "outside-link-target";
     fs::create_directories(outside);
     std::ofstream(outside / "keep.txt") << "outside the storage\n";
-    fs::create_directories(vms / "move-a/link");
-    if (!make_junction(vms / "move-a/link", outside)) { std::cerr << "make_junction failed\n"; return 1; }
+    fs::create_directory_symlink(outside, vms / "move-a/link");
     std::cout << "storage " << runtime_storage_path(root).string() << " used_bytes " << storage_used_bytes(root) << "\n";
     return 0;
 }
@@ -82,14 +91,14 @@ MoveEnv env_with_crash(const std::string& crash) {
     env.keep_going = [step, n, count](const std::string& s) {
         if (s == step && ++*count == n) {
             std::cout << "CRASH at " << s << " #" << n << std::endl;
-            TerminateProcess(GetCurrentProcess(), 99);
+            kill(getpid(), SIGKILL);
         }
         return true;
     };
     return env;
 }
 
-std::vector<fs::path> shares(const fs::path& root) { return {default_share_folder(root), "H:\\WSMac-share"}; }
+std::vector<fs::path> shares(const fs::path& root) { return {default_share_folder(root)}; }
 
 // Runs the job on a JobRunner, as wsmacd does, printing progress; cancels at cancel_at percent.
 int run_job(std::function<json(JobControl&)> work, int cancel_at) {
@@ -125,10 +134,10 @@ std::string arg(int argc, char** argv, const std::string& key) {
 int main(int argc, char** argv) {
     if (argc < 3) { std::cerr << "usage: see the file's header\n"; return 64; }
     const std::string cmd = argv[1];
-    const fs::path root = fs::u8path(argv[2]);
-    if (cmd == "setup" && argc == 5) return setup(root, fs::u8path(argv[3]), std::stoull(argv[4]));
+    const fs::path root = fs::path(argv[2]);
+    if (cmd == "setup" && argc == 5) return setup(root, fs::path(argv[3]), std::stoull(argv[4]));
     if (cmd == "move" && argc >= 4) {
-        const fs::path picked = fs::u8path(argv[3]);
+        const fs::path picked = fs::path(argv[3]);
         const auto crash = arg(argc, argv, "crash");
         const auto cancel = arg(argc, argv, "cancel");
         const auto env = env_with_crash(crash);
@@ -142,7 +151,15 @@ int main(int argc, char** argv) {
     json r;
     if (cmd == "rollback") r = rollback_move(root);
     else if (cmd == "cleanup") r = cleanup_move(root);
-    else if (cmd == "prove") { mark_move_proven(root); r = {{"ok", true}}; }
+    else if (cmd == "prove") {
+        const auto vm = root / "runtime/reims-ctl/vms/move-a";
+        std::ofstream(vm / "qemu.pid", std::ios::trunc) << getpid();
+        std::ifstream disk(vm / "disk.qcow2", std::ios::binary);   // through the link: the new place
+        mark_move_proven(root);
+        fs::remove(vm / "qemu.pid");
+        const auto j = read_move_journal(root);
+        r = {{"ok", j && j->value("proven", false)}};
+    }
     else if (cmd == "state") {
         const auto j = read_move_journal(root);
         r = {{"journal", j ? json{{"state", j->at("state")}, {"proven", j->value("proven", false)}, {"from", j->value("from", "")},

@@ -1,39 +1,71 @@
 #pragma once
-// WindowStreamer — puts each macOS app window on the Windows desktop as its own window.
+// WindowStreamer — puts each macOS app window on the Linux desktop as its own Wayland window.
 //
 // macOS runs as a hidden runtime. Nothing is compiled or installed inside it for this:
 //   - Window list: one long-lived SSH session runs a small JXA script in the runtime that
 //     reports on-screen app windows (CGWindowListCopyWindowInfo: bounds need no TCC grant).
-//   - Pixels: the runtime's framebuffer is read over QMP (screendump) and each window's
-//     rectangle is cropped out and presented in its own DirectComposition window.
-//   - Input: Windows mouse/keyboard events on those windows are mapped back to runtime
-//     screen coordinates and injected over QMP (input-send-event), so the app receives them
-//     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
-// Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
-// inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
-namespace wsm::compositor { class RootlessCompositor; }  // compositor deleted on Linux (P3 Wayland replaces it)
-// P3: #include "wsm/input_map.hpp" (Win32 virtual keys) is cut on Linux; P3 ports keyboard mapping to Wayland and restores set_keyboard and keys_.
+//     Every line is untrusted (parse_watch_line caps it).
+//   - Pixels: QEMU's VNC server on a unix socket (or a QMP screendump), each window's rectangle
+//     cropped out and handed to a desktop::WindowSink (WaylandHost) as its own toplevel or popup.
+//   - Input: pointer and key events on those windows are mapped back to runtime screen
+//     coordinates and injected over QMP (input-send-event), so the app receives them as HID input.
+// Limits (honest): windows that overlap inside the runtime show whatever is on top there; titles
+// are app names (L-331); the macOS menu bar shows as a popup on a title-bar hover (L-334).
+#include "wsm/input_map.hpp"
 #include "wsm/guest_link.hpp"
+#include "wsm/guest_ssh.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/uri_list.hpp"
+#include "wsm/wayland_host.hpp"
+#include "wsm/window_sink.hpp"
 
+#include <sys/types.h>
+
+#include <array>
 #include <atomic>
+#include <cassert>
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <optional>
+#include "wsm/clipboard_bridge.hpp"
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 namespace wsm::runtime {
+
+// One window of a W line (JXA: wid|pid|layer|x|y|w|h|owner|bundle), guest points.
+struct GuestWinInfo { uint32_t wid, pid; int layer, x, y, w, h; std::string owner, bundle; };
+struct WatchEvent { enum Kind { Screen, Setup, Windows, Keepalive, Clipboard, Disconnect, Bad } kind;
+                    int w = 0, h = 0; bool setup = false; std::vector<GuestWinInfo> wins; std::string text; };
+// One JXA line (WSM-architecture 5.5). Caps: line 1 MiB; <= 512 entries; w, h in 1..16384;
+// x, y in -16384..16384; owner <= 256 bytes after sanitize_owner; bundle "" unless valid_bundle_id;
+// C payload base64 that decodes to <= kClipboardMax bytes of valid UTF-8, else Bad.
+// A C line may be longer than 1 MiB, up to the base64 of kClipboardMax bytes (else no clipboard
+// over ~786 kB would ever arrive). An entry that breaks a field cap is dropped, the rest kept.
+WatchEvent parse_watch_line(std::string_view line);
+std::string sanitize_owner(std::string_view s);    // invalid UTF-8 -> U+FFFD, C0/C1/DEL -> ' ', format chars (bidi, zero-width) dropped, trimmed
+std::string app_id_for(std::string_view bundle);   // "quince." + bundle when valid_desktop_bundle_id, else "quince.unknown"
+// The system icons tar from the guest (wsm-system-icons.sh), unpacked in-process: only regular
+// files named <valid_bundle_id>.png (an optional "./" prefix), at most 8 MiB, starting with the PNG
+// signature, land in dir (O_NOFOLLOW). Links, folders, pax headers and other names are skipped.
+// Returns the number of icons written, or -1 for a malformed archive.
+int extract_icon_tar(std::string_view tar, const std::filesystem::path& dir);
+// The names the streamer's threads get (pthread_setname_np: at most 15 bytes); P5 measures per thread.
+inline constexpr std::array<const char*, 7> kStreamerThreadNames = {
+    "wsmac-watch", "wsmac-capture", "wsmac-menubar", "wsmac-dump", "wsmac-vnc", "wsmac-input", "wsmac-setupgrd"};
 
 // One item dropped on a macOS app window (L-110). share_guest: its path in a share ("" when no
 // share covers it or sharing is off); name: its file name in UTF-8. Inside a share it opens in
@@ -52,6 +84,7 @@ inline std::optional<DropPlan> plan_drop(const std::string& share_guest, const s
     if (safe.find_first_not_of('.') == std::string::npos) return std::nullopt;   // "", ".", "..": would leave Downloads/WSM
     return DropPlan{"$HOME/Downloads/WSM/" + safe, safe};
 }
+
 
 // The guest command that opens the dropped items (args: " " + dq_home(path) each). Finder
 // reveals them, any other app opens them; a bundle id with other characters is not used.
@@ -109,13 +142,106 @@ private:
     std::vector<Entry> entries_;
 };
 
+// Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
+// modal panels (8, e.g. Xcode's component chooser, password sheets), utility (19). They get
+// native desktop behaviour. Menus (101), the status bar (25) and other system layers are
+// transient. Treating every non-zero level as a menu made panels undraggable on Windows
+// (dragged inside macOS instead, with the windows behind them flickering).
+inline bool app_layer(int layer) { return layer >= 0 && layer < 20; }
+
+// One macOS window as the streamer tracks it (guarded by WindowStreamer::mu_).
+struct GuestWin {
+    uint32_t wid = 0;
+    uint32_t pid = 0;
+    int layer = 0;
+    int x = 0, y = 0, w = 0, h = 0;     // runtime screen points
+    std::string owner, bundle;
+    uint64_t last_hash = 0;
+    int64_t changed_ms = 0;   // last geometry change in the runtime
+    int z = 0;                // stacking order in the runtime (higher = in front)
+    // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
+    // profile values (geometry_, A2-5) until the window's frames show the buttons.
+    int min_x = 49, min_y = 26;
+    int zoom_x = 72, zoom_y = 26;
+    bool buttons_seen = false;   // its frames showed them; until then hit_title takes both profile layouts
+    bool created = false;
+    uint64_t host_parent = 0;    // the parent its host popup was last made under (sync_host_window)
+    int missing = 0;             // consecutive window lists without it (activation blips)
+    bool menubar_child = false;   // a menu opened from the menu bar popup: placed under it
+    bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
+    int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame
+};
+
+// P3 W4: what a left press at (x, y) (guest points from the window's top left) hits in the title
+// bar. Buttons within 9 points of their centres (min_*, zoom_*: seen in the frames, else the
+// profile's; red one spacing left of yellow); Caption: the title band (y < 52, right of the buttons)
+// where the frame is plain there.
+enum class TitleHit { None, Caption, Close, Minimize, Zoom };
+inline TitleHit title_hit(int x, int y, const WindowGeometry& g, int min_x, int min_y, int zoom_x, int zoom_y, bool caption_plain) {
+    auto near = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
+    const auto red = close_button(g, min_x, min_y);
+    if (near(red.first, red.second)) return TitleHit::Close;
+    if (near(min_x, min_y)) return TitleHit::Minimize;
+    if (near(zoom_x, zoom_y)) return TitleHit::Zoom;
+    if (caption_plain && y >= 0 && y < 52 && x >= g.close_w - 10) return TitleHit::Caption;
+    return TitleHit::None;
+}
+
+// The parent toplevel for a non-app-layer window: the focused app window of the same pid, else the
+// frontmost app window of that pid, else 0 (not shown). Only windows already on the desktop count.
+inline uint32_t popup_parent(uint32_t pid, uint32_t focused_wid, const std::map<uint32_t, GuestWin>& wins) {
+    auto ok = [&](const GuestWin& w) { return w.pid == pid && app_layer(w.layer) && !w.toolbar_popup && w.created; };
+    if (auto f = wins.find(focused_wid); f != wins.end() && ok(f->second)) return focused_wid;
+    const GuestWin* best = nullptr;
+    for (const auto& [wid, w] : wins) if (ok(w) && (!best || w.z > best->z)) best = &w;
+    return best ? best->wid : 0;
+}
+
+// The Display setting (/api/settings/ui-scale): 0 = Auto (1.0, GNOME scales its outputs itself),
+// else 1.0 to 2.5 in 0.25 steps; anything else nullopt.
+inline std::optional<float> ui_scale_setting(double v) {
+    if (v == 0) return 1.0f;
+    const double q = v * 4;
+    if (v < 1.0 || v > 2.5 || q != static_cast<double>(static_cast<int>(q))) return std::nullopt;
+    return static_cast<float>(v);
+}
+
+// The menu bar's hover rule (L-334): shown once the pointer has rested 300 ms in the focused
+// window's top 8 points; hidden 1 s after it left both that strip and the bar (and its menus).
+struct MenuBarHover {
+    int64_t strip_since = 0, last_over = 0;
+    bool update(bool in_strip, bool over_bar, bool shown, int64_t now) {   // true: show it
+        if (!in_strip) strip_since = 0;
+        else if (!strip_since) strip_since = now;
+        const bool over = over_bar || (in_strip && (shown || now - strip_since >= 300));
+        if (over) last_over = now;
+        return over || (shown && now - last_over < 1000);
+    }
+};
+
 class WindowStreamer {
 public:
-    WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root);
+    // ssh: the current guest connection (nullopt: none). The watch session follows link's edges.
+    WindowStreamer(desktop::WindowSink& sink, std::string wsm_root, std::function<std::optional<GuestSsh>()> ssh, GuestLink& link);
     ~WindowStreamer();
+    WindowStreamer(const WindowStreamer&) = delete;
+    WindowStreamer& operator=(const WindowStreamer&) = delete;
 
-    void start();
-    void stop();
+    void start();  // no-op once stop() ran (final review M1: a late host connection during quit)
+    void stop();   // joins every thread it started, helpers included; no guest command or start() after it
+
+    // One reporter line, as the watch session reads it (public for tests). Returns its kind.
+    WatchEvent::Kind handle_watch_line(std::string_view line);
+    // Tests: every ssh and scp the streamer starts goes through f instead of detail::spawn_ssh.
+    // Before start() only: the threads read spawn_ without a lock.
+    void set_spawn_for_tests(GuestSpawn f) { assert(!running_.load()); spawn_ = std::move(f); }
+    // Tests: each placement request_place would start (wid, x, y, w, h in guest points) goes to f instead.
+    void set_place_for_tests(std::function<void(uint32_t, int, int, int, int)> f) { assert(!running_.load()); place_hook_ = std::move(f); }
+    // Tests: live helper threads (the finished ones are joined first).
+    size_t helper_count();
+    // The guest's system icons tar to local, refused while it streams past max_bytes (P1 guest_copy_from).
+    static constexpr uint64_t kIconTarMax = 256ull << 20;   // ~100 icons of 256x256 are a few MB
+    bool copy_icon_tar(const std::filesystem::path& local, uint64_t max_bytes = kIconTarMax);
 
     // Returns true when the event belonged to a streamed window (and was forwarded).
     bool on_mouse_move(const proto::InputMouseMoveEvent& ev);
@@ -123,33 +249,51 @@ public:
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
     // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
-    // P3: void set_keyboard(const KeyboardMap& map);
+    // Also turns the sink's shortcuts inhibitor on or off (keyboard.captureSystemKeys).
+    void set_keyboard(const KeyboardMap& map);
+    // Natural (true) or traditional (false, the default) vertical wheel direction from now on. Nothing calls it yet: the
+    // config key and the Manager select (beta.1 B-6) are not ported; the owner decides whether they come.
+    void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
+    // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
+    // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
+    // nothing here waits on the guest (input is queued, guest commands run on helpers).
+    void bind_input(desktop::HostEvents& ev);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
+    // The desktop sized the window (w_px, h_px: surface-local logical px, 0 = ours to choose).
+    // Maximized, Fullscreen or a tiled size place the Mac window at that size in guest points
+    // (px / ui_scale); back to Normal restores the frame from before.
+    void on_configure(uint64_t window_id, int w_px, int h_px, desktop::WinState state);
+    // The Display setting changed: every window is upserted again at the sink's new ui_scale.
+    void rescale();
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
     std::string check_app(const std::string& bundle_path);
-    // Empty title-bar area (uniform pixels near the top) drags natively on Windows.
-    int hit_caption(uint64_t window_id, int x, int y);
+    // What a press at (x, y) (window points) hits in the window's title bar (title_hit, with the
+    // frame's pixels for Caption and both profile layouts while its buttons were never seen).
+    TitleHit hit_title(uint64_t window_id, int x, int y);
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
-    bool launch_app(const std::string& bundle_id_or_path, std::string& err);
+    // activation_token (L4, xdg_activation): the app's first window is activated with it.
+    bool launch_app(const std::string& bundle_id_or_path, std::string& err, const std::string& activation_token = {});
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
-    // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
+    // Copies a file into the runtime user's home (remote path relative to $HOME). Copies out of the
+    // guest go through guest_copy_from, which caps the size (the uncapped scp copy_from_guest is gone, W7).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
-    bool copy_from_guest(const std::string& remote, const std::string& local) const;
-    // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
-    // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
-    void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+    // Shared clipboard (text, W5). A guest C line goes to sink.set_clipboard_text; set_guest_clipboard
+    // (the host selection, from HostEvents::host_selection) pastes into the Mac. Off: both stop at once.
+    // quinced (W7): clipboard_changed and the saved clipboard-off at start call this; bind_input's
+    // clipboard_on lets the host skip reading the selection while off.
+    void set_clipboard_enabled(bool on) { clip_on_.store(on); }
     void set_guest_clipboard(const std::string& text);
-    // The Windows shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
+    // The host shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
     // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
-    // The shares now served, to map a Windows path to its path in macOS (share_guest_path).
+    // The shares now served, to map a host path to its path in macOS (share_guest_path).
     void set_share_list(std::function<std::vector<Share>()> shares) {
         std::lock_guard<std::mutex> lk(share_mu_);
         share_list_ = std::move(shares);
@@ -166,7 +310,8 @@ public:
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
-    std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+    std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics, nlohmann)
+    std::vector<GuestWin> windows() const;   // the same list (GET /api/windows)
     // Quits macOS did not confirm (L-117); the apps keep running. force_quit kills one of them
     // on the user's explicit request; other pids are refused.
     std::vector<QuitLedger::Entry> unconfirmed_quits();
@@ -178,33 +323,6 @@ public:
     bool vnc_live() const noexcept { return vnc_live_.load(); }
 
 private:
-    // Window levels below the Dock's (20) are app windows: normal (0), floating panels (3),
-    // modal panels (8, e.g. Xcode's component chooser, password sheets), utility (19). They get
-    // native Windows behaviour. Menus (101), the status bar (25) and other system layers are
-    // transient. Treating every non-zero level as a menu made panels undraggable on Windows
-    // (dragged inside macOS instead, with the windows behind them flickering).
-    static bool app_layer(int layer) { return layer >= 0 && layer < 20; }
-    struct GuestWin {
-        uint32_t wid = 0;
-        uint32_t pid = 0;
-        int layer = 0;
-        int x = 0, y = 0, w = 0, h = 0;     // runtime screen points
-        std::string owner, bundle;
-        uint64_t last_hash = 0;
-        int64_t changed_ms = 0;   // last geometry change in the runtime
-        int z = 0;                // stacking order in the runtime (higher = in front)
-        // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
-        // profile values (geometry_, A2-5) until the window's frames show the buttons.
-        int min_x = 49, min_y = 26;
-        int zoom_x = 72, zoom_y = 26;
-        bool buttons_seen = false;   // its frames showed them; until then hit_caption takes both profile layouts
-        bool created = false;
-        int missing = 0;
-        bool menubar_child = false;   // a menu opened from WSMac's menu bar: placed under it
-        bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
-        int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
-    };
-
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
@@ -227,50 +345,64 @@ private:
     // The layer a toolbar popup takes (GuestWin::toolbar_popup): macOS's pop-up menu layer, so every
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
-    std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    std::atomic<uint64_t> focused_host_id_{0};   // the app window GNOME has given keyboard focus
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
-    std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
+    uint32_t menubar_parent_ = 0;                  // the app window the bar hangs above (mu_)
+    MenuBarHover menubar_hover_;                   // (menubar_loop only)
+    std::atomic<uint64_t> ptr_win_{0};             // the window under the pointer, 0 = none of ours
+    uint32_t front_wid_ = 0;                       // the guest's frontmost app window in the last list (mu_)
+    std::map<std::string, std::pair<std::string, int64_t>> launch_tokens_;   // bundle -> launch token, asked at (mu_)
+    std::atomic<int64_t> host_focus_ms_{0};        // last focus-in from the desktop
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
     std::atomic<int64_t> menubar_click_ms_{0};
     // Windows partly below the runtime's screen have no pixels there (Xcode came back at y 580,
     // 900 tall, on a 984-point screen: cut off). Each is moved up inside the runtime once, by
     // dragging its title bar there; its Windows window stays where it is.
     std::set<uint32_t> fitted_;   // (mu_)
+    // Windows whose host surface is new (a new host connection, a popup made again under another parent):
+    // capture_loop presents them whole even if their pixels did not change (mu_).
+    std::set<uint32_t> repaint_;
     void fit_offscreen_windows();
     // Setup Assistant (MiniBuddy after an update) showing a screen WSM doesn't click through by
     // itself: its window and the app windows are shown instead of hidden, so the user can answer.
     std::atomic<bool> setup_unhandled_{false};
     void vnc_loop();
     void input_loop();
-    void apply_window_list(const std::string& line);
+    void apply_window_list(const std::vector<GuestWinInfo>& list, bool disconnected);
     void sync_host_window(GuestWin& g);
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
 public:
-    // Files dropped from File Explorer onto a Mac app's window open in that app. Files on a
-    // shared Windows drive are opened in place (~/Windows/C/...), so saving writes the Windows
-    // file; anything else (network shares, sharing off) is copied to ~/Downloads first.
-    void open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths);
-    // Finder at the Windows drives (Settings > Files).
+    // Files dropped onto a Mac app's window open in that app. Files in a share are opened in
+    // place, so saving writes the host file; anything else is copied to ~/Downloads/WSM first.
+    // paths: host paths (UTF-8). Each is realpath'ed; a protected path (J14), a ".." component, a
+    // folder or special file outside the shares is refused (log "drop: refused <reason>", no path).
+    void open_dropped_files(uint64_t host_window_id, const std::vector<std::string>& paths);
+    // The same checks and copies, opened in the app with this bundle id (POST /api/apps/launch files, W7).
+    void open_files(const std::string& bundle, const std::vector<std::string>& paths);
+    // Finder at the host shares (Settings > Files).
     void reveal_windows_drives();
 private:
     void queue_abs(int gx, int gy, bool urgent = true);
 public:
-    // Windows edge drag -> the same edge dragged in the runtime (see InputCallbacks::on_resize).
-    void on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h);
     // Keyboard focus left WSM's windows: release everything still held in the runtime.
     void on_focus_lost();
 private:
-    std::string ssh_base() const;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
-    compositor::RootlessCompositor& compositor_;
+    desktop::WindowSink& sink_;
+    std::function<std::optional<GuestSsh>()> ssh_;
+    GuestLink& link_;
+    uint64_t link_token_ = 0;   // GuestLink subscription while started
+    GuestSpawn spawn_;          // detail::spawn_ssh unless a test replaced it
     std::string root_;
     std::string ppm_path_;
     WindowGeometry geometry_;   // the running instance's macOS (L-313); guarded by mu_
 
     std::atomic<bool> running_{false};
+    std::mutex life_mu_;     // start() and stop() never overlap (a start() mid-stop() would assign joinable threads)
+    bool stopped_ = false;   // (life_mu_) stop() ran
     std::atomic<bool> watching_{false};
     std::atomic<bool> setup_active_{false};
     std::atomic<bool> setup_detection_known_{false};
@@ -284,10 +416,6 @@ private:
     std::atomic<int64_t> diag_dump_ms_{0}, diag_lat_ms_{0}, diag_cycle_ms_{0};
     std::atomic<bool> diag_wait_{false};
     std::atomic<uint64_t> diag_lat_samples_{0};   // P5 H1: input_to_frame_ms values stored so far
-    // P5 H1: frames presented per guest window (wsmac-bench's launch and fps metrics). Its own
-    // mutex, taken alone or after mu_ (debug_json), never before it.
-    mutable std::mutex presented_mu_;
-    std::map<uint32_t, uint64_t> presented_;
 public:
     std::string latency_json() const {
         return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) +
@@ -308,14 +436,14 @@ private:
     struct Place {
         uint32_t wid = 0;
         int x = 0, y = 0, w = 0, h = 0;      // target in runtime points
-        bool has_host = false;               // Windows window origin to keep (points), else where it is now
-        int host_x = 0, host_y = 0;
     };
     std::map<uint32_t, Place> place_req_;   // newest request per window (mu_)
     bool place_busy_ = false;              // (mu_)
+    Place fit_place(const GuestWin& g, int w, int h) const;
     void request_place(const Place& p);
+    std::function<void(uint32_t, int, int, int, int)> place_hook_;   // tests only
     void drag_place(const Place& p);
-    struct SavedFrame { int x = 0, y = 0, w = 0, h = 0, host_x = 0, host_y = 0; };
+    struct SavedFrame { int x = 0, y = 0, w = 0, h = 0; };   // no host origin: Wayland clients have none
     std::map<uint32_t, SavedFrame> host_fullscreen_;   // windows in WSMac fullscreen: frame before (mu_)
     void set_host_fullscreen(const GuestWin& g, bool on);
     // macOS' own full screen (green button, Control+Command+F) puts the app in a Space of its own:
@@ -323,7 +451,6 @@ private:
     // It is left again and WSM's fullscreen used instead. Caller holds mu_.
     std::map<uint32_t, std::pair<int64_t, int>> native_fs_;   // pid -> last attempt, attempts (mu_)
     void leave_native_fullscreen();
-    std::pair<int, int> resize_anchor_{0, 0};
     std::map<uint32_t, int64_t> pid_empty_since_;         // app lost its last window at
     std::map<uint32_t, std::string> quit_bundle_;         // bundle id of each pid in pid_empty_since_
     std::mutex quit_mu_;
@@ -335,13 +462,15 @@ private:
     // in that gap.
     std::map<uint32_t, int64_t> user_close_ms_;
     std::atomic<bool> command_down_{false};
-    // Keys (qcode -> Windows VK) and mouse buttons (bit 0 left, 1 right, 2 middle) the runtime
-    // has seen pressed and not released. A release that never arrives (focus moved to the Start
-    // menu with the Windows key down) left Control held in macOS: left clicks became right
+    // Keys (qcode -> evdev code) and mouse buttons (bit 0 left, 1 right, 2 middle) the runtime
+    // has seen pressed and not released. A release that never arrives (keyboard focus left the
+    // window with Super held) left Control held in macOS: left clicks became right
     // clicks and typing turned into Control shortcuts.
     std::mutex held_mu_;
     std::map<std::string, uint32_t> held_keys_;
-    // P3: KeyMapper keys_;   // (held_mu_) [keyboard]: Windows keys to the Mac keys (KB-1)
+    std::set<uint32_t> down_codes_;   // (held_mu_) evdev keys down now: Wayland has no global key state
+    KeyMapper keys_;   // (held_mu_) [keyboard]: evdev keys to the Mac keys (KB-1)
+    std::atomic<int> ptr_x_{0}, ptr_y_{0};   // the last pointer position (window points) for scroll and button events
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
@@ -364,22 +493,26 @@ private:
     std::mutex recent_mu_;
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
-    std::function<void(const std::string&)> on_guest_clipboard_;
     mutable std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;
     std::function<std::vector<Share>()> share_list_;
-    std::string guest_path_of_windows(const std::wstring& path) const;   // "" outside every share
-    std::mutex clip_mu_;
-    std::string last_clip_;
+    std::string guest_path_of_host(const std::string& path) const;   // "" outside every share
+    std::atomic<bool> clip_on_{true};
+    ClipboardEcho clip_echo_;
+    // W5 review I1 / final review M3: one paste worker at a time; a newer text replaces one still waiting.
+    std::mutex paste_mu_;
+    std::string paste_text_;    // (paste_mu_) the next text for the guest, "" when none
+    bool paste_busy_ = false;   // (paste_mu_) a worker helper is running
     std::mutex sh_mu_;
-    void* sh_proc_ = nullptr;   // persistent ssh + zsh -s
-    void* sh_in_ = nullptr;
-    void* sh_out_ = nullptr;
+    std::atomic<pid_t> sh_pid_{-1};   // persistent ssh + zsh -s (sh_mu_; stop() signals it without the lock)
+    int sh_in_ = -1, sh_out_ = -1;    // (sh_mu_)
+    void close_shell();               // caller holds sh_mu_
     std::atomic<int64_t> last_raise_ms_{0};
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
@@ -393,7 +526,7 @@ private:
     // or kick() from other threads. handle_mu_ guards both: a loop clears its field under it
     // before closing the handle, so another thread never acts on a closed (or reused) handle.
     std::mutex handle_mu_;
-    std::atomic<uintptr_t> vnc_sock_{static_cast<uintptr_t>(~0ULL)};  // shut down by stop(); closed only by vnc_loop
+    std::atomic<int> vnc_sock_{-1};    // shut down by stop(); closed only by vnc_loop
     std::mutex fb_mu_;
     // Writes to the VNC socket come from two threads (update requests, input pokes).
     std::mutex vnc_write_mu_;
@@ -410,9 +543,27 @@ private:
     std::condition_variable in_cv_;
     std::deque<std::string> in_q_;
 
-    std::atomic<void*> watch_proc_{nullptr};  // HANDLE of the watch ssh process (handle_mu_); terminated by kick() and stop()
-    // shortcut: detached helper threads capture this; the streamer lives until ExitProcess.
-    // Join the helpers if WindowStreamer ever gets a shorter lifetime.
+    pid_t watch_pid_ = -1;   // the watch ssh process (handle_mu_); signalled by kick() and stop(), reaped only by watch_loop
+    std::vector<GuestWinInfo> last_list_;   // the last W line (the thread calling handle_watch_line)
+
+    // Every guest ssh/scp: through spawn_, tracked while it runs so stop() can end it (live_mu_).
+    pid_t spawn_tracked(const std::vector<std::string>& argv, int* out, int* in, bool merge) const;
+    template <class F> void with_tracked_spawn(F&& f) const;
+    void untrack(pid_t pid) const;
+    mutable std::mutex live_mu_;
+    mutable std::set<pid_t> live_;
+    std::atomic<bool> stopping_{false};   // set by stop(): no guest command or helper starts after it
+    // Waits up to ms or until stop(); returns running_. link_up_ (stop_mu_): GuestLink's last edge.
+    bool idle(int ms);
+    std::mutex stop_mu_;
+    std::condition_variable stop_cv_;
+    bool link_up_ = false;
+    // Short-lived work (quits, relaunches, placements, first-connect work) on a thread stop() joins (TD-45).
+    // Returns false (f not run) once stop() began. Finished helpers are joined on the next call.
+    bool helper(std::function<void()> f);
+    struct Helper { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    std::mutex helpers_mu_;
+    std::vector<Helper> helpers_;
     std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
 };
 

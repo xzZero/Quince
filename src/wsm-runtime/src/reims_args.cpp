@@ -76,6 +76,11 @@ std::string set_gpu_args(const VmPaths& vm, std::string_view gpu) {
     return "set " + checked_name(vm) + " --gpu " + std::string(gpu.empty() ? "auto" : gpu);
 }
 
+std::string set_ssh_port_args(const VmPaths& vm, int port) {
+    if (port < 1 || port > 65535) throw std::invalid_argument("bad SSH port");
+    return "set " + checked_name(vm) + " --ssh-port " + std::to_string(port);
+}
+
 std::string set_graphics_args(const VmPaths& vm, std::string_view graphics) {
     if (graphics != "reims-vgpu" && graphics != "vmware-svga") return {};
     return "set " + checked_name(vm) + " --graphics " + std::string(graphics);

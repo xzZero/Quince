@@ -31,11 +31,11 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
         return reply({ ok: false, error: "network.excludePorts: '6000' is refused; ignored" }, 400);
       if (body.key === "interop.enabled" && failInterop) return reply({ ok: false, error: "The file is locked." }, 500);
       values[body.key] = body.value;
-      return reply({ ok: true, applies: body.key === "user.default" || body.key === "interop.enabled" ? "now" : "restart" });
+      return reply({ ok: true, applies: body.key === "user.default" || body.key === "interop.enabled" ? "now" : "next-start" });
     }
     if (path === "/api/settings/wsmacconfig")
-      return reply({ path: "C:\\Users\\x\\.wsmacconfig", values, interop_allow: ["code", "explorer"], warnings: [],
-                     applies: { "automount.enabled": "restart", "interop.enabled": "now", "user.default": "now" } });
+      return reply({ path: "C:\\Users\\x\\.wsmacconfig", proxy_effective: "http proxy.corp:8080; skipped for localhost", values, interop_allow: ["code", "explorer"], warnings: [],
+                     applies: { "automount.enabled": "next-start", "interop.enabled": "now", "user.default": "now" } });
     if (path === "/api/settings/wsmacconfig/open") { posts.push({ openCfg: true, body: init.body }); return openCfgReply(); }
     if (path === "/api/settings/file-access") return reply({ state: faState });
     if (path === "/api/settings/file-access/open") { posts.push({ open: true, ...JSON.parse(init.body) }); return openReply(); }
@@ -52,6 +52,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   check($("cfg-automount").textContent === "On" && $("cfg-automount").getAttribute("aria-checked") === "true", "automount shown on");
   check($("cfg-user-default").value === "wsm" && $("cfg-proxy-mode").value === "auto", "text and proxy mode shown");
   check($("cfg-proxy-manual").hidden === true, "manual proxy fields hidden in auto mode");
+  check($("cfg-proxy-effective").textContent === "In effect: http proxy.corp:8080; skipped for localhost", "effective proxy shown: " + $("cfg-proxy-effective").textContent);
   check($("cfg-interop-allow").textContent === "Allowed: code, explorer", "allowlist read-only text: " + $("cfg-interop-allow").textContent);
   check(!$("cfg-interop-allow").onclick && !$("cfg-interop-allow-save").onclick, "no control writes the allowlist");
   check($("cfg-path").textContent === "C:\\Users\\x\\.wsmacconfig", "file path shown on Developer");

@@ -164,7 +164,7 @@ void register_interop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto cfg = load_wsmac_config(wsmac_config_path());
             std::string in;
             try {
-                in = devtools_stdin(script, kPortPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, read_host_proxy)), true);
+                in = devtools_stdin(script, kPortPin, proxy_env(effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [&] { return host_proxy_for(ctx); })), true);
             } catch (const std::invalid_argument& e) {
                 return {{"ok", false}, {"error", std::string("The proxy setting can't be sent to macOS: ") + e.what()}};
             }

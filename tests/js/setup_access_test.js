@@ -39,7 +39,7 @@ async function wizard(state) {
   {   // access_asked_after_setup: shown with the risk, three choices, nothing opened yet
     const w = await wizard("off");
     check(w.exposed.S.step === "access", "the access step shows");
-    check(w.pane.innerHTML.includes("<h2>Allow file access for WSMac's command line</h2>"), "title");
+    check(w.pane.innerHTML.includes("<h2>Allow file access for Quince's command line</h2>"), "title");
     check(w.pane.innerHTML.includes("read all of its files"), "the risk is stated");
     check(["Skip", "Check", "Open Mac settings"].every((l) => w.button(l)), "Skip, Check and Open Mac settings");
     check(w.calls.open === 0, "nothing opened before the user asks");
@@ -64,7 +64,7 @@ async function wizard(state) {
   {   // unknown_says_why
     const w = await wizard("unknown");
     await w.button("Check").click(); await settle();
-    check(w.exposed.S.step === "access" && w.status().startsWith("WSMac can't check this right now"), "unknown: " + w.status());
+    check(w.exposed.S.step === "access" && w.status().startsWith("Quince can't check this right now"), "unknown: " + w.status());
   }
   const src = require("fs").readFileSync(file, "utf8");
   check(/s\.state === "ready"\) \{ setTimeout\(\(\) => go\("access"\)/.test(src), "a finished setup goes to the access step");

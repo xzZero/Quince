@@ -266,7 +266,8 @@ inline std::optional<std::string> service_instance(const std::string& token, uin
 // on_status, when set, sees each job status polled while the job runs ("stage", "percent").
 inline std::optional<nlohmann::json> run_job(const std::string& path, const nlohmann::json& body, const std::string& token,
                                              uint32_t timeout_ms, uint16_t port = wsm::product::kApiPort,
-                                             const std::function<void(const nlohmann::json&)>& on_status = {}) {
+                                             const std::function<void(const nlohmann::json&)>& on_status = {},
+                                             int* start_status = nullptr) {   // start_status: the HTTP status of the POST
     using Clock = std::chrono::steady_clock;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     auto left_ms = [&] {
@@ -274,6 +275,7 @@ inline std::optional<nlohmann::json> run_job(const std::string& path, const nloh
         return static_cast<uint32_t>(std::clamp<long long>(left, 0, 10000));
     };
     const Reply started = request("POST", path, token, body.dump(), left_ms(), port);
+    if (start_status) *start_status = started.status;
     const auto reply = nlohmann::json::parse(started.body, nullptr, false);
     if (started.status == 0 || reply.is_discarded()) return std::nullopt;
     if (started.status != 202 || !reply.contains("job")) return reply;

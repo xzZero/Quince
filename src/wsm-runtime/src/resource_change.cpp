@@ -60,9 +60,9 @@ GuestGrow run_pending_guest_grow(const fs::path& vm_dir, const std::function<int
     return GuestGrow::Failed;
 }
 
-std::string memory_start_error(uint64_t want_mib, uint64_t available_commit_mib) {
-    if (available_commit_mib >= want_mib + 1024) return {};
-    return "Windows has " + std::to_string(available_commit_mib / 1024) + " GB of memory free for macOS, which needs " +
+std::string memory_start_error(uint64_t want_mib, uint64_t available_mib) {
+    if (available_mib >= want_mib + 1024) return {};
+    return "This computer has " + std::to_string(available_mib / 1024) + " GB of memory free for macOS, which needs " +
            std::to_string((want_mib + 1023) / 1024) + " GB. Close programs, or choose less memory.";
 }
 

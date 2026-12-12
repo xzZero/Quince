@@ -13,7 +13,6 @@ KillMode=mixed
 TimeoutStopSec=240
 Restart=no
 NoNewPrivileges=yes
-UnsetEnvironment=WAYLAND_DISPLAY DISPLAY
 
 [Install]
 WantedBy=default.target

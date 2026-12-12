@@ -84,8 +84,9 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
     return out + files.setup;
 }
 
-int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeout_ms) {
-    return guest_exec(g, "/bin/sh -s", static_cast<uint32_t>(std::max(timeout_ms, 0)), nullptr, &stdin_text);
+int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, int timeout_ms, const GuestSpawn* spawn) {
+    // guest_exec with no output wanted, through spawn when given.
+    return detail::guest_run(g, "/bin/sh -s", static_cast<uint32_t>(std::max(timeout_ms, 0)), {}, &stdin_text, false, -1, spawn);
 }
 
 int run_guest_script(const GuestSsh& g, const std::string& stdin_text, uint32_t timeout_ms,

@@ -22,11 +22,11 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
     if (path === "/api/vm/start") { vmState = "ready"; return reply({ ok: true }); }
     if (path === "/api/settings/wsmacconfig" && init.method === "POST") {
       const b = JSON.parse(init.body); values[b.key] = b.value;
-      return reply({ ok: true, applies: b.key === "user.default" ? "now" : "restart" });
+      return reply({ ok: true, applies: b.key === "user.default" ? "now" : "next-start" });
     }
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "x", values, interop_allow: [], warnings: ["proxy.server: bad"],
-                     applies: { "network.localhostForwarding": "restart", "user.default": "now", "proxy.mode": "restart" } });
+                     applies: { "network.localhostForwarding": "next-start", "user.default": "now", "proxy.mode": "next-start" } });
     return reply({});
   };
   const w = load(file, { fetch });
@@ -36,7 +36,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   await w.ctx.refreshRuntime().catch(() => {}); await w.ctx.refreshWsmacConfig(); await settle();
 
   // badges_from_get
-  check($("cfg-forwarding-badge").textContent === "Next start" && $("cfg-forwarding-badge").dataset.applies === "restart", "forwarding badge");
+  check($("cfg-forwarding-badge").textContent === "Next start" && $("cfg-forwarding-badge").dataset.applies === "next-start", "forwarding badge");
   check($("cfg-user-default-badge").textContent === "Applies now", "user badge: " + $("cfg-user-default-badge").textContent);
   check($("cfg-warnings").textContent.includes("proxy.server: bad") && $("cfg-warnings-network").textContent.includes("proxy.server: bad"), "warnings on Developer and Network");
 

@@ -1,6 +1,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/gpu_choice.hpp"
+#include "wsm/host_probe.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -14,6 +15,7 @@
 #include "wsm/wsmac_config.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/storage_move.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -43,19 +45,6 @@ int run_hidden(const std::vector<std::string>& argv, std::chrono::milliseconds t
     if (const auto code = wait_owned(pid, timeout)) return *code;
     kill_owned(pid);
     return 1;
-}
-
-// Linux's counterpart of Windows' free commit: available memory plus free swap, in MiB.
-uint64_t available_memory_mib() {
-    std::ifstream in("/proc/meminfo");
-    uint64_t kib = 0;
-    for (std::string key; in >> key;) {
-        uint64_t v = 0;
-        in >> v;
-        if (key == "MemAvailable:" || key == "SwapFree:") kib += v;
-        in.ignore(64, '\n');
-    }
-    return kib >> 10;
 }
 
 std::string runtime_log(const std::string& root) { return (fs::path(root) / "logs" / "runtime.log").string(); }
@@ -186,8 +175,11 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     };
     if (in_maintenance()) return false;
     if (st.state == RtState::Running || st.state == RtState::Starting) return done();
-    // The storage-move guard (move_block_reason) is deferred with storage_move.cpp: P3 D1 restores it
-    // here, in set_resources and in grow_disk (ruling 8; no P1 route starts a move).
+    // C1: held from this check to the spawn below, so a move that begins meanwhile waits for it
+    // (and then sees its QEMU), and a start never begins on half-moved files.
+    const MoveLock move_lock(root_, false);
+    if (!move_lock.ok()) { err = "Quince couldn't check for a storage move."; return false; }
+    if (err = move_block_reason(root_); !err.empty()) return false;
     if (st.state == RtState::Paused) {
         if (!resume(err)) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -225,12 +217,12 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         fs::rename((fs::path(vm_dir()) / "qemu.pid").string(), (fs::path(vm_dir()) / "qemu.pid.stale-").string() + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), ec);
         if (ec) { err = "WSMac couldn't preserve the stale runtime process record."; return false; }
     }
-    // L-05: changed memory must fit in the host's free memory and swap, or QEMU fails with a bare error.
+    // L-05: changed memory must fit in the host's available RAM (MemAvailable), or QEMU fails with a bare error.
     const uint64_t want_mib = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{}).memory_mib;
     uint64_t last_mib = 0;
     std::ifstream((fs::path(vm_dir()) / "wsm-last-memory").string()) >> last_mib;
     if (last_mib && want_mib && last_mib != want_mib) {
-        if (const auto e = memory_start_error(want_mib, available_memory_mib()); !e.empty()) { err = e; return false; }
+        if (const auto e = memory_start_error(want_mib, wsm::core::host_avail_ram_bytes() >> 20); !e.empty()) { err = e; return false; }
     }
     apply_profile();
     ensure_free_ssh_port();
@@ -265,6 +257,7 @@ bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err)
     if (!fs::exists((fs::path(vm_dir()) / "vm.toml").string())) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }
     std::lock_guard<std::mutex> l(mu_);
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     if (reims("set " + vm_name() + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSMac couldn't save the runtime's resources."; return false;
     }
@@ -313,7 +306,10 @@ void RuntimeHost::apply_profile() {
         if (w.rfind("runtime.graphics", 0) == 0 && !graphics_warned.exchange(true))
             append_log(runtime_log(root_), "quince.conf: " + w + "\n");
     // K5: the instance's macOS decides whether reims Metal works (Tahoe), else the fallback display.
-    std::string graphics = graphics_for(macos_profile(instance_macos(current())), cfg.runtime_graphics);
+    const MacosProfile* profile = macos_profile(instance_macos(current()));
+    std::string graphics = graphics_for(profile, cfg.runtime_graphics);
+    if (!profile || !profile->reims_metal)   // P4 V2, L-403: each start says why reims Metal is off, whatever the config says
+        append_log(runtime_log(root_), instance_macos_name(current()) + " has no reims GPU driver; using the fallback display.\n");
     const VmToml saved = read_vm_toml((fs::path(vm_dir()) / "vm.toml").string()).value_or(VmToml{});
     if (saved.graphics != graphics && reims(set_graphics_args(current(), graphics)) != 0) {
         append_log(runtime_log(root_), "graphics " + graphics + " couldn't be set; the VM starts with " +
@@ -365,6 +361,7 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M7: the move copies this disk
     const fs::path dir = vm_dir();
     const std::string disk = (dir / "disk.qcow2").string(), tmp = (dir / "disk.compact.qcow2").string(), old = (dir / "disk.old.qcow2").string();
     std::error_code ec;
@@ -397,6 +394,7 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
 
 bool RuntimeHost::grow_disk(uint64_t new_bytes, std::string& err) {
     std::lock_guard<std::mutex> l(mu_);
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M1: not during a storage move
     // Checked under mu_, so no start slips in between; qemu-img's own locks are not relied on.
     if (pid() || running_instance(root_) == vm_name()) { err = "Stop macOS first, or let WSMac restart it."; return false; }
     if (fs::exists(current().setup_running())) { err = "macOS is still being set up."; return false; }

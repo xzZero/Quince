@@ -71,6 +71,16 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
             o.args.assign(rest.begin() + 1, rest.end());
             if (o.exec || o.cd || o.user || o.remove || o.verbose || o.online || o.usb) return fail(a + " takes no other option");
             return r;
+        } else if (a == "--config") {
+            // G1 (WSL-style): --config list | get <key> | set <key> <value> is the whole command line.
+            const std::vector<std::string> rest(argv.begin() + 1, argv.end());
+            const bool ok = i == 0 && !rest.empty() &&
+                            ((rest[0] == "list" && rest.size() == 1) || (rest[0] == "get" && rest.size() == 2) ||
+                             (rest[0] == "set" && rest.size() == 3));
+            if (!ok) return fail("usage: quince --config list | get <key> | set <key> <value>");
+            o.verb = Verb::Config;
+            o.args = rest;
+            return r;
         } else if (a == "--enable-file-access" || a == "--disable-file-access") {
             if (argv.size() != 1) return fail(a + " takes no other option");
             o.verb = Verb::FileAccess;
@@ -223,23 +233,6 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
     return r;
 }
 
-std::optional<std::string> later_release_verb(const Options& o) {
-    switch (o.verb) {
-    case Verb::List: return o.online ? std::nullopt : std::optional<std::string>(o.usb ? "--list --usb" : "--list");
-    case Verb::Unregister: return "--unregister";
-    case Verb::Export: return "--export";
-    case Verb::Import: return "--import";
-    case Verb::ImportInPlace: return "--import-in-place";
-    case Verb::Clone: return "--clone";
-    case Verb::Snapshot: return "--snapshot";
-    case Verb::Restore: return "--restore";
-    case Verb::SnapshotDelete: return "--snapshot-delete";
-    case Verb::SetDefault: return "--set-default";
-    case Verb::MoveStorage: return "--move-storage";
-    case Verb::ResizeDisk: return "--resize-disk";
-    default: return std::nullopt;
-    }
-}
 
 std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg) {
     if (o.user) return o.user;

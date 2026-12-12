@@ -21,13 +21,14 @@ struct ReimsRun {
 };
 
 // Spawns exe with split_reims_args(args) in root, stdin /dev/null, as a child owned by quinced
-// (spawn_owned, its own process group), with XDG_DATA_HOME=<root>/runtime and XDG_CACHE_HOME=<root>/cache
+// (spawn_owned, its own process group), with XDG_DATA_HOME=<root>/runtime, XDG_CACHE_HOME=<root>/cache and LC_ALL=C
 // in its environment only, and without WAYLAND_DISPLAY or DISPLAY. On timeout or cancel its group
 // is killed (only reims-ctl itself for `start`: the QEMU it launched stays). on_output, if set, gets
 // the output so far after each chunk (on the calling thread).
 ReimsRun run_reims(const std::string& exe, const std::string& root, const std::string& args,
                    std::chrono::milliseconds timeout, const CancelToken* cancel = nullptr,
-                   const std::function<void(const std::string& output_so_far)>& on_output = {});
+                   const std::function<void(const std::string& output_so_far)>& on_output = {},
+                   const std::vector<std::string>& unset_env = {});   // also removed from the child's environment
 
 // By the command's first word: create 6 h (includes the macOS download), start 10 min,
 // stop 3 min, anything else 2 min.

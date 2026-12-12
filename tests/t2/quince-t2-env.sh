@@ -29,8 +29,8 @@ quince_t2_env() {
     # umask, not -m: -m sets only the last component's mode, and the parents must be 0700 too.
     (umask 077 && mkdir -p "$dir/config" "$dir/data" "$dir/cache" "$dir/tmp" "$QUINCE_ROOT") || return 1
 
-    if [ "$lane" != a ]; then
-        # Seeded by P1 V1 Step 4b's recipe (P4 T0's `lane up` automates it later).
+    if [ "$lane" != a ] && [ -z "${QUINCE_T2_UNSEEDED:-}" ]; then
+        # Seeded by `quince-t2-lane.sh lane up` (it sets QUINCE_T2_UNSEEDED=1 to register the instance through the lane's own quinced).
         if ! REIMS_CTL_CONFIG_DIR=$QUINCE_ROOT/runtime/config/reims-ctl XDG_DATA_HOME=$QUINCE_ROOT/runtime \
                 "$QUINCE_ROOT/cache/cargo/bin/reims-ctl" list 2>/dev/null | grep -qw "quince-$lane" ||
            [ "$(cat "$QUINCE_ROOT/runtime/config/default-instance" 2>/dev/null)" != "quince-$lane" ]; then
@@ -46,8 +46,11 @@ quince_t2_env() {
             return 1
         fi
         systemctl --user reset-failed "$unit" 2>/dev/null
+        # Lane a keeps the session display (P3); b and c stay headless (round 6 I5).
+        local -a unset=()
+        [ "$lane" = a ] || unset=(-p UnsetEnvironment=WAYLAND_DISPLAY -p UnsetEnvironment=DISPLAY)
         systemd-run --user --unit="$unit" -p KillMode=mixed -p TimeoutStopSec=240 -p UMask=0077 -p NoNewPrivileges=yes \
-            -p UnsetEnvironment=WAYLAND_DISPLAY -p UnsetEnvironment=DISPLAY \
+            "${unset[@]}" \
             -E QUINCE_ROOT="$QUINCE_ROOT" -E XDG_CONFIG_HOME="$XDG_CONFIG_HOME" -E XDG_DATA_HOME="$XDG_DATA_HOME" -E XDG_CACHE_HOME="$XDG_CACHE_HOME" \
             -E QUINCE_REIMS_KERNEL_70=1 ${port:+-E QUINCE_DEV_API_PORT=$port} \
             "$bin/quinced" || return 1

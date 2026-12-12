@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,15 +90,66 @@ int main() {
 
     // P1 G1: read_host_proxy reads quinced's environment; lower case wins, a loopback proxy is 10.0.2.2.
     for (const char* v : {"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}) unsetenv(v);
-    CHECK(wsm::runtime::read_host_proxy().empty());
+    const wsm::runtime::GsettingsRunner no_gs = [](const std::vector<std::string>&) { return std::string(); };   // never the real dconf
+    CHECK(wsm::runtime::read_host_proxy(no_gs).empty());
     setenv("HTTP_PROXY", "http://proxy.corp:8080/", 1);
     setenv("https_proxy", "http://127.0.0.1:3128", 1);
     setenv("HTTPS_PROXY", "http://ignored:1", 1);
     setenv("no_proxy", "localhost,.corp.example", 1);
-    const auto env_proxy = wsm::runtime::read_host_proxy();
+    const auto env_proxy = wsm::runtime::read_host_proxy(no_gs);
     CHECK(env_proxy.http == "proxy.corp:8080" && env_proxy.https == "10.0.2.2:3128");
     CHECK((env_proxy.bypass == std::vector<std::string>{"localhost", ".corp.example"}) && env_proxy.pac_url.empty());
+    // Credentials in an environment URL are dropped and never reach a warning.
+    setenv("http_proxy", "http://bob:s3cret@proxy.corp:8080/", 1);
+    unsetenv("https_proxy"); unsetenv("HTTPS_PROXY");
+    const auto cred = wsm::runtime::read_host_proxy(no_gs);
+    CHECK(cred.http == "proxy.corp:8080" && cred.warnings.empty());
+    setenv("http_proxy", "http://bob:s3cret@:80/", 1);
+    const auto bad_cred = wsm::runtime::read_host_proxy(no_gs);
+    CHECK(bad_cred.http.empty() && bad_cred.warnings.size() == 1 && bad_cred.warnings[0].find("s3cret") == std::string::npos);
+    setenv("http_proxy", "p:1 evil:2", 1);   // not host:port: neither field is set, the value is not echoed
+    const auto split = wsm::runtime::read_host_proxy(no_gs);
+    CHECK(split.http.empty() && split.https.empty() && split.warnings.size() == 1 && split.warnings[0].find("evil") == std::string::npos);
+    unsetenv("http_proxy"); setenv("https_proxy", "http://127.0.0.1:3128", 1); setenv("no_proxy", "localhost,.corp.example", 1);
+
+    // N2 (L-101): GNOME's settings through an injected gsettings; the environment is empty here.
     for (const char* v : {"HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy"}) unsetenv(v);
+    std::map<std::string, std::string> gs = {
+        {"org.gnome.system.proxy mode", "'manual'\n"},
+        {"org.gnome.system.proxy.http host", "'proxy.corp'\n"}, {"org.gnome.system.proxy.http port", "8080\n"},
+        {"org.gnome.system.proxy.https host", "''\n"}, {"org.gnome.system.proxy.https port", "0\n"},
+        {"org.gnome.system.proxy ignore-hosts", "['localhost', '*.corp']\n"}};
+    std::vector<std::vector<std::string>> gs_calls;
+    const wsm::runtime::GsettingsRunner fake = [&](const std::vector<std::string>& a) {
+        gs_calls.push_back(a);
+        const auto it = a.size() == 3 ? gs.find(a[1] + " " + a[2]) : gs.end();
+        return a.size() == 3 && a[0] == "get" && it != gs.end() ? it->second : std::string();
+    };
+    auto g = wsm::runtime::read_host_proxy(fake);
+    CHECK(g.http == "proxy.corp:8080" && g.https.empty() && g.warnings.empty());
+    CHECK((g.bypass == std::vector<std::string>{"localhost", "*.corp"}) && wsm::runtime::no_proxy_list(g) == "localhost,127.0.0.1,10.0.2.2,localhost,*.corp");
+    gs["org.gnome.system.proxy.http host"] = "'127.0.0.1'\n";
+    CHECK(wsm::runtime::read_host_proxy(fake).http == "10.0.2.2:8080");   // a proxy on this PC, as macOS reaches it
+    gs["org.gnome.system.proxy.http host"] = "'bad host;rm'\n";
+    g = wsm::runtime::read_host_proxy(fake);
+    CHECK(g.http.empty() && g.warnings.size() == 1);   // untrusted: validated, not passed on
+    gs["org.gnome.system.proxy.http host"] = "'proxy.corp'\n";
+    gs["org.gnome.system.proxy ignore-hosts"] = "['ok.corp', 'bad;item', 'x y']\n";
+    g = wsm::runtime::read_host_proxy(fake);
+    CHECK(g.bypass == std::vector<std::string>({"ok.corp"}) && g.warnings.size() == 1 && g.warnings[0].find("bad") == std::string::npos);
+    gs["org.gnome.system.proxy mode"] = "'auto'\n";
+    g = wsm::runtime::read_host_proxy(fake);
+    CHECK(g.http.empty() && g.pac_url.empty() && g.empty() && g.warnings.size() == 1 && g.warnings[0].find("automatic proxy script") != std::string::npos);
+    gs["org.gnome.system.proxy mode"] = "'none'\n";
+    CHECK(wsm::runtime::read_host_proxy(fake).empty() && wsm::runtime::read_host_proxy(fake).warnings.empty());
+    gs.clear();   // gsettings missing or failing: none
+    CHECK(wsm::runtime::read_host_proxy(fake).empty());
+    gs["org.gnome.system.proxy mode"] = "'manual'\n"; gs["org.gnome.system.proxy.http host"] = "'proxy.corp'\n"; gs["org.gnome.system.proxy.http port"] = "8080\n";
+    CHECK(wsm::runtime::read_host_proxy([](const std::vector<std::string>&) -> std::string { throw 1; }).empty());
+    setenv("http_proxy", "http://env.corp:3128", 1);   // the environment wins and gsettings is not asked
+    gs_calls.clear();
+    CHECK(wsm::runtime::read_host_proxy(fake).http == "env.corp:3128" && gs_calls.empty());
+    unsetenv("http_proxy");
 
     std::cout << "wsmac_host_proxy_tests passed\n";
     return 0;

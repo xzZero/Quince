@@ -16,9 +16,9 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
     if (path === "/api/apps") return reply([]);
     if (path === "/api/settings/wsmacconfig")
       return reply({ path: "x", values: { "network.excludePorts": "", "proxy.mode": "auto" }, interop_allow: [], warnings: [],
-        applies: { "automount.enabled": "restart", "interop.enabled": "now", "interop.appendHostPath": "restart",   // as wsmacd sends it
-          "network.localhostForwarding": "restart", "network.excludePorts": "restart", "user.default": "now", "proxy.mode": "restart",
-          "proxy.server": "restart", "proxy.bypass": "restart", "resources.maxDiskSize": "now" } });
+        applies: { "automount.enabled": "next-start", "interop.enabled": "now", "interop.appendHostPath": "next-start",   // as wsmacd sends it
+          "network.localhostForwarding": "next-start", "network.excludePorts": "next-start", "user.default": "now", "proxy.mode": "next-start",
+          "proxy.server": "next-start", "proxy.bypass": "next-start", "resources.maxDiskSize": "now" } });
     return reply({});
   };
   const stored = {};
@@ -37,7 +37,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   await settle();
   const $ = (id) => w.document.getElementById(id);
   const go = async (hash) => { w.ctx.location.hash = hash; fire(w.ctx, "hashchange"); await settle(); };
-  const PAGES = ["general", "appearance", "keyboard", "network", "ports", "storage", "resources", "interop", "devices", "instances", "developer", "about"];
+  const PAGES = ["general", "appearance", "keyboard", "network", "ports", "storage", "resources", "ssh", "interop", "devices", "instances", "developer", "about"];
 
   // L-322: Developer opened first shows the .wsmacconfig path at once.
   await go("#settings/developer");

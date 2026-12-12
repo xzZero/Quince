@@ -1,187 +1,95 @@
-// quinced's desktop route group (P3): app windows, the stream, UI settings, port rules and USB.
-// Moved verbatim from wsmd_routes.cpp by P1 A5a; not built until P3.
-// P3 brings back in WsmdContext: streamer, ui_scale_setting, apply_ui_scale, and (beta.1) hmp and
-// port_probe for the port rules; compositor and clipboard were deleted in P0, so their uses go.
-// It uses core helpers of wsmd_routes.cpp (serial_job, as_job, fixed_kind, find_app, qcode_field,
-// json_escape_str, read_file_text, path_utf8, read_wsmacconfig, write_wsmacconfig), which P3 shares.
-// /api/apps/import (host-side .app registration) is deleted by P3 W7 (decision 15).
+// quinced's desktop route group (P3): app windows, the stream and the UI settings. Moved from
+// wsmd_routes.cpp by P1 A5a; built since P3 W7 (in quince-wayland, beside the streamer it drives);
+// USB passthrough since P3 D2.
+// It registers none of the core routes (/api/apps, /api/apps/icon, /api/apps/install*,
+// /api/apps/add-builtin, /api/apps/remove, /api/diagnostics/show stay in wsmd_routes.cpp; round 6 I3).
+// /api/apps/import (host-side .app registration) is deleted (decision 15): a .app goes through
+// POST /api/apps/install like any other file.
 #include "wsm/wsmd_routes.hpp"
+#include "wsmd_routes_internal.hpp"
+#include "wsm/clipboard_bridge.hpp"
+#include "wsm/conf_file.hpp"
 #include "wsm/port_rules.hpp"
-#include "wsm/qmp_unix.hpp"
-#include "wsm/shell_integration.hpp"
+#include "wsm/share_policy.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/usb_passthrough.hpp"
+#include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
-#include "wsm/wsmac_config.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <vector>
+
+// Every handler has the router's (request, body) signature; many use neither.
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 
 namespace wsm::runtime {
+
+using wsm::http::HttpRequest;
+using wsm::http::HttpResponse;
+using wsm::http::json_response;
+using json = nlohmann::json;
+using namespace routes_internal;   // kDefault, find_app, qcode_field, as_job, serial_job, fixed_kind
+
 namespace {
 
-std::string pick_macos_file_dialog() {
-    std::string out;
-    // Run GetOpenFileNameW on a dedicated STA thread so it never deadlocks wsmd's MTA thread
-    std::thread sta_dlg([&]() {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        wchar_t file_buf[MAX_PATH * 4] = {};
-        HWND owner = FindWindowW(wsm::product::kManagerWindowClass, nullptr);
-        if (owner) SetForegroundWindow(owner);
-        OPENFILENAMEW ofn{};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = owner;
-        ofn.lpstrFilter = L"macOS Apps & Installers (*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg)\0*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg\0All Files (*.*)\0*.*\0";
-        ofn.lpstrFile = file_buf;
-        ofn.nMaxFile = MAX_PATH * 4;
-        ofn.lpstrTitle = L"Select a macOS Application (.dmg, .pkg, .zip)";
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (GetOpenFileNameW(&ofn)) {
-            int len = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);
-            if (len > 1) {
-                out.resize(static_cast<size_t>(len - 1));
-                WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, out.data(), len, nullptr, nullptr);
-            }
-        }
-        if (SUCCEEDED(hr)) CoUninitialize();
-    });
-    sta_dlg.join();
-    return out;
-}
+HttpResponse fail(int status, const std::string& why) { return json_response(status, {{"ok", false}, {"error", why}}); }
 
-// The app's icon as PNG: the PNG payload stored inside the .ico written at import time.
-std::string icon_png_cached(const std::string& root, const wsm::runtime::AppBundleInfo& info) {
-    const std::string ico = wsm::runtime::app_icon_file(root, info.id, ".ico");
-    if (ico.empty()) return {};
-    if (!std::filesystem::exists(ico) && !info.icon_path.empty())
-        wsm::runtime::convert_icns_to_ico(info.icon_path, ico);
-    std::ifstream f(ico, std::ios::binary);
-    if (!f) return {};
-    std::string d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    auto p = d.find("\x89PNG");
-    return p == std::string::npos ? std::string{} : d.substr(p);
-}
+// No graphical session (CLI-only, an SSH login): what the routes that need a window answer.
+HttpResponse no_display() { return fail(503, "no graphical session"); }
 
-std::string app_launch_kind(const json& j) { return "app-launch:" + j.at("id").get<std::string>(); }
+// The activation token from the launcher (xdg-activation, L4/W4): [A-Za-z0-9._:-]{1,256}, else "".
+std::string activation_token(const json& j) {
+    const auto it = j.find("activation_token");
+    if (it == j.end() || !it->is_string()) return {};
+    const std::string t = it->get<std::string>();
+    if (t.empty() || t.size() > 256) return {};
+    for (unsigned char c : t)
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == ':' || c == '-')) return {};
+    return t;
+}
 
 } // namespace
 
-void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
-    const Handler usb = [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const std::string& method = req.method;
-        const std::string& path = req.path;
-        // These QMP devices last only for the current QEMU process.
-        static std::string usb_vm_pid;
-        static std::set<std::string> attached_usb;
-        std::string pid = read_file_text(ctx.runtime.vm_dir() + "\\qemu.pid");
-        if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
-        std::vector<wsm::runtime::UsbDevice> devices;
-        if (!wsm::runtime::enumerate_usb(ctx.root, devices)) {
-            resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
-        } else if (method == "GET") {
-            json list = json::array();
-            for (const auto& d : devices)
-                list.push_back({{"bus", d.bus}, {"address", d.address}, {"product", d.product}, {"vendor", d.vendor},
-                                {"kind", d.kind}, {"port", d.port},
-                                {"attached", attached_usb.count(wsm::runtime::usb_device_id(d)) > 0}});
-            resp = http_response(200, "OK", json{{"ok", true}, {"devices", list}}.dump());
-        } else {
-            // Body: {"bus","address","product"[,"vendor"]}; a wrong type is a 400 from the router.
-            const long long bus_in = j.at("bus").get<long long>(), address_in = j.at("address").get<long long>(),
-                            product_in = j.at("product").get<long long>(), vendor_in = j.value("vendor", 0x05acLL);
-            const bool valid = bus_in >= 0 && bus_in <= 255 && address_in >= 0 && address_in <= 255 &&
-                               product_in >= 0 && product_in <= 65535 && vendor_in >= 0 && vendor_in <= 65535;
-            const unsigned bus = valid ? static_cast<unsigned>(bus_in) : 0, address = valid ? static_cast<unsigned>(address_in) : 0,
-                           product = valid ? static_cast<unsigned>(product_in) : 0, vendor = valid ? static_cast<unsigned>(vendor_in) : 0;
-            // Only a device the filter lists can be attached (usb_device_kind: never the host's
-            // network adapters, hubs, input devices or disks). Its port keys the id, so a device
-            // that re-enumerated (new address, same port) is still found attached.
-            unsigned found = 0;
-            wsm::runtime::UsbDevice target{bus, address, product, vendor, {}, {}};
-            for (const auto& d : devices)
-                if (d.bus == bus && d.address == address && d.product == product && d.vendor == vendor) { ++found; target = d; }
-            const std::string id = wsm::runtime::usb_device_id(target);
-            const std::string qid = wsm::runtime::usb_qom_id(target);
-            bool attach = path == "/api/usb/attach";
-            if (!valid || (found != 1 && attach) || pid.empty() ||
-                std::filesystem::exists(ctx.root + "\\runtime\\config\\setup-running") ||
-                (attach && attached_usb.count(id)) || (!attach && !attached_usb.count(id))) {
-                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Device unavailable. Refresh the list and start macOS.\"}");
-            } else {
-                const std::string command = attach ? wsm::runtime::usb_host_add_command(target) :
-                    "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
-                std::string result;
-                wsm::core::QmpUnixClient qmp(ctx.runtime.qmp_socket());
-                bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
-                if (!ok && attach) {
-                    // Bus/address as QEMU's libusb backend sees them may still differ (a
-                    // re-plugged phone): the one matching device by vendor and product id.
-                    unsigned same = 0;
-                    for (const auto& d : devices) if (d.vendor == vendor && d.product == product) ++same;
-                    if (same == 1) {
-                        const std::string by_id = "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid +
-                            "\",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}";
-                        result.clear();
-                        ok = qmp.execute(by_id, result, 10000) && result.find("\"return\"") != std::string::npos;
-                    }
-                }
-                if (!ok) std::cerr << "[wsmd] USB " << (attach ? "attach" : "detach") << " failed: " << result << "\n";
-                if (ok) { if (attach) attached_usb.insert(id); else attached_usb.erase(id); }
-                resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict", ok ? "{\"ok\":true}" :
-                    "{\"ok\":false,\"error\":\"Could not connect the device. It may need a compatible WinUSB driver or be in use by Windows.\"}");
-            }
-        }
-        return resp;
-    };
-    r.add({"GET", "/api/usb/devices", usb, kDefault, true, false});
-    r.add({"POST", "/api/usb/attach", usb, kUsb, true, false});
-    r.add({"POST", "/api/usb/detach", usb, kUsb, true, false});
-
-    // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
-    const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";
-    r.add({"GET", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
-        return wsm::http::json_response(200, {{"enabled", !std::filesystem::exists(clipboard_off)}});
-    }, kDefault, false, false});
-
-    r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
-        const bool enabled = j.at("enabled").get<bool>();
-        std::error_code ec;
-        if (enabled) std::filesystem::remove(clipboard_off, ec);
-        else {
-            std::filesystem::create_directories(clipboard_off.parent_path(), ec);
-            std::ofstream(clipboard_off) << "off\n";
-        }
-        const bool ok = std::filesystem::exists(clipboard_off) != enabled;
-        if (ok) ctx.clipboard.set_enabled(enabled);
-        return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
-    }, kDefault, true, false});
-
-    // B-5: manual port rules ([ports] rules). Every change holds port_rules_mutex(), so it never
-    // interleaves with wsmacd applying the rules to a new QEMU (wsmd's supervise loop). A new rule
-    // goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running).
+// N1 (B-5): manual port rules, [ports] rules in quince.conf. Every change holds port_rules_mutex(), so it
+// never interleaves with quinced applying the rules to a new QEMU (the supervise loop's tick), and edits the
+// file through update_conf_file (conf_mutex), so it never loses a concurrent settings write. A new rule
+// goes to the running QEMU first and is saved only when QEMU took it (or macOS is not running). The body is
+// untrusted: ports, protocol and lan are type-checked, port_rule_error refuses reserved, duplicate and busy
+// host ports, and a rule open to the LAN or to the guest's SSH needs the user's confirm.
+static void register_port_rules_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     const auto rule_json = [](const PortRule& pr) {
         return json{{"protocol", pr.udp ? "udp" : "tcp"}, {"host_port", pr.host_port}, {"guest_port", pr.guest_port}, {"lan", pr.lan}};
     };
-    // The rules as saved, or why they can't be changed: a hand-edited [ports] rules with a bad
+    // The saved rules in text, or why they can't be changed: a hand-edited [ports] rules with a bad
     // entry is never rewritten (that would drop the entry).
-    const auto load_rules = [path_utf8, read_wsmacconfig](std::string& text, WsmacConfig& cfg) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!read_wsmacconfig(path, text)) return "WSMac can't read " + path_utf8(path) + ".";
+    const auto parse_rules = [](const std::string& text, WsmacConfig& cfg) -> std::string {
         cfg = parse_wsmac_config(text);
         for (const auto& w : cfg.warnings)
-            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in .wsmacconfig first: " + w;
+            if (w.rfind("ports.rules:", 0) == 0) return "Fix [ports] rules in quince.conf first: " + w;
         return {};
     };
-    const auto save_rules = [path_utf8, write_wsmacconfig](const std::string& text, const std::vector<PortRule>& rules) -> std::string {
-        const auto path = wsmac_config_path();
-        if (!write_wsmacconfig(path, set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules))))
-            return "WSMac can't write " + path_utf8(path) + ".";
-        return {};
+    const auto io_error = [](ConfResult res) {
+        return res == ConfResult::CannotRead ? "Quince can't read " + wsmac_config_path().string() + "."
+                                             : "Quince can't write " + wsmac_config_path().string() + ".";
     };
     r.add({"GET", "/api/settings/ports", [rule_json](const HttpRequest& req, const json& j) {
         json rules = json::array();
         for (const auto& pr : load_wsmac_config(wsmac_config_path()).port_rules) rules.push_back(rule_json(pr));
-        return wsm::http::json_response(200, json{{"rules", rules}});
+        return json_response(200, json{{"rules", rules}});
     }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/add", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+    r.add({"POST", "/api/settings/ports/add", [&ctx, parse_rules, io_error](const HttpRequest& req, const json& j) {
         const auto port = [&](const char* k) -> uint16_t {
             if (!j.contains(k) || !j[k].is_number_integer()) return 0;
             const auto v = j[k].get<int64_t>();
@@ -196,321 +104,376 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const Hmp hmp = ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime);
         const PortProbe free = ctx.port_probe ? ctx.port_probe : PortProbe(port_rule_free);
         std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
-        if (const auto why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty())
-            return fail(400, why);
-        if ((rule.guest_port == 22 || rule.lan) && !confirmed)
-            return wsm::http::json_response(409, json{{"ok", false}, {"needs_confirm", true},
-                {"error", rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
-                                   : "This rule opens the macOS SSH server. Confirm to add the rule."}});
         auto& in_qemu = applied_forwards().of(ctx.runtime.pid());
-        const auto applied = apply_port_rule(rule, hmp, free, in_qemu);
-        if (applied && !applied->empty()) return fail(500, "QEMU did not take the rule: " + *applied);
-        auto rules = cfg.port_rules;
-        rules.push_back(rule);
-        if (const auto why = save_rules(text, rules); !why.empty()) {
+        int status = 200;
+        std::string why;
+        json confirm_body;
+        std::optional<std::string> applied;
+        const auto saved = update_conf_file(wsmac_config_path(), [&](std::string& text) {
+            WsmacConfig cfg;
+            if (why = parse_rules(text, cfg); !why.empty()) { status = 400; return false; }
+            const auto automatic = ctx.forwarded_ports ? ctx.forwarded_ports() : std::vector<uint16_t>{};
+            if (why = port_rule_error(rule, cfg.port_rules, automatic, runtime_ssh_port(ctx.root), free); !why.empty()) { status = 400; return false; }
+            if ((rule.guest_port == 22 || rule.lan) && !confirmed) {
+                status = 409;
+                why = rule.lan ? "Devices on your network can reach this macOS service. Confirm to add the rule."
+                               : "This rule opens the macOS SSH server. Confirm to add the rule.";
+                return false;
+            }
+            applied = apply_port_rule(rule, hmp, free, in_qemu);
+            if (applied && !applied->empty()) { status = 500; why = "QEMU did not take the rule: " + *applied; return false; }
+            cfg.port_rules.push_back(rule);
+            text = set_wsmac_config_value(text, "ports", "rules", format_port_rules(cfg.port_rules));
+            return true;
+        });
+        if (saved == ConfResult::Refused)
+            return status == 409 ? json_response(409, json{{"ok", false}, {"needs_confirm", true}, {"error", why}}) : fail(status, why);
+        if (saved != ConfResult::Saved) {
             if (applied) remove_port_rule(rule, hmp, in_qemu);   // not saved: not kept either
-            return fail(500, why);
+            return fail(500, io_error(saved));
         }
-        return wsm::http::json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
+        return json_response(200, json{{"ok", true}, {"applies", applied ? "now" : "next-start"}});
     }, kDefault, true, false});
-    r.add({"POST", "/api/settings/ports/remove", [&ctx, load_rules, save_rules](const HttpRequest& req, const json& j) {
-        auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
+    r.add({"POST", "/api/settings/ports/remove", [&ctx, parse_rules, io_error](const HttpRequest& req, const json& j) {
         const std::string proto = j.contains("protocol") && j["protocol"].is_string() ? j["protocol"].get<std::string>() : "";
         if ((proto != "tcp" && proto != "udp") || !j.contains("host_port") || !j["host_port"].is_number_integer())
             return fail(400, "Send the rule's protocol and host_port.");
         const auto host = j["host_port"].get<int64_t>();
         std::lock_guard<std::mutex> lock(port_rules_mutex());
-        std::string text;
-        WsmacConfig cfg;
-        if (const auto why = load_rules(text, cfg); !why.empty()) return fail(400, why);
-        auto rules = cfg.port_rules;
-        const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
-        if (it == rules.end()) return fail(404, "There is no such rule.");
-        const PortRule rule = *it;
-        rules.erase(it);
-        if (const auto why = save_rules(text, rules); !why.empty()) return fail(500, why);
-        // Only a forward WSMac added to this QEMU (GL1); not running: nothing to close.
-        remove_port_rule(rule, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()));
-        return wsm::http::json_response(200, json{{"ok", true}});
+        int status = 200;
+        std::string why;
+        const auto saved = update_conf_file(wsmac_config_path(), [&](std::string& text) {
+            WsmacConfig cfg;
+            if (why = parse_rules(text, cfg); !why.empty()) { status = 400; return false; }
+            auto& rules = cfg.port_rules;
+            const auto it = std::find_if(rules.begin(), rules.end(), [&](const PortRule& pr) { return pr.udp == (proto == "udp") && pr.host_port == host; });
+            if (it == rules.end()) { status = 404; why = "There is no such rule."; return false; }
+            // Close the forward first, so the list never says closed while it is open. Only a forward Quince
+            // added to this QEMU (GL1) is touched; macOS not running: nothing to close.
+            if (!remove_port_rule(*it, ctx.hmp ? ctx.hmp : runtime_hmp(ctx.runtime), applied_forwards().of(ctx.runtime.pid()))) {
+                status = 503;
+                why = "Quince can't reach macOS to close the forward. The rule is kept; try again.";
+                return false;
+            }
+            rules.erase(it);
+            text = set_wsmac_config_value(text, "ports", "rules", format_port_rules(rules));
+            return true;
+        });
+        if (saved == ConfResult::Refused) return fail(status, why);
+        if (saved != ConfResult::Saved) return fail(500, io_error(saved));
+        return json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+}
+
+void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
+    register_port_rules_routes(r, ctx);
+    const std::filesystem::path config = std::filesystem::path(ctx.root) / "runtime" / "config";
+
+    // Clipboard sharing with Mac apps (TD-35): on unless runtime/config/clipboard-off exists.
+    const auto clipboard_off = config / "clipboard-off";
+    r.add({"GET", "/api/settings/clipboard", [clipboard_off](const HttpRequest& req, const json& j) {
+        return json_response(200, {{"enabled", clipboard_flag_on(clipboard_off)}});
+    }, kDefault, false, false});
+    r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
+        const bool enabled = j.at("enabled").get<bool>();
+        const bool ok = set_clipboard_flag(clipboard_off, enabled);
+        if (ok && ctx.clipboard_changed) ctx.clipboard_changed(enabled);   // quinced: streamer.set_clipboard_enabled
+        return json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
     }, kDefault, true, false});
 
+    // General > "Open .dmg and .pkg files with Quince" (beta.1's opt-in file-associations marker).
+    const auto associations = config / "file-associations";
+    r.add({"GET", "/api/settings/file-associations", [associations](const HttpRequest& req, const json& j) {
+        return json_response(200, {{"enabled", std::filesystem::exists(associations)}});
+    }, kDefault, false, false});
+    r.add({"POST", "/api/settings/file-associations", [&ctx, associations](const HttpRequest& req, const json& j) {
+        const bool enabled = j.at("enabled").get<bool>();
+        if (ctx.file_associations && !ctx.file_associations(enabled))
+            return fail(500, "Quince couldn't change the file associations.");
+        std::error_code ec;
+        if (enabled) {
+            std::filesystem::create_directories(associations.parent_path(), ec);
+            std::ofstream(associations, std::ios::trunc) << "on\n";
+        } else {
+            std::filesystem::remove(associations, ec);
+        }
+        const bool ok = std::filesystem::exists(associations) == enabled;
+        return json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
+    }, kDefault, true, false});
+
+    // Display > "Mac app size": "auto" (GNOME's own scaling, 1 logical px per point) or 100..300 %.
     r.add({"GET", "/api/settings/ui-scale", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", "{\"setting\":\"" + ctx.ui_scale_setting() + "\",\"scale\":" +
-                             std::to_string(static_cast<int>(std::lround(ctx.compositor.ui_scale() * 100))) +
-                             ",\"windows\":" + std::to_string(static_cast<int>(std::lround(GetDpiForSystem() * 100.0 / 96))) + "}");
-        return resp;
+        const std::string setting = ui_scale_setting(ctx.root);
+        return json_response(200, {{"setting", setting}, {"scale", static_cast<int>(std::lround(ui_scale_factor(setting) * 100))}});
     }, kDefault, true, false});
-
-    r.add({"POST", "/api/settings/ui-scale", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
+    r.add({"POST", "/api/settings/ui-scale", [&ctx, config](const HttpRequest& req, const json& j) {
         // Body {"setting":"auto"} or {"setting":100..300} in steps of 25.
         const json& setting = j.at("setting");
         const std::string value = setting.is_string() ? setting.get<std::string>() : std::string();
         const long long pct = setting.is_number_integer() ? setting.get<long long>() : 0;
-        if (value == "auto" || (pct >= 100 && pct <= 300 && pct % 25 == 0)) {
-            std::error_code uec;
-            std::filesystem::create_directories(ctx.root + "\\runtime\\config", uec);
-            std::ofstream(ctx.root + "\\runtime\\config\\ui-scale") << (value == "auto" ? "auto" : std::to_string(pct)) << "\n";
-            ctx.apply_ui_scale();
-            resp = http_response(200, "OK", "{\"ok\":true}");
-        } else {
-            resp = http_response(400, "Bad Request", "{\"ok\":false}");
-        }
-        return resp;
-    }, kDefault, true, false});
-
-    // UI-1: the Manager's theme ("system" follows Windows) and accent ("system" or #rrggbb), and
-    // (UI-B) its style ("fluent" or "orchard"), lines in runtime\config\theme. It is per-user UI
-    // state, so not a .wsmacconfig key. An older file without a style line reads as fluent.
-    const auto theme_file = ctx.root + "\\runtime\\config\\theme";
-    const auto read_theme = [theme_file] {
-        json t{{"theme", "system"}, {"accent", "system"}, {"style", "fluent"}};
-        std::ifstream in(theme_file);
-        for (std::string line; std::getline(in, line);) {
-            const auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            const auto k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "theme" || k == "accent" || k == "style") t[k] = v;
-        }
-        return t;
-    };
-    const auto valid_accent = [](const std::string& v) {
-        return v == "system" || (v.size() == 7 && v[0] == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos);
-    };
-    r.add({"GET", "/api/settings/theme", [read_theme](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        // The Windows accent: HKCU DWM AccentColor is 0xAABBGGRR. Fluent's default blue when unset.
-        DWORD abgr = 0, size = sizeof(abgr);
-        char hex[8] = "#005fb8";
-        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", RRF_RT_REG_DWORD, nullptr, &abgr, &size) == ERROR_SUCCESS)
-            snprintf(hex, sizeof(hex), "#%02x%02x%02x", static_cast<unsigned>(abgr & 0xff), static_cast<unsigned>((abgr >> 8) & 0xff), static_cast<unsigned>((abgr >> 16) & 0xff));
-        t["accent_system"] = hex;
-        return wsm::http::json_response(200, t);
-    }, kDefault, true, false});
-    r.add({"POST", "/api/settings/theme", [read_theme, valid_accent, theme_file, &ctx](const HttpRequest& req, const json& j) {
-        json t = read_theme();
-        const auto take = [&](const char* key, const auto& ok) {
-            const auto f = j.find(key);
-            if (f == j.end()) return true;
-            if (!f->is_string() || !ok(f->get<std::string>())) return false;
-            std::string v = f->get<std::string>();
-            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            t[key] = v;
-            return true;
-        };
-        const bool ok = take("theme", [](const std::string& v) { return v == "system" || v == "light" || v == "dark"; }) &&
-                        take("accent", valid_accent) &&
-                        take("style", [](const std::string& v) { return v == "fluent" || v == "orchard"; });
-        if (!ok) return wsm::http::json_response(400, json{{"ok", false}, {"error", "Choose a theme (system, light, dark), an accent (system or #rrggbb) and a style (fluent, orchard)."}});
+        if (value != "auto" && !(pct >= 100 && pct <= 300 && pct % 25 == 0)) return json_response(400, {{"ok", false}});
         std::error_code ec;
-        std::filesystem::create_directories(ctx.root + "\\runtime\\config", ec);
-        std::ofstream(theme_file, std::ios::trunc) << "theme=" << t["theme"].get<std::string>() << "\naccent=" << t["accent"].get<std::string>()
-                                                 << "\nstyle=" << t["style"].get<std::string>() << "\n";
-        return wsm::http::json_response(200, json{{"ok", true}});
+        std::filesystem::create_directories(config, ec);
+        std::ofstream(config / "ui-scale", std::ios::trunc) << (value == "auto" ? "auto" : std::to_string(pct)) << "\n";
+        if (ctx.apply_ui_scale) ctx.apply_ui_scale();
+        return json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/fs/open", serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Finder at the Windows drives inside macOS (~/Windows/C, ~/Windows/D ...).
+    // Finder at the shared folders inside macOS (~/Windows/<share>).
+    r.add({"POST", "/api/fs/open", [&ctx, job = serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
         std::string start_err;
-        if (!ctx.share.enabled()) {
-            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Turn on Windows drives in macOS first.\"}");
-        } else if (!ctx.runtime.ensure_running(start_err)) {
-            resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
-        } else {
-            std::thread([&ctx] {
-                for (int i = 0; i < 60 && !ctx.streamer.watching(); ++i) Sleep(1000);
-                if (ctx.streamer.watching()) ctx.streamer.reveal_windows_drives();
-            }).detach();
-            resp = http_response(200, "OK", "{\"ok\":true}");
-        }
-        return resp;
-    }), kDefault, true, false});
-
-    r.add({"POST", "/api/dialog/pick-app", as_job(ctx, fixed_kind("pick-app-dialog"), [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        std::string picked = pick_macos_file_dialog();
-        if (picked.empty()) {
-            resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-        } else {
-            resp = http_response(200, "OK", "{\"ok\":true,\"path\":\"" + json_escape_str(picked) + "\"}");
-        }
-        return resp;
-    }), kDefault, true, false});
-
-    r.add({"POST", "/api/apps/import", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        const std::string app_path = j.at("path").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        std::string imp_err;
-        bool registered;
-        { std::lock_guard<std::mutex> lock(ctx.apps_mu); registered = ctx.apps.register_app(app_path, info, imp_err); }
-        if (registered) {
-            std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
-            if (!info.icon_path.empty() && !ico_out.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
-            std::string lnk;
-            wsm::runtime::create_app_start_menu_shortcut(info.name, info.id, ico_out, lnk);
-            resp = http_response(200, "OK", "{\"ok\":true,\"id\":\"" + json_escape_str(info.id) + "\",\"name\":\"" + json_escape_str(info.name) + "\"}");
-        } else {
-            resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(imp_err) + "\"}");
-        }
-        return resp;
+        if (!ctx.share.enabled()) return fail(409, "Turn on the shared folders in macOS first.");
+        if (!ctx.runtime.ensure_running(start_err)) return fail(409, start_err);
+        for (int i = 0; i < 60 && !ctx.streamer->watching(); ++i) std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!ctx.streamer->watching()) return fail(409, "macOS is still starting. Try again in a minute.");
+        ctx.streamer->reveal_windows_drives();
+        return json_response(200, {{"ok", true}});
+    })](const HttpRequest& req, const json& j) {
+        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
+        return job(req, j);
     }, kDefault, true, false});
 
-    const Handler launch_job = serial_job(ctx, app_launch_kind, [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        ++ctx.foreground_requests;
-        const std::string app_id = j.at("id").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        if (!find_app(ctx, app_id, info)) {
-            resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        } else {
-            std::string start_err;
-            // Opens the app inside the runtime; its windows then appear on the Windows desktop.
-            // A paused runtime resumes instantly; a cold one boots, and the open is retried
-            // in the background so this request returns at once.
-            auto t0 = GetTickCount64();
-            const bool was_running = ctx.runtime.status().state == wsm::runtime::RtState::Running;
-            ctx.runtime.ensure_running(start_err);
-            // Reconnect the window watcher only after a resume/boot. Doing it on every launch
-            // dropped and re-created every open window (flicker) and slowed the launch.
-            if (!was_running || !ctx.streamer.watching()) ctx.streamer.kick();
-            std::string launch_err;
-            bool sent = ctx.streamer.launch_app(info.id, launch_err);
-            if (!sent) {
-                std::string id = info.id;
-                std::thread([&ctx, id] {
-                    std::string e;
-                    for (int i = 0; i < 60 && !ctx.streamer.launch_app(id, e); ++i) Sleep(3000);
-                }).detach();
-            }
-            // Xcode with the default 5 GB: macOS runs out of memory while it indexes or builds
-            // and Xcode quits. Point at Settings > Resources.
-            std::string hint;
-            if (info.id == "com.apple.dt.Xcode") {
-                int cpus = 4; uint64_t mib = 5120;
-                ctx.runtime.resources(cpus, mib);
-                if (mib < 8192) hint = ",\"hint\":\"Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources.\"";
-            }
-            resp = http_response(200, "OK",
-                                 std::string("{\"ok\":true") + hint + ",\"dispatched\":" + (sent ? "true" : "false") +
-                                 ",\"ms\":" + std::to_string(GetTickCount64() - t0) +
-                                 ",\"runtime_state\":\"" + std::string(wsm::runtime::rt_state_name(ctx.runtime.status().state)) + "\"}");
-        }
-        return resp;
-    });
-    // An unknown app is answered at once; only a real launch becomes a job.
-    r.add({"POST", "/api/apps/launch", [&ctx, launch_job](const HttpRequest& req, const json& j) {
+    // Settings > Apps > Add: a host installer file, through the portal (quinced sets pick_app).
+    r.add({"POST", "/api/dialog/pick-app", as_job(ctx, fixed_kind("pick-app-dialog"), [&ctx](const HttpRequest& req, const json& j) {
+        const std::string picked = ctx.pick_app ? ctx.pick_app() : std::string();
+        if (picked.empty()) return json_response(200, {{"ok", false}, {"cancelled", true}});
+        return json_response(200, {{"ok", true}, {"path", picked}});
+    }), kDefault, true, false});
+
+    // {id, files?: [host paths, at most 32], activation_token?}. An unknown app is answered at once,
+    // and so is a host without a display (before macOS is started). Single instance: a launch of an
+    // app whose launch job still runs, with no files, joins that job (JobRunner key launch:<id>).
+    // Not serial: two apps (or files for a running one) may open side by side; setup and a stop
+    // still refuse it (L-106).
+    const auto file_launches = std::make_shared<std::atomic<uint64_t>>(0);
+    r.add({"POST", "/api/apps/launch", [&ctx, file_launches](const HttpRequest& req, const json& j) {
+        const std::string id = j.at("id").get<std::string>();
         AppBundleInfo info;
-        if (!find_app(ctx, j.at("id").get<std::string>(), info))
-            return http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        return launch_job(req, j);
+        if (!find_app(ctx, id, info)) return fail(404, "App not found");
+        std::vector<std::string> files;
+        if (const auto f = j.find("files"); f != j.end()) {
+            if (!f->is_array() || f->size() > 32) return fail(400, "files is a list of at most 32 paths.");
+            for (const auto& p : *f) {
+                if (!p.is_string()) return fail(400, "files is a list of at most 32 paths.");
+                files.push_back(p.get<std::string>());   // each is checked by open_files (W6 rules)
+            }
+        }
+        // The refusals without side effects first: only a launch that will run connects (W7 review M9).
+        if (ctx.provisioner.busy()) return busy_response();
+        if (ctx.jobs.running("vm-stop") || ctx.jobs.running("vm-terminate")) return fail(409, "macOS is shutting down. Try again when it has stopped.");
+        if (!ctx.streamer || !ctx.desktop || !ctx.desktop()) return no_display();
+        const std::string token = activation_token(j);
+        const std::string kind = "launch:" + info.id + (files.empty() ? "" : ":" + std::to_string(++*file_launches));
+        const uint64_t job = ctx.jobs.start(kind, [&ctx, info, files, token]() -> json {
+            std::string err;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool was_running = ctx.runtime.status().state == RtState::Running;
+            if (!ctx.runtime.ensure_running(err)) return {{"ok", false}, {"error", err}};
+            // Reconnect the window watcher only after a resume or boot (every launch re-created every window).
+            if (!was_running || !ctx.streamer->watching()) ctx.streamer->kick();
+            // A cold boot: wait for macOS (at most 3 min) while QEMU runs.
+            for (int i = 0; i < 180 && !ctx.guest_link.connected(); ++i) {
+                const auto st = ctx.runtime.status().state;
+                if (st != RtState::Running && st != RtState::Starting) break;
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            const bool sent = ctx.streamer->launch_app(info.id, err, token);
+            if (!files.empty()) ctx.streamer->open_files(info.id, files);
+            json out{{"ok", true}, {"dispatched", sent},
+                     {"ms", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()},
+                     {"runtime_state", rt_state_name(ctx.runtime.status().state)}};
+            // Xcode with the default memory: macOS runs out while it indexes or builds and Xcode quits.
+            if (info.id == "com.apple.dt.Xcode") {
+                int cpus = 4;
+                uint64_t mib = 5120;
+                ctx.runtime.resources(cpus, mib);
+                if (mib < 8192) out["hint"] = "Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources.";
+            }
+            return out;
+        });
+        if (job == 0) return busy_response();
+        return json_response(202, {{"ok", true}, {"job", job}});
     }, kDefault, true, false});
 
     // Apps whose quit macOS did not confirm (L-117): they keep running, e.g. behind a consent
-    // prompt. [{"pid","bundle"}]. Force quit is the user's explicit choice and takes only a
-    // listed pid.
+    // prompt. [{"pid","bundle"}]. Force quit is the user's explicit choice and takes only a listed pid.
     r.add({"GET", "/api/apps/quit-unconfirmed", [&ctx](const HttpRequest& req, const json& j) {
         json list = json::array();
-        for (const auto& e : ctx.streamer.unconfirmed_quits()) list.push_back({{"pid", e.pid}, {"bundle", e.bundle}});
-        return wsm::http::json_response(200, list);
+        if (ctx.streamer)
+            for (const auto& e : ctx.streamer->unconfirmed_quits()) list.push_back({{"pid", e.pid}, {"bundle", e.bundle}});
+        return json_response(200, list);
     }, kDefault, false, false});
-
     r.add({"POST", "/api/apps/force-quit", [&ctx](const HttpRequest& req, const json& j) {
         const auto pid = j.find("pid");
         if (pid == j.end() || !pid->is_number_unsigned() || pid->get<uint64_t>() == 0 || pid->get<uint64_t>() > UINT32_MAX)
-            return wsm::http::json_response(400, {{"ok", false}, {"error", "Invalid pid."}});
-        std::string err;
-        if (!ctx.streamer.force_quit(pid->get<uint32_t>(), err)) return wsm::http::json_response(409, {{"ok", false}, {"error", err}});
-        return wsm::http::json_response(200, {{"ok", true}});
+            return fail(400, "Invalid pid.");
+        std::string err = "That app has no pending quit.";
+        if (!ctx.streamer || !ctx.streamer->force_quit(pid->get<uint32_t>(), err)) return fail(409, err);
+        return json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
     r.add({"POST", "/api/apps/check", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
         // The app was opened but no window came (#155): why, in words the user can act on.
-        const std::string app_id = j.at("id").get<std::string>();
-        wsm::runtime::AppBundleInfo info;
-        if (!find_app(ctx, app_id, info)) {
-            resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
-        } else {
-            const std::string r = ctx.streamer.check_app(info.bundle_path);
-            const std::string reason = r.substr(0, r.find(' '));
-            const std::string detail = r.find(' ') == std::string::npos ? "" : r.substr(r.find(' ') + 1);
-            std::string msg;
-            if (reason == "running") msg = detail == "menu-bar" ? info.name + " is running in the macOS menu bar (it has no window)." : "";
-            else if (reason == "arm64") msg = info.name + " is built only for Apple silicon Macs and can't run in WSMac's macOS.";
-            else if (reason == "needs-macos") msg = info.name + " needs a newer macOS (" + detail.substr(0, detail.find(' ')) + ") than WSMac's runtime has.";
-            else if (reason == "crashed") msg = info.name + " quit while starting (" + detail + "). It may need hardware or a macOS feature WSMac's runtime doesn't have.";
-            else if (reason == "damaged") msg = info.name + " looks damaged (" + detail + "). Try adding it again from a fresh download.";
-            else if (reason == "missing") msg = info.name + " is no longer installed in macOS. Add it again.";
-            else if (reason == "unknown") msg = info.name + " didn't open a window. It may still be starting; try opening it again.";
-            resp = http_response(200, "OK", "{\"ok\":true,\"reason\":\"" + json_escape_str(reason) + "\",\"message\":\"" + json_escape_str(msg) + "\"}");
-        }
-        return resp;
+        AppBundleInfo info;
+        if (!find_app(ctx, j.at("id").get<std::string>(), info)) return fail(404, "App not found");
+        if (!ctx.streamer) return no_display();
+        const std::string res = ctx.streamer->check_app(info.bundle_path);
+        const auto sp = res.find(' ');
+        const std::string reason = res.substr(0, sp), detail = sp == std::string::npos ? "" : res.substr(sp + 1);
+        std::string msg;
+        if (reason == "running") msg = detail == "menu-bar" ? info.name + " is running in the macOS menu bar (it has no window)." : "";
+        else if (reason == "arm64") msg = info.name + " is built only for Apple silicon Macs and can't run in Quince's macOS.";
+        else if (reason == "needs-macos") msg = info.name + " needs a newer macOS (" + detail.substr(0, detail.find(' ')) + ") than Quince's runtime has.";
+        else if (reason == "crashed") msg = info.name + " quit while starting (" + detail + "). It may need hardware or a macOS feature Quince's runtime doesn't have.";
+        else if (reason == "damaged") msg = info.name + " looks damaged (" + detail + "). Try adding it again from a fresh download.";
+        else if (reason == "missing") msg = info.name + " is no longer installed in macOS. Add it again.";
+        else if (reason == "unknown") msg = info.name + " didn't open a window. It may still be starting; try opening it again.";
+        return json_response(200, {{"ok", true}, {"reason", reason}, {"message", msg}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/stream/status", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", std::string("{\"watching\":") + (ctx.streamer.watching() ? "true" : "false") +
-                             ",\"launching\":" + (ctx.streamer.launching() ? "true" : "false") +
-                             ",\"setup_active\":" + (ctx.streamer.setup_active() ? "true" : "false") +
-                             ",\"setup_needs_attention\":" + (ctx.streamer.setup_needs_attention() ? "true" : "false") +
-                             ",\"windows\":" + std::to_string(ctx.streamer.window_count()) +
-                             ",\"frames\":" + std::to_string(ctx.streamer.frames_presented()) +
-                             ",\"transport\":\"" + (ctx.streamer.vnc_live() ? "vnc" : "screendump") + "\"}");
-        return resp;
+        WindowStreamer* s = ctx.streamer;
+        return json_response(200, {{"watching", s && s->watching()}, {"launching", s && s->launching()},
+                                   {"setup_active", s && s->setup_active()}, {"setup_needs_attention", s && s->setup_needs_attention()},
+                                   {"windows", s ? s->window_count() : size_t{0}}, {"frames", s ? s->frames_presented() : uint64_t{0}},
+                                   {"transport", s && s->vnc_live() ? "vnc" : "screendump"}, {"latency_end", "commit"}});
     }, kDefault, false, false});
-
     r.add({"GET", "/api/stream/latency", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", ctx.streamer.latency_json());
-        return resp;
+        if (!ctx.streamer) return no_display();
+        return HttpResponse{200, ctx.streamer->latency_json(), "application/json", {}};
     }, kDefault, true, false});
-
     r.add({"POST", "/api/stream/key", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
         // Diagnostics: body = QEMU qcode ("a", "ret"); pressed through the same path as a real key.
         const auto qcode = qcode_field(j);
-        if (!qcode) return http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Invalid key.\"}");
-        ctx.streamer.debug_key(*qcode);
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
+        if (!qcode) return fail(400, "Invalid key.");
+        if (!ctx.streamer) return no_display();
+        ctx.streamer->debug_key(*qcode);
+        return json_response(200, {{"ok", true}});
     }, kDefault, true, false});
-
     r.add({"GET", "/api/stream/windows", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        resp = http_response(200, "OK", ctx.streamer.debug_json());
-        return resp;
+        return HttpResponse{200, ctx.streamer ? ctx.streamer->debug_json() : "[]", "application/json", {}};
     }, kDefault, true, false});
-
     r.add({"POST", "/api/stream/dump", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
         // Body {"window_id"}: runtime window id. Saves the frame last presented for it (diagnostics).
         const json& id_field = j.at("window_id");
-        if (!id_field.is_number_unsigned() || id_field.get<uint64_t>() > UINT32_MAX)
-            return http_response(400, "Bad Request", "{\"ok\":false}");
+        if (!id_field.is_number_unsigned() || id_field.get<uint64_t>() > UINT32_MAX) return json_response(400, {{"ok", false}});
         const uint32_t window_id = id_field.get<uint32_t>();
-        std::string out = ctx.root + "\\cache\\tmp\\frame-" + std::to_string(window_id) + ".bmp";
-        bool ok = ctx.streamer.debug_dump_frame(window_id, out);
-        resp = http_response(ok ? 200 : 404, ok ? "OK" : "Not Found", std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
-        return resp;
+        const auto out = std::filesystem::path(ctx.root) / "cache" / "tmp" / ("frame-" + std::to_string(window_id) + ".bmp");
+        const bool ok = ctx.streamer && ctx.streamer->debug_dump_frame(window_id, out.string());
+        return json_response(ok ? 200 : 404, {{"ok", ok}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/windows", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        // Built with nlohmann::json, so window titles are escaped (TD-19).
+        // The Manager asking for the window list is a first need too (spec 9): connect when a display exists.
+        if (ctx.desktop) ctx.desktop();
+        // Built with nlohmann: titles and owners are guest strings (WSMac TD-19, TD-20).
         json list = json::array();
-        for (const auto& w : ctx.compositor.list_windows())
-            list.push_back({{"id", w.window_id}, {"pid", w.pid}, {"title", w.title}, {"width", w.width},
-                            {"height", w.height}, {"frames", w.frames_presented}});
-        resp = wsm::http::json_response(200, list);
-        return resp;
+        if (ctx.streamer)
+            for (const auto& w : ctx.streamer->windows())
+                list.push_back({{"id", WindowStreamer::kIdBase | w.wid}, {"pid", w.pid}, {"title", w.owner.empty() ? w.bundle : w.owner},
+                                {"owner", w.owner}, {"bundle", w.bundle}, {"width", w.w}, {"height", w.h}});
+        return HttpResponse{200, list.dump(-1, ' ', false, json::error_handler_t::replace), "application/json", {}};
     }, kDefault, true, false});
+
+    // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Rows are
+    // made at request time: the offered devices (usb_refusal, then usb_device_kind: never a hub,
+    // input device, Bluetooth adapter, disk or host network adapter), then every choice reims-ctl
+    // saved that no offered row matches (unplugged, or refused now), which can only be disconnected.
+    struct UsbRow { json j; std::string arg; bool offered; UsbDevice d{}; };
+    const auto usb_rows = [&ctx](std::vector<UsbRow>& rows) -> std::string {
+        const std::filesystem::path sys(ctx.usb_sysfs);
+        std::string listing;
+        if (ctx.runtime.reims_command("usb " + ctx.runtime.current().name, &listing) != 0 || !reims_usb_listing_known(listing))
+            return "Quince couldn't read the VM's USB devices from reims-ctl.";
+        const auto chosen = reims_usb_chosen(listing);
+        std::vector<UsbDeviceInfo> infos;
+        std::set<std::string> inputs;
+        std::set<uint32_t> net;
+        // USB devices, host adapters or input devices not read whole: offer nothing (fail closed, review N2).
+        bool usb_ok = false, input_ok = false, net_ok = false;
+        infos = enumerate_usb_sysfs(sys / "bus" / "usb" / "devices", &usb_ok);
+        inputs = input_usb_devices_sysfs(sys / "class" / "input", &input_ok);
+        net = host_network_usb_ids_sysfs(sys / "class" / "net", &net_ok);
+        const bool known = usb_ok && input_ok && net_ok;
+        if (!known) infos.clear();
+        std::vector<UsbDevice> offered;
+        for (const auto& i : infos)
+            if (usb_refusal(i, inputs).empty())
+                if (const auto kind = usb_device_kind(i, net)) {
+                    const UsbDevice d{i.bus, i.address, i.product, i.vendor, *kind, i.port};
+                    offered.push_back(d);
+                    rows.push_back({{{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
+                                     {"attached", usb_chosen(chosen, d)}, {"offered", true}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}},
+                                    reims_usb_args("", true, d)[3], true, d});
+                }
+        for (const auto& c : chosen) {
+            if (std::any_of(offered.begin(), offered.end(), [&](const UsbDevice& d) { return usb_chosen({c}, d); })) continue;
+            char ids[10];
+            std::snprintf(ids, sizeof ids, "%04x:%04x", c.ids >> 16, c.ids & 0xFFFFu);
+            const auto plugged = std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& i) {
+                return usb_vid_pid(i.vendor, i.product) == c.ids && (c.port.empty() || c.port == i.name);
+            });
+            std::string reason = !known ? "Quince couldn't read all of this computer's USB and input devices, so it offers none"
+                               : plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
+            if (reason.empty()) reason = "Quince doesn't offer this kind of device";
+            rows.push_back({{{"id", "chosen-" + std::string(ids) + (c.port.empty() ? "" : "-" + c.port)}, {"kind", ""}, {"vendor", c.ids >> 16},
+                             {"product", c.ids & 0xFFFFu}, {"attached", true}, {"offered", false}, {"reason", reason}},
+                            std::to_string(c.row), false});   // reims-ctl's row number: its ids or port may name several rows
+        }
+        return {};
+    };
+    r.add({"GET", "/api/usb/devices", [usb_rows](const HttpRequest& req, const json& j) {
+        std::vector<UsbRow> rows;
+        if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
+        json list = json::array();
+        for (const auto& row : rows) list.push_back(row.j);
+        return json_response(200, {{"ok", true}, {"devices", list}});   // beta.1's envelope: quince -l --usb reads it
+    }, kDefault, false, false});   // polled every 2 s: not behind the exclusive routes
+    // shortcut: each poll is a reims-ctl run and a runtime-log entry (every 2 s while Devices shows); read vm.toml's [[usb]] if the log grows too fast.
+    for (const bool add : {true, false})
+        r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_rows, add](const HttpRequest& req, const json& j) {
+            const auto it = j.find("id");
+            if (it == j.end() || !it->is_string()) return fail(400, "Send the device's id.");
+            // I1: reims-ctl usb saves vm.toml, which a storage move copies and switches.
+            if (const auto busy = move_block_reason(std::filesystem::path(ctx.root)); !busy.empty()) return fail(409, busy);
+            if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
+            std::vector<UsbRow> rows;
+            if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
+            const auto row = std::find_if(rows.begin(), rows.end(), [&](const UsbRow& r) { return r.j.at("id") == *it && (r.offered || !add); });
+            if (row == rows.end()) return fail(404, "No such USB device. Refresh the list.");
+            const std::string vm = ctx.runtime.current().name;
+            const bool running = ctx.runtime.pid() != 0;
+            std::string out;
+            const int rc = ctx.runtime.reims_command("usb " + vm + (add ? " --add " : " --remove ") + row->arg, &out);
+            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-338), or
+            // QMP failed now: then the attach is not done, and nothing may stay armed (review I1, I2).
+            std::string why;
+            for (const auto& [marker, say] : std::vector<std::pair<std::string, std::string>>{
+                     {"can't be the guest's: ", ""}, {"attaching it now failed: ", ""},
+                     {"stays the guest's until the VM stops: ", "it stays with macOS until macOS stops: "}})
+                if (const auto at = out.find(marker); at != std::string::npos && why.empty()) why = say + out.substr(at + marker.size());
+            if (rc != 0 && why.empty()) {   // reims-ctl's own error: its last line
+                why = out;
+                while (!why.empty() && (why.back() == '\n' || why.back() == ' ')) why.pop_back();
+                if (why.rfind('\n') != std::string::npos) why = why.substr(why.rfind('\n') + 1);
+                if (why.empty()) why = "reims-ctl failed";
+            }
+            if (why.empty()) return json_response(200, {{"ok", true}, {"applies", running ? "now" : "next-start"}});
+            why = why.substr(0, why.find('\n'));
+            if (add) {
+                // Roll back the saved choice: by port, else by the row number in the list --add printed (a twin
+                // shares the ids), else by the ids.
+                std::string back = row->arg;
+                if (row->d.port.empty())
+                    for (const auto& c : reims_usb_chosen(out))
+                        if (usb_chosen({c}, row->d)) { back = std::to_string(c.row); break; }
+                if (ctx.runtime.reims_command("usb " + vm + " --remove " + back) != 0)
+                    return fail(409, "macOS can't use the device: " + why + ". Quince couldn't take the choice back: it is still saved; "
+                                     "disconnect it in the list.");
+                return fail(409, "macOS can't use the device: " + why);
+            }
+            return fail(409, "Quince couldn't disconnect the device: " + why);
+        }, std::chrono::seconds(30), true, false});
 }
 
 } // namespace wsm::runtime

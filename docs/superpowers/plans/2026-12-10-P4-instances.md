@@ -103,7 +103,7 @@ Task IDs match WSMac's where the work matches. Shipped code: WSMac `origin/relea
   - L-402: archive checksums show damage, not tampering; import only exports you trust (A1);
   - L-403: Sequoia and Sonoma run without reims Metal, on the fallback display (V2);
   - L-404: a clone keeps its source's macOS host name and serial (WSMac D-5, A1);
-  - L-405 onwards: T2 findings.
+  - L-406 onwards: T2 findings (L-405 is WSMac's devtools limit).
 
 ## Review Focus
 
@@ -152,6 +152,19 @@ Task IDs match WSMac's where the work matches. Shipped code: WSMac `origin/relea
 | J15 | P1 V1 Step 4b (I24) | Tahoe golden image `~/Working_2/.quince-dev/vms/golden/tahoe-<date>.qcow2` (one file, mode `0444`) plus `tahoe-<date>.guest/` (key, password, `known_hosts`, `macos`, `runtime-ready.json`) plus `tahoe-<date>.fw/` (`opencore.qcow2`, `OVMF_CODE.fd`, `OVMF_VARS.fd` of the VM that made the disk; round 6 I2, amending ruling 5b item 6), made from Quince's own install (the G3 gate disk lacks the `wsm` user and Quince's key) | stop: T2 blocked (P1 V1) | T0, T2 |
 | J16 | P1 K1, C4, A5b (I23; rulings round 5, 3) | The dev/test-only override, scoped to `QUINCE_ROOT`, never in the installed unit: `wsm::core::api_port()`, `webdav_port()` (= `api_port() + 1` under the override) and `daemon_lock_name()` (`quinced-<root hash>.lock` whenever `QUINCE_ROOT` is set) in `paths.hpp`; env `QUINCE_DEV_API_PORT` honoured only with `QUINCE_ROOT` (P1 K1). The runtime socket dir is per root, `$XDG_RUNTIME_DIR/quince/<8 hex of root>/`, so two `quinced` never share `wsm-in.sock`: **provided by P1 (tasks K1, E4)** | without it, lanes `b` and `c` cannot run; Steps 1-10 of T2 run version by version on lane `a` | T0, T2 |
 | J17 | P2 B4, P1 V1 Step 4b (I24) | `tests/t2/quince-t2-env.sh <lane>` (lanes `a`, `b`, `c`: the exports, the lane's port override, `mkdir` of `~/Working_2/.quince-dev/t2/lane-<x>/{config,data,cache,tmp}` for `b` and `c`, lane `a` = P1's I20 dirs `t2/{config,data,cache}` (round 6 I10), and the daemon start with unit `quinced-<x>`; lane `a` alone without the two `UnsetEnvironment` properties after P3 W0; it refuses a fourth lane, and a lane not yet seeded); P1's Tahoe golden (J15) and its lane recipe (instance `quince-<x>`, overlay disk, the `.fw/` files copied, registered in the lane's reims-ctl registry, SSH port from 54222-54321 (first free), `[runtime] graphics = vmware-svga`; round 6 I1, I9) | stop for lanes; lane `a` alone still works | T0, T2 |
+
+### Real names at S0 (2026-12-11, tree 47a9243 = P3 head; P3 not merged into main, owner waiver)
+
+All J1 to J12 and J15 to J17 names exist as written (`git grep -w` over `src tests`). Exceptions:
+
+| # | Real state | Action |
+|---|---|---|
+| J8 | `src/wsm-runtime/src/wsmd_routes_instances.cpp` exists (`MaintenanceMark`, `start_instance_job`, `setup_busy`, `move_wait`); its test `tests/wsmac_wsmd_routes_instances_tests.cpp` is still in `QUINCE_TESTS_NOT_PORTED`; `quinced` (`wsmd.cpp`) sets `REIMS_CTL_CONFIG_DIR` (isolated registry) | R1 registers the test |
+| J9 | `instance_apps_file`, `AppRegistry`, `follow_instance_apps` present | none |
+| J11 | `cli.hpp` and `cli_control.cpp` document `Host quince-guest` and `quince-guest-<name>`, not `quince-<name>` | C1's T2 records it as a P2 bug if still so |
+| J13 | MISSING on this tree: `storage_move.cpp` is not in any CMake target (beta.1 Windows code), no `register_storage_routes`; `move_block_reason` and `kMoveUnfinished` are present but the P3 D1 work is on `feature/p3-d1` (90e8aec, worktree `Quince-P3-D1`), not in HEAD; the porting-map `storage_move.*` rows are not marked `P3 done D1` | A1, R1, X1 need P3 D1 merged into `phase/P4-instances` first (see S0 report) |
+| J14 | `versionBadge` absent (P3 B1 is todo); `app.js` already reads `macos_name`/`macos_version` | V2 adds `graphics`; P3 B1 adds the badge |
+| J15 | `tahoe-2026-12-11.{qcow2,guest,fw}` present in `.quince-dev/vms/golden`; a Sequoia golden candidate also exists | none |
 
 ### P4 rows (porting-map coverage)
 
@@ -485,7 +498,7 @@ P1 K5 owns the GPU decision (round 6 C3): `MacosProfile::reims_metal`, `graphics
 - [ ] **Step 7: Decide and record** in the report, with evidence:
   - (i) **P1 K5's `--installer` path with the online installer works for both**: no reims-ctl patch. `supported = true` stays for both. This is the expected result: WSMac shipped the `--installer` path, and G3 created `quince-gate` from the Tahoe online DMG the same way.
   - (ii) **Only a catalog entry works**: write `reims-ctl-macos-catalog.patch` (the `reims_util.rs` catalog plus its test), add it to Q1's patch list with its SHA-256, and HUMAN-QUEUE the rebuild.
-  - (iii) **Neither works**: `supported = false` with the exact reason in L-405.
+  - (iii) **Neither works**: `supported = false` with the exact reason in L-406.
 
   Update the measured sizes in `macos_profile.cpp` and run the full suite.
 - [ ] **Step 8: Commit** `feat(versions): Sequoia and Sonoma on Linux from T2 evidence; golden images`.
