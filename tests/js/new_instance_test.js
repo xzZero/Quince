@@ -4,7 +4,7 @@
 // cleared after every submit; the server's error text is shown; the version select and the error
 // are built with textContent. Unsupported versions send allow_unsupported.
 // Usage: node new_instance_test.js <app.js>
-const { load, settle, reply, check, done } = require("./fake_dom");
+const { load, settle, reply, check, done, fire } = require("./fake_dom");
 const file = process.argv[2];
 process.on("unhandledRejection", (e) => { if (!/at renderApps /.test(String(e && e.stack || e))) { console.error(e); process.exit(1); } });
 
@@ -28,7 +28,8 @@ process.on("unhandledRejection", (e) => { if (!/at renderApps /.test(String(e &&
   };
   const err = () => $("new-instance-error").textContent;
 
-  check($("new-instance-version").children.map((o) => o.textContent).join() === "macOS Tahoe,macOS Sequoia,macOS Sonoma", "select lists the versions: " + $("new-instance-version").children.map((o) => o.textContent));
+  // Final review M4: an unsupported version says so in the select, as in the versions list.
+  check($("new-instance-version").children.map((o) => o.textContent).join() === "macOS Tahoe,macOS Sequoia (not verified),macOS Sonoma (not verified)", "select lists the versions: " + $("new-instance-version").children.map((o) => o.textContent));
 
   await submit("Bad_Name", "tahoe", true);
   check(!s.posts.length && err() !== "", "invalid name refused: " + err());
@@ -50,6 +51,11 @@ process.on("unhandledRejection", (e) => { if (!/at renderApps /.test(String(e &&
   check($("new-instance-licence").checked === false, "licence reset after success");
   check($("toast").textContent === "Setting up work.", "success toast: " + $("toast").textContent);
 
+  // Final review M3: Enter (the form's submit) while a submit is in flight posts nothing more.
+  $("new-instance-name").value = "dup"; $("new-instance-version").value = "tahoe"; $("new-instance-licence").checked = true;
+  $("new-instance-start").click(); fire($("new-instance"), "submit"); await settle();
+  check(s.posts.filter((x) => x.body.instance === "dup").length === 1, "double submit posts once: " + s.posts.length);
+  s.posts.length = 1;
   await submit("two", "tahoe", true);
   check(s.posts[1].body.allow_unsupported === false, "supported version: allow_unsupported false");
 

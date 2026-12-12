@@ -1339,7 +1339,7 @@ async function refreshInstances(focusName) {
   } else $("versions-list").textContent = "—";
   knownVersions = versions.filter((x) => x && typeof x.slug === "string");
   const sel = $("new-instance-version"), chosen = sel.value;
-  sel.replaceChildren(...knownVersions.map((x) => { const o = document.createElement("option"); o.value = x.slug; o.textContent = x.name; return o; }));
+  sel.replaceChildren(...knownVersions.map((x) => { const o = document.createElement("option"); o.value = x.slug; o.textContent = x.name + (x.supported ? "" : " (not verified)"); return o; }));
   if (chosen) sel.value = chosen;
   const list = $("instances-list");
   if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
@@ -1389,7 +1389,9 @@ function pickVersion(x) {
 
 // New instance (P4 V3): POST /api/setup/begin. The name follows quinced's valid_instance_name and must
 // not be in GET /api/instances; the licence tick is cleared after every submit, win or lose.
+let creating = false;   // M3: Enter submits the form even while the button is disabled
 async function newInstance() {
+  if (creating) return;
   const name = $("new-instance-name").value, slug = $("new-instance-version").value, accepted = $("new-instance-licence").checked;
   const fail = (m) => { $("new-instance-error").textContent = m; };
   fail("");
@@ -1397,7 +1399,7 @@ async function newInstance() {
   const ver = knownVersions.find((x) => x.slug === slug);
   if (!ver) return fail("Choose a macOS version.");
   if (!accepted) return fail("Accept the macOS licence to set up macOS.");
-  const b = $("new-instance-start"); b.disabled = true;
+  const b = $("new-instance-start"); b.disabled = true; creating = true;
   try {
     let list; try { list = await api("/api/instances"); } catch { list = null; }
     if (!list || !Array.isArray(list.instances)) return fail("Couldn't check the existing instances.");
@@ -1405,7 +1407,7 @@ async function newInstance() {
     let r; try { r = await api("/api/setup/begin", { method: "POST", json: { instance: name, macos: slug, license_accepted: true, via: "setup wizard", allow_unsupported: !ver.supported } }); } catch { r = null; }
     if (r && r.ok !== false) { toast(`Setting up ${name}.`); $("new-instance-name").value = ""; refreshInstances(); }
     else fail((r && r.error) || "Couldn't start the setup.");
-  } finally { b.disabled = false; $("new-instance-licence").checked = false; }
+  } finally { b.disabled = false; creating = false; $("new-instance-licence").checked = false; }
 }
 $("new-instance").addEventListener("submit", (e) => { e.preventDefault(); return newInstance(); });
 $("new-instance-start").onclick = newInstance;
