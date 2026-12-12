@@ -2,11 +2,13 @@
 # Ship gate: only the pinned, reproducible QEMU build may be packaged (P8 B3; WSMac's qemu-gate.ps1).
 #   packaging/qemu-gate.sh --dir <qemu tree> [--manifest f] [--sources f] [--patches dir]
 #   packaging/qemu-gate.sh --check-manifest-only [--manifest f] [--sources f] [--patches dir]
+#   packaging/qemu-gate.sh --sums <SHA256SUMS> [--manifest f] [--sources f] [--patches dir]
+#     R-2: the pin release's SHA256SUMS lists exactly the manifest's files and hashes (checked before unpacking).
 # Exits 1 with every reason it finds. The tree is build/qemu-reims (build-qemu-reims.sh output);
 # its SHA256SUMS and .build-qemu-reims-out marker are not part of the pin.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-dir= manifest=$here/qemu-manifest.json sources=$here/patches/QEMU-SOURCES.txt patches=$here/patches only=
+dir= sums= manifest=$here/qemu-manifest.json sources=$here/patches/QEMU-SOURCES.txt patches=$here/patches only=
 while (( $# )); do
   case $1 in
     --dir) dir=${2:?}; shift 2 ;;
@@ -14,10 +16,11 @@ while (( $# )); do
     --sources) sources=${2:?}; shift 2 ;;
     --patches) patches=${2:?}; shift 2 ;;
     --check-manifest-only) only=1; shift ;;
+    --sums) sums=${2:?}; shift 2 ;;
     *) echo "usage: qemu-gate.sh --dir <qemu tree> [--manifest f] [--sources f] [--patches dir]" >&2; exit 2 ;;
   esac
 done
-[[ -n $dir || -n $only ]] || { echo "qemu-gate: --dir is required" >&2; exit 2; }
+[[ -n $dir || -n $sums || -n $only ]] || { echo "qemu-gate: --dir is required" >&2; exit 2; }
 command -v jq >/dev/null || { echo "qemu-gate: jq is required" >&2; exit 1; }
 rc=0
 bad() { echo "qemu-gate: $*" >&2; rc=1; }
@@ -57,6 +60,14 @@ esac
 pin=$(jq -r '.stripped_sha256' "$manifest")
 if [[ $pin == "$zero" ]]; then bad "stripped SHA-256 is the placeholder: nothing is pinned yet"
 elif [[ ! $pin =~ $hex ]]; then bad "stripped SHA-256 in the manifest is not a SHA-256"
+fi
+if [[ -n $sums ]]; then
+  if [[ ! -f $sums ]]; then bad "$sums is missing"
+  elif ! diff <(jq -r '(.files + {"bin/qemu-system-x86_64": .stripped_sha256}) | to_entries[] | "\(.value)  \(.key)"' "$manifest" | LC_ALL=C sort) \
+      <(LC_ALL=C sort "$sums") >&2; then bad "$sums differs from the manifest (lines: < manifest, > $sums)"
+  fi
+  (( rc == 0 )) && echo "qemu-gate: SHA256SUMS ok"
+  exit "$rc"
 fi
 exe=$dir/bin/qemu-system-x86_64
 if [[ ! -f $exe ]]; then bad "$exe is missing"

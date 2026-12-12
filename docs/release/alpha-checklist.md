@@ -27,7 +27,20 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
       `bin/qemu-system-x86_64` from `SHA256SUMS`, `files` = every other `SHA256SUMS` line as `path: sha256`.
       `packaging/qemu-gate.sh --dir <extracted qemu-reims>` must print `qemu-gate: ok`.
    5. Guest-test that QEMU (gate 4's setup stick and audio checks).
-2a. **The pin is in the repo** (B3: runs 48933932501 and 48933950441, `qemu-system-x86_64` 92ac35b1...). `release.yml` does not rebuild QEMU: it downloads that run's artifact, which GitHub deletes on **2027-03-12** (90 days after the run). Cut the release before then, or re-pin as in step 2 (a matching pair; L-807 says builds can differ). HUMAN-QUEUE P8-A1.
+2a. **The pin release exists** (R-2, D-1; owner only, once per pin: agents never create releases). `release.yml` does not
+   rebuild QEMU and no longer reads the run's artifact (GitHub deletes it 90 days after the run; run 48933932501's goes on
+   **2027-03-12**): it downloads `qemu-reims.tar` and `SHA256SUMS` from the prerelease `qemu-pin-<source_runs[0]>` and checks
+   `SHA256SUMS` against `packaging/qemu-manifest.json` (`qemu-gate.sh --sums`) before it unpacks, then gates the tree; a wrong
+   hash fails the release. For the current pin, before 2027-03-12 (and the same way, with the new run id, after any re-pin):
+   1. `d=~/Working_2/.quince-dev/cache/qemu-pin-48933932501; mkdir -p "$d"`, then
+      `gh run download 48933932501 -R xzZero/Quince -p 'qemu-reims-*' -D "$d"` (one artifact, about the size of the tar;
+      ledger it: `download`, remove `rm -rf "$d"`).
+   2. `cp "$d"/qemu-reims-*/qemu-reims.tar "$d/" && tar -xOf "$d/qemu-reims.tar" qemu-reims/SHA256SUMS >"$d/SHA256SUMS"`.
+   3. `bash packaging/qemu-gate.sh --sums "$d/SHA256SUMS"` must print `qemu-gate: SHA256SUMS ok`; to check the whole tree too,
+      extract the tar and run `packaging/qemu-gate.sh --dir <extracted qemu-reims>` (`qemu-gate: ok`).
+   4. `gh release create qemu-pin-48933932501 -R xzZero/Quince --prerelease --latest=false --target b2b56f1d574acca1939caeca7998a9c9d0af441b --title "QEMU pin 48933932501" --notes "Pinned QEMU build of qemu-build.yml run 48933932501 (packaging/qemu-manifest.json). Not a Quince release; release.yml fetches it." "$d/qemu-reims.tar" "$d/SHA256SUMS"`
+      (the tag `qemu-pin-*` does not start `release.yml`, which runs on `v*` tags). Do not edit or delete this release
+      while a manifest names its run. HUMAN-QUEUE P8-A1.
 3. **Merge the pin** (commit `build(qemu): pin the reproducible runner build`, with the run ids and hashes in the body).
 4. **Tag** `v0.1.0-alpha.1` on the merged commit and push the tag.
 5. **`release.yml` makes the draft** (three assets). The first run WILL attach a fourth, `ubuntu-sources-runner.lock`, with a
