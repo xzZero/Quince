@@ -138,19 +138,23 @@ const VIEWS = {
         ? "Everything needed is already on this computer, so nothing will be downloaded."
         : "The runtime is downloaded directly from Apple."}</p>
       <dl class="facts">
-        <div class="fact"><dt>Runtime</dt><dd>${e.macos_name || "macOS Tahoe"}</dd></div>
+        <div class="fact"><dt>Runtime</dt><dd id="fact-runtime"></dd></div>
         <div class="fact"><dt>Download</dt><dd>${reuse ? "Nothing" : gb(e.download_bytes || 0)}</dd></div>
-        <div class="fact"><dt>Space needed</dt><dd>About ${gb(e.disk_needed_bytes || 40e9)} on ${e.drive || "F:"} during setup, about 20 GB afterwards</dd></div>
+        <div class="fact"><dt>Space needed</dt><dd id="fact-space"></dd></div>
         <div class="fact"><dt>Free space</dt><dd>${e.free_bytes ? gb(e.free_bytes) : "—"}</dd></div>
         ${DRIVE_KIND[e.drive_kind] ? `<div class="fact"><dt>Drive</dt><dd>${DRIVE_KIND[e.drive_kind]}</dd></div>` : ""}
       </dl>
       <div id="drive-speed"></div>
       <p class="fine" id="storage-path"></p>
       <button class="btn quiet" id="choose-storage" type="button">Choose storage location…</button>
-      <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your computer meanwhile; keep it plugged in and awake.</p>
+      <p class="lede">Takes about ${Number(e.minutes) || 45} minutes. Keep using your computer meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
         Quince downloads macOS directly from Apple and never redistributes it.</p>`;
+    // Final review I4: the plan's strings (a mount point can hold a USB label) go in as text, never markup.
+    document.getElementById("fact-runtime").textContent = e.macos_name || "macOS Tahoe";
+    document.getElementById("fact-space").textContent =
+      `About ${gb(e.disk_needed_bytes || 40e9)}${e.drive ? ` on ${e.drive}` : ""} during setup, about 20 GB afterwards`;
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive

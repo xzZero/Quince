@@ -475,7 +475,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/health", H)).body).at("reims_ctl") == "unchecked");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Missing);
         auto missing = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
-        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "WSMac's reims-ctl is missing or broken. Repair the WSMac installation.");
+        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "Quince's reims-ctl is missing or broken. Repair the Quince installation.");
         fs::create_directories(root_path / "cache" / "cargo" / "bin");
         fs::copy_file(fake_reims, root_path / "cache" / "cargo" / "bin" / "reims-ctl");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Mismatch);
@@ -1246,9 +1246,9 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             CHECK(theme().at("accent_system") == hex);
         }
         accent_color = "'chartreuse'\n";
-        CHECK(theme().at("accent_system") == "#005fb8");   // an unknown name: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // an unknown name: the default
         accent_color = "'red'\n"; gs_rc = 1;
-        CHECK(theme().at("accent_system") == "#005fb8");   // no gsettings or no key: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // no gsettings or no key: the default
         ctx.gsettings = nullptr;
         // The default runner, against a fake gsettings script of this test (never the real dconf): argv, output, exit code, hang.
         const fs::path gs_log = base / "gsettings.log", gs_bin = base / "fake-gsettings";
@@ -1258,14 +1258,14 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.gsettings_bin = gs_bin.string();   // from here on, no route can reach the real gsettings
         CHECK(theme().at("accent_system") == "#2190a4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"#3FB6FF"})")).status == 200);
-        CHECK(theme().at("accent_system") == "#005fb8" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
+        CHECK(theme().at("accent_system") == "#3584e4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
         setenv("FAKE_GS_RC", "1", 1);
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
-        CHECK(theme().at("accent_system") == "#005fb8");   // a failing gsettings: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // a failing gsettings: the default
         unsetenv("FAKE_GS_RC");
         setenv("FAKE_GS_HANG", "1", 1);
         const auto t0 = std::chrono::steady_clock::now();
-        CHECK(theme().at("accent_system") == "#005fb8" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
+        CHECK(theme().at("accent_system") == "#3584e4" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
         unsetenv("FAKE_GS_HANG");
     }
     {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.

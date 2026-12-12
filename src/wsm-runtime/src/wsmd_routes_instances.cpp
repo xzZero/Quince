@@ -158,7 +158,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             std::ofstream(reg, std::ios::binary | std::ios::trunc) << before;
             return json{{"ok", false}, {"error", "reims-ctl didn't accept the imported instance."}};
         }
-        return json{{"ok", true}, {"hint", "Run \"wsmac --repair " + name + "\" to set up its macOS account for WSMac."}};
+        return json{{"ok", true}, {"hint", "Run \"wsmac --repair " + name + "\" to set up its macOS account for Quince."}};
     };
 
     r.add({"POST", "/api/instances/unregister",

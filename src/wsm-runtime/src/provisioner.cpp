@@ -1510,7 +1510,7 @@ bool Provisioner::click_blue_button(int* clicked_step) {
 }
 
 bool Provisioner::step_first_boot_setup() {
-    set(ProvState::FirstBoot, 93, "Setting up macOS for WSMac", "Creating the runtime's account");
+    set(ProvState::FirstBoot, 93, "Setting up macOS for Quince", "Creating the runtime's account");
     // macOS is on the disk from here on: a retry must never prepare or install the disk again,
     // whatever screen the runtime shows (L-19).
     std::ofstream((fs::path(vm_dir_) / "wsm-installed").string(), std::ios::binary) << "macOS installed\n";
@@ -1534,7 +1534,7 @@ bool Provisioner::step_first_boot_setup() {
     }
     bool ok = boot_into_recovery();
     if (ok) {
-        set(ProvState::FirstBoot, 95, "Setting up macOS for WSMac", "Account, sign-in and remote access");
+        set(ProvState::FirstBoot, 95, "Setting up macOS for Quince", "Account, sign-in and remote access");
         auto dump = [this](std::vector<uint8_t>& p, int& w, int& h) {
             if (!screen_dump(p, w, h)) return false;
             if (read_verdict(p, w, h) == Verdict::None) {
@@ -1549,7 +1549,7 @@ bool Provisioner::step_first_boot_setup() {
                          "{ sh \"$P/wsm-offline-setup.sh\" \"$P\" > /tmp/wsm-offline.log 2>&1 || "
                          "{ tail -n 16 /tmp/wsm-offline.log; sleep 15; false; }; }") &&
              wait_verdict(this, dump, wait_s(300), nullptr) == Verdict::Green;
-        if (!ok) err = "macOS couldn't be set up for WSMac.";
+        if (!ok) err = "macOS couldn't be set up for Quince.";
     } else {
         err = "WSMac couldn't start macOS's recovery system to finish the setup.";
     }
@@ -1828,7 +1828,7 @@ bool Provisioner::repair_first_boot(const std::string& vm, int ssh_port, std::st
                 // The main runtime, not yet marked ready (a reset or a just-installed macOS): finish
                 // exactly like setup does.
                 if (vm_ == current().name && !fs::exists(current().ready_marker())) step_finish();
-                else set(ProvState::Ready, 100, "macOS is set up for WSMac");
+                else set(ProvState::Ready, 100, "macOS is set up for Quince");
             }
         });
         vm_ = current().name;

@@ -10,12 +10,12 @@ process.on("unhandledRejection", (e) => unhandled.push(String(e && e.stack || e)
 
 // Loads the wizard at the review step. begin(n) answers the n-th POST /api/setup/begin (a
 // promise, a reply, or a thrown error for a refused connection); storage is the storage job's result.
-async function wizard({ begin, storage = { ok: true } }) {
+async function wizard({ begin, storage = { ok: true }, plan = {} }) {
   const calls = { begin: 0, storage: 0 };
   const fetch = async (url, init = {}) => {
     const path = url.replace(/^https?:\/\/[^/]+/, "");
     if (path === "/api/setup/progress") return reply({ state: "idle" });
-    if (path === "/api/setup/plan") return reply({ free_bytes: 500e9, disk_needed_bytes: 40e9, storage_path: calls.storage ? "H:\\New\\WSMac-Runtime" : "" });
+    if (path === "/api/setup/plan") return reply({ free_bytes: 500e9, disk_needed_bytes: 40e9, storage_path: calls.storage ? "H:\\New\\WSMac-Runtime" : "", ...plan });
     if (path === "/api/setup/storage") { calls.storage++; return reply({ ok: true, job: 7 }, 202); }
     if (path === "/api/jobs?id=7") return reply({ id: 7, state: "done", result: storage });
     if (path === "/api/setup/begin") { calls.begin++; return begin(calls.begin, JSON.parse(init.body)); }
@@ -51,6 +51,17 @@ async function chooseStorage(w) {
 const GENERIC = "Quince couldn't start setup. Try again, or save a diagnostic report in Settings.";
 
 (async () => {
+  {   // final review I4: plan strings (a USB label in the mount point) are shown as text, never parsed as markup
+    const bad = "<img src=x onerror=alert(1)>";
+    const w = await wizard({ begin: () => reply({ ok: true }), plan: { macos_name: bad, drive: "/media/u/" + bad } });
+    check(!w.pane.innerHTML.includes("<img src=x"), "no plan string in the markup");
+    check(w.document.getElementById("fact-runtime").textContent === bad, "runtime name as text");
+    check(w.document.getElementById("fact-space").textContent.includes(" on /media/u/" + bad + " during setup"), "drive as text: " + w.document.getElementById("fact-space").textContent);
+  }
+  {   // no drive in the plan: no made-up drive letter
+    const w = await wizard({ begin: () => reply({ ok: true }) });
+    check(!w.document.getElementById("fact-space").textContent.includes("F:"), "no F: fallback: " + w.document.getElementById("fact-space").textContent);
+  }
   {   // storage_then_install_starts_setup
     const w = await wizard({ begin: () => reply({ ok: true }) });
     await chooseStorage(w);
