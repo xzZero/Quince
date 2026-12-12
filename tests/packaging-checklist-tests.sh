@@ -35,7 +35,7 @@ want 4 vvfat; want 4 audible; want 5 MainPID; want 6 --appimage-extract-and-run;
 g8=$(gate 8)
 for t in SHA256SUMS L-802 L-803 L-801 L-804 L-340 L-403 --appimage-extract-and-run 'no automatic updates'; do has "${g8,,}" "${t,,}" || fail "gate 8 lacks '$t'"; done
 for s in 'SHA256SUMS' 'L-802' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
-         'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator: not supported yet' \
+         'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator (experimental)' \
          '## What' '## Install' '## Known issues' '## Source'; do
   grep -qF -- "$s" "$n" || fail "notes lack '$s'"
 done
