@@ -12,6 +12,7 @@
 #include "wsm/drive_kind.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/version.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
 
@@ -724,6 +725,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             {root_path / "api-token", "SECRET-api-token"},
             {root_path / "runtime/config/guest/password", "SECRET-guest-password"},
             {root_path / "runtime/config/guest/password.pending", "SECRET-password-pending"},
+            {root_path / "runtime/config/instances/work/guest/id_ed25519", "SECRET-inst-key"},
+            {root_path / "runtime/config/instances/work/guest/password", "SECRET-inst-password"},
             {root_path / "share-token", "SECRET-share-token"},
             {root_path / "interop-token", "SECRET-interop-token"},
             {root_path / "runtime/config/guest/id_ed25519", "SECRET-id-ed25519"},
@@ -738,32 +741,63 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             << "GET http://10.0.2.2:17622/0123456789abcdef0123456789abcdef/Documents 200\nAuthorization: Bearer abc\n"
             << "GET /x?token=QTOKEN1&a=1 /y?a=1&token=QTOKEN2#f /z#token=QTOKEN3\n"
             << "GET /o?api_token=QTOKEN4&access_token=QTOKEN5#ACCESS_TOKEN=QTOKEN6 /p?x-token=QTOKEN7\n"
-            << "GET /fedcba9876543210fedcba9876543210&q /fedcba9876543210fedcba9876543211#frag\n";
+            << "GET /fedcba9876543210fedcba9876543210&q /fedcba9876543210fedcba9876543211#frag\n"
+            << "login password=QPASS1 ok; \"guest_password\": \"QPASS2\" passwd: QPASS3\n";
         fs::create_symlink(root_path / "api-token", root_path / "logs" / "planted.log");   // a link is never followed
         std::ofstream(base / "openprofile" / "quince" / "quince.conf", std::ios::app)
             << "[proxy]\nmode = manual\nserver = http://alice:hunter2@proxy.example:3128\n";
-        auto exported = router.dispatch(req("POST", "/api/diagnostics/export", with(H, json_ct), "{}"));
-        CHECK(exported.status == 202);
-        const auto id = nlohmann::json::parse(exported.body).at("job").get<uint64_t>();
-        nlohmann::json t;
-        for (int i = 0; i < 200; ++i) {
-            t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
-            if (t.at("state") != "running") break;
-            std::this_thread::sleep_for(50ms);
+        const fs::path vm_toml = wsm::runtime::active_vm(root_path).vm_toml();
+        const bool had_toml = fs::exists(vm_toml);
+        if (!had_toml) {
+            fs::create_directories(vm_toml.parent_path());
+            std::ofstream(vm_toml) << "name = \"u4\"\nvnc_password = \"QPASS4\"\n";
         }
-        CHECK(t.at("state") == "done" && t.at("result").at("ok") == true);
-        const fs::path archive = t.at("result").at("path").get<std::string>();
-        CHECK(archive.parent_path() == root_path / "logs" && archive.filename().string().rfind("quince-diagnostics-", 0) == 0 &&
+        const auto run_export = [&](const std::string& body) -> nlohmann::json {   // no CHECK inside: it returns 1
+            auto exported = router.dispatch(req("POST", "/api/diagnostics/export", with(H, json_ct), body));
+            if (exported.status != 202) return {{"ok", "status " + std::to_string(exported.status)}};
+            const auto id = nlohmann::json::parse(exported.body).at("job").get<uint64_t>();
+            nlohmann::json t;
+            for (int i = 0; i < 1200; ++i) {   // up to 60 s: a loaded host is slow
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                std::this_thread::sleep_for(50ms);
+            }
+            if (t.at("state") != "done") return {{"ok", "job " + t.dump()}};
+            return t.at("result");
+        };
+        // P6 U4: the default folder is ~/Downloads, else HOME; a "dir" must be an existing absolute folder.
+        fs::remove_all(home / "Downloads");
+        auto res = run_export("{}");
+        CHECK(res.at("ok") == true && fs::path(res.at("path").get<std::string>()).parent_path() == home);
+        fs::remove(res.at("path").get<std::string>());
+        fs::create_directories(home / "Downloads");
+        res = run_export("{}");
+        CHECK(res.at("ok") == true && fs::path(res.at("path").get<std::string>()).parent_path() == home / "Downloads");
+        for (const char* bad : {R"({"dir":"relative/dir"})", R"({"dir":"/nonexistent-u4-dir"})", R"({"dir":7})"}) {
+            const auto refused = run_export(bad);
+            CHECK(refused.at("ok") == false && !refused.value("error", "").empty());
+        }
+        const fs::path chosen = base / "diag-out";
+        fs::create_directories(chosen);
+        res = run_export(nlohmann::json{{"dir", chosen.string()}}.dump());
+        CHECK(res.at("ok") == true);
+        const fs::path archive = res.at("path").get<std::string>();
+        CHECK(archive.parent_path() == chosen && archive.filename().string().rfind("quince-diagnostics-", 0) == 0 &&
               archive.extension() == ".gz");
         struct stat ast{};
         CHECK(stat(archive.c_str(), &ast) == 0 && (ast.st_mode & 0777) == 0600);
         const std::string list = capture("/usr/bin/tar -tzf '" + archive.string() + "'");
         const std::string all = capture("/usr/bin/tar -xzOf '" + archive.string() + "'");
         CHECK(list.find("logs/runtime.log") != std::string::npos && list.find("system.json") != std::string::npos &&
-              list.find("quince.conf") != std::string::npos);
-        for (const char* name : {"api-token", "password", "share-token", "interop-token", "id_ed25519", "known_hosts", "pw", "planted"})
+              list.find("quince.conf") != std::string::npos && list.find("version.txt") != std::string::npos &&
+              list.find("setup.json") != std::string::npos && list.find("vm.toml") != std::string::npos);
+        CHECK(all.find(std::string("Quince ") + wsm::kWsmVersion) != std::string::npos && all.find("\"state\"") != std::string::npos &&
+              all.find("kernel ") != std::string::npos);
+        for (const char* name : {"api-token", "password", "share-token", "interop-token", "id_ed25519", "known_hosts", "pw", "planted", "guest/"})
             CHECK(list.find(name) == std::string::npos);
         for (const auto& [p, text] : secrets) CHECK(all.find(text) == std::string::npos);
+        CHECK(all.find("QPASS") == std::string::npos && all.find("password=<redacted>") != std::string::npos);
+        if (!had_toml) fs::remove(vm_toml);
         CHECK(all.find("0123456789abcdef0123456789abcdef") == std::string::npos && all.find("Bearer abc") == std::string::npos);
         CHECK(all.find("/<redacted>/Documents") != std::string::npos && all.find("hunter2") == std::string::npos);
         CHECK(all.find("QTOKEN") == std::string::npos && all.find("fedcba9876543210fedcba98765432") == std::string::npos);
@@ -778,7 +812,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         std::vector<fs::path> opened;
         ctx.open_file = [&](const fs::path& p) { opened.push_back(p); return true; };
         CHECK(router.dispatch(req("POST", "/api/diagnostics/show", with(H, json_ct), "{}")).status == 200);
-        CHECK(opened == std::vector<fs::path>{root_path / "logs"});
+        CHECK(opened == std::vector<fs::path>{chosen});
         ctx.open_file = nullptr;
     }
     {   // P6 U3: quince.conf from the Manager. Own config folder: the file starts with a comment.

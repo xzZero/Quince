@@ -203,6 +203,15 @@ int main() {
         CHECK(P({"--xcode-install"}).error == "usage: quince --xcode-install <Xcode.xip> --accept-license");
     }
 
+    {   // P6 U4: --export-diagnostics [<dir>] is the whole command line.
+        const auto d = P({"--export-diagnostics"});
+        CHECK(d.error.empty() && d.opt.verb == Verb::Diagnostics && d.opt.args.empty());
+        const auto dd = P({"--export-diagnostics", "/home/u/reports"});
+        CHECK(dd.error.empty() && dd.opt.verb == Verb::Diagnostics && dd.opt.args == Args{"/home/u/reports"});
+        CHECK(P({"--export-diagnostics", "a", "b"}).error == "usage: quince --export-diagnostics [<dir>]");
+        CHECK(is_error({"-l", "--export-diagnostics"}) && is_error({"--export-diagnostics", "--cd"}));
+    }
+
     {   // P4 K1: the file only; the password is never an argument.
         const auto k = P({"--keychain-import", "/home/u/certs/dev.p12"});
         CHECK(k.error.empty() && k.opt.verb == Verb::KeychainImport && k.opt.args == std::vector<std::string>{"/home/u/certs/dev.p12"});

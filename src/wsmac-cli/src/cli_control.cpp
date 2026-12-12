@@ -65,6 +65,9 @@ constexpr const char* kUsage =
     "                      Import a signing identity (.p12, .pfx; asks for its password) or a\n"
     "                      provisioning profile (.mobileprovision) into macOS for codesign and Xcode\n"
     "  --keychain-unlock   Unlock the macOS login keychain for codesign over quince\n"
+    "  --export-diagnostics [<dir>]\n"
+    "                      Save a diagnostics archive for a bug report (logs, settings, host and\n"
+    "                      setup state; no tokens, keys or passwords) to <dir>, else ~/Downloads\n"
     "  --import <name> <file.tar> [<dir>]\n"
     "                      Add an exported instance as <name>; then run --repair <name>\n"
     "  --import-in-place <name> <dir>\n"
@@ -777,6 +780,15 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     case Verb::ResizeDisk:
     case Verb::SetResources:
         return resource_command(o, token, port, out, err);
+    case Verb::Diagnostics: {   // P6 U4: quinced writes the archive; this prints where.
+        const json body = o.args.empty() ? json::object() : json{{"dir", absolute_utf8(o.args[0])}};
+        int status = 0;
+        const auto j = wsm::api::run_job("/api/diagnostics/export", body, token, 5 * 60 * 1000, port, {}, &status);
+        if (!j || !j->is_object()) { err << "quince: Quince's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+        if (!j->value("ok", false)) { err << "quince: " << j->value("error", std::string("unknown error")) << "\n"; return 1; }
+        out << "Saved diagnostics to " << j->value("path", std::string()) << "\n";
+        return 0;
+    }
     case Verb::Config:
         return config_command(o, token, port, out, err);
     case Verb::Run:

@@ -214,7 +214,7 @@ static int run() {
     }});
     // P4 K1, V1 and P5 Q1: jobs answer from job_result; the body is kept.
     std::string last_body;
-    for (const char* path : {"/api/keychain/import", "/api/keychain/unlock", "/api/instances/snapshot", "/api/instances/export"})
+    for (const char* path : {"/api/keychain/import", "/api/keychain/unlock", "/api/instances/snapshot", "/api/instances/export", "/api/diagnostics/export"})
         router.add({"POST", path, [&](const HttpRequest& r, const nlohmann::json& j) {
             record(r);
             last_body = j.dump();
@@ -550,6 +550,17 @@ static int run() {
             auto refused = ctl({"--snapshot", "wsmac-default", "clean"}, tok, port);
             CHECK(refused.rc == 1 && has(refused.err, "Stop wsmac-default first.") &&
                   nlohmann::json::parse(last_body).at("action") == "create");
+            { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
+            // P6 U4: --export-diagnostics posts an absolute "dir" (none for the default) and prints the path.
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", true}, {"path", "/home/u/Downloads/quince-diagnostics-1.tar.gz"}}; }
+            auto diag = ctl({"--export-diagnostics"}, tok, port);
+            CHECK(diag.rc == 0 && diag.out == "Saved diagnostics to /home/u/Downloads/quince-diagnostics-1.tar.gz\n" &&
+                  nlohmann::json::parse(last_body) == nlohmann::json::object());
+            auto rel = ctl({"--export-diagnostics", "reports"}, tok, port);
+            CHECK(rel.rc == 0 && nlohmann::json::parse(last_body).at("dir") == (std::filesystem::current_path() / "reports").string());
+            { std::lock_guard<std::mutex> l(mu); job_result = {{"ok", false}, {"error", "Choose an existing folder for the report."}}; }
+            auto nodir = ctl({"--export-diagnostics", "/nope"}, tok, port);
+            CHECK(nodir.rc == 1 && has(nodir.err, "Choose an existing folder"));
             { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
             // P5 Q1: waits for this install's wsmacd to exit; a deadline ends the wait.
             int probes = 0;
