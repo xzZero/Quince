@@ -3,6 +3,7 @@
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_contract.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -37,6 +38,10 @@ int main() {
                                     "unix:/x/s/cap.sock,server=on,wait=off"}));
     CHECK(extra_args_list(ExtraArgs{false, {}, "/x/it's"})[1] == "unix:/x/it's/vnc.sock,display=gfx");
     CHECK(extra_args_list(ExtraArgs{}).empty());
+    // P5 K1: [runtime] diskCache = direct reaches the saved list; default adds nothing (checked above).
+    const auto direct = extra_args_list(ExtraArgs{false, {}, "/x/s", false, true});
+    CHECK(count(extra_args_value({false, {}, "/x/s", false, true}), "-set drive.disk.cache.direct=on") == 1);
+    CHECK(std::find(direct.begin(), direct.end(), "drive.disk.cache.direct=on") != direct.end());
 
     const std::string c = create_args(sonoma, "sonoma", std::nullopt, 5120, 4, 53222, "vmware-svga", false);
     CHECK(c.rfind("create sonoma --macos sonoma --offline", 0) == 0);

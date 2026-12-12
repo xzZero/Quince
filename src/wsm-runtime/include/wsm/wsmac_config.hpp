@@ -58,6 +58,7 @@ struct WsmacConfig {
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
     uint64_t max_disk_bytes = 2ull << 40;      // resources.maxDiskSize: the largest disk Settings may grow to
     std::string runtime_graphics = "reims-vgpu";   // runtime.graphics: reims-vgpu, or vmware-svga for the CLI-only mode (ruling 11)
+    std::string runtime_disk_cache = "writeback";   // runtime.diskCache: writeback (QEMU default) or direct (O_DIRECT, P5 K1); file only
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
     Experimental experimental;                 // [experimental]
     std::vector<std::string> warnings;
@@ -222,6 +223,9 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         } else if (key == "runtime.graphics") {
             if (value == "reims-vgpu" || value == "vmware-svga") cfg.runtime_graphics = value;
             else warn("'" + value + "' is not reims-vgpu or vmware-svga; reims-vgpu used");
+        } else if (key == "runtime.diskCache") {
+            if (value == "writeback" || value == "direct") cfg.runtime_disk_cache = value;
+            else warn("'" + value + "' is not writeback or direct; writeback used");
         } else if (key == "keyboard.preset") {
             if (value == "pc-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not pc-style or mac-style; default kept");

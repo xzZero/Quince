@@ -17,6 +17,7 @@ struct ExtraArgs {
     std::filesystem::path payload_dir;     // the read-only setup stick; empty = none
     std::string socket_dir;                // WSMac's VNC/QMP sockets (runtime_socket_dir); empty = none
     bool no_display = false;               // -display none: QEMU opens no window (CLI-only mode, vmware-svga)
+    bool disk_direct = false;              // [runtime] diskCache = direct (P5 K1); needs socket_dir
 };
 
 // Throws std::invalid_argument for a path holding '"' (it would end the quoted argument).
