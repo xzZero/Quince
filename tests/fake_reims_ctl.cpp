@@ -10,7 +10,7 @@
 //   env            prints XDG_DATA_HOME, XDG_CACHE_HOME, QUINCE_REIMS_KERNEL_70 and, when set, WAYLAND_DISPLAY
 //   progress       prints "10%" and "50%", exits 0
 //   --version      prints a version line that differs from kReimsCtlVersion (P3 B2)
-//   list --json, gpus   reims-ctl's output shapes
+//   list --json, gpus   reims-ctl's output shapes; list also names each name = "..." of $REIMS_CTL_CONFIG_DIR/vms.toml (P4 R1)
 //   usb <vm> [--add|--remove X]   the listing: usb-list beside this exe, else reims-ctl's "No USB devices"
 //                  line; with --add or --remove, usb-said if it exists (what reims-ctl says). Logged to
 //                  calls.log like create (P3 D2); --add exits 1 while usb-fails exists,
@@ -125,7 +125,20 @@ int main(int argc, char** argv) {
     // list --json: reims-ctl's shape (docs/reims-ctl-contract.md), two stopped VMs (P3 L1).
     if (verb == "list" && argc > 2 && std::strcmp(argv[2], "--json") == 0) {
         std::printf("[\n  {\n    \"dir\": \"/x/vms/sonoma\",\n    \"name\": \"sonoma\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  },\n"
-                    "  {\n    \"dir\": \"/x/vms/quince-default\",\n    \"name\": \"quince-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }\n]\n");
+                    "  {\n    \"dir\": \"/x/vms/quince-default\",\n    \"name\": \"quince-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }");
+        // P4 R1: plus each name = "..." line of $REIMS_CTL_CONFIG_DIR/vms.toml (the instances Quince registered).
+        const char* reg = std::getenv("REIMS_CTL_CONFIG_DIR");
+        if (FILE* in = reg ? std::fopen((std::string(reg) + "/vms.toml").c_str(), "rb") : nullptr) {
+            char line[1024];
+            while (std::fgets(line, sizeof line, in)) {
+                std::string l(line);
+                if (l.rfind("name = \"", 0) != 0) continue;
+                const std::string name = l.substr(8, l.find('"', 8) - 8);
+                std::printf(",\n  {\n    \"dir\": \"/x\",\n    \"name\": \"%s\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }", name.c_str());
+            }
+            std::fclose(in);
+        }
+        std::printf("\n]\n");
         return 0;
     }
     // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), as tests/fixtures/reims-gpus-linux.txt.

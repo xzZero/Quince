@@ -5,6 +5,7 @@
 // Everything now reads the port from vm.toml, and RuntimeHost/Provisioner move it to a free port
 // before starting the runtime when the configured one is taken.
 #include "wsm/product.hpp"
+#include "wsm/reims_registry.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/vm_toml.hpp"
 #include "wsm/wsmac_config.hpp"
@@ -94,13 +95,18 @@ inline std::vector<int> tcp_rule_ports() {
     return ports;
 }
 
-// The [network] ssh_port of every instance except vm's (H1: two instances never share one).
+// The [network] ssh_port of every instance except vm's (H1: two instances never share one): the
+// root's VM folders, and (P4 R1) every folder reims-ctl's registry names, where an instance
+// imported in place keeps its vm.toml.
 inline std::vector<int> other_instances_ssh_ports(const std::string& root, const VmPaths& vm) {
     std::vector<int> ports;
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(root) / "runtime" / "reims-ctl" / "vms", ec))
         if (e.path().filename() != vm.name)
             if (const auto t = read_vm_toml(e.path() / "vm.toml"); t && t->ssh_port > 0) ports.push_back(t->ssh_port);
+    for (const auto& [name, dir] : registry_vms(reims_registry_file()))
+        if (name != vm.name)
+            if (const auto t = read_vm_toml(dir / "vm.toml"); t && t->ssh_port > 0) ports.push_back(t->ssh_port);
     return ports;
 }
 

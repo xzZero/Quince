@@ -103,6 +103,11 @@ add_executable(wsmac_wsmd_routes_tests wsmac_wsmd_routes_tests.cpp)
 target_link_libraries(wsmac_wsmd_routes_tests PRIVATE quince-core)
 add_dependencies(wsmac_wsmd_routes_tests fake_reims_ctl)
 add_test(NAME wsmac_wsmd_routes_tests COMMAND wsmac_wsmd_routes_tests $<TARGET_FILE:fake_reims_ctl>)
+# P4 R1: the instances route group, with fake_reims_ctl and fake_qemu_img.
+add_executable(wsmac_wsmd_routes_instances_tests wsmac_wsmd_routes_instances_tests.cpp)
+target_link_libraries(wsmac_wsmd_routes_instances_tests PRIVATE quince-core)
+add_dependencies(wsmac_wsmd_routes_instances_tests fake_reims_ctl fake_qemu_img)
+add_test(NAME wsmac_wsmd_routes_instances_tests COMMAND wsmac_wsmd_routes_instances_tests $<TARGET_FILE:fake_reims_ctl> $<TARGET_FILE:fake_qemu_img>)
 target_compile_definitions(wsmac_recovery_robust_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
 add_executable(wsm_recovery_script_tests wsm_recovery_script_tests.cpp)
 target_link_libraries(wsm_recovery_script_tests PRIVATE quince-core)
@@ -308,7 +313,6 @@ target_link_libraries(storage_move_t2 PRIVATE quince-core)
 
 # Test sources not registered yet (P1-P4). Each task removes its tests here in the commit that registers them.
 set(QUINCE_TESTS_NOT_PORTED
-    wsmac_wsmd_routes_instances_tests.cpp
 )
 
 # Every test source is registered above or listed in QUINCE_TESTS_NOT_PORTED, never both.

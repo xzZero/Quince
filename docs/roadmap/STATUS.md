@@ -105,6 +105,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
 | P4 | S0 | Phase start, inputs, owner queue (waiver: P3 not merged into main, owner wants the release 2026-12-11; P4 branches from P3 head 47a9243) | done | see git log | 2026-12-11 |
 | P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
+| P4 | R1 | Instance routes on Linux (P3 I3, L1, L2; P4 V1, V2 routes) | done | 5b7c997 | 2026-12-12 |
 
 P1 start (S0, 2026-12-11): branch `phase/P1-core` is based on the PR #3 import (4bdba48 is an ancestor of HEAD) with the plans merged. `origin/main` does not have the beta.1 import yet (the owner merges PR #3); `origin/main` is an ancestor of this branch. P0 A3 is blocked (L-001), so no P0 go/no-go is recorded. `git merge origin/main` before V1's PR; never rebase a pushed branch. `instance_apps_file` and `tests/wsmac-install-xcode-tests.sh` exist, so A6 follows its main path. `git merge-base HEAD upstream/main` fails (no WSMac history). CTest registers 32 tests after S0 (CI `QUINCE_MI73` is 32). P1 ends with N_TESTS registered tests; P1 sweep and final fix wave 553d4dc..6dbe910; report `docs/roadmap/reports/P1.md`.
 

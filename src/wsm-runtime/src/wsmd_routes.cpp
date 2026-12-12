@@ -98,13 +98,6 @@ std::string json_escape_str(const std::string& s) {
     return out;
 }
 
-// L-319: the library is the selected instance's app list; call after every select.
-void follow_instance_apps(WsmdContext& ctx) {
-    std::lock_guard<std::mutex> lock(ctx.apps_mu);
-    ctx.apps = AppRegistry(instance_apps_file(ctx.runtime.current()));
-    ctx.apps.load();
-}
-
 // The shares as the API shows them (TD-06, owner's policy of 2026-12-07):
 // {"ok":true,"shares":[{"path","mode","name","drive"}],"default":<path>}; "drive" is the whole
 // filesystem ("/"). "name" is the share's folder in macOS, "" when it isn't served now.
@@ -1413,6 +1406,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, false, false});
 
     register_storage_routes(r, ctx, [&ctx](const std::string& command, std::string* out) { return run_guest_command(ctx, command, out); });
+    register_instance_routes(r, ctx);
 }
 
 } // namespace wsm::runtime

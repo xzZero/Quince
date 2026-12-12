@@ -220,7 +220,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(router.dispatch(req("POST", "/api/interop/exec", with(H, json_ct), "{}")).status == 404);            // P2 group not built
     CHECK(router.dispatch(req("POST", "/api/settings/ports", with(H, json_ct), "{}")).status == 404);          // P3 (beta.1 import)
     CHECK(router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), "{}")).status == 404);         // P2 (beta.1 import)
-    CHECK(router.dispatch(req("GET", "/api/instances", H)).status == 404);                                      // P4
+    CHECK(router.dispatch(req("GET", "/api/instances", H)).status != 404);                                      // P4 R1: built
     CHECK(router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")).status == 404);          // updater deleted
     CHECK(router.dispatch(req("GET", "/api/apps", H)).status == 200);                                           // A6 library route is core
     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
