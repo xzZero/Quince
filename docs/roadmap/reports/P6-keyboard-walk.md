@@ -14,7 +14,6 @@ There is no input-injection tool on the host, so an agent cannot do this walk. T
 6. On each page change one control with the keyboard (Space or Enter on a switch or button, arrows on a select) and check the result shows.
 7. Trigger the restart banner (Resources, change the memory value), Tab to it, dismiss it with its button.
 8. Press Esc. You leave Settings and are back on the library.
-9. Press `Ctrl+Q`. The Manager quits.
 
 ## Result table
 
@@ -38,6 +37,5 @@ Mark each cell: yes, no, or a short note.
 | About | | | | |
 | Restart banner (dismiss) | | | n/a | |
 | Esc leaves Settings | | | n/a | |
-| Ctrl+Q quits | | | n/a | |
 
 Notes become fixes before Z1, each with a failing JS test first.
