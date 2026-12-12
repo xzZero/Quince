@@ -159,7 +159,7 @@ int main() {
         wsm::runtime::append_log(runtime_log, std::string("warning: reims-ctl is not the version Quince expects (") +
                                  wsm::runtime::kReimsCtlVersion + "); see docs/reims-ctl-contract.md\n");
 
-    // The host folders in macOS (~/Windows/<share>). A random token, made once per data root, is
+    // The host folders in macOS (~/Linux/<share>). A random token, made once per data root, is
     // the only way in; off when runtime/config/share-off exists.
     const fs::path share_token_file = config_dir / "share-token";
     std::string share_token;

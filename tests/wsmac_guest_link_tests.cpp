@@ -229,7 +229,7 @@ static int run(const fs::path& base) {
         CHECK(seen.find("--stdin--") != std::string::npos);
         CHECK(args_of(seen).find("0123456789abcdef") == std::string::npos);
         const std::string first_stdin = seen.substr(seen.find("--stdin--"));
-        CHECK(first_stdin.find("mount_webdav -S -v Quince '" + url + "' ~/Windows") != std::string::npos);
+        CHECK(first_stdin.find("mount_webdav -S -v Quince '" + url + "' ~/Linux") != std::string::npos);
         CHECK(first_stdin.find("Linux Documents") != std::string::npos);
         CHECK(args_of(seen).find("arg:/bin/sh -s\n") != std::string::npos);
         // Then the guest setup (helpers, links, interop token) from the staged assets.
@@ -237,7 +237,7 @@ static int run(const fs::path& base) {
         fs::remove(log);
         wsm::runtime::mount_guest_share(root, g, url, false);
         const std::string off = slurp(log);
-        CHECK(off.find("umount ~/Windows") != std::string::npos && off.find("mount_webdav") == std::string::npos);
+        CHECK(off.find("umount \"$HOME/$m\"") != std::string::npos && off.find("mount_webdav") == std::string::npos);
         CHECK(off.find("0123456789abcdef") == std::string::npos);
         fs::remove(log);
         wsm::runtime::mount_guest_share(root, g, "http://x/'q", true);   // a quote never reaches the guest

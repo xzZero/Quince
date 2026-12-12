@@ -3,7 +3,7 @@
 //
 // A small WebDAV (class 1+2) server on 127.0.0.1. Inside the runtime QEMU's user network reaches
 // the host's loopback at 10.0.2.2, and macOS mounts the share with its own mount_webdav at
-// ~/Windows: ~/Windows/<name> is each share (Quince-share by default). Every request must carry a
+// ~/Linux: ~/Linux/<name> is each share (Quince-share by default). Every request must carry a
 // random token as the first path segment; nothing else on the host can guess it. macOS's
 // AppleDouble ("._*") and .DS_Store files are accepted and dropped, so they never litter Linux.
 // The shares and their modes come from set_policy (TD-06). Every lookup is an openat2 below the
@@ -45,7 +45,7 @@ public:
     void set_test_hook(std::function<void(const std::string& method)> hook) { test_hook_ = std::move(hook); }
     // The bound port (after start(); port 0 asks for an ephemeral one).
     uint16_t port() const { return port_; }
-    // The shares served now (the policy's answer): what ~/Windows/<name> maps to.
+    // The shares served now (the policy's answer): what ~/Linux/<name> maps to.
     std::vector<Share> shares() const;
     // What macOS mounts.
     std::string guest_url() const { return "http://10.0.2.2:" + std::to_string(port_) + "/" + token_ + "/"; }

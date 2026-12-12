@@ -1106,7 +1106,7 @@ void test_drop_files() {
         touch(r.home / "Quince-share" / "a.txt");
         r.ws->open_dropped_files(r.win(), {(r.home / "Quince-share" / "a.txt").string()});
         CHECK(r.settled());
-        CHECK(r.guest.ran("open -b com.apple.TextEdit \"$HOME/Windows/Quince-share/a.txt\""));
+        CHECK(r.guest.ran("open -b com.apple.TextEdit \"$HOME/Linux/Quince-share/a.txt\""));
         CHECK(!r.guest.ran("scp"));
     }
     {   // a regular file outside every share: copied, then opened
@@ -1136,7 +1136,7 @@ void test_drop_files() {
         touch(r.home / ".ssh" / "id_ed25519", "secret");
         r.ws->open_files("com.apple.Notes", {(r.home / "Quince-share" / "b.txt").string(), (r.home / ".ssh" / "id_ed25519").string()});
         CHECK(r.settled());
-        CHECK(r.guest.ran("open -b com.apple.Notes \"$HOME/Windows/Quince-share/b.txt\""));
+        CHECK(r.guest.ran("open -b com.apple.Notes \"$HOME/Linux/Quince-share/b.txt\""));
         CHECK(r.guest.ran("Quince-share/b.txt\" 2>&1"));   // the protected key was not added after it
     }
     if (!home_env.empty()) ::setenv("HOME", home_env.c_str(), 1);

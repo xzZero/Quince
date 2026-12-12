@@ -1010,7 +1010,7 @@ async function refreshIdleShutdown() {
 bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settings/idle-shutdown", { method: "POST", json: { enabled: on } }), "Couldn't change the setting.");
 
 // Shared folders (TD-06, spec 9): by default one folder, read-write; others only when the user
-// adds them here. Each share is ~/Windows/<name> in macOS. Linux has no whole-drive shares ("/" is
+// adds them here. Each share is ~/Linux/<name> in macOS. Linux has no whole-drive shares ("/" is
 // refused); a whole home folder needs confirm_home (quinced answers 409 needs_confirm first).
 const DRIVE_ACCESS = [["off", "Off"], ["ro", "Read only"], ["rw", "Read and write"]];
 const SENSITIVE_FOLDER_RW = "This folder is your home folder, a hidden folder in it, or outside it. macOS will be able to change any file in it, including programs and settings.";
@@ -1036,7 +1036,7 @@ async function refreshShareDrives() {
     const title = document.createElement("div"); title.className = "row-title";
     title.textContent = d.path;
     const sub = document.createElement("div"); sub.className = "row-sub";
-    sub.textContent = d.name ? `In macOS: Windows/${d.name}` : "Not available now";
+    sub.textContent = d.name ? `In macOS: Linux/${d.name}` : "Not available now";
     text.append(title, sub);
     const sel = document.createElement("select"); sel.className = "drive-access";
     sel.setAttribute("aria-label", `${d.path} in macOS`);
