@@ -416,6 +416,7 @@ P7 iOS, P8 release and packaging.
 | `packaging/ubuntu-sources.lock` | builds | P8 | Ubuntu source package of each bundled library, sha256 of the .dsc; added by P8 G1 |
 | `tests/source-bundle-tests.sh` | builds | P8 | tests the source bundle and lock scripts on a fake cache; added by P8 G1 |
 | `scripts/check-apt-snapshot.sh` | builds | P8 | qemu-build.yml: fails unless apt used only the Ubuntu snapshot; added by P8 B3 |
+| `scripts/clean-ubuntu-vm.sh` | builds | P8 | dev script: throw-away Ubuntu 24.04 cloud-image VM for the clean-system test; new in P8 Z1 |
 | `packaging/make-source-bundle.ps1` | delete | P0 | PowerShell; P8 GPL source bundle |
 | `packaging/msys2-sources.lock` | delete | P0 | MSYS2 CLANG64 DLL pins of the Windows QEMU bundle (beta.1) |
 | `packaging/systemd/quinced.service.in` | builds | P1 | added by Task C4; P1 done C4 |

@@ -91,7 +91,9 @@ grep -qx "ExecStart=$DEST quinced" "$U" || fail "ExecStart: $(grep ExecStart "$U
 grep -qx "Environment=APPIMAGE_EXTRACT_AND_RUN=1" "$U" || fail "no-FUSE unit lacks APPIMAGE_EXTRACT_AND_RUN"
 : >"$t/dev/fuse"; printf '#!/bin/sh\n' >"$t/bin/fusermount3"; chmod +x "$t/bin/fusermount3"
 ar -- install >/dev/null; grep -q APPIMAGE_EXTRACT_AND_RUN "$U" && fail "FUSE unit sets APPIMAGE_EXTRACT_AND_RUN"
+grep -q "^NoNewPrivileges=" "$U" && fail "FUSE unit keeps NoNewPrivileges (fusermount3 is setuid)"
 ar APPIMAGE_EXTRACT_AND_RUN=1 -- install >/dev/null; grep -qx "Environment=APPIMAGE_EXTRACT_AND_RUN=1" "$U" || fail "extract-and-run install lacks the unit variable"
+grep -qx "NoNewPrivileges=yes" "$U" || fail "extract-and-run unit lost NoNewPrivileges"
 rm -f "$t/dev/fuse" "$t/bin/fusermount3"; ar -- install >/dev/null
 for n in quince quince-debug quince-launch quince-manager; do [[ $(readlink "$H/.local/bin/$n") == "$DEST" ]] || fail "symlink $n"; done
 grep -q "Exec=$DEST quince-manager" "$H/.local/share/applications/quince-manager.desktop" || fail desktop

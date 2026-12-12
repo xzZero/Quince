@@ -115,6 +115,9 @@ do_install() {
       if [[ $line == *@QUINCED_PATH@* ]]; then
         printf '%s\n' "${line%%@QUINCED_PATH@*}$dest quinced${line#*@QUINCED_PATH@}"
         fuse_ok || echo "Environment=APPIMAGE_EXTRACT_AND_RUN=1"
+      # Z1: the FUSE mount runs the setuid fusermount3, which NoNewPrivileges forbids ("mount failed: Operation not
+      # permitted", exit 127); only the extract-and-run unit keeps it (L-808).
+      elif [[ $line == NoNewPrivileges=yes ]] && fuse_ok; then :
       else printf '%s\n' "$line"; fi
     done <"$tpl"; } >"$unit_file" || { bail; return 1; }
   printf '[Desktop Entry]\nType=Application\nName=Quince\nComment=macOS virtual machines\nExec=%s quince-manager\nIcon=quince\nTerminal=false\nCategories=System;Emulator;\n' "$dest" >"$desktop_file" || { bail; return 1; }

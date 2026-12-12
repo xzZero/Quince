@@ -90,7 +90,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P8 | V1 | verify-release.sh | done | 6638988..dcf0b5a | 2026-12-12 |
 | P8 | W1 | Release workflow | done | 927f8a4..927e881 | 2026-12-12 |
 | P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
-| P8 | Z1 | Local dry run, clean-system tests, report, PR | todo | - | 2026-12-11 |
+| P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
 | P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |

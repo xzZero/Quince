@@ -46,15 +46,15 @@
 - Quince P8, the release (0.1.0-alpha.1):
   - An AppImage (`Quince-<v>-x86_64.AppImage`): `AppRun` dispatches `quince`, `quinced`, `quince-manager`,
     `quince-launch` and `quince-debug`, sets the kernel-7.0 rule (L-801, L-804), and has `install` (a user unit,
-    links in `~/.local/bin`, a desktop entry), `uninstall [--purge]` and `check`. It bundles the pinned,
-    reproducible patched QEMU (two identical runner builds, `packaging/qemu-manifest.json`, `qemu-gate.sh`) and
-    its libraries; WebKitGTK, libadwaita, Vulkan and OpenSSH come from the host (L-803).
+    links in `~/.local/bin`, a desktop entry), `uninstall [--purge]` and `check`. It bundles the pinned patched QEMU
+    (a matching pair of runner builds, L-807; `packaging/qemu-manifest.json`, `qemu-gate.sh`), run through a
+    library wrapper and as a child of quinced (`REIMS_CTL_SCOPE=off`), and its libraries; WebKitGTK, libadwaita, Vulkan and OpenSSH come from the host (L-803).
   - A GPL source bundle (`Quince-<v>-gpl-sources.tar.xz`): the pinned sources and patches of QEMU and its parts,
     the firmware sources, the Rust crates, the Ubuntu source packages of the bundled libraries and the AppImage
     runtime's sources; notices and licences in the AppImage.
-  - `release.yml` builds, tests, verifies (`packaging/verify-release.sh`) and makes a draft release only; the
+  - `release.yml` downloads the pinned QEMU build, builds and tests Quince, verifies (`packaging/verify-release.sh`) and makes a draft release only; the
     release is unsigned, checked by `SHA256SUMS` (L-802).
-  - Open limits: L-801 to L-806 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
+  - Open limits: L-801 to L-810 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Notes:
     [docs/release/0.1.0-alpha.1-notes.md](docs/release/0.1.0-alpha.1-notes.md).
 
 The sections below are WSMac's (Windows) changelog up to the import, kept as history. Their limitation numbers
