@@ -7,6 +7,11 @@ name: Quince QEMU build
 # No release, no tag, no publishing.
 on:
   workflow_dispatch:
+    inputs:
+      unstripped:
+        description: 'R-1 (L-807): also upload the unstripped qemu-system-x86_64 (symbol diffs between runs)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -92,5 +97,25 @@ jobs:
         with:
           name: qemu-reims-${{ github.sha }}
           path: qemu-reims.tar
+          if-no-files-found: error
+          retention-days: 90
+
+      # R-1 (L-807): the unstripped binary the build left in CI_WORK, for nm/objdump diffs between runs. The shipped
+      # tree above is the same with or without this input; the name never matches release.yml's qemu-reims-*.
+      - name: Pack the unstripped QEMU
+        if: inputs.unstripped
+        run: |
+          w=$(sed -n 's|^CI_WORK=\(/[A-Za-z0-9/._-]*\)$|\1|p' scripts/reims-pins.env)
+          [[ -n $w ]] || { echo "bad CI_WORK in scripts/reims-pins.env"; exit 1; }
+          b=$w/reims-vgpu/build/qemu/qemu-system-x86_64
+          sha256sum "$b"
+          tar -C "${b%/*}" -cf qemu-unstripped.tar qemu-system-x86_64
+
+      - name: Upload the unstripped QEMU
+        if: inputs.unstripped
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-unstripped-${{ github.sha }}
+          path: qemu-unstripped.tar
           if-no-files-found: error
           retention-days: 90

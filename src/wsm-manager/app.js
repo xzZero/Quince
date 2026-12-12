@@ -1330,6 +1330,7 @@ const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused
 async function refreshInstances(focusName) {
   let r, v;
   [r, v] = await Promise.all([api("/api/instances").catch(() => null), api("/api/versions").catch(() => null)]);   // each on its own
+  if (r && Array.isArray(r.instances)) state.instanceCount = r.instances.length;
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
   // Each version is a row with its GPU text; "Select" shows the no-Metal note.
   if (versions.length) {
@@ -1562,6 +1563,10 @@ async function refreshRuntime() {
     state.runtime = vm.vm_exists === false ? "not_installed" : vm.state;
     state.instance = vm.instance || "";   // the instance wsmacd runs (B-1)
     state.graphics = vm.graphics; state.display = vm.display;
+    // P6 U2: name the instance only when there is more than one; the list is asked for on a change of name.
+    if (state.instance !== wasInstance || state.instanceCount === undefined) { const l = await api("/api/instances").catch(() => null); if (l && Array.isArray(l.instances)) state.instanceCount = l.instances.length; }   // a failed ask is retried on the next poll
+    $("rt-instance").textContent = `Instance: ${state.instance}`;
+    $("rt-instance").hidden = !state.instance || !(state.instanceCount >= 2);
     renderBanners();
     // States and Make default follow a start or stop; "In use" follows a switch of wsmacd's instance.
     if (currentPage === "instances" && (state.runtime !== was || state.instance !== wasInstance)) refreshInstances();

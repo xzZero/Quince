@@ -124,5 +124,24 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   await rt(w); await settle();
   check(!s.gets.includes("/api/instances"), "no list request off the page");
 
+  // ---- P6 U2: the runtime card names the instance in use; one instance hides the line ----
+  s = world({ active: "work" });
+  w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("rt-instance").textContent === "Instance: work" && !$("rt-instance").hidden, "runtime_card_names_instance: " + $("rt-instance").textContent);
+  s = world({ list: [world().list[0]] });
+  w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("rt-instance").hidden === true, "runtime_card_hides_single_instance");
+
+  // a failed count request is retried on the next poll
+  s = world({ active: "work" }); let fail = true; const f0 = s.fetch;
+  s.fetch = async (u, i) => (fail && u.endsWith("/api/instances") ? reply({}, 500) : f0(u, i));
+  w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("rt-instance").hidden === true, "hidden while the count is unknown");
+  fail = false; await rt(w); await settle();
+  check($("rt-instance").textContent === "Instance: work" && !$("rt-instance").hidden, "runtime_card_retries_failed_count: " + $("rt-instance").textContent);
+
   done("instances_test");
 })().catch((e) => { console.error(e); process.exit(1); });

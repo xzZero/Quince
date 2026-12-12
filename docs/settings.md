@@ -152,6 +152,16 @@ The switch only controls access from this computer. Remote Login in macOS always
 | Open quince.conf | Settings > Developer | Opens your `quince.conf` in the default editor (creating it with a comment header when it is missing). Settings also shows the file's path and its warnings. |
 | About | Settings > About | Quince's version (from `GET /api/health`), its licences, "Quince is not affiliated with Apple", and "Quince has no updater: update it with your package". |
 
+## Experimental
+
+Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. Each applies the next time macOS starts.
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text follows your Linux keyboard layout and input method (IBus). Not tested on a real VM yet. |
+| `[experimental] horizontalScroll` | `quince.conf`, `quince --config` | `false` | Sideways scrolling reaches macOS (sent as Shift + scroll). Not tested on a real VM yet. |
+| `[experimental] quietWatcher` | `quince.conf`, `quince --config` | `false` | A quieter guest window watcher that uses less CPU when idle. Not tested on a real VM yet. |
+
 ## `quince --config`
 
 Like `wsl --manage` for settings: the same keys and checks as Settings, over the same routes.
@@ -167,7 +177,7 @@ reason and exits 1 (for example `interop.allow: file only: this setting cannot b
 usage exits 2. The settable keys are `automount.enabled`, `interop.enabled`,
 `interop.appendHostPath`, `network.localhostForwarding`, `network.excludePorts`, `user.default`,
 `proxy.mode`, `proxy.server`, `proxy.bypass`, `resources.maxDiskSize`, `runtime.graphics` and the
-`keyboard.*` keys above.
+`keyboard.*` keys above and the `experimental.*` keys.
 
 ## Example `quince.conf`
 
@@ -199,6 +209,12 @@ maxDiskSize = 2T
 preset = mac-style
 capsLock = escape
 translateShortcuts = true
+
+# Not tested on a real VM yet; all off by default.
+# [experimental]
+# textInput = false
+# horizontalScroll = false
+# quietWatcher = false
 ```
 
 ## For developers
