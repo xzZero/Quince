@@ -104,9 +104,15 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
 | P4 | S0 | Phase start, inputs, owner queue (waiver: P3 not merged into main, owner wants the release 2026-12-11; P4 branches from P3 head 47a9243) | done | see git log | 2026-12-11 |
-| P4 | V3 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | done | | 2026-12-12 |
+| P4 | V3 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | done | 3f76547 | 2026-12-12 |
 | P4 | R1 | Instance routes on Linux (P3 I3, L1, L2; P4 V1, V2 routes) | done | 5b7c997 | 2026-12-12 |
 | P4 | V2 (plan) | Per-instance macOS version and GPU mode: `graphics` on `/api/instances`, the fallback log line, clone keeps its macOS (L-403) | done | d756a36 | 2026-12-12 |
+| P4 | A2 | Offline snapshots (`instance_snapshot`) build and pass on Linux | done | d8b6d61 | 2026-12-12 |
+| P4 | A1 | Export, import and clone on Linux with size and checksum checks | done | 47c26a2, fix 32fe1ec | 2026-12-12 |
+| P4 | X1 | Resource-change checks on Linux | done | c584959 | 2026-12-12 |
+| P4 | T0 | T2 harness: golden images and parallel lanes (`tests/t2/quince-t2-lane.sh`) | done | 00c23d8, fix 879d771 | 2026-12-12 |
+| P4 | C1 | CLI instance verbs (snapshot, restore, clone), GPU column, one exit-code rule | done | 0f3da74, fix 246ce28 | 2026-12-12 |
+| P4 | V1 | [T2] macOS versions on Linux: Sequoia PASS (15.8.3, golden `sequoia-2026-12-12`); Sonoma in progress | in progress | | 2026-12-12 |
 
 P4 output for P3 (J14, V2): every `/api/instances` item now carries `graphics` (`"reims-vgpu"` or `"vmware-svga"`, `graphics_for` of the instance's recorded macOS and `[runtime] graphics`, the value P1's start path sets); the other keys are beta.1's, unchanged. P3 B1's `versionBadge` reads it.
 

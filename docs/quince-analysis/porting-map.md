@@ -29,7 +29,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-compositor/` | delete | P0 | DirectComposition/DXGI `RootlessCompositor`; P3 Wayland client takes its role. `window_streamer.hpp` and `wsm_cli.cpp` include `wsm/compositor.hpp`: B3 must cut that include |
 | `src/wsm-services/` | delete | P0 | Win32 services, `ClipboardBridge`; P3 uses `wl-copy`/`wl-paste` |
 | `src/wsm-core/CMakeLists.txt` | port | P1 | Linux CMake build; P1 done K1 |
-| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4; P2 done A1 |
+| `src/wsm-core/include/wsm/api_client.hpp` | port | P1 | control plane client (Winsock → POSIX); P1 done A4; P2 done A1; P4 done C1 |
 | `src/wsm-core/include/wsm/api_listener.hpp` | port | P1 | who listens on the API port: process SID → uid from `/proc`; P1 done A4 |
 | `src/wsm-core/include/wsm/api_token.hpp` | port | P1 | token stored through `secret_file` (0600 file) instead of DPAPI; P1 done A3 |
 | `src/wsm-core/include/wsm/host_probe.hpp` | replace | P1 | WHPX/arm64 probe → KVM probe (`/dev/kvm` access), same module name; P1 done K2; P2 done F4 |
@@ -64,8 +64,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-guest/provision/wsm-offline-setup.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-pick-disk.sh` | builds | P0 | guest script |
 | `src/wsm-guest/provision/wsm-stage-installer.sh` | builds | P0 | guest script; P2 done P2-L114 (online mode) |
-| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6; P3 done D1 (Undo move offered while switching) |
-| `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks |
+| `src/wsm-manager/app.js` | port | P3 | WebView2 bridge → WebKitGTK; node tests run it unchanged in P0; app library API from P1 A6; P3 done D1 (Undo move offered while switching); P4 done V3 (new-instance form) |
+| `src/wsm-manager/index.html` | port | P3 | Windows wording and WebView2 hooks; P4 done V3 (new-instance form) |
 | `src/wsm-manager/setup.html` | builds | P0 | |
 | `src/wsm-manager/setup.js` | port | P3 | Windows drive/path wording; node tests run it unchanged in P0 |
 | `src/wsm-manager/styles.css` | port | P3 | Segoe UI Variable → Cantarell/Adwaita Sans (spec 5.4) |
@@ -102,7 +102,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/input_batches.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/input_map.hpp` | builds | P3 | P1 splits the pure types (`KeyboardMap`, `MacKey` helpers) into `keyboard_map.hpp` (builds, needed by `wsmac_config.hpp` and `wsmd_routes.hpp`); P3 W3 ported the evdev table (`evdev_to_qcode`), `KeyMapper`, `wheel_button` and the Wayland wheel path; no `<windows.h>` |
 | `src/wsm-runtime/include/wsm/instance_archive.hpp` | port | P4 | System32 `tar.exe` → system `tar`; P4 done A1 (`ArchiveMember`, `list_archive_verbose`, `archive_size_error`, `import_instance` gains `max_disk_bytes`) |
-| `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths |
+| `src/wsm-runtime/include/wsm/instance_snapshot.hpp` | port | P4 | qcow2 snapshots; Windows paths; P4 done A2 |
 | `src/wsm-runtime/include/wsm/interop.hpp` | port | P2 | allowlist `xdg-open`, `code` (spec 9); P2 done D1 (plan_interop with realpath containment, trusted_binary, ShowFolders/systemd-run launch) |
 | `src/wsm-runtime/include/wsm/interop_token.hpp` | builds | P1 | new in P1 G1: interop token moved from `interop.hpp`, `secret_file` Regenerate; P1 done G1 |
 | `src/wsm-runtime/include/wsm/job_runner.hpp` | builds | P0 | |
@@ -121,8 +121,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/reims_args.hpp` | builds | P0 | `reims_args.cpp` is the port; K5: `create_args` takes graphics and network |
 | `src/wsm-runtime/include/wsm/reims_contract.hpp` | builds | P0 | K5 adds `reims_catalog_has` |
 | `src/wsm-runtime/include/wsm/reims_registry.hpp` | builds | P0 | P4 done R1 (reims_registry_file, registry_vms) |
-| `src/wsm-runtime/include/wsm/reims_runner.hpp` | port | P1 | spawn with timeout and cancel; P1 done C1; P2 done P2-L120 |
-| `src/wsm-runtime/include/wsm/resource_change.hpp` | builds | P0 | |
+| `src/wsm-runtime/include/wsm/reims_runner.hpp` | port | P1 | spawn with timeout and cancel; P1 done C1; P2 done P2-L120; P4 done A1 |
+| `src/wsm-runtime/include/wsm/resource_change.hpp` | builds | P0 | P4 done X1 |
 | `src/wsm-runtime/include/wsm/runtime_desktop.hpp` | builds | P0 | |
 | `src/wsm-runtime/include/wsm/runtime_host.hpp` | port | P1 | backslash VM paths (`qemu_log_path`, `qmp_socket`). Compiles now; K1 set `qemu_log_path` to `<vm>/logs/qemu.log` (for `wsmac_gpu_choice_tests`); P1 done C1 |
 | `src/wsm-runtime/include/wsm/runtime_idle.hpp` | builds | P0 | P2 E2 adds runtime_busy (quinced's busy input, extra_busy) |
@@ -178,7 +178,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/http_server.cpp` | port | P1 | P1 done A4 |
 | `src/wsm-runtime/src/icon_png.cpp` | builds | P3 | new in P3 L2 (links zlib) |
 | `src/wsm-runtime/src/instance_archive.cpp` | port | P4 | P4 done A1 (built in quince-core: `/usr/bin/tar` and `sha256sum` through `run_reims`, pax export with SHA-256 sums, size, link and checksum checks on import, private clone keys); P4 done V2 |
-| `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | |
+| `src/wsm-runtime/src/instance_snapshot.cpp` | port | P4 | P4 done A2 |
 | `src/wsm-runtime/src/job_runner.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/keychain.cpp` | port | P2 | portable; in quince-core since P2 D1 (R1); X1 ports the verbs and routes; P2 done X1 |
 | `src/wsm-runtime/src/log_file.cpp` | builds | P2 | new in P2 sweep S2: `redact_log_line` out of `log_file.hpp` (keeps `<regex>` out of the header); P2 done S2 |
@@ -186,8 +186,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/port_forwarder.cpp` | port | P2 | P2 done E2 |
 | `src/wsm-runtime/src/provisioner.cpp` | port | P1 | P1 done C2; P1 done K5; P1 done A5a; P2 done P2-L120; P2 done P2-L114; P3 done D1 (a reims start takes the storage-move lock and refuses during a move) |
 | `src/wsm-runtime/src/reims_args.cpp` | port | P1 | XDG paths; P1 done K1; P1 done K5 |
-| `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1; P2 done P2-L120 |
-| `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | |
+| `src/wsm-runtime/src/reims_runner.cpp` | port | P1 | `spawn_owned` + `poll`, argv via `split_reims_args`; P1 done C1; P2 done P2-L120; P4 done A1 |
+| `src/wsm-runtime/src/resource_change.cpp` | builds | P0 | P4 done X1 |
 | `src/wsm-runtime/src/runtime_host.cpp` | port | P1 | `tool_path`, `/proc` RSS and meminfo, CLI-only `[runtime] graphics`; storage-move guard deferred to P3 D1; P1 done C1; P1 done K5; P2 done P2-L120; P3 done D1 (move_block_reason in ensure_running, set_resources, grow_disk); P4 done V2 |
 | `src/wsm-runtime/src/runtime_password.cpp` | port | P1 | DPAPI → `secret_file` 0600 file (spec 5.2); P1 done E2 |
 | `src/wsm-runtime/src/runtime_storage.cpp` | port | P1 | P1 done K2 |
@@ -218,18 +218,18 @@ P7 iOS, P8 release and packaging.
 | `src/wsmac-bench/include/wsmac_bench/stats.hpp` | builds | P0 | pure statistics; `wsmac_bench_tests` |
 | `src/wsmac-bench/main.cpp` | port | P5 | benchmark driver: DXGI, psapi, toolhelp → `/proc`, Wayland; rulings round 5: P5 H1 |
 | `src/wsmac-cli/CMakeLists.txt` | port | P0 | Linux CMake build; P2 done A1; P2 done A2; P2 done B2 (session.cpp built); P2 done C3 (cwd.cpp built); P2 done D3 (wsmacenv.cpp built) |
-| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1; P2 done P2SYNC (kDevtoolsWaitMs); P2 done FW |
-| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW |
-| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC; P2 done FW |
+| `src/wsmac-cli/include/wsmac/cli.hpp` | port | P2 | P2 done A2 (B2, C3, D3, F2 declarations still wide); P2 done B2 (session: StdFds, std::string argv, guest_running kept); P2 done C3 (resolve_guest_cwd takes the host cwd as std::string); P2 done D3 (quinceenv_vars, map_host_path); P2 done F1; P2 done F2; P2 done X1; P2 done P2SYNC (kDevtoolsWaitMs); P2 done FW; P4 done C1 |
+| `src/wsmac-cli/src/cli_args.cpp` | port | P2 | P2 done A2; P2 done F1; P2 done FW; P4 done C1 |
+| `src/wsmac-cli/src/cli_control.cpp` | port | P2 | P2 done A2; P2 done B3; P2 done F2; P2 done X1; P2 done X2; P2 done P2SYNC; P2 done FW; P4 done C1 |
 | `src/wsmac-cli/src/cwd.cpp` | port | P2 | realpath of the folder and the share roots, then host_to_guest; P2 done C3; P2 done D3 (map_host_path shared) |
 | `src/wsm-runtime/src/integrate.cpp` | port | P2 | Windows Terminal fragment -> `.desktop` launcher; Include line + Quince-owned `ssh_config`; poll relay; P2 done F2; P3 N3 moved it into quince-core for the SSH page (header `wsm/integrate.hpp`) |
-| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2; P2 done FW |
+| `src/wsmac-cli/src/main.cpp` | port | P2 | becomes `quince`; A1: kApiPort -> api_port(); P2 done A2 (control verbs; B2, F2, X1, X2 restore their branches); P2 done B2 (Run/Shell: run_guest, cwd ~ until C3); P2 done C3 (resolve_guest_cwd from current_path and current_shares); P2 done D3 (QUINCEENV into RemoteSpec::env); P2 done F1; P2 done F2; P2 done X1; P2 done X2; P2 done FW; P4 done C1 |
 | `src/wsmac-cli/src/remote_command.cpp` | port | P2 | PTY, pipes; in wsmac-cli-lib since A1 (tests: B1); P2 done B1; P2 done FW (quince: wrapper messages) |
 | `src/wsmac-cli/src/session.cpp` | port | P2 | system ssh via spawn_owned, self-pipe SIGINT/SIGTERM/SIGHUP, guest_exec stop and probe; P2 done B2 |
 | `src/wsmac-cli/src/wsmacenv.cpp` | port | P2 | QUINCEENV (names, /p /l via map_host_path); P2 done D3 |
 | `src/wsmac-cli/wsmac-version.rc.in` | delete | P0 | Windows version resource (beta.1) |
 | `tests/CMakeLists.txt` | port | P0 | register only the Linux-buildable tests; K1 registers its eight tests and `quince_asset_tree` |
-| `tests/fake_qemu_img.cpp` | port | P1 | P1 done C2 |
+| `tests/fake_qemu_img.cpp` | port | P1 | P1 done C2; P4 done A2 (`snapshot` verbs) |
 | `tests/fake_reims_ctl.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120; P3 done D2 (`usb`); P4 done R1 (`list --json` adds the names in the REIMS_CTL_CONFIG_DIR registry) |
 | `tests/fake_ssh.cpp` | port | P1 | P1 done C0 |
 | `tests/find-test-bash-tests.cmake` | delete | P0 | tests `find_test_bash.cmake` (delete) |
@@ -254,6 +254,7 @@ P7 iOS, P8 release and packaging.
 | `tests/js/fake_dom.js` | builds | P0 | |
 | `tests/js/instances_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/library_menu_test.js` | builds | P0 | passes under node on Linux |
+| `tests/js/new_instance_test.js` | port | P4 | P4 done V3 (the new-instance form) |
 | `tests/js/quit_notice_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_keyboard_test.js` | builds | P0 | passes under node on Linux |
 | `tests/js/settings_nav_test.js` | builds | P0 | passes under node on Linux |
@@ -336,7 +337,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_http_server_tests.cpp` | port | P1 | P1 done A4 |
 | `tests/wsmac_input_map_tests.cpp` | builds | P3 | P3 W3: registered, evdev and axis_value120 checks; K1 moved its pure `KeyboardMap` checks to `wsmac_keyboard_map_tests.cpp` |
 | `tests/wsmac_instance_archive_tests.cpp` | port | P4 | P4 done A1 (registered; hostile-archive cases) |
-| `tests/wsmac_instance_snapshot_tests.cpp` | port | P4 | |
+| `tests/wsmac_instance_snapshot_tests.cpp` | port | P4 | P4 done A2 (registered) |
 | `tests/wsmac_integrate_tests.cpp` | port | P2 | P2 done F2 |
 | `tests/wsmac_interop_tests.cpp` | port | P2 | P2 done D1 |
 | `tests/wsmac_job_runner_tests.cpp` | port | P1 | P1 done C3 |
@@ -354,7 +355,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_reims_args_tests.cpp` | port | P1 | P1 done K1; P1 done K5 |
 | `tests/wsmac_reims_runner_tests.cpp` | port | P1 | P1 done C1; P1 done K5; P2 done P2-L120; P4 done V2 |
 | `tests/wsmac_remote_command_tests.cpp` | port | P2 | P2 done B1 |
-| `tests/wsmac_resource_change_tests.cpp` | port | P4 | |
+| `tests/wsmac_resource_change_tests.cpp` | port | P4 | P4 done X1 (registered) |
 | `tests/wsmac_runtime_sockets_tests.cpp` | port | P1 | P1 done E4 |
 | `tests/wsmac_secret_tests.cpp` | port | P1 | 0600 secrets; P1 done A3 |
 | `tests/wsmac_session_tests.cpp` | port | P2 | forked-child signal tests (F-14); P2 done B2; P2 done P2SYNC (0.2.0 Windows probe dropped, n/a-Windows) |

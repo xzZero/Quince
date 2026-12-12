@@ -103,7 +103,7 @@ Task IDs match WSMac's where the work matches. Shipped code: WSMac `origin/relea
   - L-402: archive checksums show damage, not tampering; import only exports you trust (A1);
   - L-403: Sequoia and Sonoma run without reims Metal, on the fallback display (V2);
   - L-404: a clone keeps its source's macOS host name and serial (WSMac D-5, A1);
-  - L-405 onwards: T2 findings.
+  - L-406 onwards: T2 findings (L-405 is WSMac's devtools limit).
 
 ## Review Focus
 
