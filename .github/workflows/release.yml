@@ -3,8 +3,9 @@ name: Quince release
 # Builds the release assets and creates a DRAFT GitHub release; the owner reviews and publishes it (L-802: the
 # release is unsigned, users check SHA256SUMS). Never publishes, edits or un-drafts a release.
 # Assets: Quince-<v>-x86_64.AppImage, Quince-<v>-gpl-sources.tar.xz, SHA256SUMS-<v>.txt.
-# Job build (contents: read) builds and verifies; job release (contents: write) re-checks the assets with the
-# repo's scripts only and creates the draft. No build output and nothing from rustup, cargo or QEMU runs there.
+# Job build (contents: read) builds, verifies (verify-release.sh) and uploads the assets, and outputs the hash of
+# SHA256SUMS. Job release (contents: write) executes nothing from the artifact: it checks that hash and the sums
+# with coreutils, then creates the draft. Nothing from rustup, cargo, QEMU or the Quince build runs there.
 # QEMU is rebuilt with qemu-build.yml's line and must hash to packaging/qemu-manifest.json (qemu-gate.sh): the
 # bundled libraries and the Ubuntu source lock then come from this runner and the same apt snapshot.
 on:
@@ -35,6 +36,8 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      sums_sha256: ${{ steps.verify.outputs.sums_sha256 }}
+      lock_sha256: ${{ steps.verify.outputs.lock_sha256 }}
     env:
       RUSTUP_HOME: /home/runner/rustup
       CARGO_HOME: /home/runner/cargo
@@ -210,8 +213,15 @@ jobs:
           cat "SHA256SUMS-$VERSION.txt"
           ls -la
 
+      # Integrity across jobs: the release job compares the downloaded files with these hashes (job outputs).
       - name: Verify assets
-        run: packaging/verify-release.sh --dir dist --tag "v$VERSION"
+        id: verify
+        run: |
+          packaging/verify-release.sh --dir dist --tag "v$VERSION"
+          echo "sums_sha256=$(sha256sum "dist/SHA256SUMS-$VERSION.txt" | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+          if [[ -n ${RUNNER_LOCK:-} ]]; then
+            echo "lock_sha256=$(sha256sum "$RUNNER_TEMP/ubuntu-sources-runner.lock" | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+          fi
 
       # After verify (it allows only the three assets): the runner lock rides along when it differs.
       - name: Upload assets
@@ -236,6 +246,8 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.build.outputs.version }}
+      SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+      LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,23 +260,21 @@ jobs:
           name: quince-release-assets
           path: dl
 
-      # Only repo scripts and coreutils run here. The AppImage runtime is executed by verify-release.sh
-      # (--appimage-extract), so its first bytes must be the pinned upstream runtime first.
-      - name: Re-verify assets
+      # Executes nothing from the artifact: the build job verified it (verify-release.sh); here only its hashes
+      # are compared with the build job's outputs.
+      - name: Check assets
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "bad version '$VERSION'"; exit 1; }
+          [[ $SUMS_SHA256 =~ ^[0-9a-f]{64}$ && $(sha256sum "dl/SHA256SUMS-$VERSION.txt" | cut -d' ' -f1) == "$SUMS_SHA256" ]] \
+            || { echo "SHA256SUMS-$VERSION.txt is not the one the build job verified"; exit 1; }
           mkdir -p "$RUNNER_TEMP/extra"
-          if [[ -f dl/ubuntu-sources-runner.lock ]]; then
+          if [[ -n $LOCK_SHA256 || -e dl/ubuntu-sources-runner.lock ]]; then
+            [[ $LOCK_SHA256 =~ ^[0-9a-f]{64}$ && $(sha256sum dl/ubuntu-sources-runner.lock | cut -d' ' -f1) == "$LOCK_SHA256" ]] \
+              || { echo "ubuntu-sources-runner.lock is not the build job's"; exit 1; }
             mv dl/ubuntu-sources-runner.lock "$RUNNER_TEMP/extra/"
-            cp "$RUNNER_TEMP/extra/ubuntu-sources-runner.lock" packaging/ubuntu-sources.lock
           fi
           (cd dl && sha256sum --strict -c "SHA256SUMS-$VERSION.txt")
-          rt=$RUNNER_TEMP/runtime-x86_64
-          curl --fail --silent --show-error --location --proto '=https' --retry 3 -o "$rt" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-          pin=$(sed -n 's/^RUNTIME_SHA256=\([0-9a-f]\{64\}\)$/\1/p' packaging/build-appimage.sh)
-          [[ -n $pin && $(sha256sum "$rt" | cut -d' ' -f1) == "$pin" ]] || { echo "runtime-x86_64 is not the pinned one"; exit 1; }
-          cmp -n "$(stat -c %s "$rt")" "$rt" "dl/Quince-$VERSION-x86_64.AppImage" || { echo "the AppImage does not start with the pinned runtime"; exit 1; }
-          packaging/verify-release.sh --dir dl --tag "v$VERSION"
+          n=$(find dl -mindepth 1 | wc -l); [[ $n == 3 ]] || { echo "dl holds $n entries, not 3"; exit 1; }
 
       # Draft only: the owner reviews and publishes. --prerelease for any version with a "-".
       - name: Create draft release

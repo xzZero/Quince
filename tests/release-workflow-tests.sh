@@ -24,6 +24,7 @@ flat=$(grep -vE "^ *#" "$w" | sed -e :a -e "/\\\\$/N; s/\\\\\n *//; ta")
 rj=$(grep -n '^  release:$' "$w" | cut -d: -f1)
 [[ -n $rj ]] || { echo "FAIL no release job"; exit 1; }
 build=$(head -n $((rj - 1)) "$w" | grep -vE '^ *#') rel=$(tail -n +"$rj" "$w" | grep -vE '^ *#')
+relflat=$(sed -e :a -e "/\\\\$/N; s/\\\\\n *//; ta" <<<"$rel")   # continuation lines joined
 grep -q '^  build:$' <<<"$build" || fail "no build job"
 grep -q '^    needs: build$' <<<"$rel" || fail "release job does not need build"
 
@@ -48,8 +49,8 @@ n=$(grep -c 'uses: actions/checkout@' "$w")
 inrun=$(awk '
   inb && (/^ *$/ || match($0, /^ */) && RLENGTH > ind) { print; next }
   { inb = 0 }
-  /^ *run: *\|/ { inb = 1; match($0, /^ */); ind = RLENGTH; next }
-  /^ *run: / { print }' "$w")
+  /^ *(- )?run: *[|>]/ { inb = 1; match($0, /^ */); ind = RLENGTH; next }
+  /^ *(- )?run: / { print }' "$w")
 ! grep -qF '${{' <<<"$inrun" || fail "\${{ }} inside a run block"
 
 # Draft only: one gh release call, with --draft, and nothing that publishes, edits or pushes.
@@ -61,7 +62,12 @@ grep -q 'gh release create .*--target "$GITHUB_SHA" .*--notes-file "docs/release
 
 # The release job runs repo scripts only: nothing from rustup, cargo, QEMU or the Quince build.
 ! grep -qE 'rustup|cargo|CARGO_HOME|build-qemu-reims|qemu-gate|make-source-bundle|lock-ubuntu-sources|cmake|ctest|build-appimage.sh "' <<<"$rel" || fail "build code in the release job"
-grep -q 'sha256sum --strict -c' <<<"$rel" && grep -q 'verify-release.sh --dir' <<<"$rel" || fail "release job does not re-check the assets"
+# The release job executes nothing from the artifact: it compares hashes with the build job's outputs only.
+grep -q 'SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}' <<<"$rel" && grep -q '== "$SUMS_SHA256"' <<<"$rel" \
+  && grep -q 'sha256sum --strict -c' <<<"$rel" || fail "release job does not check the assets against the build job's hashes"
+grep -q 'sums_sha256: ${{ steps.verify.outputs.sums_sha256 }}' <<<"$build" || fail "build job does not output the SHA256SUMS hash"
+! grep -qE 'verify-release|appimage-extract|unsquashfs|chmod|(^ *\(? *|[;&|] *|\$\( *|(bash|sh|source|exec|env|xargs) +|\. +)"?(\./|dl/|\$RUNNER_TEMP/extra)' <<<"$relflat" \
+  || fail "the release job executes or verifies a file from the artifact"
 
 # The bundle: --release, never partial.
 grep -q 'make-source-bundle.sh .*--release' "$w" || fail "make-source-bundle without --release"
