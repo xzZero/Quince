@@ -41,7 +41,11 @@ jobs:
       - name: Install build dependencies from the Ubuntu snapshot
         run: |
           # Only the snapshot source stays: the runner's Microsoft, Azure CLI, Chrome and PPA sources go.
+          echo "apt sources and preferences before:"; ls -l /etc/apt/sources.list.d /etc/apt/preferences.d /etc/apt/preferences 2>&1 || true; apt-mark showhold || true
           sudo rm -f /etc/apt/sources.list.d/*
+          # A runner preference or hold could keep a PPA package as apt's candidate; none of it applies to the snapshot build.
+          sudo rm -rf /etc/apt/preferences.d/* /etc/apt/preferences
+          held=$(apt-mark showhold); if [[ -n $held ]]; then sudo apt-mark unhold $held; fi
           sudo tee /etc/apt/sources.list.d/ubuntu.sources >/dev/null <<'SRC'
           Types: deb
           URIs: http://archive.ubuntu.com/ubuntu/
@@ -58,9 +62,14 @@ jobs:
           # Allowlist: only lock, partial, auxfiles and the archive.ubuntu.com_ubuntu_dists_noble* lists of our own source (apt keeps the original names under Snapshot: enable).
           bash scripts/check-apt-snapshot.sh lists "$UBUNTU_SNAPSHOT"
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y $(cat scripts/build-deps-apt.txt)
-          # Preinstalled dependencies older than the snapshot come up to it; newer ones stay and fail the check (no downgrades).
+          # Preinstalled dependencies older than the snapshot come up to it.
           closure=$(bash scripts/check-apt-snapshot.sh closure scripts/build-deps-apt.txt)
           sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends $closure
+          # The runner image may ship newer packages (git from a PPA, ...): pin those to the snapshot candidate, downgrading.
+          pins=$(bash scripts/check-apt-snapshot.sh pins scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT")
+          echo "pinned to the snapshot: ${pins:-nothing}"
+          apt-cache -o APT::Snapshot="$UBUNTU_SNAPSHOT" policy git git-man
+          if [[ -n $pins ]]; then sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends --allow-downgrades $pins; fi
           # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
           bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
