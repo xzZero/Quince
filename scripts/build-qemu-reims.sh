@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Reproducible Linux KVM build of reims QEMU, reims-ctl and reims-util from the pins in
 # scripts/reims-pins.env, with exactly the patches in packaging/patches/QEMU-SOURCES.txt.
-#   scripts/build-qemu-reims.sh [--jobs N] [--check-sources]
+#   scripts/build-qemu-reims.sh [--jobs N] [--check-sources] [--sources-only]
+#   --sources-only: fetch and patch only the Rust trees (reims-vgpu, metal2vulkan, reims-util) into WORK and stop: release.yml
+#   reads their Cargo manifests for the GPL bundle and the lock while it uses the pinned QEMU build instead of rebuilding it.
 # Inputs (environment): RUSTUP_HOME and CARGO_HOME (under ~/Working_2, anywhere with CI=true),
 #   WORK (default build/qemu-reims-src; emptied at the start), OUT (default build/qemu-reims),
 #   REIMS_SRC / M2V_SRC / UTIL_SRC / QEMU_SRC: local clones to fetch from instead of GitHub
@@ -30,12 +32,13 @@ WORK_GIVEN="${WORK+1}"
 WORK="${WORK:-$REPO/build/qemu-reims-src}"
 OUT="${OUT:-$REPO/build/qemu-reims}"
 JOBS="$(nproc)"
-CHECK_ONLY=
+CHECK_ONLY= SOURCES_ONLY=
 while (( $# )); do
   case $1 in
     --jobs) JOBS=${2:?--jobs N}; shift 2 ;;
     --check-sources) CHECK_ONLY=1; shift ;;
-    *) die "usage: build-qemu-reims.sh [--jobs N] [--check-sources]" ;;
+    --sources-only) SOURCES_ONLY=1; shift ;;
+    *) die "usage: build-qemu-reims.sh [--jobs N] [--check-sources] [--sources-only]" ;;
   esac
 done
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "--jobs needs a positive number"
@@ -184,6 +187,12 @@ apply "$REIMS" "${REIMS_PATCHES[@]}" "${CTL_PATCHES[@]}"
   die "RUST_TOOLCHAIN differs from the channel in reims-vgpu's rust-toolchain.toml"
 ctl_util_rev=$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";.*/\1/p' "$REIMS/crates/reims-ctl/src/reims_util.rs")
 [[ $ctl_util_rev == "$UTIL_REV" ]] || die "UTIL_REV $UTIL_REV differs from reims-ctl's reims_util::REV $ctl_util_rev"
+
+if [[ -n $SOURCES_ONLY ]]; then
+  checkout "$WORK/reims-util" "${UTIL_SRC:-$UTIL_URL}" "$UTIL_REV"
+  say "sources only: $WORK"
+  exit 0
+fi
 
 # vendor/qemu: a clone of QEMU_SRC at QEMU_REV, or the submodule.
 QEMU="$REIMS/vendor/qemu"

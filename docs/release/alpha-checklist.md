@@ -26,6 +26,7 @@ This is the only list of owner steps; the gates below refer to it. Agents never 
       `bin/qemu-system-x86_64` from `SHA256SUMS`, `files` = every other `SHA256SUMS` line as `path: sha256`.
       `packaging/qemu-gate.sh --dir <extracted qemu-reims>` must print `qemu-gate: ok`.
    5. Guest-test that QEMU (gate 4's setup stick and audio checks).
+2a. **The pin is in the repo** (B3: runs 48933932501 and 48933950441, `qemu-system-x86_64` 92ac35b1...). `release.yml` does not rebuild QEMU: it downloads that run's artifact, which GitHub deletes on **2027-03-12** (90 days after the run). Cut the release before then, or re-pin as in step 2 (a matching pair; L-807 says builds can differ). HUMAN-QUEUE P8-A1.
 3. **Merge the pin** (commit `build(qemu): pin the reproducible runner build`, with the run ids and hashes in the body).
 4. **Tag** `v0.1.0-alpha.1` on the merged commit and push the tag.
 5. **`release.yml` makes the draft** (three assets). Nothing to do but wait; a failed run is gate 2's finding.
