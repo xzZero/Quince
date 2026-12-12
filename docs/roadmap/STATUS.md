@@ -103,6 +103,8 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | D2 | USB passthrough and the Devices page | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
 | P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
 | P3 | FR | Final whole-branch review (daemon, UI, desktop) and its fix wave | done | the fix commits after 88d92d6 on phase/P3-desktop | 2026-12-12 |
+| P3 | FR-M6 | Deviation: `quince-install.desktop` claims only `application/x-apple-diskimage` and `application/x-xar`; zip and tar were dropped, reversing plan round 6 I6, because "Open With" for every archive offered Quince (and could make it the default) even with file associations off | done | (fix wave) | 2026-12-12 |
+| P3 | FU-1 | Follow-up: the storage folder `/api/setup/storage` makes is still named `WSMac-Runtime` (wsmd_routes.cpp); kept, because existing installs use that name. Rename only with a migration | todo | | 2026-12-12 |
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
 | P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
 

@@ -1,6 +1,6 @@
 "use strict";
-// Quince library. Talks to quinced on the page origin (127.0.0.1, port from location.port). Never shows virtualization vocabulary to the user.
-const API = "http://127.0.0.1:" + location.port;
+// Quince library. Talks to quinced through the page origin: quince://app in quince-manager (its scheme handler adds the token), or quinced's own http://127.0.0.1:<port> in a browser. Never shows virtualization vocabulary to the user.
+const API = location.origin;
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const SYSTEM_APPS = [

@@ -88,6 +88,7 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
     }, 30s, true, false});
 
     // Checks a destination and starts the serial move job (202 with its id), or the refusal.
+    // shortcut: start_move's busy/running checks can race a setup or VM start while the folder dialog is open; move them into an exclusive re-check if it bites.
     const auto start_move = [&ctx, refuse, share_roots, protect, serial_controlled, running_here](const fs::path& dest) {
         const fs::path root(ctx.root);
         if (const auto running = running_here()) return refuse(409, one_vm_message(*running));

@@ -38,7 +38,7 @@ struct MaintenanceMark {
 // Marks vm and checks again, now under the mark, that it is not running and setup is not running
 // (the request's own checks were before the job). An error JSON, or nullopt to go on.
 std::optional<json> start_instance_job(WsmdContext& ctx, const VmPaths& vm, const MaintenanceMark& mark) {
-    if (!mark.ok()) return json{{"ok", false}, {"error", "WSMac couldn't mark " + vm.name + " as busy."}};
+    if (!mark.ok()) return json{{"ok", false}, {"error", "Quince couldn't mark " + vm.name + " as busy."}};
     if (setup_busy(ctx, vm)) return json{{"ok", false}, {"error", "macOS is still being set up."}};
     if (wsm::runtime::running_instance(ctx.root) == vm.name) return json{{"ok", false}, {"error", "Stop " + vm.name + " first."}};
     return std::nullopt;
@@ -51,7 +51,7 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // runtime\config\default-instance.
     r.add({"GET", "/api/instances", [&ctx](const HttpRequest& req, const json& j) {
         const auto failed = http_response(500, "Internal Server Error",
-                                          json{{"ok", false}, {"error", "WSMac couldn't list the macOS instances."}}.dump());
+                                          json{{"ok", false}, {"error", "Quince couldn't list the macOS instances."}}.dump());
         std::string out;
         if (!ctx.runtime.list_vms(out)) return failed;
         const auto at = out.find('[');   // reims-ctl may print notes before its JSON

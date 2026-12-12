@@ -539,5 +539,17 @@ function world(over = {}) {
   }
 
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
+
+  // ---- Final re-review: under quince-manager the page is quince://app (no port); every call stays on that origin ----
+  {
+    const urls = [];
+    const so = world();
+    const wo = load(file, { fetch: async (url, init = {}) => { urls.push(url); return so.fetch(url, init); },
+                            extra: { location: { origin: "quince://app", port: "", hash: "", href: "quince://app/" },
+                                     quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    await wo.ctx.refreshTheme(); await settle();
+    check(urls.length > 0 && urls.every((u) => u.startsWith("quince://app/api/")), "API calls go to quince://app/api/: " + urls.slice(0, 3));
+  }
   done("settings_pages_test");
 })().catch((e) => { console.error("settings_pages_test: " + (e && e.stack || e)); process.exit(1); });

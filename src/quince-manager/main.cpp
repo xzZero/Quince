@@ -209,6 +209,10 @@ void quit_quince() {
 
 // ---------- quince:// proxy ----------
 
+// No inline scripts in index.html or setup.html; inline styles (style="") are used. No frames, no objects.
+constexpr const char* kManagerCsp = "default-src quince:; connect-src quince:; img-src quince: data:; "
+                                    "style-src quince: 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'";
+
 struct Proxy {
     WebKitURISchemeRequest* request;   // kept alive by the GTask (its source object)
     std::string method, path, content_type, token;
@@ -258,6 +262,13 @@ void on_scheme(WebKitURISchemeRequest* request, gpointer) {
             WebKitURISchemeResponse* resp = webkit_uri_scheme_response_new(stream, static_cast<gint64>(body.size()));
             webkit_uri_scheme_response_set_status(resp, static_cast<guint>(status), nullptr);
             webkit_uri_scheme_response_set_content_type(resp, type.empty() ? "application/octet-stream" : type.c_str());
+            // The page loads, fetches and frames nothing outside quince:. A header, not a <meta>: the same
+            // pages served over http by quinced (a plain browser) keep working.
+            if (type.rfind("text/html", 0) == 0) {
+                SoupMessageHeaders* h = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+                soup_message_headers_append(h, "Content-Security-Policy", kManagerCsp);
+                webkit_uri_scheme_response_set_http_headers(resp, h);   // takes ownership
+            }
             webkit_uri_scheme_request_finish_with_response(p.request, resp);
             g_object_unref(resp);
             g_object_unref(stream);

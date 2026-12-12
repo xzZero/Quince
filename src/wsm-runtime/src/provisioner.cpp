@@ -480,7 +480,7 @@ bool Provisioner::recover_paused_setup_vm() {
     }
     log("setup runtime stopped (" + state + "); restarting the existing disk, attempt " + std::to_string(setup_crash_restarts_));
     if (reims("stop " + vm_ + " --force") != 0 || reims("start " + vm_) != 0)
-        fail("WSMac couldn't restart the stopped macOS runtime. Your installer and disk are preserved.");
+        fail("Quince couldn't restart the stopped macOS runtime. Your installer and disk are preserved.");
     return true;
 }
 
@@ -915,7 +915,7 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
     if (!open_recovery_terminal()) {
         // An already-installed macOS can finish booting while Recovery Terminal retries run.
         if (detect_installed_macos("post-terminal")) return true;
-        fail("WSMac couldn't take control of the macOS installer.");
+        fail("Quince couldn't take control of the macOS installer.");
         return false;
     }
     return true;
@@ -954,7 +954,7 @@ bool Provisioner::step_install() {
     // neither OpenCore, the installer nor the stick (wsm-pick-disk.sh, TD-18); only its output is
     // erased. If "Macintosh HD" already has the Install app (an interrupted earlier run), keep it.
     const auto disk_size = qcow2_virtual_size((fs::path(vm_dir_) / "disk.qcow2").string());
-    if (!disk_size) { fail("WSMac couldn't read the size of the macOS disk. Save a diagnostic report."); return false; }
+    if (!disk_size) { fail("Quince couldn't read the size of the macOS disk. Save a diagnostic report."); return false; }
     const std::string pick_disk = script_to_tmp("wsm-pick-disk.sh", stick);
     if (pick_disk.empty()) { fail("The disk selection script is missing. Repair the WSMac installation."); return false; }
     if (!guest_shell(
@@ -962,13 +962,13 @@ bool Provisioner::step_install() {
         "elif [ -e '/Volumes/Macintosh HD' ] || [ -e /Volumes/MacintoshHD ]; then false; else\n" +
         pick_disk + " &&\nT=$(sh /tmp/wsm-pick-disk.sh " + std::to_string(*disk_size) + ") && [ -n \"$T\" ] && "
         "diskutil eraseDisk APFS 'Macintosh HD' GPT \"$T\"; fi", "/tmp/wsm-disk.log")) {
-        fail("WSMac couldn't send the disk preparation command. Save a diagnostic report."); return false;
+        fail("Quince couldn't send the disk preparation command. Save a diagnostic report."); return false;
     }
     if (verdict(wait_s(180), "disk preparation", nullptr) != Verdict::Green) { fail("The disk for macOS couldn't be prepared."); return false; }
 
     // Resolve the verified target: a mounted, writable volume (never a bare directory on the
     // read-only Recovery root, which is what made the old script fail with //Install.XXXX).
-    if (!guest_shell(pick_target)) { fail("WSMac couldn't check the prepared disk. Save a diagnostic report."); return false; }
+    if (!guest_shell(pick_target)) { fail("Quince couldn't check the prepared disk. Save a diagnostic report."); return false; }
     if (verdict(60 * slow_, "disk selection", nullptr) != Verdict::Green) { fail("The prepared disk wasn't available to the installer."); return false; }
 
     const bool online = installer_online();
@@ -982,7 +982,7 @@ bool Provisioner::step_install() {
     if (!guest_shell("(\n" + pick_target + " &&\n" + stage_script +
                 " &&\n" + stage_installer_command(online) + "\n) > /tmp/wsm-copy.log 2>&1",
                 "/tmp/wsm-copy.log")) {
-        fail("WSMac couldn't send the installer copy command. Save a diagnostic report."); return false;
+        fail("Quince couldn't send the installer copy command. Save a diagnostic report."); return false;
     }
     // Stall watchdog (TD-15): the guest's disk I/O must keep moving; a copy that stopped fails in
     // minutes instead of waiting out the 2 h cap. No I/O counter at all never counts as a stall.
@@ -1031,7 +1031,7 @@ bool Provisioner::step_install() {
                 "[ -n \"$A\" ] && { \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\" || " +
                 copy_fallback + "; } > /tmp/wsm-install.log 2>&1",
                 "/tmp/wsm-install.log")) {
-        fail("WSMac couldn't start the macOS installation command. Save a diagnostic report."); return false;
+        fail("Quince couldn't start the macOS installation command. Save a diagnostic report."); return false;
     }
     std::ofstream((fs::path(vm_dir_) / "wsm-installing").string(), std::ios::binary) << "startosinstall launched\n";
     return true;
@@ -1265,7 +1265,7 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
         if (rc != 0 || !fs::exists(key.string() + ".pub", ec)) { err = "OpenSSH's ssh-keygen (/usr/bin/ssh-keygen) isn't available."; return false; }
     }
     // OpenSSH refuses a private key other accounts can read.
-    if (ssh_private_key_path(current()).empty()) { err = "WSMac couldn't protect its private SSH key."; return false; }
+    if (ssh_private_key_path(current()).empty()) { err = "Quince couldn't protect its private SSH key."; return false; }
     // The runtime account's password (only for auto-login; WSM itself logs in with the key).
     // Kept in a 0600 file (TD-10, E2); the payload below must hold it in plain text for Recovery.
     const auto stored_pw = wsm::core::read_secret_file(pwfile, wsm::core::SecretPolicy::Tighten);
@@ -1277,7 +1277,7 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
         static const char cs[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
         std::random_device rd;   // libstdc++: getrandom/rdrand, a CSPRNG
         for (int i = 0; i < 20; ++i) pw.push_back(cs[rd() % (sizeof(cs) - 1)]);
-        if (!wsm::core::write_secret_file(pwfile, pw)) { err = "WSMac couldn't save the runtime password."; return false; }
+        if (!wsm::core::write_secret_file(pwfile, pw)) { err = "Quince couldn't save the runtime password."; return false; }
     }
     // Plain text for Recovery, so private: a 0700 folder of 0600 files, removed after first boot.
     fs::remove_all(dir, ec);
@@ -1529,7 +1529,7 @@ bool Provisioner::step_first_boot_setup() {
     // force-stopping here avoids a 90 s ACPI timeout before Recovery starts.
     reims("stop " + vm_ + " --force");
     if (reims(set_extra_args(VmPaths{root_, vm_}, ExtraArgs{false, fs::path(dir), {}})) != 0) {
-        fail("WSMac couldn't attach its setup files to Recovery. Save a diagnostic report.");
+        fail("Quince couldn't attach its setup files to Recovery. Save a diagnostic report.");
         return false;
     }
     bool ok = boot_into_recovery();
@@ -1551,7 +1551,7 @@ bool Provisioner::step_first_boot_setup() {
              wait_verdict(this, dump, wait_s(300), nullptr) == Verdict::Green;
         if (!ok) err = "macOS couldn't be set up for Quince.";
     } else {
-        err = "WSMac couldn't start macOS's recovery system to finish the setup.";
+        err = "Quince couldn't start macOS's recovery system to finish the setup.";
     }
     // Shut Recovery down from the inside, so what the script wrote is on the disk (a forced
     // power-off right after it lost the new key and auto-login), then a normal start without
@@ -1583,11 +1583,11 @@ bool Provisioner::step_first_boot_setup() {
     set(ProvState::FirstBoot, 96, "Starting macOS", "First sign-in");
     // The SSH forward is present only when networking is enabled at the next boot.
     if (reims("set " + vm_ + " --network true") != 0) {
-        fail("WSMac couldn't enable the macOS runtime's network for first sign-in.");
+        fail("Quince couldn't enable the macOS runtime's network for first sign-in.");
         return false;
     }
     if (reims("set " + vm_ + " --audio true") != 0) {
-        fail("WSMac couldn't enable audio for the macOS runtime.");
+        fail("Quince couldn't enable audio for the macOS runtime.");
         return false;
     }
     if (!restart_vm()) { fail("macOS didn't start after setup."); return false; }
@@ -1789,7 +1789,7 @@ bool Provisioner::wait_for_first_sign_in() {
                 std::ofstream marker(restart_marker, std::ios::binary);
                 marker << (welcome_due ? "one graceful final-welcome restart\n" : "one graceful first-sign-in stall restart\n");
                 marker.close();
-                if (!marker) { fail("WSMac couldn't save its setup recovery state. Save a diagnostic report."); return false; }
+                if (!marker) { fail("Quince couldn't save its setup recovery state. Save a diagnostic report."); return false; }
                 restart_attempted = true;
                 welcome_since = -1;
                 ssh_stalled_since = -1;
@@ -1805,7 +1805,7 @@ bool Provisioner::wait_for_first_sign_in() {
         pause_ms(5000);
     }
     save_signin_screen();
-    fail("macOS started, but WSMac couldn't sign in to it.");
+    fail("macOS started, but Quince couldn't sign in to it.");
     return false;
 }
 
@@ -1959,7 +1959,7 @@ void Provisioner::run() {
         legacy_install_needs_resume(read_all((fs::path(root_) / "logs/provision.log.1").string()) + read_all((fs::path(root_) / "logs/provision.log").string()))) {
         std::ofstream marker((fs::path(vm_dir_) / "wsm-installing").string(), std::ios::binary);
         marker << "resuming installer launched by an older WSMac build\n"; marker.close();
-        if (!marker) { fail("WSMac couldn't save the existing installation's recovery state."); return; }
+        if (!marker) { fail("Quince couldn't save the existing installation's recovery state."); return; }
         log("retry: recovered an older installation checkpoint; preserving the existing disk instead of opening Recovery again");
     }
     if (fs::exists((fs::path(vm_dir_) / "wsm-installing").string()) && !vm_running()) {
