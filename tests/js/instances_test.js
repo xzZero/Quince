@@ -124,5 +124,15 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   await rt(w); await settle();
   check(!s.gets.includes("/api/instances"), "no list request off the page");
 
+  // ---- P6 U2: the runtime card names the instance in use; one instance hides the line ----
+  s = world({ active: "work" });
+  w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("rt-instance").textContent === "Instance: work" && !$("rt-instance").hidden, "runtime_card_names_instance: " + $("rt-instance").textContent);
+  s = world({ list: [world().list[0]] });
+  w = load(file, { fetch: s.fetch, hash: "#settings/general" }); $ = (id) => w.document.getElementById(id);
+  await settle(); await rt(w); await settle();
+  check($("rt-instance").hidden === true, "runtime_card_hides_single_instance");
+
   done("instances_test");
 })().catch((e) => { console.error(e); process.exit(1); });
