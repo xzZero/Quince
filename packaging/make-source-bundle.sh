@@ -274,7 +274,9 @@ while read -r n s; do
   cp "$root/packaging/patches/$n" "$st/patches/"
 done < <(jq -r '.patches[] | "\(.name) \(.sha256)"' "$root/packaging/qemu-manifest.json")
 [[ -n $(ls "$st/patches") ]] || die "the manifest lists no patches"
-cp "$root"/scripts/{build-qemu-reims.sh,reims-pins.env,cmake-sdl-wrapper.sh,build-deps-apt.txt} "$st/build/scripts/"
+cp "$root"/scripts/{build-qemu-reims.sh,reims-pins.env,cmake-sdl-wrapper.sh,build-deps-apt.txt,check-apt-snapshot.sh} "$st/build/scripts/"
+# How CI built the pinned QEMU (runner, apt snapshot, the build line).
+mkdir -p "$st/build/.github/workflows" && cp "$root/.github/workflows/qemu-build.yml" "$st/build/.github/workflows/"
 cp "$root/packaging/patches/QEMU-SOURCES.txt" "$st/build/packaging/patches/"
 if [[ -f $root/packaging/build-appimage.sh ]]; then cp "$root/packaging/build-appimage.sh" "$st/build/packaging/"
 else [[ -n $partial ]] || die "packaging/build-appimage.sh is missing (A1); QUINCE_BUNDLE_PARTIAL=1 to go on"; fi
@@ -351,7 +353,7 @@ source-map.txt maps every file under usr/lib/quince/ in the AppImage to its sour
 
 Build: the QEMU tree (qemu-system-x86_64, qemu-img, reims-vgpu-compile, reims-ctl, reims-util) is built from these
 archives and patches by build/scripts/build-qemu-reims.sh (pins in build/scripts/reims-pins.env; apt packages in
-build/scripts/build-deps-apt.txt) on a GitHub runner, .github/workflows/qemu-build.yml; packaging/qemu-manifest.json
+build/scripts/build-deps-apt.txt) on a GitHub runner, build/.github/workflows/qemu-build.yml; packaging/qemu-manifest.json
 pins the result. build/packaging/build-appimage.sh packs it.
 T
   [[ -z $partial ]] || echo "PARTIAL BUNDLE: made with QUINCE_BUNDLE_PARTIAL=1, not a release."

@@ -68,7 +68,7 @@ metal2vulkan, the firmware sources, the Rust crates, the Ubuntu source packages 
 and the AppImage runtime with the libfuse it links statically) is the release asset
 Quince-$ver-gpl-sources.tar.xz:
 https://github.com/xzZero/Quince/releases/download/v$ver/Quince-$ver-gpl-sources.tar.xz
-packaging/source-map.txt inside it maps every shipped file to its source. The runtime sources (type2-runtime at
+source-map.txt at its top level maps every shipped file to its source. The runtime sources (type2-runtime at
 the pinned runtime build, libfuse and squashfuse as it links them) and the steps to rebuild the runtime and
 relink libfuse are in its type2-runtime/ folder.
 G

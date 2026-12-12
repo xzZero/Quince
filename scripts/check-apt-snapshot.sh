@@ -58,6 +58,7 @@ case ${1:-} in
     # archive line has a snapshot line (the real fetch), so there are no more archive lines than snapshot lines.
     log=${2:?LOG}; id=${3:?ID}
     awk -v id="$id" '
+      /^(Err:[0-9]+ |E: |W: Failed)/ { print "apt reported a failure: " $0; bad = 1 }   # a source that failed to fetch
       /^(Get|Hit):[0-9]+ / {
         u = $2
         if (u == "http://archive.ubuntu.com/ubuntu") a++

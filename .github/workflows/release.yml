@@ -112,20 +112,14 @@ jobs:
           # Each listed package and its installed dependencies: Installed == Candidate, from the snapshot.
           bash scripts/check-apt-snapshot.sh packages scripts/build-deps-apt.txt "$UBUNTU_SNAPSHOT"
 
-      - name: Configure
-        run: cmake -S . -B build/quince -G Ninja -DQUINCE_DEV_ROOT="$GITHUB_WORKSPACE/.quince-dev"
-
-      - name: Build native targets
-        run: cmake --build build/quince
-
-      # Owner policy: the full suite, 100 %.
-      - name: Run headless tests
-        run: ctest --test-dir build/quince --output-on-failure --timeout 300
-
+      # rustup-init 1.29.3 by its published SHA-256 (static.rust-lang.org/rustup/archive/1.29.3/.../rustup-init.sha256),
+      # not a script piped from the network.
       - name: Install Rust
         run: |
-          set -o pipefail
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -sSf -o "$RUNNER_TEMP/rustup-init" https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init
+          echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  $RUNNER_TEMP/rustup-init" | sha256sum --strict -c
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain none
           "$CARGO_HOME/bin/rustup" toolchain install "$RUST_TOOLCHAIN" --profile minimal
 
       # Exactly qemu-build.yml's line (drift-checked).
@@ -138,6 +132,22 @@ jobs:
           cat build/qemu-reims/SHA256SUMS
           bash packaging/qemu-gate.sh --dir build/qemu-reims
           df -h /
+
+      # quince-manager's GTK/WebKit/Adwaita headers, after the ship gate: QEMU's SDL3 detects its backends from
+      # what is installed, so nothing beyond qemu-build.yml's set may exist while QEMU builds (the lint keeps the order).
+      - name: Install GUI build packages (snapshot)
+        run: sudo apt-get install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends libwebkitgtk-6.0-dev libadwaita-1-dev libgtk-4-dev zlib1g-dev openssh-client
+
+      # Release: the shipped binaries are the tested ones.
+      - name: Configure
+        run: cmake -S . -B build/quince -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUINCE_DEV_ROOT="$GITHUB_WORKSPACE/.quince-dev"
+
+      - name: Build native targets
+        run: cmake --build build/quince
+
+      # Owner policy: the full suite, 100 %.
+      - name: Run headless tests
+        run: ctest --test-dir build/quince --output-on-failure --timeout 300
 
       # appimagetool and runtime-x86_64 are "continuous" release assets (L-805): upstream may replace them, and a
       # hash that differs from build-appimage.sh's pin then fails here until the pins or the hosting change.
@@ -217,7 +227,7 @@ jobs:
       - name: Verify assets
         id: verify
         run: |
-          packaging/verify-release.sh --dir dist --tag "v$VERSION"
+          packaging/verify-release.sh --dir dist --tag "v$VERSION" --excludelist "$TOOLS/excludelist"
           echo "sums_sha256=$(sha256sum "dist/SHA256SUMS-$VERSION.txt" | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
           if [[ -n ${RUNNER_LOCK:-} ]]; then
             echo "lock_sha256=$(sha256sum "$RUNNER_TEMP/ubuntu-sources-runner.lock" | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"

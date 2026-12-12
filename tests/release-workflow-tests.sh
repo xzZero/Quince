@@ -10,8 +10,8 @@ fail() { echo "FAIL $*"; rc=1; }
 [[ -f $w ]] || { echo "FAIL $w missing"; exit 1; }
 
 # The step names, in this order (other steps may sit between them).
-names=("Check out source" "Resolve version" "Install build packages (snapshot)" "Configure" "Build native targets"
-  "Run headless tests" "Build patched QEMU" "QEMU ship gate" "Fetch pinned AppImage tools" "Lock Ubuntu sources"
+names=("Check out source" "Resolve version" "Install build packages (snapshot)" "Install Rust" "Build patched QEMU" "QEMU ship gate"
+  "Install GUI build packages (snapshot)" "Configure" "Build native targets" "Run headless tests" "Fetch pinned AppImage tools" "Lock Ubuntu sources"
   "Make GPL source bundle" "Build AppImage" "Write checksums" "Verify assets" "Create draft release")
 mapfile -t got < <(sed -n 's/^ *- name: //p' "$w")
 i=0
@@ -85,13 +85,26 @@ for x in g a l b s v u r; do [[ -n ${!x} ]] || fail "order: no line for $x"; don
 if [[ $rc == 0 ]]; then
   (( g < a && l < b && b < a && s < v && v < u && u < rj && rj < r )) || fail "order: gate $g, lock $l, bundle $b, AppImage $a, sums $s, verify $v, upload $u, release $r"
 fi
-grep -q 'verify-release.sh --dir dist --tag "v$VERSION"' "$w" || fail "verify-release does not check dist/"
+grep -q 'verify-release.sh --dir dist --tag "v$VERSION" --excludelist "$TOOLS/excludelist"' "$w" || fail "verify-release does not check dist/"
 
 # Drift: the QEMU build line and the apt snapshot block are the ones qemu-build.yml uses (WSMac A2-14).
 bl() { grep -E '^ +run: scripts/build-qemu-reims.sh' "$1"; }
 [[ -n $(bl "$q") && "$(bl "$w")" == "$(bl "$q")" ]] || fail "QEMU build line differs from qemu-build.yml"
 apt() { sed -n '/sudo rm -f \/etc\/apt\/sources.list.d\/\*/,/check-apt-snapshot.sh packages/p' "$1"; }
 [[ -n $(apt "$q") && "$(apt "$w")" == "$(apt "$q")" ]] || fail "apt snapshot block differs from qemu-build.yml"
+# C1: the GUI -dev packages are not in the shared block and are installed only after the ship gate (QEMU's SDL3
+# detects backends from what is installed), from the snapshot; Quince is configured after them, as Release (I1).
+gui=$(line 'libwebkitgtk-6.0-dev') cfg=$(line 'cmake -S . -B build/quince')
+for x in libwebkitgtk-6.0-dev libadwaita-1-dev libgtk-4-dev; do
+  ! grep -q -- "$x" <<<"$(apt "$w")" || fail "$x is in the shared apt block"
+  [[ $(line "$x") == "$gui" ]] || fail "$x is not installed by the GUI step"
+done
+[[ -n $gui && -n $cfg && -n $g ]] && (( g < gui && gui < cfg )) || fail "order: gate $g, GUI packages ${gui:-none}, configure ${cfg:-none}"
+grep -qE 'apt-get install --snapshot "\$UBUNTU_SNAPSHOT" .*libwebkitgtk-6.0-dev' "$w" || fail "the GUI packages are not from the snapshot"
+grep -qE 'cmake -S . -B build/quince .*-DCMAKE_BUILD_TYPE=Release' "$w" || fail "Quince is not configured as Release"
+# M2: rustup-init by a pinned SHA-256, never a script piped from the network.
+! grep -qE 'sh\.rustup\.rs|\| *sh( |$)' "$w" || fail "rustup is piped into sh"
+grep -qE '^ *echo "[0-9a-f]{64}  \$RUNNER_TEMP/rustup-init" \| sha256sum --strict -c$' "$w" || fail "rustup-init is not checked against a pinned SHA-256"
 grep -qx '      RUSTUP_HOME: /home/runner/rustup' "$w" && grep -qx '      CARGO_HOME: /home/runner/cargo' "$w" || fail "RUSTUP_HOME/CARGO_HOME differ from qemu-build.yml"
 
 exit $rc

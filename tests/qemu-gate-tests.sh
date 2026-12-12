@@ -77,6 +77,9 @@ grep -v snapshot.ubuntu.com $ul >$t/u2.log; bash $chk update-log $t/u2.log 20261
 { cat $ul; echo 'Get:11 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages [1401 kB]'; } >$t/u3.log; bash $chk update-log $t/u3.log 20261211T000000Z >/dev/null && fail "update-log: unpaired archive line accepted"
 { cat $ul; echo 'Get:11 http://azure.archive.ubuntu.com/ubuntu noble InRelease [256 kB]'; } >$t/u4.log; bash $chk update-log $t/u4.log 20261211T000000Z >/dev/null && fail "update-log: azure mirror line accepted"
 : >$t/u5.log; bash $chk update-log $t/u5.log 20261211T000000Z >/dev/null && fail "update-log: empty log accepted"
+for e in "Err:12 https://snapshot.ubuntu.com/ubuntu/20261211T000000Z noble-updates InRelease" "W: Failed to fetch https://snapshot.ubuntu.com/x" "E: Some index files failed to download."; do
+  { cat $ul; echo "$e"; } >$t/u6.log; bash $chk update-log $t/u6.log 20261211T000000Z >/dev/null && fail "update-log: failure line accepted: $e"
+done
 src=$(printf "x:\n  Installed: 2\n  Candidate: 2\n  Version table:\n *** 2 100\n        100 /var/lib/dpkg/status\n     1 500\n        500 http://a/ noble/main amd64 Packages\n")
 bash $chk policy-ok <<<"$src" && fail "policy: dpkg-status-only version accepted"
 bash $chk policy-ok <<<"${src/Candidate: 2/Candidate: 3}" && fail "policy: installed != candidate accepted"

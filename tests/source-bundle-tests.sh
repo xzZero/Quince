@@ -15,7 +15,8 @@ fx=$t/repo
 mkdir -p "$fx/packaging/patches" "$fx/scripts" "$t/cache/ubuntu-sources" "$t/libs"
 cp "$root"/packaging/{make-source-bundle.sh,lock-ubuntu-sources.sh,qemu-manifest.json,source-map.txt} "$fx/packaging/"
 cp "$root"/packaging/patches/* "$fx/packaging/patches/"
-cp "$root"/scripts/{reims-pins.env,build-qemu-reims.sh,cmake-sdl-wrapper.sh,build-deps-apt.txt} "$fx/scripts/"
+cp "$root"/scripts/{reims-pins.env,build-qemu-reims.sh,cmake-sdl-wrapper.sh,build-deps-apt.txt,check-apt-snapshot.sh} "$fx/scripts/"
+mkdir -p "$fx/.github/workflows"; cp "$root/.github/workflows/qemu-build.yml" "$fx/.github/workflows/"
 echo '#!/bin/sh' >"$fx/packaging/build-appimage.sh"
 mk=$fx/packaging/make-source-bundle.sh
 
@@ -72,7 +73,8 @@ run "$t/out2" --libs "$t/libs" || fail "second build: $(cat "$t/err")"
 x=$t/x; mkdir "$x"; tar -xJf "$(tb "$t/out1")" -C "$x" || fail "does not unpack"
 (cd "$x" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1) || fail "SHA256SUMS does not verify"
 for f in source-map.txt SOURCES.txt qemu-subprojects.tar.xz cargo-vendor.tar.xz build/scripts/build-qemu-reims.sh build/scripts/reims-pins.env \
-  build/scripts/cmake-sdl-wrapper.sh build/scripts/build-deps-apt.txt build/packaging/build-appimage.sh build/packaging/patches/QEMU-SOURCES.txt \
+  build/scripts/cmake-sdl-wrapper.sh build/scripts/build-deps-apt.txt build/scripts/check-apt-snapshot.sh build/.github/workflows/qemu-build.yml \
+  build/packaging/build-appimage.sh build/packaging/patches/QEMU-SOURCES.txt \
   ubuntu-sources/foo_1.0-1.dsc ubuntu-sources/foo_1.0.orig.tar.xz ubuntu-sources/foo_1.0-1.debian.tar.xz; do
   [[ -f $x/$f ]] || fail "bundle lacks $f"
 done
