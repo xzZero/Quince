@@ -96,6 +96,66 @@ static int run(const fs::path& root) {
     CHECK(!register_vm(reg, "copy-2", root / "a\"b", err) && slurp(reg) == after);
     CHECK(!register_vm(reg, "copy-2", root / "a'b", err) && slurp(reg) == after);
     CHECK(!register_vm(reg, "Bad", root / "x", err) && slurp(reg) == after);
+    // L-810: reims-ctl saves an empty registry as "vm = []"; a [[vm]] table after it is a duplicate key.
+    std::ofstream(reg, std::ios::binary | std::ios::trunc) << "vm = []\n";
+    CHECK(register_vm(reg, "copy-3", root / "vms/copy-3", err));
+    CHECK(slurp(reg) == "[[vm]]\nname = \"copy-3\"\ndir = '" + (root / "vms/copy-3").string() + "'\n");
+    // L-810 I1: a registry that exists but can't be read is refused and left as it is.
+    const std::string three = slurp(reg);
+    if (::getuid() != 0) {
+        fs::permissions(reg, fs::perms::none);
+        CHECK(!register_vm(reg, "copy-4", root / "vms/copy-4", err) && !err.empty());
+        fs::permissions(reg, fs::perms::owner_read | fs::perms::owner_write);
+        CHECK(slurp(reg) == three);
+    }
+    // Minor 4: the file's mode stays; a registry that is a symlink stays one, its target replaced; no temp file is left.
+    fs::permissions(reg, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read);
+    const fs::path link = root / "vms-link.toml";
+    fs::create_symlink(reg, link);
+    CHECK(register_vm(link, "copy-5", root / "vms/copy-5", err));
+    CHECK(fs::is_symlink(link) && mode_of(reg) == 0640 && slurp(reg).find("name = \"copy-5\"") != std::string::npos);
+    for (const auto& e : fs::directory_iterator(root)) CHECK(e.path().filename().string().find(".quince-") == std::string::npos);
+
+    // L-810 I2: the folder of an instance comes from Quince's own record, never from an unmarked registry entry.
+    {
+        const fs::path rc = root / "rc";
+        fs::create_directories(rc);
+        setenv("REIMS_CTL_CONFIG_DIR", rc.c_str(), 1);
+        const fs::path elsewhere = root / "elsewhere";
+        std::ofstream(rc / "vms.toml") << "[[vm]]\nname = \"ext-1\"\ndir = '" << elsewhere.string() << "'\n"
+                                       << "\n[[vm]]\nname = \"old-1\"\ndir = '" << elsewhere.string() << "'\n"
+                                       << "\n[[vm]]\nname = \"old-2\"\ndir = 'relative/dir'\n"
+                                       << "\n[[vm]]\nname = \"rec-1\"\ndir = '" << elsewhere.string() << "'\n";
+        const auto ext = *vm_paths(root, "ext-1");
+        CHECK(ext.vm_dir() == root / "runtime/reims-ctl/vms/ext-1" && instance_dir_conflict(ext).empty());   // unmarked: not followed
+        const auto old1 = *vm_paths(root, "old-1"), old2 = *vm_paths(root, "old-2");
+        CHECK(mark_in_place(old1, err) && mark_in_place(old2, err));   // marks from before the folder record ("1")
+        CHECK(old1.vm_dir() == elsewhere && instance_dir_conflict(old1).empty());   // falls back to an absolute entry
+        CHECK(old2.vm_dir() == root / "runtime/reims-ctl/vms/old-2");   // never a relative one
+        for (const char* bad : {"", "relative/dir\n"}) {   // an empty or relative record: as if there were none
+            std::ofstream(instance_dir_mark(old1), std::ios::trunc) << bad;
+            CHECK(old1.vm_dir() == elsewhere);
+        }
+        fs::remove(instance_dir_mark(old1));
+        const auto rec = *vm_paths(root, "rec-1");
+        CHECK(record_instance_dir(rec, elsewhere, err) && rec.vm_dir() == elsewhere && instance_dir_conflict(rec).empty());
+        CHECK(record_instance_dir(rec, root / "mine", err) && rec.vm_dir() == root / "mine");
+        CHECK(instance_dir_conflict(rec).find("Quince recorded " + (root / "mine").string()) != std::string::npos);   // mismatch: refused
+        CHECK(!record_instance_dir(rec, "relative", err) && rec.vm_dir() == root / "mine");
+        for (const auto& e : fs::directory_iterator(rec.config_dir())) CHECK(e.path().filename().string().find(".quince-") == std::string::npos);   // temp + rename
+        // Minor 6: an old mark whose registry can't be read counts as running (fail closed).
+        CHECK(!running_instance(root));
+        if (::getuid() != 0) {
+            fs::permissions(rc / "vms.toml", fs::perms::none);
+            const auto r = running_instance(root);
+            CHECK(r == std::optional<std::string>("old-1") || r == std::optional<std::string>("old-2"));
+            fs::permissions(rc / "vms.toml", fs::perms::owner_read | fs::perms::owner_write);
+        }
+        unsetenv("REIMS_CTL_CONFIG_DIR");
+        fs::remove_all(old1.config_dir());
+        fs::remove_all(old2.config_dir());
+        fs::remove_all(rec.config_dir());
+    }
 
     // members_exact: exactly the six, nothing outside the folder, no duplicate. Alpha T2: OVMF_CODE.fd
     // is one, since the imported vm.toml boots from it.

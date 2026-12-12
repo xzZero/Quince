@@ -10,6 +10,7 @@
 
 #include "wsm/macos_profile.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/reims_args.hpp"
 #include "wsm/reims_registry.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/ssh_port.hpp"
@@ -57,10 +58,12 @@ struct MaintenanceMark {
 
 // Marks vm and checks again, now under the mark, that it is not running and setup is not running
 // (the request's own checks were before the job). An error JSON, or nullopt to go on.
-std::optional<json> start_instance_job(WsmdContext& ctx, const VmPaths& vm, const MaintenanceMark& mark) {
+std::optional<json> start_instance_job(WsmdContext& ctx, const VmPaths& vm, const MaintenanceMark& mark, bool check_folder = true) {
     if (!mark.ok()) return json{{"ok", false}, {"error", "Quince couldn't mark " + vm.name + " as busy."}};
     if (setup_busy(ctx, vm)) return json{{"ok", false}, {"error", "macOS is still being set up."}};
     if (wsm::runtime::running_instance(ctx.root) == vm.name) return json{{"ok", false}, {"error", "Stop " + vm.name + " first."}};
+    // L-810: never work on one folder while reims-ctl records another (unregister goes on, keeping files).
+    if (const auto why = wsm::runtime::instance_dir_conflict(vm); check_folder && !why.empty()) return json{{"ok", false}, {"error", why}};
     return std::nullopt;
 }
 
@@ -223,13 +226,12 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // Appends the [[vm]] table, then reims-ctl must list it; otherwise the registry gets its old bytes back.
     const auto register_checked = [&ctx, known](const std::string& name, const std::filesystem::path& dir) {
         const auto reg = wsm::runtime::reims_registry_file();   // REIMS_CTL_CONFIG_DIR: quinced sets it for new installs
-        std::string before;
-        { std::ifstream f(reg, std::ios::binary); before.assign(std::istreambuf_iterator<char>(f), {}); }
-        std::string err;
-        if (!wsm::runtime::register_vm(reg, name, dir, err)) return json{{"ok", false}, {"error", err}};
+        std::string before, err;
+        if (!wsm::runtime::read_registry(reg, before, err) || !wsm::runtime::register_vm(reg, name, dir, err)) return json{{"ok", false}, {"error", err}};
         if (!known(name).listed) {
-            std::ofstream(reg, std::ios::binary | std::ios::trunc) << before;
-            return json{{"ok", false}, {"error", "reims-ctl didn't accept the imported instance."}};
+            const bool restored = wsm::runtime::write_registry(reg, before, err);   // atomic, as register_vm wrote it
+            return json{{"ok", false}, {"error", std::string("reims-ctl didn't accept the imported instance.") +
+                                                 (restored ? "" : " " + err + " Its entry for " + name + " is still there.")}};
         }
         return json{{"ok", true}, {"hint", "Run \"quince --repair " + name + "\" to set up its macOS account for Quince."}};
     };
@@ -239,14 +241,17 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                const std::string name = j.at("name").get<std::string>();
                const auto vm = *wsm::runtime::vm_paths(ctx.root, name);
                const MaintenanceMark mark(ctx.runtime, vm);   // security review DI2
-               if (auto refused = start_instance_job(ctx, vm, mark)) return wsm::http::json_response(200, *refused);
+               if (auto refused = start_instance_job(ctx, vm, mark, false)) return wsm::http::json_response(200, *refused);
                std::string out;
                // reims-ctl deletes the VM folder (only one holding vm.toml); never our own recursive delete of it.
                // An instance registered in place keeps its folder: it is the user's (security review L4).
-               if (ctx.runtime.reims_command(wsm::runtime::unregister_args(vm), &out) != 0)
+               // L-810: also when reims-ctl records another folder than Quince did: neither is deleted.
+               const bool conflict = !wsm::runtime::instance_dir_conflict(vm).empty();
+               if (ctx.runtime.reims_command(conflict ? wsm::runtime::delete_args(vm, true) : wsm::runtime::unregister_args(vm), &out) != 0)
                    return wsm::http::json_response(200, json{{"ok", false}, {"error", "reims-ctl couldn't delete " + name + "."}});
                std::error_code ec;
                std::filesystem::remove(wsm::runtime::in_place_mark(vm), ec);
+               std::filesystem::remove(wsm::runtime::instance_dir_mark(vm), ec);
                if (!vm.is_default()) std::filesystem::remove_all(vm.config_dir(), ec);   // Quince's own per-instance folder
                if (wsm::runtime::default_instance(ctx.root) == name) {   // the last instance (checked before): back to setup
                    std::filesystem::remove(vm.ready_marker(), ec);
@@ -313,6 +318,10 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return [&ctx, known, fail_with, name_of, path_of, in_place, move_wait,
                 job = serial_job(ctx, fixed_kind("instance"), [&ctx, in_place, path_of, register_checked](const HttpRequest& req, const json& j) {
                     const std::string name = j.at("name").get<std::string>();
+                    // L-810: the name isn't registered (checked before), so a folder record left by a crash is stale:
+                    // it must not become this import's default folder.
+                    std::error_code dec;
+                    std::filesystem::remove(wsm::runtime::instance_dir_mark(*wsm::runtime::vm_paths(ctx.root, name)), dec);
                     const auto dir = path_of(j, "dir").value_or(wsm::runtime::vm_paths(ctx.root, name)->vm_dir());
                     std::string err;
                     const RunTool tool = qemu_img_tool(ctx, std::chrono::minutes(2));
@@ -340,10 +349,14 @@ void register_instance_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         std::filesystem::create_directories(vm.config_dir(), mec);
                         std::ofstream(vm.config_dir() / "macos") << macos << "\n";
                     }
-                    json result = register_checked(name, dir);
+                    // L-810: a folder other than vms/<name> is recorded before it is registered; vm_dir() reads it.
+                    const bool own_folder = dir != std::filesystem::path(ctx.root) / "runtime" / "reims-ctl" / "vms" / name;
+                    json result = own_folder && !wsm::runtime::record_instance_dir(vm, dir, err) ? json{{"ok", false}, {"error", err}}
+                                                                                                  : register_checked(name, dir);
                     if (!result.value("ok", false)) {   // M7 (A1 review): nothing of the failed import stays (I1: nor its config folder)
                         std::error_code ec;
                         if (!keep_record) std::filesystem::remove(vm.config_dir() / "macos", ec);
+                        std::filesystem::remove(wsm::runtime::instance_dir_mark(vm), ec);
                         if (in_place) {
                             std::filesystem::remove(wsm::runtime::in_place_mark(vm), ec);
                         } else {   // import_instance's own cleanup: the six members, then dir if now empty

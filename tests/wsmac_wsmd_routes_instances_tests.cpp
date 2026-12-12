@@ -8,8 +8,10 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_link.hpp"
+#include "wsm/instance_archive.hpp"
 #include "wsm/macos_profile.hpp"
 #include "wsm/product.hpp"
+#include "wsm/reims_registry.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/storage_move.hpp"
@@ -424,6 +426,59 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         std::ofstream(base / "config" / "quince" / "quince.conf") << "[runtime]\ngraphics = vmware-svga\n";
         CHECK(graphics_of("quince-default") == "vmware-svga/tahoe");
         fs::remove(base / "config" / "quince" / "quince.conf");
+    }
+    {   // L-810 (P8 smoke): an instance in place outside vms/ is found in its own folder, not vms/<name>.
+        const fs::path dir = base / "in-place";
+        const auto inp = *wsm::runtime::vm_paths(root_path, "inp-1");
+        CHECK(inp.vm_dir() == dir && !fs::exists(vms / "inp-1"));
+        std::string err;
+        wsm::runtime::RuntimeHost host(root);
+        CHECK(host.select(inp, err) && host.status().state != wsm::runtime::RtState::NotInstalled);
+        wsm::runtime::set_active_instance(wsm::product::kVmName);   // select set it for this process
+        std::ofstream(dir / "qemu.pid") << getpid() << "\n";   // live: the one-VM rule sees it
+        CHECK(wsm::runtime::running_instance(root_path) == std::optional<std::string>("inp-1"));
+        fs::remove(dir / "qemu.pid");
+        // I2: a tar imported into another folder reads as installed there too.
+        const fs::path custom = base / "custom" / "imp-c";
+        CHECK(job_ok(post("/api/instances/import", json{{"name", "imp-c"}, {"file", e_tar.string()}, {"dir", custom.string()}}.dump())));
+        const auto impc = *wsm::runtime::vm_paths(root_path, "imp-c");
+        CHECK(impc.vm_dir() == custom && fs::exists(custom / "vm.toml") && !fs::exists(vms / "imp-c"));
+        CHECK(host.select(impc, err) && host.status().state != wsm::runtime::RtState::NotInstalled);
+        wsm::runtime::set_active_instance(wsm::product::kVmName);
+        // I2: when Quince's record and reims-ctl's registry disagree, instance jobs and the start are refused.
+        CHECK(wsm::runtime::record_instance_dir(inp, base / "not-this", err));
+        const auto snap = post("/api/instances/snapshot", R"({"name":"inp-1","snapshot":"s1","action":"create"})");
+        CHECK(snap.status == 202 && wait_for(snap).at("result").value("error", "").find("Quince recorded") != std::string::npos);
+        CHECK(host.select(inp, err) && !host.ensure_running(err) && err.find("Quince recorded") != std::string::npos);
+        wsm::runtime::set_active_instance(wsm::product::kVmName);
+        CHECK(wsm::runtime::record_instance_dir(inp, dir, err));
+        // Unregister every registered instance: reims-ctl then saves "vm = []", and the next import in
+        // place must still register (it failed with "duplicate key").
+        for (const auto& [name, d] : wsm::runtime::registry_vms(rc / "vms.toml"))
+            CHECK(job_ok(post("/api/instances/unregister", json{{"name", name}}.dump())));
+        CHECK(slurp(rc / "vms.toml") == "vm = []\n");
+        // In place: --keep-files, so the user's files stay; the tar import's folder goes with it.
+        CHECK(slurp(bin / "calls.log").find("delete inp-1 --keep-files --yes\n") != std::string::npos && fs::exists(dir / "vm.toml"));
+        CHECK(slurp(bin / "calls.log").find("delete imp-c --yes\n") != std::string::npos && !fs::exists(custom));
+        CHECK(!fs::exists(wsm::runtime::instance_dir_mark(impc)) && !fs::exists(wsm::runtime::instance_dir_mark(inp)));
+        CHECK(job_ok(post("/api/instances/import-in-place", json{{"name", "inp-1"}, {"dir", dir.string()}}.dump())));
+        CHECK(wsm::runtime::vm_paths(root_path, "inp-1")->vm_dir() == dir);
+        // Follow-up 1: a folder record left by a crash never becomes a new import's folder.
+        const auto impd = *wsm::runtime::vm_paths(root_path, "imp-d");
+        CHECK(wsm::runtime::record_instance_dir(impd, base / "stale", err));
+        CHECK(job_ok(post("/api/instances/import", json{{"name", "imp-d"}, {"file", e_tar.string()}}.dump())));
+        CHECK(impd.vm_dir() == vms / "imp-d" && fs::exists(vms / "imp-d" / "vm.toml") && !fs::exists(wsm::runtime::instance_dir_mark(impd)));
+        // Follow-up 3: a registration reims-ctl doesn't list, whose rollback can't be written, says so.
+        if (::getuid() != 0) {
+            std::ofstream(bin / "list-locks") << "inp-lk\n";
+            const fs::path lk = base / "in-place-lk";
+            make_vm(lk, "inp-lk", 54401);
+            const auto r = post("/api/instances/import-in-place", json{{"name", "inp-lk"}, {"dir", lk.string()}}.dump());
+            const std::string why = r.status == 202 ? wait_for(r).at("result").value("error", "") : "";
+            fs::permissions(rc, fs::perms::owner_all);
+            fs::remove(bin / "list-locks");
+            CHECK(why.find("reims-ctl didn't accept") != std::string::npos && why.find("Its entry for inp-lk is still there.") != std::string::npos);
+        }
     }
     return 0;
 }

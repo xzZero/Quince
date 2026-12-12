@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -30,11 +32,11 @@ inline std::filesystem::path reims_registry_file() {
     return cfg.empty() ? cfg : cfg / "reims-ctl" / "vms.toml";
 }
 
-// The (name, dir) of each [[vm]] table of a registry file; empty when it is missing.
+// The (name, dir) of each [[vm]] table of a registry's text; registry_vms reads the file (empty when missing).
 // shortcut: a TOML basic string's escapes (\" or \\ in a path) are not decoded; upgrade if reims-ctl writes them.
-inline std::vector<std::pair<std::string, std::filesystem::path>> registry_vms(const std::filesystem::path& file) {
+inline std::vector<std::pair<std::string, std::filesystem::path>> registry_vms_text(const std::string& text) {
     std::vector<std::pair<std::string, std::filesystem::path>> out;
-    std::ifstream in(file);
+    std::istringstream in(text);
     std::string name, dir;
     const auto flush = [&] { if (!name.empty() && !dir.empty()) out.emplace_back(name, dir); name.clear(); dir.clear(); };
     const auto value = [](const std::string& line) {   // "key = 'x'" or "key = \"x\"" -> x
@@ -53,5 +55,9 @@ inline std::vector<std::pair<std::string, std::filesystem::path>> registry_vms(c
     }
     flush();
     return out;
+}
+inline std::vector<std::pair<std::string, std::filesystem::path>> registry_vms(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    return registry_vms_text(std::string(std::istreambuf_iterator<char>(in), {}));
 }
 }

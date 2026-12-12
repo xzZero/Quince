@@ -163,6 +163,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return true;
     };
     auto st = status();
+    if (err = instance_dir_conflict(current()); !err.empty()) return false;   // L-810: reims-ctl would start another folder
     if (st.state == RtState::NotInstalled) { err = "The macOS runtime isn't installed."; return false; }
     // Setup drives the runtime itself (stops, boots Recovery, restarts): never start it alongside
     // (two QEMUs on one disk) or change its options meanwhile.
