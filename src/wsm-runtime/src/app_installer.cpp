@@ -296,7 +296,7 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
             const bool walked = snapshot_tree(held, before);
             SpawnOptions o;
             o.stdio = {held, -1, -1};
-            const pid_t pid = made < 0 || name.find('\n') != std::string::npos
+            const pid_t pid = made < 0 || !walked || name.find('\n') != std::string::npos
                                   ? -1
                                   : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", "/proc/self/fd/0",
                                                  "--transform", "s|^\\.|./" + esc + "|S", "."}, o);
