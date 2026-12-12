@@ -304,6 +304,20 @@ static int run(const fs::path& root) {
         for (const auto& [n, h] : want) CHECK(sums.at(n) == h);
         CHECK(slurp(d / "disk.qcow2") == qcow2() + "disk");
         fs::remove_all(d);
+        // More data than listed: the last member listed one byte short.
+        auto shorter = members;
+        shorter.back().size -= 1;
+        fs::create_directories(d);
+        CHECK(!extract_members(tar, d, shorter, want, sums, err) && err == "The export is damaged: it holds more data than listed.");
+        fs::remove_all(d);
+        // tar fails after all the listed data: a tar without wsmac-instance.json (tar is asked for all six).
+        const fs::path five = root / "five.tar";
+        CHECK(run_tar({"-cf", five.string(), "-C", dir.string(), "disk.qcow2", "opencore.qcow2", "OVMF_CODE.fd", "OVMF_VARS.fd", "vm.toml"}, err));
+        CHECK(list_archive_verbose(five, members, err) && members.size() == 5);
+        fs::create_directories(d);
+        CHECK(!extract_members(five, d, members, {}, sums, err));
+        CHECK(err.rfind("tar failed: ", 0) == 0 && err.find("wsmac-instance.json") != std::string::npos);
+        fs::remove_all(d);
         // A cut-off export (a third of its bytes, mid-block) is refused before anything is written.
         const fs::path cut = root / "cut.tar";
         std::ofstream(cut, std::ios::binary) << slurp(tar).substr(0, fs::file_size(tar) / 3);
