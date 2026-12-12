@@ -1384,7 +1384,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         while (!app.empty() && (app.back() == '\r' || app.back() == '\n' || app.back() == ' ')) app.pop_back();
         // start_builtin also answers 0 for a bad path: check it first, so 409 only means busy.
         if (!is_guest_app_path(app)) return wsm::http::json_response(400, {{"ok", false}, {"error", "Choose an app in /Applications or /System/Applications."}});
-        uint64_t job = ctx.installer.start_builtin(app, true);
+        uint64_t job = ctx.installer.start_builtin(app, true, true);
         resp = http_response(job ? 200 : 409, job ? "OK" : "Conflict",
                              job ? "{\"ok\":true,\"job\":" + std::to_string(job) + "}"
                                  : std::string("{\"ok\":false,\"error\":\"Quince is busy adding another app. Try again when it finishes.\"}"));

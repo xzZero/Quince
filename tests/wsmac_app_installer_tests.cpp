@@ -260,6 +260,30 @@ static int run(const fs::path& tmp) {
         CHECK(text.find("Contents/Info.plist") != std::string::npos);   // the tar went over stdin
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
     }
+    {   // L2: the app sync never brings back a hidden app; an explicit user add does (and unhides it).
+        const fs::path hf = root / "runtime/config/hidden-apps.txt";
+        std::ofstream(hf) << "com.example.Hidden\ncom.example.Other\n";
+        const std::string hid = "APP com.example.Hidden\tHidden\t1\t/Applications/Hidden.app\t/x.png\n";
+        setenv("WSMAC_FAKE_SSH_STDOUT", hid.c_str(), 1);
+        installed.clear();
+        AppBundleInfo h;
+        CHECK(installer.start_builtin("/Applications/Hidden.app", false) != 0);   // the sync
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installer.status().error.find("Couldn't add") == 0 && installed.empty());
+        CHECK(!registry.find("com.example.Hidden", h) && !fs::exists(app_icon_file(root.string(), "com.example.Hidden", ".png")));
+        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);   // the guest answers with another app only
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installed.empty() && !registry.find("com.example.Hidden", h));
+        CHECK(installer.start_builtin("/Applications/Hidden.app", true, true) != 0);   // the user adds it back
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(installer.status().ok && registry.find("com.example.Hidden", h));
+        CHECK(slurp(hf) == "com.example.Other\n");
+        fs::remove(hf);   // no hidden file: nothing is skipped
+        setenv("WSMAC_FAKE_SSH_STDOUT", "APP com.example.Wanted\tWanted\t1\t/Applications/Wanted.app\t/x.png\n", 1);
+        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(installer.status().ok && registry.find("com.example.Wanted", h));
+    }
     {   // guest_copy_to refuses a remote path outside the allowed set; guest_copy_from keeps a bounded copy.
         const int fd = ::open((S / "x.zip").c_str(), O_RDONLY | O_CLOEXEC);
         CHECK(!guest_copy_to(g, fd, "../x", 1000) && !guest_copy_to(g, fd, "a/../../x", 1000));

@@ -154,16 +154,16 @@ uint64_t AppInstaller::start(const InstallSource& src, bool open_after, bool acc
     const uint64_t job = begin(src.display_name, open_after, accept_xcode_license, ios_platform);
     if (!job) return 0;
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, src, std::string(), open_after, accept_xcode_license, ios_platform);
+    worker_ = std::thread(&AppInstaller::run, this, src, std::string(), open_after, accept_xcode_license, ios_platform, true);
     return job;
 }
 
-uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
+uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after, bool user) {
     if (!is_guest_app_path(a)) return 0;
     const uint64_t job = begin(guest_app_name(a), open_after, true, false);
     if (!job) return 0;
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, InstallSource{}, a, open_after, true, false);
+    worker_ = std::thread(&AppInstaller::run, this, InstallSource{}, a, open_after, true, false, user);
     return job;
 }
 
@@ -197,7 +197,7 @@ void AppInstaller::fail(const std::string& error) {
     st_.error = error;
 }
 
-void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform) {
+void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform, bool user) {
     struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
     std::error_code ec;
 
@@ -274,6 +274,8 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
                 if (f.size() < 5) return;
                 // The id becomes a file name: anything but a valid bundle id is dropped here.
                 if (!valid_bundle_id(f[0])) { std::cerr << "[apps] skipped an APP line with an invalid bundle id\n"; return; }
+                // L2: a builtin run adds only the app it was started for, whatever else the guest prints.
+                if (!builtin.empty() && f[3] != builtin) { std::cerr << "[apps] skipped an APP line the builtin run did not ask for\n"; return; }
                 found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
@@ -288,7 +290,23 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
     set(85, "Adding to the library");
     fs::create_directories(fs::path(root_) / "runtime" / "apps" / "icons", ec);
     std::vector<std::string> ids, names;
+    // L2: hidden-apps.txt (removed apps) is read under registry_mu_, the lock /api/apps/remove writes it under (L-105).
+    // A guest-driven run (the app sync) never brings back a hidden app; an explicit user action unhides it.
+    const fs::path hidden_file = fs::path(root_) / "runtime" / "config" / "hidden-apps.txt";
+    const auto hidden_lines = [&] {
+        std::vector<std::string> v;
+        std::ifstream in(hidden_file);
+        for (std::string l; std::getline(in, l);) if (!l.empty()) v.push_back(l);
+        return v;
+    };
+    const auto hidden_listed = [&](const std::string& id) { const auto v = hidden_lines(); return std::find(v.begin(), v.end(), id) != v.end(); };
+    const auto unhide = [&](const std::string& id) {
+        std::string text;
+        for (const auto& l : hidden_lines()) if (l != id) text += l + "\n";
+        wsm::core::write_secret_file(hidden_file, text);
+    };
     for (const auto& a : found) {
+        if (!user) { std::lock_guard<std::mutex> lk(registry_mu_); if (hidden_listed(a.id)) continue; }   // before the icon is copied
         const std::string png = app_icon_file(root_, a.id, ".png");
         // Checked before it replaces the icon, so a non-PNG never sits at the served path.
         const std::string fresh = png + ".new";
@@ -304,12 +322,17 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
         info.arch = BinaryArch::Universal;
         {
             std::lock_guard<std::mutex> lk(registry_mu_);
+            if (hidden_listed(a.id)) {
+                if (!user) { fs::remove(png, ec); continue; }   // raced with a removal: leave nothing behind
+                unhide(a.id);
+            }
             registry_.upsert(info);
             registry_.save();
         }
         ids.push_back(a.id);
         names.push_back(a.name);
     }
+    if (ids.empty()) { fail(std::string(builtin.empty() ? "Couldn't install " : "Couldn't add ") + what + ": it was removed from the library."); return; }
     {
         std::lock_guard<std::mutex> lk(mu_);
         st_.app_ids = ids;

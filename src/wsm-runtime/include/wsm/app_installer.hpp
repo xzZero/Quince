@@ -96,7 +96,8 @@ public:
     uint64_t start(const InstallSource& src, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
     // Adds an app that ships with macOS (e.g. "/Applications/Safari.app") to the library:
     // nothing is copied, only its icon and library entry are made.
-    uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
+    // user: an explicit user action (it unhides the app); false for the background app sync.
+    uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true, bool user = false);
     InstallStatus status() const;
     bool busy() const { return busy_.load(); }
     std::string status_json() const;
@@ -107,7 +108,7 @@ public:
 
 private:
     uint64_t begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform);
-    void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform);
+    void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform, bool user);
     void set(int percent, const std::string& stage);
     void fail(const std::string& error);
 
