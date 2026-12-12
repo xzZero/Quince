@@ -38,6 +38,7 @@ add_library(quince-core STATIC
     src/vm_toml.cpp
     src/webdav_server.cpp
     src/wsmd_routes.cpp
+    src/wsmd_routes_instances.cpp
     src/wsmd_routes_interop.cpp
     src/wsmd_routes_storage.cpp
 )

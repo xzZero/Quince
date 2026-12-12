@@ -7,6 +7,7 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_link.hpp"
+#include "wsm/instance_snapshot.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/job_runner.hpp"
 #include "wsm/keyboard_map.hpp"
@@ -90,6 +91,9 @@ struct WsmdContext {
     std::function<bool(bool)> file_associations;
     std::function<std::string()> pick_app;         // POST /api/dialog/pick-app; default: "" (cancelled); quinced: portal_pick
     std::string usb_sysfs = "/sys";                // P3 D2: where /api/usb/* read bus/usb/devices and class/net; tests use a fake tree
+    // P4 R1: qemu-img for the instances group (export, import, snapshot, clone). Empty (default):
+    // the bundled qemu-img (wsm::core::tool_path) through run_reims; tests stand in for it.
+    RunTool qemu_img;
 };
 
 // The Display setting (runtime/config/ui-scale): "auto" or a percentage 100..300 in steps of 25.
@@ -118,5 +122,7 @@ bool auto_start_enabled(WsmdContext& ctx);
 void register_interop_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 // P3 W7: app windows, the stream and the UI settings (wsmd_routes_desktop.cpp, in quince-wayland).
 void register_desktop_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
+// P4 R1: /api/instances* (wsmd_routes_instances.cpp); register_wsmd_routes calls it.
+void register_instance_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 
 } // namespace wsm::runtime
