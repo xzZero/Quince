@@ -55,9 +55,6 @@ struct ParseResult { Options opt; std::string error; };   // error non-empty = u
 
 ParseResult parse_args(const std::vector<std::string>& argv);   // argv[0] excluded
 
-// The verbs whose quinced routes (instances, USB, storage and disk) come in P4: the option to
-// name in "<verb> is available in a later Quince release (P4).", main exits 2. nullopt: available.
-std::optional<std::string> later_release_verb(const Options&);
 
 // The guest user for run/shell: -u if given, else user.default when it is not "wsm" (the ssh login user), else none.
 std::optional<std::string> effective_user(const Options& o, const wsm::runtime::WsmacConfig& cfg);

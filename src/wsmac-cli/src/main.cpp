@@ -111,10 +111,6 @@ int main(int argc, char** argv) {
         std::cerr << "quince: " << parsed.error << "\nRun 'quince --help' for usage.\n";
         return 2;
     }
-    if (const auto later = wsmac::later_release_verb(parsed.opt)) {   // nothing is started for them
-        std::cerr << "quince: " << *later << " is available in a later Quince release (P4).\n";
-        return 2;
-    }
     const Verb verb = parsed.opt.verb;
     const uint16_t port = wsm::core::api_port();
     const bool install = verb == Verb::Install;
