@@ -2155,9 +2155,18 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, -ev.delta_y);
     // One queued item per wheel message and direction; the input thread merges notches into few HID reports.
     const bool natural = natural_scroll_.load();
-    for (const auto [n, b] : {std::pair{steps.y, wheel_button(true, steps.y, natural)},
-                              std::pair{steps.x, wheel_button(false, steps.x, natural)}}) {
-        if (n == 0) continue;
+    // N1b (experimental): sideways as Shift + vertical wheel (no AC Pan), with a Shift of its own
+    // only when none is held already. Off: wheel-left/right as before, which the tablet drops.
+    const bool shift_wheel = steps.x != 0 && horizontal_scroll_.load();
+    bool add_shift = false;
+    if (shift_wheel) {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        add_shift = !held_keys_.count("shift") && !held_keys_.count("shift_r");
+    }
+    const auto send = [&](int n, const char* b, bool shifted) {
+        if (n == 0) return;
+        const std::string shift = "E{\"type\":\"key\",\"data\":{\"down\":%,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        if (shifted) queue_events(std::string(shift).replace(shift.find('%'), 1, "true"));
         std::string events = "W";
         for (int i = 0; i < std::abs(n); ++i) {
             if (i) events += ',';
@@ -2165,7 +2174,10 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
                       "\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"" + b + "\"}}";
         }
         queue_events(events);
-    }
+        if (shifted) queue_events(std::string(shift).replace(shift.find('%'), 1, "false"));
+    };
+    send(steps.y, wheel_button(true, steps.y, natural), false);
+    send(steps.x, shift_wheel ? horizontal_wheel(steps.x, natural).button : wheel_button(false, steps.x, natural), add_shift);
     return true;
 }
 

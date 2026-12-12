@@ -426,6 +426,43 @@ void test_vnc_frames_and_qmp_input() {
         CHECK(scroll(0, -1.0f));
         CHECK(qmp_has("\"button\":\"wheel-up\""));   // natural: the Wayland sign as it comes
         ws.set_natural_scroll(false);
+        // N1b ([experimental] horizontalScroll): a horizontal step goes as Shift + the vertical
+        // button (the usb-tablet has no AC Pan); off (above), wheel-right as before.
+        ws.set_horizontal_scroll(true);
+        const auto order = [&](std::vector<std::string> want) {   // each piece in a later QMP line, in order
+            return wait_until([&] {
+                std::lock_guard<std::mutex> l(qmu);
+                size_t at = 0;
+                for (const auto& w : want) {
+                    while (at < qmp_lines.size() && qmp_lines[at].find(w) == std::string::npos) ++at;
+                    if (at++ >= qmp_lines.size()) return false;
+                }
+                return true;
+            }, 5000);
+        };
+        const std::string shift_down = "\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"";
+        const std::string shift_up = "\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"";
+        CHECK(scroll(1.0f, 0));
+        CHECK(order({shift_down, "\"button\":\"wheel-up\"", shift_up}));
+        {
+            std::lock_guard<std::mutex> l(qmu);
+            CHECK(std::none_of(qmp_lines.begin(), qmp_lines.end(), [](const std::string& s) { return s.find("wheel-right") != std::string::npos; }));
+        }
+        CHECK(scroll(-1.0f, 0));
+        CHECK(order({shift_down, "\"button\":\"wheel-down\"", shift_up}));
+        wsm::proto::InputKeyEvent sk{};   // Shift already held: no Shift of its own, and it stays down
+        sk.window_id = WindowStreamer::kIdBase | 7; sk.evdev_code = KEY_RIGHTSHIFT; sk.pressed = 1;
+        CHECK(ws.on_key(sk));
+        CHECK(qmp_has("\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift_r\""));
+        CHECK(scroll(1.0f, 0));
+        CHECK(qmp_has("\"button\":\"wheel-up\""));
+        {
+            std::lock_guard<std::mutex> l(qmu);
+            CHECK(std::none_of(qmp_lines.begin(), qmp_lines.end(), [](const std::string& s) { return s.find("\"data\":\"shift") != std::string::npos; }));
+        }
+        sk.pressed = 0;
+        CHECK(ws.on_key(sk));
+        ws.set_horizontal_scroll(false);
         // Through the host's pointer, button and scroll events, then hold a key and a button into stop().
         wsm::desktop::HostEvents hp;
         ws.bind_input(hp);

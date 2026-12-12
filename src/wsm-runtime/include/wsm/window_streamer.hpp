@@ -254,6 +254,8 @@ public:
     // Natural (true) or traditional (false, the default) vertical wheel direction from now on. Nothing calls it yet: the
     // config key and the Manager select (beta.1 B-6) are not ported; the owner decides whether they come.
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
+    // [experimental] horizontalScroll (P6 N1b; off by default): horizontal steps as Shift + vertical wheel.
+    void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
     // The host's events (pointer, button, scroll, key, focus, configure, close) call the on_* members
     // below; W7 hands the filled HostEvents to WaylandHost::connect. Called on the Wayland thread:
     // nothing here waits on the guest (input is queued, guest commands run on helpers).
@@ -513,6 +515,7 @@ private:
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
+    std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
