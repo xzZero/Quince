@@ -646,7 +646,7 @@ void test_title_hit_and_rules() {
     CHECK(ui_scale_setting(1.75) == 1.75f && ui_scale_setting(2.5) == 2.5f && ui_scale_setting(1.0) == 1.0f);
     CHECK(!ui_scale_setting(1.1) && !ui_scale_setting(0.75) && !ui_scale_setting(2.75) && !ui_scale_setting(-1));
 
-    MenuBarHover h;   // L-306: 300 ms in the strip shows it; 1 s after leaving both hides it
+    MenuBarHover h;   // L-334: 300 ms in the strip shows it; 1 s after leaving both hides it
     CHECK(!h.update(true, false, false, 1000));
     CHECK(!h.update(true, false, false, 1299));
     CHECK(h.update(true, false, false, 1300));
@@ -871,7 +871,7 @@ void test_title_bar_close_and_scale() {
     press(300, 8);
     CHECK(has(sink.calls(), "move " + std::to_string(id)));
     CHECK(!screen->sent("\"button\":\"left\"", 300));
-    // Yellow: minimised on the desktop, not in macOS (L-302). Green: maximised.
+    // Yellow: minimised on the desktop, not in macOS (L-330). Green: maximised.
     press(49, 26);
     CHECK(has(sink.calls(), "state " + std::to_string(id) + " minimized"));
     press(72, 26);

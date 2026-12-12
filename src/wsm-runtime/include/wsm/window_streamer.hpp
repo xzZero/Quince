@@ -10,7 +10,7 @@
 //   - Input: pointer and key events on those windows are mapped back to runtime screen
 //     coordinates and injected over QMP (input-send-event), so the app receives them as HID input.
 // Limits (honest): windows that overlap inside the runtime show whatever is on top there; titles
-// are app names (L-303); the macOS menu bar shows as a popup on a title-bar hover (L-306).
+// are app names (L-331); the macOS menu bar shows as a popup on a title-bar hover (L-334).
 #include "wsm/input_map.hpp"
 #include "wsm/guest_link.hpp"
 #include "wsm/guest_ssh.hpp"
@@ -206,7 +206,7 @@ inline std::optional<float> ui_scale_setting(double v) {
     return static_cast<float>(v);
 }
 
-// The menu bar's hover rule (L-306): shown once the pointer has rested 300 ms in the focused
+// The menu bar's hover rule (L-334): shown once the pointer has rested 300 ms in the focused
 // window's top 8 points; hidden 1 s after it left both that strip and the bar (and its menus).
 struct MenuBarHover {
     int64_t strip_since = 0, last_over = 0;

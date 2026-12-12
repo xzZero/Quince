@@ -1382,7 +1382,7 @@ async function refreshInstances(focusName) {
   if (el) (el.disabled ? document.getElementById(keep.replace(/^make-default-/, "instance-")) : el).focus();
 }
 
-// Picking a version shows its Metal note (L-312) before anything else; setting up a new instance is P4 V2.
+// Picking a version shows its Metal note (L-340) before anything else; setting up a new instance is P4 V2.
 function pickVersion(x) {
   $("version-note").hidden = x.graphics !== "vmware-svga";
   $("version-note").textContent = NO_METAL;

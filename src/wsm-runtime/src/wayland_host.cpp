@@ -1001,7 +1001,7 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
     }
     im->efd = UniqueFd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     if (im->efd.v < 0) return nullptr;
-    // The theme's "default" pointer (L-307: not macOS's cursor shape).
+    // The theme's "default" pointer (L-335: not macOS's cursor shape).
     const char* size_env = std::getenv("XCURSOR_SIZE");
     int size = size_env ? std::atoi(size_env) : 0;
     im->ctheme.reset(wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), size > 0 && size <= 256 ? size : 24, im->shm.get()));

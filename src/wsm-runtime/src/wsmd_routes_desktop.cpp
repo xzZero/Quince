@@ -445,7 +445,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const bool running = ctx.runtime.pid() != 0;
             std::string out;
             const int rc = ctx.runtime.reims_command("usb " + vm + (add ? " --add " : " --remove ") + row->arg, &out);
-            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-310), or
+            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-338), or
             // QMP failed now: then the attach is not done, and nothing may stay armed (review I1, I2).
             std::string why;
             for (const auto& [marker, say] : std::vector<std::pair<std::string, std::string>>{

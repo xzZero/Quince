@@ -1492,11 +1492,11 @@ void WindowStreamer::apply_window_list(const std::vector<GuestWinInfo>& list, bo
 }
 
 
-// Caller holds mu_. App-layer windows are toplevels with the app's id and name (L-303: the
+// Caller holds mu_. App-layer windows are toplevels with the app's id and name (L-331: the
 // owner, not the window's own title); a modal panel (layer 8) names its app's front window as
 // parent. Menus and popovers are popups of popup_parent at their offset from it, and are not
 // shown without one. The menu bar (menubar_loop) is a popup above its window; its menus hang
-// from it, and neither shows while the bar is hidden (L-306).
+// from it, and neither shows while the bar is hidden (L-334).
 void WindowStreamer::sync_host_window(GuestWin& g) {
     // Wayland gives clients no global position: the offset only keeps moves and fits consistent.
     pid_offset_.emplace(g.pid, std::make_pair(0, 0));
@@ -2115,7 +2115,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
         if (hit == TitleHit::Caption || hit == TitleHit::Minimize || hit == TitleHit::Zoom) {
             suppressed_buttons_.fetch_or(bit);
             if (hit == TitleHit::Caption) sink_.move_by_user(ev.window_id);   // the host owns the position
-            else if (hit == TitleHit::Minimize) sink_.set_state(ev.window_id, desktop::WinState::Minimized);   // L-302
+            else if (hit == TitleHit::Minimize) sink_.set_state(ev.window_id, desktop::WinState::Minimized);   // L-330
             else {
                 bool maximized;
                 { std::lock_guard<std::mutex> lk(mu_); maximized = host_fullscreen_.count(g.wid) > 0; }
@@ -2305,7 +2305,7 @@ void WindowStreamer::debug_key(const std::string& q) {
 
 // Caller holds mu_. w x h (guest points) for g, kept on the runtime's screen below its menu bar.
 // shortcut: a desktop size larger than the guest screen is capped, so a maximized surface can stay
-// smaller than GNOME's configure (Mutter accepts it; L-314); a bigger guest screen would fix it.
+// smaller than GNOME's configure (Mutter accepts it; L-341); a bigger guest screen would fix it.
 WindowStreamer::Place WindowStreamer::fit_place(const GuestWin& g, int w, int h) const {
     const int top = menubar_h_ > 0 ? menubar_h_ : 30;
     Place p;
@@ -2500,7 +2500,7 @@ void WindowStreamer::fit_offscreen_windows() {
 
 
 // The app's menu bar (cut from the runtime's own bar, so clicks open the real macOS menus) as a
-// popup above the focused app window (L-306). Wayland gives no global pointer position, so the
+// popup above the focused app window (L-334). Wayland gives no global pointer position, so the
 // space above the window that beta.1 watched becomes the window's own top 8 points (MenuBarHover).
 void WindowStreamer::menubar_loop() {
     int64_t last_fit = 0;

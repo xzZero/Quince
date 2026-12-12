@@ -71,6 +71,8 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-manager/styles.css` | port | P3 | Segoe UI Variable → Cantarell/Adwaita Sans (spec 5.4) |
 | `src/wsm-manager/wsm.png` | replace | P3 | done in M2: `src/wsm-manager/quince.png` (128 px export of `assets/icons/quince.svg`) |
 | `src/wsm-manager/quince.png` | builds | P3 | new in M2: the Quince icon, 128 px |
+| `tools/render-icons.cpp` | builds | P3 | new in M2: `quince-render-icons <svg> <out dir>` (CMake target, `EXCLUDE_FROM_ALL`, gdk-pixbuf), run by hand when `assets/icons/quince.svg` changes |
+| `assets/icons/` | builds | P3 | new in M2: `quince.svg` and its `hicolor/<n>x<n>/apps/quince.png` exports (16 to 512 px), committed |
 | `src/wsm-proto/CMakeLists.txt` | builds | P0 | |
 | `src/wsm-proto/include/wsm/protocol.hpp` | builds | P0 | |
 | `src/wsm-runtime/CMakeLists.txt` | port | P0 | Linux CMake build; drop `wsm.rc`, manifest, updater, manager launcher; K1 adds `vm_paths.cpp`, `reims_args.cpp`, links `wsm-core`, `Threads::Threads` |

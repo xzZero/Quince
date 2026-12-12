@@ -82,26 +82,27 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P3 | W0 | Wayland build, lazy display, headless children | done | 255665c..2532e1d | 2026-12-11 |
 | P3 | W1 | `WaylandHost` (replaces `RootlessCompositor`) | done | e2ee4dc..897396f | 2026-12-11 |
 | P3 | W2 | `WindowStreamer` on Linux | done | 2532e1d..f9fda25 | 2026-12-11 |
-| P3 | W3 | Keyboard, pointer and scroll input; Keyboard settings | in_progress | f9fda25..9e915dd (re-review) | 2026-12-11 |
-| P3 | W4 | Window behaviour: focus, resize, minimise, close, popups, menu bar, scale | in_progress | 619abfc..53a1725 (fix round) | 2026-12-11 |
-| P3 | W5 | Clipboard both ways | todo | | 2026-12-11 |
-| P3 | W6 | Files dropped on a Mac window | todo | | 2026-12-11 |
-| P3 | W7 | Desktop routes and `quinced` wiring; CLI-only and no-display behaviour | todo | | 2026-12-11 |
-| P3 | L1 | `.desktop` launchers in step with the app registry | todo | | 2026-12-11 |
-| P3 | L2 | App icons from the guest into hicolor | todo | | 2026-12-11 |
-| P3 | L3 | Document types for "Open With" | todo | | 2026-12-11 |
-| P3 | L4 | `quince-launch` | todo | | 2026-12-11 |
-| P3 | M1 | `quince-manager` host (C++, WebKitGTK 6, libadwaita); single instance and the L-326 quit race | todo | | 2026-12-11 |
-| P3 | M2 | Quince theme from Orchard, and the icon set | todo | | 2026-12-11 |
-| P3 | M3 | Manager wording and bridge for Linux; library pin | todo | | 2026-12-11 |
-| P3 | B1 | macOS version and GPU badge; macOS versions per instance in Settings | todo | | 2026-12-11 |
-| P3 | G1 | Settings: General, Resources, GPU, Sharing, Interop, Developer, About; `quince --config`; `docs/settings.md` | todo | | 2026-12-11 |
-| P3 | N1 | Network and Ports pages; forwarding rules | todo | | 2026-12-11 |
-| P3 | N2 | Proxy page and GNOME proxy settings | todo | | 2026-12-11 |
-| P3 | N3 | SSH page (WSL-style `ssh quince-guest`) | todo | | 2026-12-11 |
-| P3 | D1 | Storage page: location move, disk size, free up space | todo | | 2026-12-11 |
-| P3 | D2 | USB passthrough and the Devices page | todo | | 2026-12-11 |
+| P3 | W3 | Keyboard, pointer and scroll input; Keyboard settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W4 | Window behaviour: focus, resize, minimise, close, popups, menu bar, scale | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W5 | Clipboard both ways | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W6 | Files dropped on a Mac window | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | W7 | Desktop routes and `quinced` wiring; CLI-only and no-display behaviour | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L1 | `.desktop` launchers in step with the app registry | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L2 | App icons from the guest into hicolor | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L3 | Document types for "Open With" | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | L4 | `quince-launch` | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M1 | `quince-manager` host (C++, WebKitGTK 6, libadwaita); single instance and the L-326 quit race | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M2 | Quince theme from Orchard, and the icon set | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | M3 | Manager wording and bridge for Linux; library pin | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | B1 | macOS version and GPU badge; macOS versions per instance in Settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | G1 | Settings: General, Resources, GPU, Sharing, Interop, Developer, About; `quince --config`; `docs/settings.md` | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N1 | Network and Ports pages; forwarding rules | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N2 | Proxy page and GNOME proxy settings | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | N3 | SSH page (WSL-style `ssh quince-guest`) | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | D1 | Storage page: location move, disk size, free up space | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
+| P3 | D2 | USB passthrough and the Devices page | done | merged into phase/P3-desktop by 88d92d6 (115/115 tests) | 2026-12-12 |
 | P3 | V1 | [T2] Done-when on GNOME, in parallel lanes | todo | | 2026-12-11 |
+| P3 | FR | Final whole-branch review (daemon, UI, desktop) and its fix wave | done | the fix commits after 88d92d6 on phase/P3-desktop | 2026-12-12 |
 | P3 | Z1 | Phase close | todo | | 2026-12-11 |
 | P4 | V2 | new-instance form in Settings (draft removed from P3 B1; must check existing instances and reset the licence tick) | todo | | 2026-12-11 |
 

@@ -562,7 +562,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         CHECK(log().find("usb " + vm + " --remove 3-2\n") != std::string::npos);
         fs::remove(listing);
 
-        // I1: a failed attach takes the saved choice back: this user can't open the device (L-310),
+        // I1: a failed attach takes the saved choice back: this user can't open the device (L-338),
         // QMP failed now (I2: never "applies now"), or reims-ctl failed.
         for (const std::string& says : {std::string("quince-default: Apple iPhone can't be the guest's: you can't open /dev/bus/usb/003/005: add yourself to kvm\n"),
                                         std::string("quince-default: Apple iPhone is the guest's from its next start; attaching it now failed: device busy\n"),
