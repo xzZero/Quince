@@ -91,7 +91,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P8 | W1 | Release workflow | done | 927f8a4..927e881 | 2026-12-12 |
 | P8 | D1 | Release checklist and notes | done | dcf0b5a..93d70ba | 2026-12-12 |
 | P8 | Z1 | Local dry run, clean-system tests, report, PR | done (Z1(b) pending owner, HUMAN-QUEUE P8-Z1b) | 90b13db..HEAD | 2026-12-12 |
-| P8 | Z2 | Downloaded-draft gates (after the owner's tag) | todo | - | 2026-12-11 |
+| P8 | Z2 | Downloaded-draft gates | done (beta.1 and beta.2 published 2026-12-12; beta.2 gates in docs/release/0.1.0-beta.2-checklist.md) | - | 2026-12-12 |
 | P5 | S0 | Phase start, inputs checked | done (T1), except wsmac_storage_move_tests and wsmac_wsmd_routes_tests: timed out or failed under host load 17, re-run on a quiet host owned by P5-Z1 | 6706aed | 2026-12-12 |
 | P5 | Q1 | Quit verb and `POST /api/quit` (ported in P1/P2, T1 done; T2 in H1 Step 7 and Z1) | T1 pending the same re-run (Z1) | 6706aed | 2026-12-12 |
 | P5 | W1 | Sleep ledger (ported in P1, T1 done; T2 in W2 Step 8, deferred) | done (T1) | 6706aed | 2026-12-12 |
@@ -152,7 +152,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P6 | X0 | [T2] Text channel spike | dropped (owner 2026-12-12: N2b is the design; latency from its log line in the owner session) | - | 2026-12-12 |
 | P6 | G2 | Fractional scaling: `wp_fractional_scale_v1` per window, the pointer loaded at the host scale and shown through a viewport (sharp at 125-200 %), `host_scale` in `/api/stream/windows`; pointer mapping unchanged (logical / ui_scale). Behind `[experimental] fractionalScale` (off by default: it changes the pointer at 200 %); Mac window rendering unchanged | done (T1; not verified on a real VM; T2 pending (queued): one owner session, 150 % only) | (this commit) | 2026-12-12 |
 | P6 | UI-9 | Keyboard-only pass of the Manager | todo | - | 2026-12-12 |
-| P6 | N4 | [T2/T3] Input matrix (US, German) | todo | - | 2026-12-12 |
+| P6 | N4 | [T2/T3] Input matrix (US, German) | done (owner 20-minute session passed 2026-12-12: US and German typing with textInput, 150 % with fractionalScale) | - | 2026-12-12 |
 | P6 | Z1 | Report, PR | todo | - | 2026-12-12 |
 | P6 | U4 | Setup error, diagnostics export | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
 | P6 | U5 | Force quit | done (T1; T2 cut, owner 2026-12-12) | beta.1 import | 2026-12-12 |
