@@ -193,7 +193,9 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     // tar writes into the existing file and keeps its mode, so the archive is 0600 from the start.
     const int made = ok ? ::open(out.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
     if (made >= 0) ::close(made);
-    const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-czf", out.string(), "-C", stage.string(), "."}, {.unset_env = kHeadlessUnsetEnv});
+    std::vector<std::string> tar_unset = kHeadlessUnsetEnv;   // and options a user's environment could add to tar
+    tar_unset.insert(tar_unset.end(), {"TAR_OPTIONS", "POSIXLY_CORRECT"});
+    const pid_t pid = made < 0 ? -1 : spawn_owned({"/usr/bin/tar", "-czf", out.string(), "-C", stage.string(), "."}, {.env = {{"LC_ALL", "C"}}, .unset_env = tar_unset});
     const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::minutes(2));
     if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
     fs::remove_all(stage, ec);

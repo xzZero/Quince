@@ -46,7 +46,7 @@ std::vector<std::string> split_reims_args(std::string_view args) {
 
 ReimsRun run_reims(const std::string& exe, const std::string& root, const std::string& args,
                    std::chrono::milliseconds timeout, const CancelToken* cancel,
-                   const std::function<void(const std::string&)>& on_output) {
+                   const std::function<void(const std::string&)>& on_output, const std::vector<std::string>& unset_env) {
     using namespace std::chrono;
     ReimsRun run;
     std::vector<std::string> argv{exe};
@@ -60,6 +60,7 @@ ReimsRun run_reims(const std::string& exe, const std::string& root, const std::s
              {"LC_ALL", "C"}};   // P4 plan: every spawned tool parses in the C locale
     o.cwd = root;
     o.unset_env = kHeadlessUnsetEnv;   // QEMU must never open a window on the user's display
+    o.unset_env.insert(o.unset_env.end(), unset_env.begin(), unset_env.end());
     const pid_t pid = spawn_owned(argv, o);
     if (pid < 0) return run;
     run.started = true;

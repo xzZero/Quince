@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -57,7 +58,8 @@ bool run_tool(const char* exe, const std::vector<std::string>& args, std::string
         if (a.find('"') != std::string::npos) { err = "A path holds a double quote."; return false; }
         line += (line.empty() ? "\"" : " \"") + a + "\"";
     }
-    const ReimsRun r = run_reims(exe, "/", line, std::chrono::hours(10));
+    // TAR_OPTIONS would add options to every tar run; POSIXLY_CORRECT changes how GNU tools parse.
+    const ReimsRun r = run_reims(exe, "/", line, std::chrono::hours(10), nullptr, {}, {"TAR_OPTIONS", "POSIXLY_CORRECT"});
     if (output) *output = r.output;
     if (!r.started || r.timed_out || r.exit_code != 0) {
         err = fs::path(exe).filename().string() + " failed: " + r.output;
@@ -290,8 +292,20 @@ bool export_instance(const VmPaths& vm, std::string_view macos, const fs::path& 
         std::vector<std::string> args = {"-cf", part.string(), "--format=posix", "--numeric-owner", "--owner=0", "--group=0",
                                          "--mode=0600", "-C", stage.string()};
         args.insert(args.end(), member_names().begin(), member_names().end());
-        ok = run_tar(args, err) && (fs::rename(part, file, ec), !ec);
-        if (!ok) fs::remove(part, ec);
+        // Quince makes .part itself, 0600 and never through a link; tar writes into it and keeps the mode.
+        const int made = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (made < 0) {
+            err = "Quince couldn't create " + part.string() + (errno == EEXIST ? ": it already exists." : ".");
+            ok = false;
+        } else {
+            ::close(made);
+            ok = run_tar(args, err);
+            if (ok && ::renameat2(AT_FDCWD, part.c_str(), AT_FDCWD, file.c_str(), RENAME_NOREPLACE) != 0) {
+                err = errno == EEXIST ? "The file already exists." : "Quince couldn't rename " + part.string() + ".";
+                ok = false;
+            }
+            if (!ok) fs::remove(part, ec);   // ours: made with O_EXCL above
+        }
     }
     remove_members(stage);
     return ok;
@@ -307,6 +321,18 @@ std::string exported_macos(const fs::path& dir) {
 bool import_instance(const fs::path& file, std::string_view name, const fs::path& dir, const ImageInfo& info, int ssh_port,
                      std::string& err, uint64_t max_disk_bytes) {
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
+    // 0. A regular file (lstat: a FIFO would block the job, a link is not followed) that starts as a
+    // tar (ustar magic at 257: no compressed or foreign archive reaches tar's auto-detection).
+    struct stat listed_st{};
+    if (::lstat(file.c_str(), &listed_st) != 0 || !S_ISREG(listed_st.st_mode)) {
+        err = "Quince couldn't read " + file.string() + " as a file.";
+        return false;
+    }
+    {
+        char head[512] = {};
+        std::ifstream f(file, std::ios::binary);
+        if (!f.read(head, sizeof head) || std::memcmp(head + 257, "ustar", 5) != 0) { err = "This isn't a Quince or WSMac export."; return false; }
+    }
     // 1-2. Names, types and sizes, from one listing, before anything is written.
     std::vector<ArchiveMember> listed;
     if (!list_archive_verbose(file, listed, err)) return false;
@@ -314,8 +340,7 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
     for (const auto& m : listed) names.push_back(m.name);
     if (!archive_members_ok(names, err) || !archive_types_ok(listed, err)) return false;
     std::error_code ec;
-    const uint64_t archive_bytes = fs::file_size(file, ec);
-    if (ec) { err = "Quince couldn't read " + file.string() + "."; return false; }
+    const uint64_t archive_bytes = static_cast<uint64_t>(listed_st.st_size);
     if (auto why = archive_size_error(listed, archive_bytes, free_bytes_for(dir), max_disk_bytes, dir); !why.empty()) {
         err = std::move(why);
         return false;
@@ -325,12 +350,20 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
         err = "The folder " + dir.string() + " isn't empty.";
         return false;
     }
-    fs::create_directories(dir, ec);
+    if (!wsm::core::ensure_private_dir(dir)) { err = "Quince couldn't make the folder " + dir.string() + "."; return false; }
     const auto fail = [&] { remove_members(dir); return false; };
     // 3-5. Only the six, as this user with fresh modes; each must then be a plain file of ours, made 0600.
     std::vector<std::string> args = {"-xf", file.string(), "-C", dir.string(), "--no-same-owner", "--no-same-permissions"};
     args.insert(args.end(), member_names().begin(), member_names().end());
-    if (ec || !run_tar(args, err) || !extracted_members_ok(dir, err)) return fail();
+    if (!run_tar(args, err) || !extracted_members_ok(dir, err)) return fail();
+    // The tar extracted must be the one listed: same file, size and mtime.
+    struct stat now_st{};
+    if (::lstat(file.c_str(), &now_st) != 0 || now_st.st_dev != listed_st.st_dev || now_st.st_ino != listed_st.st_ino ||
+        now_st.st_size != listed_st.st_size || now_st.st_mtim.tv_sec != listed_st.st_mtim.tv_sec ||
+        now_st.st_mtim.tv_nsec != listed_st.st_mtim.tv_nsec) {
+        err = file.string() + " changed while Quince was importing it.";
+        return fail();
+    }
     for (const auto& n : member_names())
         if (!restrict_to_current_account(dir / n)) { err = "Quince couldn't make the export's " + n + " private."; return fail(); }
     // 6. Format.
