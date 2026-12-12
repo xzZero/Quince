@@ -387,12 +387,13 @@ static std::string start_failure_text(const std::string& out, const std::string&
 static std::string start_failure(const std::string& out, const std::string& fallback) {
     return start_failure_text(out, fallback) + wsm::runtime::nested_vm_note();
 }
+static const char* const kNoVulkanText =
+    "This PC's graphics driver has no Vulkan support, which Quince's macOS graphics need. Install your "
+    "distribution's Vulkan driver for your graphics card (Mesa for Intel and AMD, or NVIDIA's driver), then try again.";
 static std::string start_failure_text(const std::string& out, const std::string& fallback) {
     if (out.find("Unable to find a Vulkan driver") != std::string::npos || out.find("rt-refused-vulkan") != std::string::npos ||
         out.find("vkCreateInstance failed") != std::string::npos)
-        return "This PC's graphics driver has no Vulkan support, which Quince's macOS graphics need. Install your "
-               "distribution's Vulkan driver for your graphics card (Mesa for Intel and AMD, or NVIDIA's driver), "
-               "then try again.";
+        return kNoVulkanText;
     if (out.find("failed to initialize kvm") != std::string::npos || out.find("Could not access KVM kernel module") != std::string::npos ||
         out.find("kvm_init_vcpu") != std::string::npos)
         return "KVM refused to create the virtual CPU. Turn on virtualization (Intel VT-x / AMD SVM) in the BIOS, make "
@@ -721,6 +722,12 @@ bool Provisioner::step_create_runtime() {
     auto p = plan();
     const MacosProfile& profile = *macos_profile(setup_macos());
     // K5: both checks come before any download or create.
+    if (p.graphics == "reims-vgpu") {   // L-111: reims-ctl gpus exits 0 with this line on a host without Vulkan;
+        // refuse before the download. vmware-svga (the CLI-only display) needs no Vulkan.
+        std::string gpus;
+        reims("gpus", &gpus);
+        if (gpus.find("No Vulkan GPU found") != std::string::npos) { fail(kNoVulkanText); return false; }
+    }
     if (p.reuse_installer && p.installer_online) {
         set(ProvState::CreatingRuntime, 2, "Preparing macOS", "Checking the installer");
         const std::string want = recorded_sha256(p.installer_path), got = file_sha256(p.installer_path, cancel_);
@@ -1922,7 +1929,6 @@ void Provisioner::run() {
     if (!vm_running()) {
         const std::string outer_vm = host_vm_product();
         if (!outer_vm.empty()) log("this PC runs in a virtual machine: " + outer_vm);
-        // shortcut: no Vulkan probe on Linux yet, so a missing driver shows at the first start (start_failure_text), not before the download; add one with the Vulkan loader check.
         // Quince L-116: the GPU reims-vgpu runs on (K4: discrete first, or the VM's --gpu), not the boot VGA.
         std::string gpus;
         reims("gpus", &gpus);

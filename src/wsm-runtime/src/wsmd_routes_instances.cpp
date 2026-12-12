@@ -80,17 +80,30 @@ RunTool qemu_img_tool(WsmdContext& ctx, std::chrono::milliseconds limit) {
     };
 }
 
-// P4 R1: export and clone write copies of vm's disk into dir: copies x its allocated size (qemu-img
-// info actual-size) + 1 GiB must fit there, or 409 with A1's text. Before the job starts. Export
-// needs 2 (the compacted disk is staged beside the tar while the tar is written), clone 1.
+// P4 R1: export and clone write copies of vm's disk into dir: copies x its allocated size + 1 GiB must
+// fit there, or 409 with A1's text. Before the job starts. Export needs 2 (the compacted disk is staged
+// beside the tar while the tar is written), clone 1. L-406: the copy is flattened, so the allocated size
+// is the sum of actual-size over the whole backing chain (qemu-img info --backing-chain): an upper bound,
+// since the flattened copy holds at most every layer's allocated data.
 std::optional<HttpResponse> space_refusal(WsmdContext& ctx, const VmPaths& vm, const std::filesystem::path& dir, uint64_t copies) {
     std::string out;
-    const int rc = qemu_img_tool(ctx, std::chrono::minutes(2))("info --output=json \"" + (vm.vm_dir() / "disk.qcow2").string() + "\"", out);
-    const auto at = out.find('{');
-    const json info = rc == 0 && at != std::string::npos ? json::parse(out.substr(at), nullptr, false) : json();
-    if (!info.is_object() || !info.contains("actual-size") || !info["actual-size"].is_number_unsigned())
-        return wsm::http::json_response(500, json{{"ok", false}, {"error", "qemu-img couldn't check disk.qcow2: " + out}});
-    const uint64_t need = copies * info["actual-size"].get<uint64_t>() + (1ull << 30);
+    const int rc = qemu_img_tool(ctx, std::chrono::minutes(2))("info --backing-chain --output=json \"" + (vm.vm_dir() / "disk.qcow2").string() + "\"", out);
+    // The JSON starts on the first line that begins with [ or {: run_reims merges stderr, and a warning before it may hold either.
+    size_t at = 0;
+    while (at < out.size() && out[at] != '[' && out[at] != '{') {
+        const auto nl = out.find('\n', at);
+        at = nl == std::string::npos ? out.size() : nl + 1;
+    }
+    json chain = rc == 0 && at < out.size() ? json::parse(out.substr(at), nullptr, false) : json();
+    if (chain.is_object()) chain = json::array({chain});
+    uint64_t actual = 0;
+    bool ok = chain.is_array() && !chain.empty();
+    for (const auto& image : ok ? chain : json::array()) {
+        ok = ok && image.is_object() && image.contains("actual-size") && image["actual-size"].is_number_unsigned();
+        if (ok) actual += image["actual-size"].get<uint64_t>();
+    }
+    if (!ok) return wsm::http::json_response(500, json{{"ok", false}, {"error", "qemu-img couldn't check disk.qcow2: " + out}});
+    const uint64_t need = copies * actual + (1ull << 30);
     // vms/ doesn't exist yet when every instance lives outside it (T2 Step 2): the copy lands on the
     // file system of the nearest folder that exists.
     std::filesystem::path at_dir = dir;

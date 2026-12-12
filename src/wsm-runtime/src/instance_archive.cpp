@@ -1,5 +1,8 @@
 #include "wsm/instance_archive.hpp"
 
+#include "sha256.hpp"
+#include "wsm/child_processes.hpp"
+
 #include "wsm/macos_profile.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_runner.hpp"
@@ -10,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -88,6 +92,17 @@ bool sha256_members(const fs::path& dir, std::map<std::string, std::string>& sum
     }
     if (sums.size() != summed_names().size()) { err = "sha256sum gave an unexpected answer."; return false; }
     return true;
+}
+
+// wsmac-instance.json's "sha256": exactly the five summed members, each 64 lower-case hex digits.
+bool sums_shaped(const nlohmann::json& s) {
+    bool shaped = s.is_object() && s.size() == summed_names().size();
+    for (const auto& n : summed_names()) {
+        const auto v = shaped ? s.find(n) : s.end();
+        shaped = shaped && v != s.end() && v->is_string() && v->get<std::string>().size() == 64 &&
+                 v->get<std::string>().find_first_not_of("0123456789abcdef") == std::string::npos;
+    }
+    return shaped;
 }
 
 // Free bytes where dir will be: statvfs of its nearest existing ancestor.
@@ -333,6 +348,72 @@ std::string archive_size_error(const std::vector<ArchiveMember>& m, uint64_t arc
     return {};
 }
 
+bool extract_members(const fs::path& tar, const fs::path& dir, const std::vector<ArchiveMember>& listed,
+                     const std::map<std::string, std::string>& want, std::map<std::string, std::string>& sums, std::string& err) {
+    int out[2];
+    if (::pipe2(out, O_CLOEXEC) != 0) { err = "Quince couldn't run tar."; return false; }
+    const int log = ::memfd_create("quince-tar-stderr", MFD_CLOEXEC);   // tar's messages, apart from the data
+    SpawnOptions o;
+    o.stdio = {-1, out[1], log};
+    o.env = {{"LC_ALL", "C"}};
+    o.unset_env = {"TAR_OPTIONS", "POSIXLY_CORRECT"};   // as run_tool
+    std::vector<std::string> argv = {"/usr/bin/tar", "-xOf", tar.string()};
+    argv.insert(argv.end(), member_names().begin(), member_names().end());
+    const pid_t pid = spawn_owned(argv, o);
+    ::close(out[1]);
+    if (pid < 0) {
+        ::close(out[0]);
+        if (log >= 0) ::close(log);
+        err = "Quince couldn't run tar.";
+        return false;
+    }
+    std::vector<char> buf(1 << 20);
+    bool ok = true;
+    sums.clear();
+    for (const auto& m : listed) {
+        const int fd = ::open((dir / m.name).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) { err = "Quince couldn't write the export's " + m.name + "."; ok = false; break; }
+        Sha256 h;
+        for (uint64_t left = m.size; ok && left > 0;) {
+            const ssize_t n = ::read(out[0], buf.data(), static_cast<size_t>(std::min<uint64_t>(left, buf.size())));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { err = "The export is damaged: " + m.name + " ends early."; ok = false; break; }
+            h.add(buf.data(), static_cast<size_t>(n));
+            left -= static_cast<uint64_t>(n);
+            for (ssize_t at = 0; ok && at < n;) {
+                const ssize_t w = ::write(fd, buf.data() + at, static_cast<size_t>(n - at));
+                if (w < 0 && errno == EINTR) continue;
+                if (w <= 0) { err = "Quince couldn't write the export's " + m.name + "."; ok = false; }
+                else at += w;
+            }
+        }
+        if (::close(fd) != 0 && ok) { err = "Quince couldn't write the export's " + m.name + "."; ok = false; }
+        if (!ok) break;
+        sums[m.name] = h.hex();
+        if (const auto w = want.find(m.name); w != want.end() && w->second != sums[m.name]) {
+            err = "The export is damaged: " + m.name + " doesn't match its checksum.";
+            ok = false;
+            break;
+        }
+    }
+    char extra;
+    if (ok && ::read(out[0], &extra, 1) > 0) { err = "The export is damaged: it holds more data than listed."; ok = false; }
+    ::close(out[0]);   // a tar still writing gets SIGPIPE
+    std::optional<int> rc;
+    if (ok) rc = wait_owned(pid, std::chrono::minutes(1));
+    else kill_owned(pid, std::chrono::milliseconds(500));
+    if (ok && rc != 0) {
+        std::string said(4096, '\0');
+        const ssize_t n = log >= 0 ? ::pread(log, said.data(), said.size(), 0) : 0;
+        said.resize(n > 0 ? static_cast<size_t>(n) : 0);
+        if (!rc) kill_owned(pid, std::chrono::milliseconds(500));
+        err = "tar failed: " + said;
+        ok = false;
+    }
+    if (log >= 0) ::close(log);
+    return ok;
+}
+
 bool export_instance(const VmPaths& vm, std::string_view macos, const fs::path& file, const Compact& compact, std::string& err) {
     std::error_code ec;
     if (file.extension() != ".tar") { err = "The export file must end in .tar."; return false; }
@@ -398,7 +479,11 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
     }
     // 1-2. Names, types and sizes, from one listing, before anything is written.
     std::vector<ArchiveMember> listed;
-    if (!list_archive_verbose(file, listed, err)) return false;
+    if (!list_archive_verbose(file, listed, err)) {
+        // L-407: a cut-off export fails here, before anything is written.
+        if (err.find("Unexpected EOF") != std::string::npos) err = "The export is damaged: the file ends early.";
+        return false;
+    }
     std::vector<std::string> names;
     for (const auto& m : listed) names.push_back(m.name);
     if (!archive_members_ok(names, err) || !archive_types_ok(listed, err)) return false;
@@ -415,10 +500,19 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
     }
     if (!wsm::core::ensure_private_dir(dir)) { err = "Quince couldn't make the folder " + dir.string() + "."; return false; }
     const auto fail = [&] { remove_members(dir); return false; };
-    // 3-5. Only the six, as this user with fresh modes; each must then be a plain file of ours, made 0600.
-    std::vector<std::string> args = {"-xf", file.string(), "-C", dir.string(), "--no-same-owner", "--no-same-permissions"};
-    args.insert(args.end(), member_names().begin(), member_names().end());
-    if (!run_tar(args, err) || !extracted_members_ok(dir, err)) return fail();
+    // L-407: the checksums first (wsmac-instance.json is the tar's last member; tar seeks to it), so each
+    // member is checked as it streams out, not after the whole export is on disk.
+    std::map<std::string, std::string> want, sums;
+    {
+        std::string text, ignored;
+        const auto pre = run_tar({"-xOf", file.string(), "wsmac-instance.json"}, ignored, &text)
+                             ? nlohmann::json::parse(text, nullptr, false) : nlohmann::json();
+        const auto s = pre.is_object() ? pre.find("sha256") : pre.end();
+        if (pre.is_object() && s != pre.end() && sums_shaped(*s))   // else step 7 refuses it after extraction
+            for (const auto& n : summed_names()) want[n] = s->at(n).get<std::string>();
+    }
+    // 3-5. Only the six, written by Quince (new files, 0600, never through a link); each must then be a plain file of ours.
+    if (!extract_members(file, dir, listed, want, sums, err) || !extracted_members_ok(dir, err)) return fail();
     // The tar extracted must be the one listed: same file, size and mtime.
     struct stat now_st{};
     if (::lstat(file.c_str(), &now_st) != 0 || now_st.st_dev != listed_st.st_dev || now_st.st_ino != listed_st.st_ino ||
@@ -440,15 +534,8 @@ bool import_instance(const fs::path& file, std::string_view name, const fs::path
     if (const auto s = meta.find("sha256"); s == meta.end()) {
         std::cerr << "[instances] " << file.string() << " has no checksums (a WSMac export); imported without them\n";
     } else {
-        bool shaped = s->is_object() && s->size() == summed_names().size();
-        for (const auto& n : summed_names()) {
-            const auto v = shaped ? s->find(n) : s->end();
-            shaped = shaped && v != s->end() && v->is_string() && v->get<std::string>().size() == 64 &&
-                     v->get<std::string>().find_first_not_of("0123456789abcdef") == std::string::npos;
-        }
-        if (!shaped) { err = "This isn't a Quince or WSMac export."; return fail(); }
-        std::map<std::string, std::string> sums;
-        if (!sha256_members(dir, sums, err)) return fail();
+        if (!sums_shaped(*s)) { err = "This isn't a Quince or WSMac export."; return fail(); }
+        // sums: hashed as the members were extracted (L-407).
         for (const auto& n : summed_names())
             if (sums[n] != s->at(n).get<std::string>()) { err = "The export is damaged: " + n + " doesn't match its checksum."; return fail(); }
     }

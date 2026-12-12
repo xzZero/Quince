@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -78,7 +79,8 @@ bool export_instance(const VmPaths& vm, std::string_view macos, const std::files
 using ImageInfo = std::function<bool(const std::filesystem::path& image, std::string& json, std::string& err)>;
 
 // Checks the members' names, types (regular files only, M1) and sizes before extracting into dir
-// (new or empty); then refuses a link among the extracted files, makes them 0600, checks format 1
+// (new or empty; L-407: a tar that ends early is "damaged" here); extracts them with extract_members
+// (the checksums checked as each member streams out); then refuses a link among the extracted files, makes them 0600, checks format 1
 // ("This export needs a newer Quince."), the SHA-256 sums when present (none in a WSMac export),
 // refuses a qcow2 member with a backing file or an external data file (header and info) or a
 // virtual size above max_disk_bytes, and writes a fresh vm.toml from Quince's template: only cpus
@@ -87,6 +89,12 @@ using ImageInfo = std::function<bool(const std::filesystem::path& image, std::st
 // empty) are removed.
 bool import_instance(const std::filesystem::path& file, std::string_view name, const std::filesystem::path& dir,
                      const ImageInfo& info, int ssh_port, std::string& err, uint64_t max_disk_bytes);
+// L-407: import_instance's extraction, one `tar -xO` pass: each listed member, in the listed (archive)
+// order and of its listed size, becomes dir/<name> (new, 0600, never through a link) while it is
+// hashed into sums. A member whose hash differs from want's stops it at once, before the members
+// after it are read ("The export is damaged: ..."). The caller removes what was written on failure.
+bool extract_members(const std::filesystem::path& tar, const std::filesystem::path& dir, const std::vector<ArchiveMember>& listed,
+                     const std::map<std::string, std::string>& want, std::map<std::string, std::string>& sums, std::string& err);
 // P4 V2 (decision D-5): a full copy of the stopped instance src as dst (dst.vm_dir() must not
 // exist). copy_disk writes disk.qcow2 (quinced: qemu-img convert -O qcow2, no -c; the source's
 // snapshots are not copied); opencore.qcow2 and the OVMF files are copied as they are; vm.toml is

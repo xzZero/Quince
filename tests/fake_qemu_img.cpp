@@ -5,7 +5,7 @@
 //   resize -q <file> <bytes>            writes <bytes> as the header's size
 //   create -f qcow2 <file> <bytes>      writes a 512-byte qcow2 header ("QFI\xfb") with that size
 //   convert [options] <src> <dst>       copies src to dst
-//   info --output=json <file>           prints {"virtual-size","actual-size","format","filename"}
+//   info [--backing-chain] --output=json <file>   prints {"virtual-size","actual-size","format","filename"} (an array for the chain)
 //   snapshot -l <file> | -c|-a|-d <tag> <file>   tags kept in <file>.snaps, -l in the qemu-img format
 #include <algorithm>
 #include <cstdint>
@@ -76,16 +76,26 @@ int main(int argc, char** argv) {
         for (const auto& t : tags) out << t << "\n";
         return out ? 0 : 1;
     }
-    if (cmd == "info" && argc >= 4 && std::strcmp(argv[2], "--output=json") == 0) {
-        std::ifstream f(argv[3], std::ios::binary);
-        char h[32] = {};
-        if (!f.read(h, sizeof h)) { std::cerr << "qemu-img: Could not open '" << argv[3] << "'\n"; return 1; }
-        uint64_t size = 0;
-        for (int i = 24; i < 32; ++i) size = (size << 8) | static_cast<unsigned char>(h[i]);
-        std::error_code ec;
-        std::cout << "{\"virtual-size\": " << size << ", \"filename\": \"" << argv[3] << "\", \"format\": \""
-                  << (std::memcmp(h, "QFI\xfb", 4) == 0 ? "qcow2" : "raw") << "\", \"actual-size\": "
-                  << fs::file_size(argv[3], ec) << "}\n";
+    // info [--backing-chain] --output=json <file>; with --backing-chain a JSON array that follows
+    // <image>.backing (a text file naming the backing image) beside each image (L-406).
+    const bool chain = cmd == "info" && argc >= 5 && std::strcmp(argv[2], "--backing-chain") == 0;
+    if (cmd == "info" && argc >= 4 + chain && std::strcmp(argv[2 + chain], "--output=json") == 0) {
+        std::string image = argv[3 + chain], all;
+        for (int depth = 0; !image.empty() && depth < 8; ++depth) {
+            std::ifstream f(image, std::ios::binary);
+            char h[32] = {};
+            if (!f.read(h, sizeof h)) { std::cerr << "qemu-img: Could not open '" << image << "'\n"; return 1; }
+            uint64_t size = 0;
+            for (int i = 24; i < 32; ++i) size = (size << 8) | static_cast<unsigned char>(h[i]);
+            std::error_code ec;
+            all += std::string(all.empty() ? "" : ", ") + "{\"virtual-size\": " + std::to_string(size) + ", \"filename\": \"" + image +
+                   "\", \"format\": \"" + (std::memcmp(h, "QFI\xfb", 4) == 0 ? "qcow2" : "raw") + "\", \"actual-size\": " +
+                   std::to_string(fs::file_size(image, ec)) + "}";
+            std::ifstream b(image + ".backing");
+            image.clear();
+            if (chain) std::getline(b, image);
+        }
+        std::cout << (chain ? "[" + all + "]" : all) << "\n";
         return 0;
     }
     return 2;

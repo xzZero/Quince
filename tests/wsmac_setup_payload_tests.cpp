@@ -236,6 +236,20 @@ int main(int argc, char** argv) {
         CHECK(c.ok && c.online && c.calls.find("--installer ") != std::string::npos && c.calls.find("--offline") == std::string::npos);
         CHECK(c.calls.find("--graphics reims-vgpu") != std::string::npos && c.calls.find("--network true") != std::string::npos);
     }
+    {   // L-111: reims-ctl gpus says "No Vulkan GPU found" (and exits 0): refused before any download or create
+        const auto c = create("tahoe", [](const fs::path& r) { std::ofstream(r / "cache/cargo/bin/no-vulkan"); });
+        CHECK(!c.ok && c.error.rfind("This PC's graphics driver has no Vulkan support", 0) == 0);
+        CHECK(c.calls.find("create") == std::string::npos);
+        // Only reims-vgpu needs Vulkan: a Sonoma create (vmware-svga, the CLI-only display) still goes through,
+        // and so does Tahoe with [runtime] graphics = vmware-svga.
+        const auto no_vulkan = [&](const fs::path& r) { std::ofstream(r / "cache/cargo/bin/no-vulkan"); };
+        auto s = create("sonoma", [&](const fs::path& r) { sonoma_dmg(r); no_vulkan(r); });
+        CHECK(s.ok && s.calls.find("--graphics vmware-svga") != std::string::npos);
+        conf("vmware-svga");
+        s = create("tahoe", no_vulkan);
+        conf("reims-vgpu");
+        CHECK(s.ok && s.calls.find("--graphics vmware-svga") != std::string::npos);
+    }
     {   // installer-path.txt naming a Sonoma dmg outside the installers folder
         fs::path dmg;
         const auto c = create("sonoma", [&](const fs::path& r) {

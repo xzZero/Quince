@@ -179,7 +179,7 @@ int list_instances(bool verbose, const std::string& token, uint16_t port, std::o
     const std::string def = j->value("default", std::string());
     const auto items = j->contains("instances") && (*j)["instances"].is_array() ? (*j)["instances"] : json::array();
     if (items.empty()) { out << "No macOS instance is installed yet.\n"; return 0; }
-    if (verbose) out << "  " << column("NAME", 16) << column("STATE", 11) << column("MACOS", 11) << "GPU\n";
+    if (verbose) out << "  " << column("NAME", 16) << column("STATE", 11) << column("READY", 13) << column("MACOS", 11) << "GPU\n";
     for (const auto& i : items) {
         if (!i.is_object()) continue;
         const std::string name = i.value("name", std::string());
@@ -190,7 +190,9 @@ int list_instances(bool verbose, const std::string& token, uint16_t port, std::o
         const std::string g = i.value("graphics", std::string());   // V2, optional: absent on an older quinced
         const std::string gpu = g == "reims-vgpu" ? "reims Metal" : g == "vmware-svga" ? "fallback" : "";   // no trailing spaces
         const std::string macos = i.value("macos", std::string());
-        out << column(name, 16) << column(state, 11) << (gpu.empty() ? macos : column(macos, 11) + gpu) << "\n";
+        // L-408: "ready" (an import that needs --repair is not); absent on an older quinced: an empty cell.
+        const std::string ready = !i.contains("ready") || !i["ready"].is_boolean() ? "" : i["ready"].get<bool>() ? "Ready" : "Needs repair";
+        out << column(name, 16) << column(state, 11) << column(ready, 13) << (gpu.empty() ? macos : column(macos, 11) + gpu) << "\n";
     }
     return 0;
 }
