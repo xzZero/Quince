@@ -12,7 +12,7 @@ trap 'rm -rf "$t"' EXIT
 h() { sha256sum "$1" | cut -d' ' -f1; }
 V=0.1.0-alpha.1
 APP=Quince-$V-x86_64.AppImage BUN=Quince-$V-gpl-sources.tar.xz SUMS=SHA256SUMS-$V.txt
-revs=(4571bc5 3731afd 0b0ac58 7867384 b52ca86 4bd064d 8ca302e 2970e56 8cf17ae e230f47 cfff805)
+revs=(4571bc5 3731afd 0b0ac58 7867384 b52ca86 4bd064d 8ca302e 2970e56 8cf17aa e230f47 cfff805)
 
 # mkcase NAME PRE POST: PRE (eval) edits $c/tree, $c/b (the bundle's content) or $c/root before packing; POST edits $c/dir after.
 mkcase() {
@@ -163,4 +163,9 @@ mkcase home_beside_firmware 'mkdir -p "$c/tree/usr/lib/quince/runtime/share/quin
 expect home_beside_firmware 1 "FAIL secrets" "share/quince-own/f"
 mkcase tag_bad : ':'; TAG=v0.1.0-alpha.2 expect tag_bad 1 "FAIL"
 mkcase tag_syntax : ':'; TAG='../x' expect tag_syntax 2
+# the ROM/submodule revisions verify-release.sh requires are the archives make-source-bundle.sh pins (G1 had 8cf17ae for 8cf17aa)
+rv=$(sed -n 's/.*for r in "\${revs\[@\]}" \([0-9a-f ]*\);.*/\1/p' "$root/packaging/verify-release.sh"); [[ -n $rv ]] || fail "no ROM revision list found in verify-release.sh"
+for r in $rv; do
+  grep -qE "^archives [A-Za-z0-9-]+-$r[0-9a-f]*\.tar" "$root/packaging/make-source-bundle.sh" || fail "verify-release.sh revision $r is no archive pinned in make-source-bundle.sh"
+done
 exit $rc

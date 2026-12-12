@@ -151,7 +151,7 @@ check_bundle() {
   local revs
   mapfile -t revs < <(sed -n 's/^[A-Z0-9_]*_REV=\([0-9a-f]\{7\}\)[0-9a-f]*$/\1/p' "$root/scripts/reims-pins.env" 2>/dev/null)
   (( ${#revs[@]} == 4 )) || no "scripts/reims-pins.env: read ${#revs[@]} revisions, want 4"
-  for r in "${revs[@]}" b52ca86 4bd064d 8ca302e 2970e56 8cf17ae e230f47 cfff805; do # shortcut: ROM pins are copied from make-source-bundle.sh, move to reims-pins.env when both read one table
+  for r in "${revs[@]}" b52ca86 4bd064d 8ca302e 2970e56 8cf17aa e230f47 cfff805; do # shortcut: ROM pins are copied from make-source-bundle.sh, move to reims-pins.env when both read one table
     compgen -G "$b/archives/*$r*" >/dev/null || no "bundle has no archive for pinned revision $r"
   done
   # exactly the manifest's patches, byte for byte
