@@ -879,9 +879,29 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         }
         sj = nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/storage", H)).body);
         CHECK(sj.at("move").at("state") == "copying");
-        std::ofstream(journal, std::ios::trunc) << R"({"state":"switching","to":"/x/Quince-Runtime","src":[],"files":[],"dirs":[]})";
-        CHECK(post("/api/settings/storage/move/rollback", "{}").status == 202);   // I3: a switch can be rolled back
-        std::this_thread::sleep_for(200ms);   // the job (this journal has no links to put back) ends
+        {   // I3: a switch can be rolled back (here the plain folders were not switched yet)
+            nlohmann::json sw = {{"state", "switching"}, {"to", (base / "nowhere" / "Quince-Runtime").string()},
+                                 {"src", nlohmann::json::array()}, {"old", nlohmann::json::array()}, {"files", nlohmann::json::array()},
+                                 {"dirs", nlohmann::json::array()}};
+            for (const auto& l : {root_path / "runtime/reims-ctl/vms", root_path / "runtime/reims-ctl/installers", root_path / "cache/tmp"}) {
+                fs::create_directories(l);
+                sw["src"].push_back(l.string());
+                sw["old"].push_back(l.string() + ".pre-move");
+            }
+            std::ofstream(journal, std::ios::trunc) << sw.dump();
+            const auto rb = post("/api/settings/storage/move/rollback", "{}");
+            CHECK(rb.status == 202);
+            const auto id = nlohmann::json::parse(rb.body).at("job").get<uint64_t>();
+            nlohmann::json st;
+            for (int i = 0; i < 200; ++i) {
+                st = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (st.at("state") != "running") break;
+                std::this_thread::sleep_for(10ms);
+            }
+            if (st.value("result", nlohmann::json::object()).value("ok", false) != true) std::cerr << st.dump() << "\n";
+            CHECK(st.at("state") == "done" && st.at("result").at("ok") == true && !fs::exists(journal));
+            fs::create_directories(journal.parent_path());
+        }
         std::ofstream(journal, std::ios::trunc) << R"({"state":"switched","proven":false,"to":"/x/Quince-Runtime","src":[]})";
         CHECK(error_of(post("/api/settings/storage/cleanup", "{}")) == "Start macOS once from the new location first.");
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);

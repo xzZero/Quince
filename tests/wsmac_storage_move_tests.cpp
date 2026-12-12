@@ -427,6 +427,18 @@ int rollback_and_cancel() {
         CHECK(links ? runtime_storage_path(f.root) == f.old_target : !fs::exists(f.root / "runtime/config/storage-path.txt"));
         CHECK(!move_blocks_start(f.root));
     }
+    {   // fix round 2: the old storage gone while switching: rollback refuses and deletes nothing
+        Fixture f("rollback-old-gone");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link"), nullptr).at("ok") == false);
+        CHECK(state_of(f.root) == "switching");
+        CHECK(remove_tree_no_follow(f.old_target / "vms"));   // src[0]
+        const auto r = rollback_move(f.root);
+        CHECK(r.at("ok") == false && r.at("error") == "The old storage folder is gone; resume the move instead.");
+        CHECK(state_of(f.root) == "switching" && fs::exists(f.to() / "vms/a/disk.qcow2") && fs::exists(f.to() / "installers/x.img"));
+        CHECK(points_to(f.link("vms"), f.to() / "vms"));
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(fs::exists(f.root / "runtime/reims-ctl/vms/a/disk.qcow2"));
+    }
     {   // I3: rolled back after the links were switched and the new place recorded, before "switched"
         Fixture f("rollback-recorded");
         CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link", 3), nullptr).at("ok") == false);

@@ -727,8 +727,21 @@ json resume_move(const fs::path& root, const MoveEnv& env, JobControl* control) 
 json rollback_move(const fs::path& root) {
     const auto j = read_move_journal(root);
     if (!j) return fail("There is no storage move to roll back.");
-    if (j->at("state") == "switching")
+    if (j->at("state") == "switching") {
+        // Fix round 2: the old storage must still be there to go back to; if not, the new copy is
+        // all there is, so nothing is deleted. A plain folder is at its link, its keep, or (exchanged,
+        // not kept yet) at <link>.quince-new.
+        const auto real_dir = [](const fs::path& p) { struct stat st{}; return ::lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode); };
+        const auto& src = j->at("src");
+        for (int i = 0; i < 3; ++i) {
+            const auto link = link_path(root, i);
+            const auto s = i < static_cast<int>(src.size()) ? from_u8(src[i].get<std::string>()) : fs::path();
+            const bool there = s == link ? real_dir(link) || real_dir(fs::path(link).concat(".pre-move")) || real_dir(new_link_path(link))
+                                         : !s.empty() && real_dir(s);
+            if (!there) return fail("The old storage folder is gone; resume the move instead.");
+        }
         if (const auto why = unswitch(root, *j); !why.empty()) return fail(why);
+    }
     if (j->at("state") != "copying" && j->at("state") != "copied" && j->at("state") != "switching")
         return fail("The move has already switched to the new location. Resume it to finish.");
     return rollback(root, *j);
