@@ -64,10 +64,11 @@ do_check() {
   chk_lib libvulkan.so.1 libvulkan1
   chk_lib libwebkitgtk-6.0.so.4 libwebkitgtk-6.0-4
   chk_lib libadwaita-1.so.0 libadwaita-1-0
+  chk_lib libxkbcommon.so.0 libxkbcommon0
   # I1: every other host library the bundle needs (build-appimage.sh lists them); a missing one stops QEMU loading.
   local n
   while read -r n; do
-    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0) continue ;; esac
+    case $n in ""|libvulkan.so.1|libwebkitgtk-6.0.so.4|libadwaita-1.so.0|libxkbcommon.so.0) continue ;; esac
     grep -qF -- "$n (" <<<"$libs" || row MISSING "$n (a host library the bundle needs: install your distribution's package for it)"
   done < <(cat "$APPDIR/usr/share/quince/host-libs.txt" 2>/dev/null)
   if [[ -x /usr/bin/ssh ]]; then row OK /usr/bin/ssh; else row MISSING /usr/bin/ssh; pkgs+=(openssh-client); fi

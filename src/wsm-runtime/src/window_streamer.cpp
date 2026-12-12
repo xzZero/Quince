@@ -2171,9 +2171,18 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
     const WheelSteps steps = wheel_steps(wheel_remainder_x_, wheel_remainder_, ev.delta_x, -ev.delta_y);
     // One queued item per wheel message and direction; the input thread merges notches into few HID reports.
     const bool natural = natural_scroll_.load();
-    for (const auto [n, b] : {std::pair{steps.y, wheel_button(true, steps.y, natural)},
-                              std::pair{steps.x, wheel_button(false, steps.x, natural)}}) {
-        if (n == 0) continue;
+    // N1b (experimental): sideways as Shift + vertical wheel (no AC Pan), with a Shift of its own
+    // only when none is held already. Off: wheel-left/right as before, which the tablet drops.
+    const bool shift_wheel = steps.x != 0 && horizontal_scroll_.load();
+    bool add_shift = false;
+    if (shift_wheel) {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        add_shift = !held_keys_.count("shift") && !held_keys_.count("shift_r");
+    }
+    const auto send = [&](int n, const char* b, bool shifted) {
+        if (n == 0) return;
+        const std::string shift = "E{\"type\":\"key\",\"data\":{\"down\":%,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        if (shifted) queue_events(std::string(shift).replace(shift.find('%'), 1, "true"));
         std::string events = "W";
         for (int i = 0; i < std::abs(n); ++i) {
             if (i) events += ',';
@@ -2181,7 +2190,10 @@ bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
                       "\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"" + b + "\"}}";
         }
         queue_events(events);
-    }
+        if (shifted) queue_events(std::string(shift).replace(shift.find('%'), 1, "false"));
+    };
+    send(steps.y, wheel_button(true, steps.y, natural), false);
+    send(steps.x, shift_wheel ? horizontal_wheel(steps.x, natural).button : wheel_button(false, steps.x, natural), add_shift);
     return true;
 }
 
@@ -2193,7 +2205,7 @@ void WindowStreamer::release_held_input(bool all, const std::string& except_key,
     std::vector<const char*> buttons;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        if (all) { keys_.reset(); down_codes_.clear(); }
+        if (all) { keys_.reset(); down_codes_.clear(); text_keys_.reset(); key_qcode_.clear(); }
         for (auto it = held_keys_.begin(); it != held_keys_.end();) {
             if (it->first != except_key && all) {
                 keys.push_back(it->first);
@@ -2233,21 +2245,50 @@ void WindowStreamer::set_keyboard(const KeyboardMap& map) {
     sink_.inhibit_shortcuts(map.capture_system_keys);   // outside held_mu_: sink calls never wait on us
 }
 
-bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
+bool WindowStreamer::on_key(const proto::InputKeyEvent& ev, const desktop::KeyInfo& info) {
     if ((ev.window_id & kIdBase) == 0) return false;
     std::vector<QKey> events;   // one key, or a translated shortcut (translateShortcuts)
-    std::string q;
+    std::string q, text;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        q = map_evdev_to_qcode(keys_.map, ev.evdev_code);
-        if (q.empty()) return true;
-        if (ev.pressed) down_codes_.insert(ev.evdev_code);
-        else down_codes_.erase(ev.evdev_code);
-        events = keys_.key(ev.evdev_code, ev.pressed != 0, [this](uint32_t c) { return down_codes_.count(c) > 0; });
-        for (const auto& e : events) {
-            if (e.down) held_keys_[e.qcode] = e.code;
-            else held_keys_.erase(e.qcode);
+        // N2a ([experimental] textInput, with a text sink): a key the US layout cannot type goes as
+        // text, and neither its press nor its release reaches macOS as a key. Off: as before.
+        std::string over;
+        if (text_input_.load() && text_out_) {
+            if (!ev.pressed && text_keys_.swallow_up(ev.evdev_code)) return true;
+            if (ev.pressed) {
+                const KeyRoute r = route_key(ev.evdev_code, info.mods, info.produced, info.dead);
+                if (r != KeyRoute::Key) {
+                    text_keys_.text_down(ev.evdev_code);
+                    if (r == KeyRoute::Swallow) return true;   // a dead key: its character comes as text later
+                    text = utf8_of(info.produced);
+                } else if (info.mods.ctrl || info.mods.super) {
+                    over = shortcut_qcode(info.level1_sym);   // Ctrl+Z on German (the Y key) stays Command+Z
+                }
+            }
         }
+        if (text.empty()) {
+            const auto it = key_qcode_.find(ev.evdev_code);
+            if (it != key_qcode_.end()) {   // a release goes on the qcode its press used, whatever is held now
+                over = it->second;
+                if (!ev.pressed) key_qcode_.erase(it);
+            } else if (ev.pressed && !over.empty()) {
+                key_qcode_[ev.evdev_code] = over;
+            }
+            q = over.empty() ? map_evdev_to_qcode(keys_.map, ev.evdev_code) : over;
+            if (q.empty()) return true;
+            if (ev.pressed) down_codes_.insert(ev.evdev_code);
+            else down_codes_.erase(ev.evdev_code);
+            events = keys_.key(ev.evdev_code, ev.pressed != 0, [this](uint32_t c) { return down_codes_.count(c) > 0; }, over);
+            for (const auto& e : events) {
+                if (e.down) held_keys_[e.qcode] = e.code;
+                else held_keys_.erase(e.qcode);
+            }
+        }
+    }
+    if (!text.empty()) {
+        text_out_(ev.window_id, std::move(text));
+        return true;
     }
     for (const auto& e : events)
         if (e.qcode == "meta_l" || e.qcode == "meta_r") command_down_.store(e.down);
@@ -2286,11 +2327,16 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
         e.delta_x = static_cast<float>(dx); e.delta_y = static_cast<float>(dy);
         on_scroll(e);
     };
-    h.key = [this](uint64_t id, uint32_t code, bool down) {
+    h.key = [this](uint64_t id, uint32_t code, bool down, const desktop::KeyInfo& info) {
         proto::InputKeyEvent e{};
         e.window_id = id; e.evdev_code = code; e.pressed = down;
-        on_key(e);
+        on_key(e, info);
     };
+    // N2a: IBus commits and xkb compose results, only with [experimental] textInput on and a text sink.
+    h.text = [this](uint64_t id, std::string t) {
+        if (text_input_.load() && text_out_ && (id & kIdBase) != 0) text_out_(id, std::move(t));
+    };
+    h.text_input_on = [this] { return text_input_.load() && text_out_ != nullptr; };
     // Focus in: the window is raised in macOS (beta.1 focus_guest_window: queued input or a helper,
     // never a wait on the Wayland thread). Focus out: nothing may stay held in macOS.
     h.focus = [this](uint64_t id, bool focused) {

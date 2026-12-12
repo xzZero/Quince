@@ -6,6 +6,7 @@ libjavascriptcoregtk-6.0.so.1
 libgtk-4.so.1
 libadwaita-1.so.0
 libwayland-*
+libxkbcommon.so.0     # P6 N2a: quinced reads the compositor's keymap; must match the host's xkb data (libxkbcommon0)
 libEGL*
 libGL*
 # Installed with WebKitGTK 6, and linked directly by quince-manager: GLib and libsoup come from the system too

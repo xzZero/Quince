@@ -33,7 +33,7 @@ cat >"$t/bin/ldconfig" <<'LC'
 cat "$T/ldconf"
 LC
 chmod +x "$t/bin/systemctl" "$t/bin/ldconfig"
-printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
+printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibwebkitgtk-6.0.so.4 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n\tlibxkbcommon.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 for c in 0:0x8086 1:0x10de; do mkdir -p "$t/sys/class/drm/card${c%%:*}/device"; echo "${c#*:}" >"$t/sys/class/drm/card${c%%:*}/device/vendor"; done
 : >"$t/dev/kvm"; : >"$t/dev/udmabuf"
 DEST=$H/.local/share/quince/app/Quince.AppImage
@@ -197,6 +197,7 @@ out=$(ar -- uninstall --purge --yes); code=$?
 printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"
 out=$(ar -- check); code=$?
 has "$out" "sudo apt install .*libwebkitgtk-6.0-4" check-apt; has "$out" "MISSING.*libwebkitgtk-6.0.so.4" check-missing
+has "$out" "sudo apt install .*libxkbcommon0" check-apt-xkb; has "$out" "MISSING.*libxkbcommon.so.0" check-missing-xkb   # P6 N2a
 grep -q wl-clipboard <<<"$out" && fail "check names wl-clipboard"
 # check_host_libs (I1): every host library the bundle lists is checked; only the missing one is reported.
 printf 'libz.so.1\nlibquincetest.so.9\nlibvulkan.so.1\n' >"$A/usr/share/quince/host-libs.txt"

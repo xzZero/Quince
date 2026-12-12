@@ -154,11 +154,11 @@ The switch only controls access from this computer. Remote Login in macOS always
 
 ## Experimental
 
-Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. Each applies the next time macOS starts.
+Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput` and `horizontalScroll` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text follows your Linux keyboard layout and input method (IBus). Not tested on a real VM yet. |
+| `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text will follow your Linux keyboard layout and input method (IBus). Has no effect yet in this build: it needs the text channel (P6 N2b). |
 | `[experimental] horizontalScroll` | `quince.conf`, `quince --config` | `false` | Sideways scrolling reaches macOS (sent as Shift + scroll). Not tested on a real VM yet. |
 | `[experimental] quietWatcher` | `quince.conf`, `quince --config` | `false` | A quieter guest window watcher that uses less CPU when idle. Not tested on a real VM yet. |
 
