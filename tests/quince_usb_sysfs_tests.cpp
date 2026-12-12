@@ -174,7 +174,8 @@ int run(const fs::path& sys) {
         const auto reims = [&](const std::string& a) { ran.push_back(a); return 0; };
         const auto log = [&](const std::string& l) { logged.push_back(l); };
         CHECK(usb_drop_refused_choices("work", saved, host, reims, log).empty());
-        CHECK((ran == std::vector<std::string>{"usb work --remove 3", "usb work --remove 1"}));
+        // Review N2: a plugged device is named by its port, not by a row number a re-plug could shift.
+        CHECK((ran == std::vector<std::string>{"usb work --remove 3-17", "usb work --remove 3-3"}));
         CHECK(logged.size() == 2 && logged[0] == "USB: took back the saved choice 0bda:0129: it is a disk or other storage device");
         ran.clear();
         CHECK(usb_drop_refused_choices("work", saved, UsbHostState{}, reims, log).empty() && ran.empty());   // not read whole: nothing judged

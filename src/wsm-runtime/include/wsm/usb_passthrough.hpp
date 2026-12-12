@@ -354,7 +354,9 @@ inline UsbHostState read_usb_host_sysfs(const std::filesystem::path& sys) {
 
 // Review I2: reims-ctl gives every saved choice to macOS at each start and re-plug, by vid:pid, with
 // no class rule. This takes back each choice that matches a plugged-in device Quince refuses now
-// (`reims-ctl usb <vm> --remove <row>`, highest row first: reims-ctl renumbers after a removal) and
+// (`reims-ctl usb <vm> --remove <bus-port>` for a device with a short port, as detach does, so a re-plug that
+// re-sorts reims-ctl's rows can't make it name another choice (review N2); else by row, highest first:
+// reims-ctl renumbers after a removal) and
 // logs one line each. An unplugged choice can't be judged and stays; with host state not known,
 // nothing is judged. Returns "" or the first removal reims-ctl refused.
 inline std::string usb_drop_refused_choices(const std::string& vm, const std::string& listing, const UsbHostState& host,
@@ -370,7 +372,8 @@ inline std::string usb_drop_refused_choices(const std::string& vm, const std::st
             if (why.empty()) continue;
             char ids[10];
             std::snprintf(ids, sizeof ids, "%04x:%04x", c.ids >> 16, c.ids & 0xFFFFu);
-            if (reims("usb " + vm + " --remove " + std::to_string(c.row)) != 0)
+            const std::string arg = i.port.empty() ? std::to_string(c.row) : std::to_string(i.bus) + "-" + i.port;
+            if (reims("usb " + vm + " --remove " + arg) != 0)
                 return "Quince couldn't take back the saved USB choice " + std::string(ids) + " (" + why + ").";
             log("USB: took back the saved choice " + std::string(ids) + ": " + why);
             break;
