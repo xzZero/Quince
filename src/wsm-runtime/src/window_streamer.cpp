@@ -430,7 +430,7 @@ std::string window_script(bool quiet) {
     std::string s = kWindowScript;
     if (!quiet) return s;
     replace_once(s, "pbKey = null, pbTick = 0;", "pbKey = null, pbLast = 0, changedAt = 0;");
-    replace_once(s, "if (++pbTick % 6 == 0) {", "var now = Date.now();\n  if (now - pbLast >= 300) {\n    pbLast = now;");
+    replace_once(s, "if (++pbTick % 6 == 0) {", "var now = Date.now();\n  if (now - pbLast >= 300 || now < pbLast) {\n    pbLast = now;");
     replace_once(s, "  if (s != last || ++n % 80 == 0)", "  if (s != last) changedAt = now;\n  if (s != last || ++n % 80 == 0)");
     replace_once(s, "  delay(0.05);\n}", "  if (now - changedAt < 2000) delay(0.05); else delay(0.25);\n}");
     return s;

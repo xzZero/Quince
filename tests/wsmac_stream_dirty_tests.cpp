@@ -46,7 +46,7 @@ int main() {
     const auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
     const std::string quiet = window_script(true);
     CHECK(has(quiet, "delay(0.25)") && has(quiet, "Date.now()") && has(quiet, "delay(0.05)"));
-    CHECK(has(quiet, "now - changedAt < 2000") && has(quiet, "now - pbLast >= 300"));
+    CHECK(has(quiet, "now - changedAt < 2000") && has(quiet, "now - pbLast >= 300 || now < pbLast"));
     CHECK(!has(quiet, "++pbTick % 6 == 0"));
     for (const char* line : {"out(\"W \"", "out(\"K\")", "out(\"C \"", "out(\"A \""}) CHECK(has(quiet, line));
     // Flag off: today's script, unchanged (50 ms poll, pasteboard every 6th pass).
