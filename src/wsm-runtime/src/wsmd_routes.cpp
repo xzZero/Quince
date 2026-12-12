@@ -26,6 +26,7 @@
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/qmp_unix.hpp"
+#include "wsm/runtime_host.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/ssh_port.hpp"
@@ -36,6 +37,7 @@
 #include "wsm/resource_change.hpp"
 
 #include <fcntl.h>
+#include <sys/utsname.h>
 #include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -133,10 +135,30 @@ std::string redact_config(const std::string& text) {
     return out;
 }
 
-// The diagnostics archive, built from an allow-list (never a deny-list): logs/*.log* (redacted),
-// system.json, quince.conf ([proxy] credentials redacted) and the selected instance's vm.toml.
-// Written with /usr/bin/tar (no shell) to <root>/logs/quince-diagnostics-<UTC time>.tar.gz, 0600.
-bool export_diagnostics(const std::string& root, std::string& out_path) {
+// Where a diagnostics archive goes when the request names no folder: ~/Downloads, else HOME.
+std::filesystem::path default_report_dir() {
+    std::error_code ec;
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path h = home && *home ? home : "/";
+    return std::filesystem::is_directory(h / "Downloads", ec) ? h / "Downloads" : h;
+}
+
+// Each line through redact_log_line (tokens, passwords, share URLs).
+std::string redact_text(const std::string& text) {
+    std::istringstream in(text);
+    std::string out;
+    for (std::string line; std::getline(in, line);) out += redact_log_line(line) + "\n";
+    return out;
+}
+
+// The diagnostics archive (P6 U4), built from an allow-list (never a deny-list): version.txt
+// (Quince's version, the kernel), system.json (distro, CPU, RAM, GPU), setup.json (the setup
+// state and its error), quince.conf ([proxy] credentials redacted), the selected instance's
+// vm.toml, logs/*.log* and that instance's qemu.log, and quinced's journal; all text redacted.
+// Nothing under runtime/config (tokens, guest keys and passwords) is read. Written with
+// /usr/bin/tar (no shell) to <out_dir>/quince-diagnostics-<UTC time>.tar.gz, 0600.
+bool export_diagnostics(const std::string& root, const std::filesystem::path& out_dir, const ProvSnapshot& setup,
+                        std::string& out_path) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path logs = fs::path(root) / "logs";
@@ -166,23 +188,43 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     for (const auto& e : fs::directory_iterator(logs, ec)) {
         const std::string name = e.path().filename().string();
         if (name.find(".log") == std::string::npos || !e.is_regular_file(ec) || e.is_symlink(ec)) continue;
-        std::istringstream in(read(e.path()));
-        std::string text;
-        for (std::string line; std::getline(in, line);) text += redact_log_line(line) + "\n";
-        ok = ok && wsm::core::write_secret_file(stage / "logs" / name, text);
+        ok = ok && wsm::core::write_secret_file(stage / "logs" / name, redact_text(read(e.path())));
     }
+    const VmPaths vm = active_vm(root);
+    if (const auto qemu = read(qemu_log_path(vm.vm_dir().string())); !qemu.empty())
+        ok = ok && wsm::core::write_secret_file(stage / "logs" / "qemu.log", redact_text(qemu));
+    utsname u{};
+    ::uname(&u);
+    ok = ok && wsm::core::write_secret_file(stage / "version.txt", std::string("Quince ") + wsm::kWsmVersion + "\nkernel " +
+                                            u.release + " " + u.version + " " + u.machine + "\n");
     ok = ok && wsm::core::write_secret_file(stage / "system.json", wsm::core::host_report_to_json(wsm::core::probe_host_system(root)));
+    ok = ok && wsm::core::write_secret_file(stage / "setup.json", redact_text(json{
+        {"instance", vm.name}, {"state", prov_state_name(setup.state)}, {"percent", setup.percent},
+        {"title", setup.title}, {"detail", setup.detail}, {"error", setup.error}}.dump(2, ' ', false, json::error_handler_t::replace)));
     if (const auto conf = read(wsmac_config_path()); !conf.empty())
         ok = ok && wsm::core::write_secret_file(stage / "quince.conf", redact_config(conf));
-    if (const auto toml = read(active_vm(root).vm_toml()); !toml.empty())
-        ok = ok && wsm::core::write_secret_file(stage / "vm.toml", toml);
+    if (const auto toml = read(vm.vm_toml()); !toml.empty())
+        ok = ok && wsm::core::write_secret_file(stage / "vm.toml", redact_text(toml));
+    {   // quinced's own stderr (the systemd user journal), best effort: a host without one adds nothing.
+        const fs::path raw = stage / "journal.raw";
+        const int jfd = ::open(raw.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        SpawnOptions jo;
+        jo.stdio = {-1, jfd, jfd};
+        const pid_t jp = jfd < 0 ? -1 : spawn_owned({"/usr/bin/journalctl", "--user", "-u", wsm::product::kDaemonUnit, "-n", "300",
+                                                     "--no-pager", "-o", "short-iso"}, jo);
+        if (jfd >= 0) ::close(jfd);
+        const auto jrc = jp < 0 ? std::nullopt : wait_owned(jp, std::chrono::seconds(10));
+        if (jp >= 0 && !jrc) kill_owned(jp, std::chrono::milliseconds(200));
+        if (jrc == 0) ok = ok && wsm::core::write_secret_file(stage / "logs" / "quinced-journal.log", redact_text(read(raw)));
+        fs::remove(raw, ec);
+    }
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
     gmtime_r(&now, &utc);
     char stamp[32];
     std::strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &utc);
-    fs::path out = logs / (std::string("quince-diagnostics-") + stamp + ".tar.gz");
-    for (int i = 1; fs::exists(out, ec); ++i) out = logs / (std::string("quince-diagnostics-") + stamp + "-" + std::to_string(i) + ".tar.gz");
+    fs::path out = out_dir / (std::string("quince-diagnostics-") + stamp + ".tar.gz");
+    for (int i = 1; fs::exists(out, ec); ++i) out = out_dir / (std::string("quince-diagnostics-") + stamp + "-" + std::to_string(i) + ".tar.gz");
     // tar writes into the existing file and keeps its mode, so the archive is 0600 from the start.
     const int made = ok ? ::open(out.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
     if (made >= 0) ::close(made);
@@ -611,14 +653,23 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // The report saved last (UTF-8), for Show in folder (P6 U4): the client never sends a path.
     struct LastReport { std::mutex mu; std::string path; };
     const auto last_report = std::make_shared<LastReport>();
-    r.add({"POST", "/api/diagnostics/export", as_job(ctx, fixed_kind("diagnostics"), [&ctx, last_report](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
+    // Body {"dir"} (optional): an existing absolute folder (quince --export-diagnostics <dir>);
+    // without it ~/Downloads, else HOME (P6 U4). Result {ok, path} or {ok:false, error}.
+    r.add({"POST", "/api/diagnostics/export", as_job(ctx, fixed_kind("diagnostics"), [&ctx, last_report](const HttpRequest&, const json& j) {
+        std::filesystem::path dir = default_report_dir();
+        if (j.is_object() && j.contains("dir")) {
+            std::error_code ec;
+            const auto& d = j["dir"];
+            if (!d.is_string() || !std::filesystem::path(d.get<std::string>()).is_absolute() ||
+                !std::filesystem::is_directory(d.get<std::string>(), ec))
+                return wsm::http::json_response(200, {{"ok", false}, {"error", "Choose an existing folder for the report."}});
+            dir = d.get<std::string>();
+        }
         std::string out;
-        bool ok = export_diagnostics(ctx.root, out);   // its path, never the file's contents
-        if (ok) { std::lock_guard<std::mutex> lk(last_report->mu); last_report->path = out; }
-        resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") +
-                             ",\"path\":\"" + json_escape_str(out) + "\"}");
-        return resp;
+        if (!export_diagnostics(ctx.root, dir, ctx.provisioner.snapshot(), out))   // its path, never the file's contents
+            return wsm::http::json_response(200, {{"ok", false}, {"error", "Quince couldn't write the report to " + dir.string() + "."}});
+        { std::lock_guard<std::mutex> lk(last_report->mu); last_report->path = out; }
+        return wsm::http::json_response(200, {{"ok", true}, {"path", out}});
     }), kDefault, true, false});
 
     r.add({"POST", "/api/diagnostics/show", [&ctx, last_report](const HttpRequest&, const json&) {

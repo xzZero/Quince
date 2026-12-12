@@ -81,6 +81,13 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
             o.verb = Verb::Config;
             o.args = rest;
             return r;
+        } else if (a == "--export-diagnostics") {
+            // P6 U4: --export-diagnostics [<dir>] is the whole command line.
+            if (i != 0 || argv.size() > 2 || (argv.size() == 2 && (argv[1].empty() || argv[1][0] == '-')))
+                return fail("usage: quince --export-diagnostics [<dir>]");
+            o.verb = Verb::Diagnostics;
+            if (argv.size() == 2) o.args = {argv[1]};
+            return r;
         } else if (a == "--enable-file-access" || a == "--disable-file-access") {
             if (argv.size() != 1) return fail(a + " takes no other option");
             o.verb = Verb::FileAccess;

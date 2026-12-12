@@ -46,7 +46,8 @@ inline void append_log(const std::filesystem::path& file, std::string_view text,
 
 // A log line with every /<32 or 64 hex>/ URL segment (API, share and interop tokens), every
 // [name_]token=<...> query or fragment value (token=, api_token=, access_token=...) and every
-// "Bearer <...>" value replaced by <redacted>.
+// "Bearer <...>" value, and every password/passwd/secret key's value (key=x, "key": "x", key: x)
+// replaced by <redacted>.
 std::string redact_log_line(const std::string& line);
 
 } // namespace wsm::runtime
