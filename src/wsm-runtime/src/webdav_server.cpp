@@ -139,8 +139,10 @@ bool is_put_temp(const std::string& name) {
 }
 
 // A desktop entry runs a command when a file manager or the session opens it: the guest never
-// creates or changes one anywhere in a share (case ignored, to fail closed).
-bool is_desktop_entry(const std::string& name) {
+// creates or changes one anywhere in a share (case ignored, to fail closed). L-109: trailing dots
+// and spaces are ignored too, as vfat and exFAT drop them ("x.desktop." is stored as x.desktop).
+bool is_desktop_entry(std::string name) {
+    while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
     return name.size() >= 8 && lower(name.substr(name.size() - 8)) == ".desktop";
 }
 
