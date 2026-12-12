@@ -314,6 +314,29 @@ static int run(const fs::path& tmp) {
         CHECK(!same.hidden_changed && same.hidden.size() == 1);
         CHECK(std::string(kAppScanCommand).find("/Applications/*.app") != std::string::npos);
     }
+    {   // L-105: an app removed after the scan (now in hidden-apps.txt) is not started again; the
+        // check and the start run under the library lock /api/apps/remove takes.
+        const fs::path hidden = tmp / "hidden-apps.txt";
+        AppSyncPlan p;
+        p.add = {{"com.example.Gone", "/Applications/Gone.app"}, {"com.example.Known", "/Applications/Known.app"},
+                 {"com.example.New", "/Applications/New.app"}};
+        AppBundleInfo known;
+        known.id = "com.example.Known";
+        registry.upsert(known);
+        std::ofstream(hidden) << "com.example.Gone\n";
+        std::vector<std::string> started;
+        bool locked = false;
+        CHECK(app_sync_start_next(p, registry, registry_mu, hidden, [&](const std::string& path) {
+            locked = !registry_mu.try_lock();
+            if (!locked) registry_mu.unlock();
+            started.push_back(path);
+            return uint64_t{1};
+        }));
+        CHECK(started == std::vector<std::string>{"/Applications/New.app"} && locked);
+        started.clear();   // a refused start (busy): false, nothing started
+        CHECK(!app_sync_start_next(p, registry, registry_mu, hidden, [&](const std::string& path) { started.push_back(path); return uint64_t{0}; }));
+        CHECK(started.size() == 1);
+    }
     return 0;
 }
 
