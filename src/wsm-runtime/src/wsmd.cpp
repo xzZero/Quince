@@ -457,6 +457,9 @@ int main() {
         }
     }).detach();
 
+    // P5 H1: named last, because a new thread takes its creator's name on Linux. This also sets
+    // the process comm (ps, the journal tag) to wsmac-main; identity checks use /proc/<pid>/exe.
+    pthread_setname_np(pthread_self(), "wsmac-main");
     while (!wsm::core::wait_for_stop_signal(std::chrono::seconds(1))) {}
     wsm::manager::write_quit_marker(quit_dir, getpid());   // also for a signal quit (systemctl stop)
 
