@@ -166,6 +166,14 @@ int main(int argc, char** argv) {
         CHECK(wsm::core::stable_tool_path("dangling").empty());
         setenv("APPIMAGE", (temp / "missing.AppImage").c_str(), 1);
         CHECK(wsm::core::stable_tool_path("quince").empty());                       // APPIMAGE itself gone
+        // M2: another image run beside the installed one still pins the installed links.
+        const fs::path dest = home / ".local/share/quince/app/Quince.AppImage";
+        fs::create_directories(dest.parent_path());
+        std::ofstream(dest) << "installed";
+        fs::create_symlink(dest, home / ".local/bin/quince-launch");
+        setenv("XDG_DATA_HOME", (home / ".local/share").c_str(), 1);
+        setenv("APPIMAGE", image.c_str(), 1);
+        CHECK(wsm::core::stable_tool_path("quince-launch") == home / ".local/bin/quince-launch");
         setenv("APPIMAGE", image.c_str(), 1);
         setenv("HOME", "rel", 1);
         CHECK(wsm::core::stable_tool_path("quince").empty());                       // a relative HOME is no home

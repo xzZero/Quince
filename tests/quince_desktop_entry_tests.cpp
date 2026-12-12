@@ -172,6 +172,26 @@ int main() {
     CHECK(set_install_associations(false, {}, mimeapps));
     CHECK(slurp(mimeapps) == "[Default Applications]\nimage/png=eog.desktop;\n\n[Added Associations]\ntext/plain=gedit.desktop;\n");
 
+    // launcher_paths_appimage (P8 C1): never the per-run mount; the stable link once installed; no manager entry.
+    {
+        const fs::path home = base / "ai-home";
+        fs::create_directories(home / ".local/bin");
+        const fs::path image = base / "Quince.AppImage";
+        put(image, "image");
+        setenv("HOME", home.c_str(), 1);
+        setenv("XDG_DATA_HOME", (home / ".local/share").c_str(), 1);
+        setenv("APPIMAGE", image.c_str(), 1);
+        CHECK(launcher_paths().apps_dir.empty());   // not installed: nothing is written
+        fs::create_symlink(image, home / ".local/bin/quince-launch");
+        const auto p = launcher_paths();
+        CHECK(p.apps_dir == home / ".local/share/applications");
+        CHECK(p.launcher_exe == home / ".local/bin/quince-launch" && p.manager_exe.empty());
+        unsetenv("APPIMAGE");
+        const auto dev = launcher_paths();
+        CHECK(dev.launcher_exe.filename() == "quince-launch" && dev.launcher_exe.parent_path() != home / ".local/bin");
+        CHECK(dev.manager_exe.filename() == "quince-manager");
+    }
+
     fs::remove_all(base);
     std::cout << "quince_desktop_entry_tests passed\n";
     return 0;

@@ -129,8 +129,9 @@ inline std::filesystem::path asset_dir() {
 
 // Where a file written for later (an ssh ProxyCommand, a .desktop Exec=, a unit) names <tool>.
 // Without APPIMAGE: <exe_dir>/<tool>. In an AppImage the mount path changes every run, so only
-// $HOME/.local/bin/<tool> counts, and only when it is the same file as $APPIMAGE (what `install`
-// links). Empty otherwise: the caller says "run `<AppImage> install` first".
+// $HOME/.local/bin/<tool> counts, and only when it is the same file as `install`'s destination
+// ($XDG_DATA_HOME/quince/app/Quince.AppImage) or as $APPIMAGE: a downloaded image run beside an
+// installed one still pins the installed links. Empty otherwise: the caller says "run `<AppImage> install` first".
 inline std::filesystem::path stable_tool_path(std::string_view tool) {
     const char* image = std::getenv("APPIMAGE");
     if (!image || !*image) {
@@ -141,7 +142,10 @@ inline std::filesystem::path stable_tool_path(std::string_view tool) {
     if (!home || !std::filesystem::path(home).is_absolute()) return {};
     const auto link = std::filesystem::path(home) / ".local/bin" / tool;
     std::error_code ec;
-    return std::filesystem::equivalent(link, image, ec) && !ec ? link : std::filesystem::path();
+    if (std::filesystem::equivalent(link, image, ec) && !ec) return link;
+    const auto data = xdg_dir("XDG_DATA_HOME", ".local/share");
+    return !data.empty() && std::filesystem::equivalent(link, data / wsm::product::kDataDirName / "app/Quince.AppImage", ec) && !ec
+               ? link : std::filesystem::path();
 }
 
 // <exe_dir>/../lib/quince/<sub>/<name>: the AppImage's file when it is an executable file, else empty.
