@@ -87,6 +87,23 @@ int main() {
     CHECK(dmg.size() == 2);
     for (int i = 0; i < 64; ++i) CHECK(window_needs_crop({i * 10, i, i * 10 + 1, i + 1}, dmg, false, false, false));
 
+
+    // crop_window: [experimental] dirtyWindowsOnly. Off (the default): the decision before F2, one
+    // bounding box of all the damage and no look check. On: window_needs_crop.
+    const PixelRect between{1000, 500, 1600, 1000};
+    const std::vector<PixelRect> scattered{{2700, 0, 2860, 40}, {50, 50, 52, 1200}};
+    CHECK(crop_window(between, scattered, false, false, false, false));     // inside the box
+    CHECK(!crop_window(between, scattered, false, false, false, true));     // touched by no rect
+    CHECK(!crop_window(between, none, false, true, false, false));          // off: look not checked
+    CHECK(crop_window(between, none, false, true, false, true));
+    CHECK(!crop_window({3000, 0, 3100, 40}, scattered, false, false, false, false));   // outside the box
+    for (const bool on : {false, true}) {
+        CHECK(crop_window(between, none, true, false, false, on));
+        CHECK(crop_window(between, none, false, false, true, on));
+        CHECK(!crop_window(between, none, false, false, false, on));
+        CHECK(crop_window(win, {{99, 99, 300, 300}}, false, false, false, on));
+    }
+
     std::cout << "wsmac_stream_dirty_tests passed\n";
     return 0;
 }

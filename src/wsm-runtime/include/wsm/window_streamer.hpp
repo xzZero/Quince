@@ -262,6 +262,8 @@ public:
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
     // [experimental] fractionalScale (P6 G2; off by default): the host binds wp_fractional_scale_v1 (read at connect).
     void set_fractional_scale(bool on) { fractional_scale_.store(on); }
+    // [experimental] dirtyWindowsOnly (P5 F2; off by default): capture_loop crops only the windows QEMU changed.
+    void set_dirty_windows_only(bool on) { dirty_windows_only_.store(on); }
     // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink (send_text by default);
     // with the sink set to nullptr every key stays a positional key, as with the flag off.
     void set_text_input(bool on) { text_input_.store(on); }
@@ -534,6 +536,7 @@ private:
     std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
     std::atomic<bool> fractional_scale_{false};    // set_fractional_scale; read when the host connects
+    std::atomic<bool> dirty_windows_only_{false};  // set_dirty_windows_only; read by capture_loop each round
     std::atomic<bool> text_input_{false};          // set_text_input; read on the Wayland thread
     std::function<void(uint64_t, std::string)> text_out_;   // set_text_out, before bind_input
     // P6 N2b: texts waiting for the pasteboard helper, each with the guest modifiers held when it came.

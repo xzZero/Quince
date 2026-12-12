@@ -165,7 +165,7 @@ The switch only controls access from this computer. Remote Login in macOS always
 
 ## Experimental
 
-Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput`, `horizontalScroll` and `fractionalScale` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
+Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput`, `horizontalScroll`, `fractionalScale` and `dirtyWindowsOnly` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
@@ -173,6 +173,7 @@ Features that are not tested on a real VM yet. All are off by default; turn one 
 | `[experimental] horizontalScroll` | `quince.conf`, `quince --config` | `false` | Sideways scrolling reaches macOS (sent as Shift + scroll). Not tested on a real VM yet. |
 | `[experimental] quietWatcher` | `quince.conf`, `quince --config` | `false` | A quieter guest window watcher that uses less CPU when idle. Not tested on a real VM yet. |
 | `[experimental] fractionalScale` | `quince.conf`, `quince --config` | `false` | With GNOME's fractional or 200 % scaling, the pointer over Mac windows is drawn sharp, and diagnostics (`/api/stream/windows` `host_scale`) show GNOME's scale per window. Mac windows themselves look the same either way. Not tested on a real VM yet. |
+| `[experimental] dirtyWindowsOnly` | `quince.conf`, `quince --config` | `false` | Quince redraws only the Mac windows whose pixels changed, instead of every window near a change, which uses less CPU while one window is busy. Mac windows look the same either way. Not tested on a real VM yet. |
 
 ## `quince --config`
 
@@ -231,6 +232,7 @@ scrollDirection = traditional
 # horizontalScroll = false
 # quietWatcher = false
 # fractionalScale = false
+# dirtyWindowsOnly = false
 ```
 
 ## For developers

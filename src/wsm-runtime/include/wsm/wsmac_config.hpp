@@ -34,13 +34,15 @@ struct PortRule {
 };
 inline constexpr size_t kMaxPortRules = 64;   // each rule is a QEMU listener; keep them bounded
 
-// [experimental] (beta): features not tested on a real VM yet; all off by default. textInput, horizontalScroll and
-// fractionalScale are read when Quince connects to the desktop (wsmd.cpp), quietWatcher at the next macOS start.
+// [experimental] (beta): features not tested on a real VM yet; all off by default. textInput, horizontalScroll,
+// fractionalScale and dirtyWindowsOnly are read when Quince connects to the desktop (wsmd.cpp), quietWatcher at
+// the next macOS start.
 struct Experimental {
     bool text_input = false;         // textInput: typed text follows the Linux layout and IBus (P6 N2a/N2b)
     bool horizontal_scroll = false;  // horizontalScroll: sideways scroll reaches macOS as Shift + scroll (P6 N1b)
     bool quiet_watcher = false;      // quietWatcher: quieter guest window watcher (P5 D2)
     bool fractional_scale = false;   // fractionalScale: GNOME's fractional scale, a sharp pointer at 125-200 % (P6 G2)
+    bool dirty_windows_only = false; // dirtyWindowsOnly: crop only the windows QEMU changed (P5 F2)
 };
 
 struct WsmacConfig {
@@ -165,6 +167,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         else if (key == "experimental.horizontalScroll") set_bool(cfg.experimental.horizontal_scroll);
         else if (key == "experimental.quietWatcher") set_bool(cfg.experimental.quiet_watcher);
         else if (key == "experimental.fractionalScale") set_bool(cfg.experimental.fractional_scale);
+        else if (key == "experimental.dirtyWindowsOnly") set_bool(cfg.experimental.dirty_windows_only);
         else if (key == "interop.gitCredentialHosts") {
             // Exact host names, lower case, with an optional :port: no wildcard, so a listed name never
             // matches another host.
@@ -293,6 +296,7 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"experimental.horizontalScroll", false},
     {"experimental.quietWatcher", false},
     {"experimental.fractionalScale", false},   // read when Quince connects to the desktop
+    {"experimental.dirtyWindowsOnly", false},  // read when Quince connects to the desktop
 };
 
 inline const WsmacSettableKey* find_settable_key(std::string_view key) {

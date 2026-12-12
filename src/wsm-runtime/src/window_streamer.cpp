@@ -1960,6 +1960,7 @@ void WindowStreamer::capture_loop() {
         prune(prev_look);
         prune(clean);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
+        const bool dirty_only = dirty_windows_only_.load();   // [experimental] dirtyWindowsOnly (P5 F2)
         {
             std::lock_guard<std::mutex> lk(frame_mu_);
             prune(last_frames_);
@@ -2076,9 +2077,9 @@ void WindowStreamer::capture_loop() {
             // at one edge. Keep the last whole frame until the bounds have stopped changing.
             // A resize the user drags on Windows stays live: there the pixels follow the edge.
             const bool user_resizing = resizing == (kIdBase | g.wid);
-            // Damage taken while a window waits here is gone by the next round: crop it once it settles (P5 F2).
+            // dirtyWindowsOnly: damage taken while a window waits here is gone by the next round, so crop it once it settles (P5 F2).
             if (now_ms() - g.changed_ms < 60 || (!user_resizing && last_frames_.count(g.wid) && now_ms() - g.changed_ms < 250)) {
-                redo.insert(g.wid);
+                if (dirty_only) redo.insert(g.wid);
                 continue;
             }
             auto geom = std::make_tuple(px, py, pw, ph);
@@ -2104,9 +2105,9 @@ void WindowStreamer::capture_loop() {
             const double radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
             auto& look = prev_look[g.wid];
             const bool look_changed = look.first != cover || look.second != radius;
-            // Nothing changed inside this window or around it: its last frame is still exact (P5 F2).
+            // Nothing changed inside this window (dirtyWindowsOnly: or around it): its last frame is still exact (P5 F2).
             const bool must_redo = settled && redo.count(g.wid);
-            if (!window_needs_crop({px, py, px + pw, py + ph}, damage, geom_changed, look_changed, must_redo)) continue;
+            if (!crop_window({px, py, px + pw, py + ph}, damage, geom_changed, look_changed, must_redo, dirty_only)) continue;
             if (settled) redo.erase(g.wid); else redo.insert(g.wid);
             {
                 std::lock_guard<std::mutex> lk(mu_);

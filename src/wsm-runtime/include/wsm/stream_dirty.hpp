@@ -69,6 +69,19 @@ inline bool window_needs_crop(PixelRect win, const std::vector<PixelRect>& damag
     return false;
 }
 
+// The capture loop's choice. dirty_windows_only = [experimental] dirtyWindowsOnly (off by default until
+// tested on a real VM): window_needs_crop above. Off: the decision before F2, one bounding box of all
+// the damage, and no look check.
+inline bool crop_window(PixelRect win, const std::vector<PixelRect>& damage, bool geometry_changed, bool look_changed,
+                        bool redo, bool dirty_windows_only) {
+    if (dirty_windows_only) return window_needs_crop(win, damage, geometry_changed, look_changed, redo);
+    if (damage.empty()) return window_needs_crop(win, damage, geometry_changed, false, redo);
+    PixelRect box = damage[0];
+    for (const PixelRect& d : damage)
+        box = {std::min(box.x0, d.x0), std::min(box.y0, d.y0), std::max(box.x1, d.x1), std::max(box.y1, d.y1)};
+    return window_needs_crop(win, {box}, geometry_changed, false, redo);
+}
+
 // P5 D2: the guest window watcher (JXA, run by osascript). quiet = [experimental] quietWatcher: poll
 // every 0.25 s once the window list has been still for 2 s, and read the pasteboard every 300 ms.
 // quiet = false returns today's script unchanged. skip_transient ([experimental] textInput, P6 N2b): a
