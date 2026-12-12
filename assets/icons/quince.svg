@@ -1,10 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <!-- Quince: a flat, lumpy, pear-like quince with a blue leaf and a ">_" prompt mark. Original artwork, MIT. -->
-  <path d="M252 92 C286 90 312 118 318 160 C324 198 388 220 404 296 C420 384 360 456 262 456 C158 456 92 394 106 304 C118 228 184 206 192 164 C198 120 220 94 252 92 Z" fill="#E8C547"/>
-  <path d="M252 92 C286 90 312 118 318 160 C322 186 352 204 376 232 C340 222 306 190 296 150 C290 124 274 104 252 92 Z" fill="#fff" opacity=".22"/>
-  <path d="M250 96 C248 78 252 60 262 44" fill="none" stroke="#7a5a10" stroke-width="14" stroke-linecap="round"/>
-  <path d="M266 70 C292 38 340 34 372 54 C352 92 304 104 266 70 Z" fill="#005fb8"/>
-  <path d="M276 66 C310 58 340 58 362 56" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".55"/>
-  <path d="M176 292 L236 332 L176 372" fill="none" stroke="#3b2c05" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M262 380 H342" fill="none" stroke="#3b2c05" stroke-width="26" stroke-linecap="round"/>
+  <!-- Quince: a quince sun rising over a row of app windows (macOS apps on the Linux desktop). Original artwork, MIT. -->
+  <defs><clipPath id="tile"><rect x="32" y="32" width="448" height="448" rx="112"/></clipPath></defs>
+  <g clip-path="url(#tile)">
+    <rect x="32" y="32" width="448" height="448" fill="#FBE8B0"/>
+    <circle cx="256" cy="300" r="128" fill="#E8A33A"/>
+    <path d="M256 176 C256 150 262 132 274 118" fill="none" stroke="#6B4E1F" stroke-width="14" stroke-linecap="round"/>
+    <path d="M272 126 C298 98 340 94 362 110 C342 136 300 142 272 126 Z" fill="#5F7012"/>
+    <rect x="32" y="300" width="448" height="180" fill="#26292E"/>
+    <g fill="#3A3E45">
+      <rect x="72" y="336" width="104" height="64" rx="12"/>
+      <rect x="204" y="336" width="104" height="64" rx="12"/>
+      <rect x="336" y="336" width="104" height="64" rx="12"/>
+    </g>
+    <g fill="#E8C547">
+      <rect x="72" y="336" width="104" height="14" rx="7"/>
+      <rect x="204" y="336" width="104" height="14" rx="7"/>
+      <rect x="336" y="336" width="104" height="14" rx="7"/>
+    </g>
+  </g>
 </svg>

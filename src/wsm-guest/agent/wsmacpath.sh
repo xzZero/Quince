@@ -2,9 +2,9 @@
 # quincepath [-g|-l] <path>: maps Linux host paths inside Quince's shares to guest paths and back.
 # (WSL's wslpath -u/-w/-m describe Windows forms; Quince has none.)
 #   -g  host to guest (default): $HOME/Quince-share/a -> /Volumes/Quince-share/a;
-#       /Users/wsm/Windows/<share>/a when /Volumes/<share> is not C2's link (a real macOS volume of
+#       /Users/wsm/Linux/<share>/a when /Volumes/<share> is not C2's link (a real macOS volume of
 #       that name, L-215)
-#   -l  guest to host: /Volumes/<share>/a, ~/Windows/<share>/a, /Users/wsm/Windows/<share>/a
+#   -l  guest to host: /Volumes/<share>/a, ~/Linux/<share>/a, /Users/wsm/Linux/<share>/a
 # The shares come from ${WSMAC_SHARES:-/usr/local/wsmac/shares}, one "name<TAB>host root" per line
 # (installed by wsmac-guest-setup.sh); for -g the deepest matching root wins, byte-exact. Symlinks are
 # not resolved. No other file access (works without Full Disk Access) but readlink on /Volumes/<share>.
@@ -19,8 +19,8 @@ p=$1
 table=${WSMAC_SHARES:-/usr/local/wsmac/shares}
 fail() { printf 'quincepath: %s: not in a shared folder\n' "$p" >&2; exit 1; }
 # L-215: /Volumes/<name> is the share only while it is C2's link to it; a real macOS volume can
-# have the same name. The share itself is always /Users/wsm/Windows/<name>.
-mounts=/Users/wsm/Windows
+# have the same name. The share itself is always /Users/wsm/Linux/<name>.
+mounts=/Users/wsm/Linux
 is_share_link() { [ "$(readlink "/Volumes/$1" 2>/dev/null)" = "$mounts/$1" ]; }
 nl='
 '
@@ -79,8 +79,8 @@ fi
 
 case $p in
     /Volumes/*) rest=${p#/Volumes/} ;;
-    "~/Windows/"*) rest=${p#"~/Windows/"} ;;
-    /Users/wsm/Windows/*) rest=${p#/Users/wsm/Windows/} ;;
+    "~/Linux/"*) rest=${p#"~/Linux/"} ;;
+    /Users/wsm/Linux/*) rest=${p#/Users/wsm/Linux/} ;;
     *) fail ;;
 esac
 want=${rest%%/*}
@@ -90,7 +90,7 @@ while IFS="$tab" read -r name root; do
     [ "$name" = "$want" ] && [ -n "$root" ] || continue
     case $p in /Volumes/*)
         is_share_link "$want" || {
-            printf 'quincepath: /Volumes/%s is a macOS volume, not the Quince share; use ~/Windows/%s\n' "$want" "$want" >&2
+            printf 'quincepath: /Volumes/%s is a macOS volume, not the Quince share; use ~/Linux/%s\n' "$want" "$want" >&2
             exit 1
         } ;;
     esac

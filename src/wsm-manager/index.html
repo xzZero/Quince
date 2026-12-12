@@ -447,13 +447,17 @@
 
           <h3 class="group-title">Shared folders</h3>
           <div class="row">
-            <div><div class="row-title">Shared folders in macOS</div><div class="row-sub">Shared folders are in Finder under Windows/Quince-share. Drag files from Files onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
+            <div><div class="row-title">Shared folders in macOS</div><div class="row-sub">Shared folders are in Finder under Linux/Quince-share. Drag files from Files onto a Mac app to open them; files outside a shared folder are copied into macOS.</div></div>
             <button class="btn" id="open-shared">Show in Finder</button>
           </div>
           <div id="share-drives"></div>
           <div class="row">
             <div><div class="row-title" id="t-automount">Shared folders in macOS</div><div class="row-sub" id="d-automount">Mount the shared folders in macOS, under /Volumes and in Finder.</div><span class="badge" id="cfg-automount-badge" data-applies="next-start">Next start</span></div>
             <button class="switch" id="cfg-automount" type="button" role="switch" aria-checked="true" aria-labelledby="t-automount" aria-describedby="d-automount">On</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-hardlinks">Allow hard links in shared folders</div><div class="row-sub" id="d-hardlinks">Off by default. A hard link can expose a private file from outside the shared folder to macOS; tools like git, pnpm and backup tools create them.</div><span class="badge" id="cfg-hardlinks-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-hardlinks" type="button" role="switch" aria-checked="false" aria-labelledby="t-hardlinks" aria-describedby="d-hardlinks">Off</button>
           </div>
           <div class="row">
             <div>

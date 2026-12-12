@@ -219,7 +219,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
-    // Finder at the shared folders inside macOS (~/Windows/<share>).
+    // Finder at the shared folders inside macOS (~/Linux/<share>).
     r.add({"POST", "/api/fs/open", [&ctx, job = serial_job(ctx, fixed_kind("fs-open"), [&ctx](const HttpRequest& req, const json& j) {
         std::string start_err;
         if (!ctx.share.enabled()) return fail(409, "Turn on the shared folders in macOS first.");
