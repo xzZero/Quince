@@ -100,7 +100,7 @@ Source of truth for resume. States: todo, in_progress, done, blocked.
 | P5 | H1 | Linux quince-bench, P1-c T2 re-check (Step 7), main-thread label (`main`, by tid; quinced not renamed), `env.latency_end` | done (T1); Step 7 T2 pending (queued behind the alpha); wsmac_storage_move_tests deferred to a quiet host (Z1) | e579e1b | 2026-12-12 |
 | P5 | H2 | Baseline benchmark (T2, alone) | todo | - | 2026-12-12 |
 | P5 | K1 | Disk layout, cache and aio on the HDD | todo | - | 2026-12-12 |
-| P5 | D2 | Idle CPU of the guest watcher, behind `[experimental] quietWatcher` (off by default) | done (T1); Step 5 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | (this commit) | 2026-12-12 |
+| P5 | D2 | Idle CPU of the guest watcher, behind `[experimental] quietWatcher` (off by default) | done (T1); Step 5 T2 pending (queued); wsmac_storage_move_tests deferred to a quiet host | cfe4c3d | 2026-12-12 |
 | P5 | Z1 | Phase close, report, PR | todo | - | 2026-12-12 |
 | P5 | H3, W2, K2, F1, F2, F3 | Deferred to the post-alpha plan (owner 2026-12-12) | todo (deferred) | - | 2026-12-12 |
 | P3 | S0 | Phase start, inputs (Real names J1-J25, K1-K8), porting-map rows, owner queue | done | 37c6fee..e2ee4dc | 2026-12-11 |
