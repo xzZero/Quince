@@ -4,6 +4,8 @@
 #include "wsm/instance_archive.hpp"
 #include "wsm/reims_runner.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -15,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -271,6 +274,41 @@ static int run(const fs::path& root) {
         const fs::path d = root / "vms" / "sum-1";
         CHECK(!import_instance(tampered, "sum-1", d, fake_info, 54300, err, kMax));
         CHECK(err == "The export is damaged: vm.toml doesn't match its checksum." && !fs::exists(d));
+    }
+    // L-407: damage is found as the members stream out. disk.qcow2 is the first member: a flipped byte
+    // in it stops the extraction before opencore.qcow2 (the next one) is written.
+    {
+        std::string bytes = slurp(tar);
+        bool flipped = false;
+        for (size_t at = 0; at + 1024 <= bytes.size() && !flipped; at += 512)
+            if (std::strcmp(&bytes[at], "disk.qcow2") == 0 && bytes[at + 156] == '0') { bytes[at + 512 + 4] ^= 0x20; flipped = true; }
+        CHECK(flipped);
+        const fs::path damaged = root / "damaged.tar", d = root / "vms" / "early-1";
+        std::ofstream(damaged, std::ios::binary) << bytes;
+        std::vector<ArchiveMember> members;
+        CHECK(list_archive_verbose(damaged, members, err) && members.size() == 6 && members[0].name == "disk.qcow2");
+        std::map<std::string, std::string> want, sums;
+        const auto recorded = nlohmann::json::parse(meta_before).at("sha256");
+        for (const auto& [n, h] : recorded.items()) want[n] = h.get<std::string>();
+        CHECK(want.size() == 5);
+        fs::create_directories(d);
+        CHECK(!extract_members(damaged, d, members, want, sums, err));
+        CHECK(err == "The export is damaged: disk.qcow2 doesn't match its checksum.");
+        CHECK(fs::exists(d / "disk.qcow2") && !fs::exists(d / "opencore.qcow2"));
+        fs::remove_all(d);
+        CHECK(!import_instance(damaged, "early-1", d, fake_info, 54300, err, kMax));
+        CHECK(err == "The export is damaged: disk.qcow2 doesn't match its checksum." && !fs::exists(d));
+        // The undamaged export: every member streams out with the hashes the manifest records.
+        fs::create_directories(d);
+        CHECK(list_archive_verbose(tar, members, err) && extract_members(tar, d, members, want, sums, err));
+        for (const auto& [n, h] : want) CHECK(sums.at(n) == h);
+        CHECK(slurp(d / "disk.qcow2") == qcow2() + "disk");
+        fs::remove_all(d);
+        // A cut-off export (a third of its bytes, mid-block) is refused before anything is written.
+        const fs::path cut = root / "cut.tar";
+        std::ofstream(cut, std::ios::binary) << slurp(tar).substr(0, fs::file_size(tar) / 3);
+        CHECK(!import_instance(cut, "early-1", d, fake_info, 54300, err, kMax));
+        CHECK(err == "The export is damaged: the file ends early." && !fs::exists(d));
     }
 
     // qcow2 members that make QEMU open another host file are refused, and nothing is left behind.
