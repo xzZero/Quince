@@ -6,6 +6,8 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/share_policy.hpp"
 
+#include <fcntl.h>
+#include <map>
 #include <nlohmann/json.hpp>
 
 #include <sys/stat.h>
@@ -271,6 +273,21 @@ static int run(const fs::path& tmp) {
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
         // The pack keeps the folder's own name as its top entry (the guest installs that .app).
         CHECK(text.find("./Real App.app/Contents/Info.plist") != std::string::npos);
+    }
+    {   // L-104: the re-walk of the held folder sees a later hard link or a swapped entry.
+        fs::create_directories(S / "Walk.app" / "Contents");
+        std::ofstream(S / "Walk.app" / "Contents" / "a.txt") << "a";
+        const int held = ::open((S / "Walk.app").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        std::map<std::string, std::string> one, two, three;
+        CHECK(held >= 0 && snapshot_tree(held, one) && one.size() == 2 && snapshot_tree(held, two) && one == two);
+        std::ofstream(S / "Walk.app" / "Contents" / "n.txt") << "b";
+        fs::rename(S / "Walk.app" / "Contents" / "n.txt", S / "Walk.app" / "Contents" / "a.txt");   // swapped entry
+        CHECK(snapshot_tree(held, three) && three != one);
+        fs::create_hard_link(S / "Walk.app" / "Contents" / "a.txt", S / "Walk.app" / "h");
+        std::map<std::string, std::string> four;
+        CHECK(!snapshot_tree(held, four));                                              // nlink > 1
+        ::close(held);
+        fs::remove_all(S / "Walk.app");
     }
     {   // L-104: a .app folder swapped after its check is never packed: the pack reads the checked folder.
         fs::remove(log);

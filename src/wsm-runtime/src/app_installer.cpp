@@ -5,6 +5,7 @@
 #include "wsm/paths.hpp"
 #include "wsm/secret_file.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -84,6 +86,32 @@ bool is_png(const fs::path& p) {
 }
 
 } // namespace
+
+bool snapshot_tree(int dirfd, std::map<std::string, std::string>& out, const std::string& prefix) {
+    const int dup = ::fcntl(dirfd, F_DUPFD_CLOEXEC, 3);   // fdopendir owns its fd
+    DIR* d = dup >= 0 ? ::fdopendir(dup) : nullptr;
+    if (!d) { if (dup >= 0) ::close(dup); return false; }
+    ::rewinddir(d);
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* e = ::readdir(d);
+        if (!e) { ok = errno == 0; break; }
+        const std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        struct stat st{};
+        if (::fstatat(::dirfd(d), n.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) { ok = false; break; }
+        if (S_ISREG(st.st_mode) && st.st_nlink > 1) { ok = false; break; }
+        out[prefix + n] = std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino);
+        if (S_ISDIR(st.st_mode)) {
+            const int sub = ::openat(::dirfd(d), n.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            ok = sub >= 0 && snapshot_tree(sub, out, prefix + n + "/");
+            if (sub >= 0) ::close(sub);
+        }
+    }
+    ::closedir(d);
+    return ok;
+}
 
 std::optional<InstallKind> install_kind_of(const fs::path& p) {
     const std::string n = lower(p.filename().string());
@@ -264,16 +292,21 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
             const std::string name = src.canonical.filename().string();
             std::string esc;
             for (char c : name) esc += (c == '\\' || c == '&' || c == '|') ? std::string("\\") + c : std::string(1, c);
+            std::map<std::string, std::string> before, after;
+            const bool walked = snapshot_tree(held, before);
             SpawnOptions o;
             o.stdio = {held, -1, -1};
             const pid_t pid = made < 0 || name.find('\n') != std::string::npos
                                   ? -1
                                   : spawn_owned({"/usr/bin/tar", "-cf", pack.string(), "-C", "/proc/self/fd/0",
                                                  "--transform", "s|^\\.|./" + esc + "|S", "."}, o);
-            if (held >= 0) ::close(held);
             const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, kInstallCopyTimeout);   // L-112: as long as the copy may take
             if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
             struct stat st{};
+            // L-104: re-walk the held folder; a hard link or a swapped entry since the first walk voids the pack.
+            const bool stable = walked && rc == 0 && snapshot_tree(held, after) && after == before;
+            ::close(held);
+            if (rc == 0 && !stable) { fs::remove(pack, ec); fail("That folder changed while it was packed, or holds a hard link. Try again."); return; }
             if (rc == 0 && ::stat(pack.c_str(), &st) == 0) fd = open_checked(pack, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
             if (fd < 0) { fs::remove(pack, ec); fail("The app folder couldn't be packed for copying."); return; }
         } else {
