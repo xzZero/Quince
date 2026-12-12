@@ -23,34 +23,44 @@ struct UsbDeviceInfo {
     std::string name;                                // Linux: its sysfs name ("3-2.1"); empty from libusb
 };
 
-// A device WSMac offers to macOS. kind: "apple" (iPhone, iPad), "bluetooth" (an adapter: Windows
-// loses it meanwhile; macOS drives only Apple-compatible Broadcom chips by itself) or "serial"
-// (USB-serial bridges and boards with native USB such as the ESP32-S3 and ESP32-C6).
+// A device Quince offers to macOS. kind: "apple" (iPhone, iPad), "bluetooth" (an adapter; refused
+// by usb_refusal, L-328), "serial" (USB-serial bridges, CDC-ACM boards), or a generic kind by its
+// interface classes, first match (U-1): "camera", "audio", "smart card", "printer", else "other".
 struct UsbDevice { unsigned bus, address, product, vendor; std::string kind, port; };
 
 inline uint32_t usb_vid_pid(unsigned vendor, unsigned product) { return ((vendor & 0xFFFF) << 16) | (product & 0xFFFF); }
 
-// The filter (H11-2). Returns the kind, or nullopt when the device is refused. host_network holds
+// The class rules (H11-2): why a device is never offered, "" when they allow it. host_network holds
 // the vid:pid of every USB device that backs a host network adapter (host_network_usb_ids_sysfs).
-// Refusals come first and win over every allow rule:
+// The device class and every interface are checked, so one refused interface refuses a composite:
 //  - hubs; HID boot devices (the keyboard and mouse in use); mass storage (the host's disks);
-//  - any device Windows uses as a network adapter, and any device with a network interface
+//  - any device the host uses as a network adapter, and any device with a network interface
 //    (CDC ECM, ATM, MDLM, EEM, NCM, MBIM; RNDIS). Passing one through can cut the host's
 //    internet: this host's Wi-Fi is the RTL8851BU (0BDA:B851), the same USB device as its
 //    Bluetooth radio.
+inline std::string usb_class_refusal(const UsbDeviceInfo& d, const std::set<uint32_t>& host_network) {
+    if (host_network.count(usb_vid_pid(d.vendor, d.product))) return "this computer uses it for its network";
+    std::vector<UsbInterfaceClass> all = d.interfaces;
+    all.push_back({d.cls, d.sub, d.protocol});
+    for (const auto& c : all) {
+        if (c.cls == 0x09) return "it is a USB hub";
+        if (c.cls == 0x08) return "it is a disk or other storage device";
+        if (c.cls == 0x03 && c.sub == 0x01) return "it is a keyboard, mouse or other input device";
+        if ((c.cls == 0x02 && (c.sub == 0x06 || c.sub == 0x07 || c.sub == 0x0A || c.sub == 0x0C || c.sub == 0x0D || c.sub == 0x0E)) ||
+            (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x03) ||    // RNDIS
+            (c.cls == 0xEF && c.sub == 0x04 && c.protocol == 0x01))      // RNDIS over Ethernet
+            return "it is a network adapter";
+    }
+    return {};
+}
+
+// The filter: the kind, or nullopt when the class rules refuse the device. Every device they allow
+// gets a kind (U-1); usb_refusal adds Quince's input and Bluetooth rules.
 inline std::optional<std::string> usb_device_kind(const UsbDeviceInfo& d, const std::set<uint32_t>& host_network) {
+    if (!usb_class_refusal(d, host_network).empty()) return std::nullopt;
     std::vector<UsbInterfaceClass> all = d.interfaces;
     all.push_back({d.cls, d.sub, d.protocol});
     const auto any = [&all](auto pred) { for (const auto& c : all) if (pred(c)) return true; return false; };
-    const bool refused = host_network.count(usb_vid_pid(d.vendor, d.product)) > 0 ||
-        any([](const UsbInterfaceClass& c) {
-            if (c.cls == 0x09 || c.cls == 0x08 || (c.cls == 0x03 && c.sub == 0x01)) return true;
-            if (c.cls == 0x02 && (c.sub == 0x06 || c.sub == 0x07 || c.sub == 0x0A || c.sub == 0x0C ||
-                                  c.sub == 0x0D || c.sub == 0x0E)) return true;
-            return (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x03) ||    // RNDIS
-                   (c.cls == 0xEF && c.sub == 0x04 && c.protocol == 0x01);      // RNDIS over Ethernet
-        });
-    if (refused) return std::nullopt;
     if (d.vendor == 0x05AC) return "apple";
     if (any([](const UsbInterfaceClass& c) { return c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x01; }))
         return "bluetooth";
@@ -59,7 +69,9 @@ inline std::optional<std::string> usb_device_kind(const UsbDeviceInfo& d, const 
                              d.vendor == 0x1A86 || d.vendor == 0x0403 || d.vendor == 0x067B;
     if (serial_chip || d.cls == 0x02 || any([](const UsbInterfaceClass& c) { return c.cls == 0x02 && c.sub == 0x02; }))
         return "serial";   // CDC-ACM; the CDC network subclasses were refused above
-    return std::nullopt;
+    for (const auto& [cls, kind] : {std::pair<uint8_t, const char*>{0x0E, "camera"}, {0x01, "audio"}, {0x0B, "smart card"}, {0x07, "printer"}})
+        if (any([cls = cls](const UsbInterfaceClass& c) { return c.cls == cls; })) return kind;
+    return "other";
 }
 
 // usb_port_path, usb_qom_id and usb_host_add_command are beta.1's libusb and QMP path, kept only for
@@ -241,18 +253,20 @@ inline std::set<std::string> input_usb_devices_sysfs(const std::filesystem::path
 }
 
 // Why Quince never offers a device (P3 D2 review C1), checked before usb_device_kind; "" when it may.
+// The Manager shows it on the greyed-out row (U-1).
 // The keyboard and mouse the user types with can never be taken: any HID interface (boot or not,
 // as on a Leonardo or ESP32-S3 keyboard + serial board), any device behind a current input device,
 // and every Bluetooth adapter (L-328) are refused. Without readable interfaces (no active
-// configuration) a device can't be judged: refused (fail closed).
-inline std::string usb_refusal(const UsbDeviceInfo& d, const std::set<std::string>& input_devices) {
+// configuration) a device can't be judged: refused (fail closed). Then the class rules (usb_class_refusal).
+inline std::string usb_refusal(const UsbDeviceInfo& d, const std::set<std::string>& input_devices, const std::set<uint32_t>& host_network) {
     if (d.interfaces.empty()) return "it has no readable configuration";
     if (input_devices.count(d.name)) return "this computer uses it for input";
+    if (auto why = usb_class_refusal(d, host_network); !why.empty()) return why;
     std::vector<UsbInterfaceClass> all = d.interfaces;
     all.push_back({d.cls, d.sub, d.protocol});
     for (const auto& c : all) {
         if (c.cls == 0x03) return "it is a keyboard, mouse or other input device";
-        if (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x01) return "Bluetooth adapters aren't offered yet (L-328)";
+        if (c.cls == 0xE0 && c.sub == 0x01 && c.protocol == 0x01) return "Bluetooth adapters aren't offered (L-328)";
     }
     return {};
 }

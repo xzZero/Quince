@@ -477,7 +477,7 @@ const PAGES = [
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
   { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
   { id: "interop", title: "Interop", words: "command line interop linux apps code files path default user", refresh: () => [refreshWsmacConfig()] },
-  { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
+  { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32 camera webcam audio smart card printer", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
   { id: "about", title: "About", words: "version about licence license update updater package", refresh: () => [refreshAbout()] },
@@ -1485,9 +1485,9 @@ async function refreshUsbDevices(quiet) {
   try {
     const r = await api("/api/usb/devices");
     if (!Array.isArray(r.devices)) { say(r.error || "USB support is unavailable."); return; }
-    const shown = JSON.stringify(r.devices.map((d) => [d.id, d.kind, d.vendor, d.product, !!d.attached, d.offered, d.reason]));
+    const shown = JSON.stringify(r.devices.map((d) => [d.id, d.kind, d.vendor, d.product, !!d.attached, d.offered, d.reason, d.refused]));
     if (quiet && shown === usbShown) return;
-    if (!r.devices.length) { say("No iPhone, iPad, USB Bluetooth adapter or USB serial device found."); return; }
+    if (!r.devices.length) { say("No USB devices found."); return; }
     const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.usbId : undefined;
     list.replaceChildren();
     usbShown = shown;
@@ -1495,8 +1495,14 @@ async function refreshUsbDevices(quiet) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
       const hex = (n) => Number(n).toString(16).padStart(4, "0");
-      const kinds = { bluetooth: "Bluetooth adapter", serial: "Serial device (USB-serial, ESP32)", apple: "Apple device" };
+      const kinds = { serial: "Serial device (USB-serial, ESP32)", apple: "Apple device", camera: "Camera", audio: "Audio device", "smart card": "Smart card reader", printer: "Printer" };
       const label = `${kinds[d.kind] || "USB device"} ${hex(d.vendor)}:${hex(d.product)}`;
+      if (d.refused) {   // U-1: greyed out with the reason, nothing to click
+        row.classList.add("refused");
+        name.textContent = `${label} · not offered: ${d.refused}`;
+        row.append(name); list.appendChild(row);
+        continue;
+      }
       name.textContent = d.offered === false ? `${label} · ${d.reason}` : label;   // a saved choice Quince no longer offers: Disconnect only
       const button = document.createElement("button"); button.className = "btn";
       button.dataset.usbId = d.id;

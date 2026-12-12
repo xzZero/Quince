@@ -378,7 +378,8 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     // P3 D2: USB passthrough through reims-ctl usb (decision 11), kept for the next start. Rows are
     // made at request time: the offered devices (usb_refusal, then usb_device_kind: never a hub,
     // input device, Bluetooth adapter, disk or host network adapter), then every choice reims-ctl
-    // saved that no offered row matches (unplugged, or refused now), which can only be disconnected.
+    // saved that no offered row matches (unplugged, or refused now), which can only be disconnected,
+    // then every other plugged-in device the rules refuse, with "refused": the reason (U-1).
     struct UsbRow { json j; std::string arg; bool offered; UsbDevice d{}; };
     const auto usb_rows = [&ctx](std::vector<UsbRow>& rows) -> std::string {
         const std::filesystem::path sys(ctx.usb_sysfs);
@@ -397,15 +398,21 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const bool known = usb_ok && input_ok && net_ok;
         if (!known) infos.clear();
         std::vector<UsbDevice> offered;
-        for (const auto& i : infos)
-            if (usb_refusal(i, inputs).empty())
-                if (const auto kind = usb_device_kind(i, net)) {
-                    const UsbDevice d{i.bus, i.address, i.product, i.vendor, *kind, i.port};
-                    offered.push_back(d);
-                    rows.push_back({{{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product},
-                                     {"attached", usb_chosen(chosen, d)}, {"offered", true}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}},
-                                    reims_usb_args("", true, d)[3], true, d});
-                }
+        std::vector<UsbRow> refused;
+        for (const auto& i : infos) {
+            const std::string why = usb_refusal(i, inputs, net);
+            const UsbDevice d{i.bus, i.address, i.product, i.vendor, why.empty() ? usb_device_kind(i, net).value_or("other") : "", i.port};
+            json row = {{"id", usb_device_id(d)}, {"kind", d.kind}, {"vendor", d.vendor}, {"product", d.product}, {"attached", false},
+                        {"offered", why.empty()}, {"bus", d.bus}, {"address", d.address}, {"port", d.port}};
+            if (!why.empty()) {
+                row["refused"] = why;
+                if (!usb_chosen(chosen, d)) refused.push_back({row, "", false, d});   // a chosen one is listed below, as a choice
+                continue;
+            }
+            row["attached"] = usb_chosen(chosen, d);
+            offered.push_back(d);
+            rows.push_back({row, reims_usb_args("", true, d)[3], true, d});
+        }
         for (const auto& c : chosen) {
             if (std::any_of(offered.begin(), offered.end(), [&](const UsbDevice& d) { return usb_chosen({c}, d); })) continue;
             char ids[10];
@@ -414,12 +421,13 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 return usb_vid_pid(i.vendor, i.product) == c.ids && (c.port.empty() || c.port == i.name);
             });
             std::string reason = !known ? "Quince couldn't read all of this computer's USB and input devices, so it offers none"
-                               : plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs);
+                               : plugged == infos.end() ? "not plugged in" : usb_refusal(*plugged, inputs, net);
             if (reason.empty()) reason = "Quince doesn't offer this kind of device";
             rows.push_back({{{"id", "chosen-" + std::string(ids) + (c.port.empty() ? "" : "-" + c.port)}, {"kind", ""}, {"vendor", c.ids >> 16},
                              {"product", c.ids & 0xFFFFu}, {"attached", true}, {"offered", false}, {"reason", reason}},
                             std::to_string(c.row), false});   // reims-ctl's row number: its ids or port may name several rows
         }
+        rows.insert(rows.end(), refused.begin(), refused.end());
         return {};
     };
     r.add({"GET", "/api/usb/devices", [usb_rows](const HttpRequest& req, const json& j) {
@@ -439,8 +447,9 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
             std::vector<UsbRow> rows;
             if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
-            const auto row = std::find_if(rows.begin(), rows.end(), [&](const UsbRow& r) { return r.j.at("id") == *it && (r.offered || !add); });
+            const auto row = std::find_if(rows.begin(), rows.end(), [&](const UsbRow& r) { return r.j.at("id") == *it && (r.offered || !add || r.j.contains("refused")); });
             if (row == rows.end()) return fail(404, "No such USB device. Refresh the list.");
+            if (row->j.contains("refused")) return fail(409, "Quince doesn't offer this device: " + row->j.at("refused").get<std::string>() + ".");
             const std::string vm = ctx.runtime.current().name;
             const bool running = ctx.runtime.pid() != 0;
             std::string out;

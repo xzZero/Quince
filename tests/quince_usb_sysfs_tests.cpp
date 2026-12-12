@@ -63,6 +63,7 @@ int run(const fs::path& sys) {
     const fs::path ch340 = device(sys, "3-13", "1a86", "7523", "ff", {"ff/01/02"});      // serial chip, but an input device is below it
     const fs::path bt = device(sys, "3-14", "0a12", "0001", "e0", {"e0/01/01"});          // Bluetooth adapter, a BT keyboard on it
     device(sys, "3-15", "05ac", "0250", "00", {});                                         // no active configuration
+    device(sys, "3-16", "046d", "08b6", "ef", {"0e/01/00", "0e/02/00", "01/01/00", "01/02/00"});   // U-1: Logitech C920e webcam
     const auto input = [&](const fs::path& under, const std::string& n) {
         fs::create_directories(under / "input" / n);
         fs::create_directories(sys / "class" / "input");
@@ -109,7 +110,7 @@ int run(const fs::path& sys) {
         return std::find_if(infos.begin(), infos.end(), [&](const UsbDeviceInfo& d) { return d.vendor == vid && d.product == pid; });
     };
     // Every well-formed device is read, before the filter; the malformed ones are not.
-    CHECK(infos.size() == 11);
+    CHECK(infos.size() == 12);
     CHECK(find(0x1D6B, 0x0003) == infos.end());                                          // usbN is a root hub, not a port
     const auto iphone = find(0x05AC, 0x12A8);
     CHECK(iphone != infos.end() && iphone->bus == 3 && iphone->address == 5 && iphone->port == "2");
@@ -120,21 +121,27 @@ int run(const fs::path& sys) {
     std::map<std::string, std::string> kinds;
     std::vector<UsbDevice> offered;
     for (const auto& d : infos)
-        if (auto k = usb_refusal(d, inputs).empty() ? usb_device_kind(d, host_net) : std::nullopt) {
+        if (auto k = usb_refusal(d, inputs, host_net).empty() ? usb_device_kind(d, host_net) : std::nullopt) {
             char id[10];
             std::snprintf(id, sizeof id, "%04x:%04x", d.vendor, d.product);
             kinds[id] = *k;
             offered.push_back({d.bus, d.address, d.product, d.vendor, *k, d.port});
         }
-    CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}}));
+    CHECK((kinds == std::map<std::string, std::string>{{"05ac:12a8", "apple"}, {"10c4:ea60", "serial"}, {"0403:6001", "serial"}, {"046d:08b6", "camera"}}));
     // C1: why each is refused, and a plain device (CP210x, an iPhone) still is offered.
-    const auto refusal = [&](unsigned vid, unsigned pid, const std::set<std::string>& in) { return usb_refusal(*find(vid, pid), in); };
+    const auto refusal = [&](unsigned vid, unsigned pid, const std::set<std::string>& in) { return usb_refusal(*find(vid, pid), in, host_net); };
     CHECK(refusal(0x2341, 0x8036, {}) == "it is a keyboard, mouse or other input device");
     CHECK(usb_device_kind(*find(0x2341, 0x8036), host_net) == std::optional<std::string>("serial"));   // the beta.1 filter alone offered it
     CHECK(refusal(0x1A86, 0x7523, inputs) == "this computer uses it for input");
     CHECK(refusal(0x0A12, 0x0001, inputs) == "this computer uses it for input");
-    CHECK(refusal(0x0A12, 0x0001, {}) == "Bluetooth adapters aren't offered yet (L-328)");
+    CHECK(refusal(0x0A12, 0x0001, {}) == "Bluetooth adapters aren't offered (L-328)");
     CHECK(refusal(0x05AC, 0x0250, {}) == "it has no readable configuration");
+    // U-1: the class rules, with the reason the Manager shows.
+    CHECK(refusal(0x05E3, 0x0610, {}) == "it is a USB hub");
+    CHECK(refusal(0x0781, 0x5567, {}) == "it is a disk or other storage device");
+    CHECK(refusal(0x046D, 0xC31C, {}) == "it is a keyboard, mouse or other input device");
+    CHECK(refusal(0x0BDA, 0xB851, {}) == "this computer uses it for its network");
+    CHECK(refusal(0x046D, 0x08B6, inputs).empty());
     CHECK(refusal(0x10C4, 0xEA60, inputs).empty() && refusal(0x05AC, 0x12A8, inputs).empty());
     // The RTL8851BU has Bluetooth interfaces but backs wlan0: never offered.
     CHECK(usb_device_kind(*find(0x0BDA, 0xB851), {}) == std::optional<std::string>("bluetooth"));

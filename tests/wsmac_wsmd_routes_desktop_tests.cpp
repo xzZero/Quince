@@ -526,14 +526,21 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         clear();
         auto list = router.dispatch(req("GET", "/api/usb/devices", H));
         CHECK(list.status == 200);
-        CHECK(devices().size() == 1);                                            // hub and keyboard never listed
+        CHECK(devices().size() == 3);                                            // U-1: hub and keyboard listed as refused, after the offered ones
         CHECK(devices()[0] == json({{"id", "3-p2-4776"}, {"kind", "apple"}, {"vendor", 0x05ac}, {"product", 0x12a8}, {"attached", false},
                                     {"offered", true}, {"bus", 3}, {"address", 5}, {"port", "2"}}));
+        CHECK(devices()[1] == json({{"id", "3-p3-1552"}, {"kind", ""}, {"vendor", 0x05e3}, {"product", 0x0610}, {"attached", false},
+                                    {"offered", false}, {"refused", "it is a USB hub"}, {"bus", 3}, {"address", 5}, {"port", "3"}}));
+        CHECK(devices()[2].at("refused") == "it is a keyboard, mouse or other input device");
         CHECK(log().rfind("usb " + vm + "\n", 0) == 0);                          // attached comes from reims-ctl usb <vm>
         const auto post = [&](const char* p, const std::string& body) { return router.dispatch(req("POST", p, with(H, json_ct), body)); };
         const auto error_of = [](const wsm::http::HttpResponse& r) { return json::parse(r.body).value("error", ""); };
         clear();
-        CHECK(post("/api/usb/attach", R"({"id":"3-p4-49948"})").status == 404);   // the keyboard: refused, so unknown
+        {   // U-1: a refused device stays refused, with its reason, both ways
+            auto r = post("/api/usb/attach", R"({"id":"3-p4-49948"})");
+            CHECK(r.status == 409 && error_of(r) == "Quince doesn't offer this device: it is a keyboard, mouse or other input device.");
+            CHECK(post("/api/usb/detach", R"({"id":"3-p3-1552"})").status == 409);
+        }
         CHECK(post("/api/usb/attach", R"({"id":"3-p9-1"})").status == 404);
         CHECK(post("/api/usb/attach", R"({"id":7})").status == 400);
         CHECK(post("/api/usb/detach", R"({})").status == 400);
@@ -593,7 +600,8 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         std::ofstream(listing, std::ios::trunc) << " 1. [x] Apple iPhone  [05ac:12a8]\n 2. [x] Keyboard  [046d:c31c]  keyboard\n"
                                                    " 3. [x] Gone  [1a86:7523]  not plugged in at 3-9\nGive it one with: reims-ctl usb NAME --add NUMBER\n";
         auto rows = devices();
-        CHECK(rows.size() == 3 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == true);
+        CHECK(rows.size() == 4 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == true);
+        CHECK(rows[3].at("id") == "3-p3-1552");   // the chosen keyboard is listed once, as a choice
         CHECK(rows[1] == json({{"id", "chosen-046d:c31c"}, {"kind", ""}, {"vendor", 0x046d}, {"product", 0xc31c}, {"attached", true},
                                {"offered", false}, {"reason", "it is a keyboard, mouse or other input device"}}));
         CHECK(rows[2].at("id") == "chosen-1a86:7523-3-9" && rows[2].at("reason") == "not plugged in");
@@ -607,7 +615,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         std::ofstream(listing, std::ios::trunc) << " 1. [ ] Apple iPhone  [05ac:12a8]\n 2. [x] Apple iPhone  [05ac:12a8]  not plugged in at 3-9\n"
                                                    "Give it one with: reims-ctl usb NAME --add NUMBER\n";
         rows = devices();
-        CHECK(rows.size() == 2 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == false);
+        CHECK(rows.size() == 4 && rows[0].at("id") == "3-p2-4776" && rows[0].at("attached") == false);
         CHECK(rows[1].at("id") == "chosen-05ac:12a8-3-9" && rows[1].at("reason") == "not plugged in");
         clear();
         CHECK(post("/api/usb/detach", R"({"id":"chosen-05ac:12a8-3-9"})").status == 200);

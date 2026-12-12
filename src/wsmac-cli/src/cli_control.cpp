@@ -225,7 +225,8 @@ int list_usb(const std::string& token, uint16_t port, std::ostream& out, std::os
             const std::string where = std::to_string(d.value("bus", 0u)) +
                 (p.empty() ? ":addr " + std::to_string(d.value("address", 0u)) : ":port " + p);
             out << "  " << column(id, 11) << column(d.value("kind", std::string()), 11) << column(where, 13)
-                << (d.value("attached", false) ? "attached" : "-") << "\n";
+                << (d.contains("refused") && d["refused"].is_string() ? "refused: " + d["refused"].get<std::string>()
+                    : d.value("attached", false) ? "attached" : "-") << "\n";
         }
     return 0;
 }
