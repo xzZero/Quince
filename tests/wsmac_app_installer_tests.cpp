@@ -260,21 +260,25 @@ static int run(const fs::path& tmp) {
         CHECK(text.find("Contents/Info.plist") != std::string::npos);   // the tar went over stdin
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
     }
-    {   // L2: a guest APP line never brings back an app the user removed and hid; a builtin run takes only its own path.
-        std::ofstream(root / "runtime/config/hidden-apps.txt") << "com.example.Hidden\n";
-        setenv("WSMAC_FAKE_SSH_STDOUT",
-               "APP com.example.Hidden\tHidden\t1\t/Applications/Hidden.app\t/x.png\n"
-               "APP com.example.Shown\tShown\t1\t/Applications/Shown.app\t/x.png\n", 1);
+    {   // L2: the app sync never brings back a hidden app; an explicit user add does (and unhides it).
+        const fs::path hf = root / "runtime/config/hidden-apps.txt";
+        std::ofstream(hf) << "com.example.Hidden\ncom.example.Other\n";
+        const std::string hid = "APP com.example.Hidden\tHidden\t1\t/Applications/Hidden.app\t/x.png\n";
+        setenv("WSMAC_FAKE_SSH_STDOUT", hid.c_str(), 1);
         installed.clear();
-        CHECK(installer.start(ok) != 0);
-        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
         AppBundleInfo h;
-        CHECK(installer.status().ok && !registry.find("com.example.Hidden", h) && registry.find("com.example.Shown", h));
-        CHECK(installed.size() == 1 && installed[0] == std::vector<std::string>{"com.example.Shown"});
-        installed.clear();
-        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);   // the guest answers with other apps only
+        CHECK(installer.start_builtin("/Applications/Hidden.app", false) != 0);   // the sync
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installer.status().error.find("Couldn't add") == 0 && installed.empty());
+        CHECK(!registry.find("com.example.Hidden", h) && !fs::exists(app_icon_file(root.string(), "com.example.Hidden", ".png")));
+        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);   // the guest answers with another app only
         CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
         CHECK(!installer.status().ok && installed.empty() && !registry.find("com.example.Hidden", h));
+        CHECK(installer.start_builtin("/Applications/Hidden.app", true, true) != 0);   // the user adds it back
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(installer.status().ok && registry.find("com.example.Hidden", h));
+        CHECK(slurp(hf) == "com.example.Other\n");
+        fs::remove(hf);   // no hidden file: nothing is skipped
         setenv("WSMAC_FAKE_SSH_STDOUT", "APP com.example.Wanted\tWanted\t1\t/Applications/Wanted.app\t/x.png\n", 1);
         CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);
         CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
