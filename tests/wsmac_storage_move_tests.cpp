@@ -66,11 +66,12 @@ void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms
 struct Fixture {
     fs::path base, root, old_target, sentinel;
     // disk: the fake disk's size; 9 MiB in the copy test crosses the 8 MiB copy chunk.
-    explicit Fixture(const std::string& name, bool links = true, size_t disk = 64u << 10) {
+    // old_dir: the storage folder setup made; beta.1/beta.2 installs have "WSMac-Runtime" (FU-1).
+    explicit Fixture(const std::string& name, bool links = true, size_t disk = 64u << 10, const char* old_dir = "Quince-Runtime") {
         base = g_sandbox / ("move-" + name);
         remove_tree_no_follow(base);
         root = base / "app";
-        old_target = base / "old" / "Quince-Runtime";
+        old_target = base / "old" / old_dir;
         sentinel = base / "sentinel";
         fs::create_directories(root / "runtime/config");
         fs::create_directories(root / "runtime/reims-ctl");
@@ -734,6 +735,41 @@ int changes_under_the_move() {
     return 0;
 }
 
+
+// FU-1: an install from beta.1/beta.2 keeps its "WSMac-Runtime" storage as recorded; nothing renames
+// it. A move from it makes "Quince-Runtime" at the new place, and an interrupted move resumes.
+int legacy_runtime_folder() {
+    {
+        Fixture f("legacy", true, 64u << 10, "WSMac-Runtime");
+        CHECK(runtime_storage_path(f.root) == f.base / "old" / "WSMac-Runtime");   // found and used as is
+        const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
+        CHECK(read_all(f.old_target / "vms/a/disk.qcow2") == disk);
+        const auto r = move_storage(f.root, f.base / "new", {}, test_env(), nullptr);
+        CHECK(r.at("ok") == true && fs::path(r.at("path").get<std::string>()) == f.base / "new" / "Quince-Runtime");
+        for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.to() / n));
+        CHECK(runtime_storage_path(f.root) == f.to() && read_all(f.to() / "vms/a/disk.qcow2") == disk);
+        CHECK(read_all(f.old_target / "vms/a/disk.qcow2") == disk);   // the old copy is kept (D2)
+        CHECK(read_move_journal(f.root)->at("from") == f.old_target.string());
+    }
+    for (const auto& [step, nth] : std::vector<std::pair<std::string, int>>{{"file", 1}, {"switching", 1}, {"link", 2}}) {
+        Fixture f("legacy-resume-" + step + std::to_string(nth), true, 64u << 10, "WSMac-Runtime");
+        const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at(step, nth), nullptr).at("ok") == false);
+        CHECK(read_move_journal(f.root)->at("from") == f.old_target.string());   // the journal names the old folder
+        CHECK(resume_move(f.root, test_env(), nullptr).at("ok") == true);
+        CHECK(state_of(f.root) == "switched" && runtime_storage_path(f.root) == f.to());
+        for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.to() / n));
+        CHECK(read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2") == disk && read_all(f.old_target / "vms/a/disk.qcow2") == disk);
+    }
+    {   // a rollback returns to the old folder under its old name
+        Fixture f("legacy-rollback", true, 64u << 10, "WSMac-Runtime");
+        CHECK(move_storage(f.root, f.base / "new", {}, crash_at("link", 2), nullptr).at("ok") == false);
+        CHECK(rollback_move(f.root).at("ok") == true);
+        for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), f.old_target / n));
+        CHECK(runtime_storage_path(f.root) == f.old_target && fs::exists(f.old_target / "vms/a/disk.qcow2"));
+    }
+    return 0;
+}
 } // namespace
 
 int main() {
@@ -754,6 +790,7 @@ int main() {
     if (!rc) rc = switch_crash_plain_folders();
     if (!rc) rc = real_paths();
     if (!rc) rc = changes_under_the_move();
+    if (!rc) rc = legacy_runtime_folder();
     remove_tree_no_follow(g_sandbox);
     if (!rc) std::cout << "wsmac_storage_move_tests passed\n";
     return rc;

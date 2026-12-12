@@ -512,10 +512,12 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.provisioner.busy() || ctx.runtime.status().pid || std::filesystem::exists(ctx.runtime.current().setup_running())) {
             error = "Stop setup before changing its storage location.";
         } else {
+            // FU-1: new storage is <picked>/Quince-Runtime; an older install keeps the WSMac-Runtime that
+            // storage-path.txt records, never renamed.
             const auto selected = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error, ctx.free_bytes)) {
+            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "Quince-Runtime", error, ctx.free_bytes)) {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             }
         }
