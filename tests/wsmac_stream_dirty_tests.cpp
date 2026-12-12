@@ -3,6 +3,7 @@
 #include "wsm/stream_dirty.hpp"
 
 #include <iostream>
+#include <string>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -39,6 +40,19 @@ int main() {
     CHECK(should_relaunch(0, 45000, false, 0));
     CHECK(!should_relaunch(0, 90000, true, 0));
     CHECK(!should_relaunch(0, 90000, false, 1));
+
+    // watcher_backs_off (plan D2 Step 1, [experimental] quietWatcher): the quiet script polls every
+    // 0.25 s once the window list has been still for 2 s, and reads the pasteboard every 300 ms.
+    const auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
+    const std::string quiet = window_script(true);
+    CHECK(has(quiet, "delay(0.25)") && has(quiet, "Date.now()") && has(quiet, "delay(0.05)"));
+    CHECK(has(quiet, "now - changedAt < 2000") && has(quiet, "now - pbLast >= 300"));
+    CHECK(!has(quiet, "++pbTick % 6 == 0"));
+    for (const char* line : {"out(\"W \"", "out(\"K\")", "out(\"C \"", "out(\"A \""}) CHECK(has(quiet, line));
+    // Flag off: today's script, unchanged (50 ms poll, pasteboard every 6th pass).
+    const std::string normal = window_script(false);
+    CHECK(has(normal, "delay(0.05)") && has(normal, "++pbTick % 6 == 0"));
+    CHECK(!has(normal, "delay(0.25)") && !has(normal, "Date.now()") && !has(normal, "changedAt"));
 
     std::cout << "wsmac_stream_dirty_tests passed\n";
     return 0;

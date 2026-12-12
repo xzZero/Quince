@@ -143,7 +143,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/include/wsm/ssh_private_key.hpp` | port | P1 | key file mode 0600; P1 done E3 |
 | `src/wsm-runtime/include/wsm/ssh_tools.hpp` | port | P1 | fixed paths `/usr/bin/ssh`, `/usr/bin/scp` (TD-33); P1 done E3 |
 | `src/wsm-runtime/include/wsm/storage_move.hpp` | port | P3 | `std::wstring` volume fs; moved from P4 to P3 (P3 ruling 3); P3 done D1 (`std::string` volume fs, Linux `MoveEnv`, symlink switch) |
-| `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | |
+| `src/wsm-runtime/include/wsm/stream_dirty.hpp` | builds | P0 | P5 done D2 (window_script declaration) |
 | `src/wsm-runtime/include/wsm/tray_icon.hpp` | delete | P0 | no tray in v1 (non-goal) |
 | `src/wsm-runtime/include/wsm/updater.hpp` | delete | P0 | updater removed (non-goal) |
 | `src/wsm-runtime/include/wsm/usb_passthrough.hpp` | port | P3 | USB passthrough and its settings UI (beta.1); usbdk → QEMU usb-host, libusb on Linux; P3 done D2 (Windows enumeration deleted; sysfs enumeration, attach through reims-ctl usb) |
@@ -203,7 +203,7 @@ P7 iOS, P8 release and packaging.
 | `src/wsm-runtime/src/vm_toml.cpp` | builds | P0 | |
 | `src/wsm-runtime/src/wayland_host.cpp` | builds | P3 | new in P3 W1: libwayland-client host (in `quince-wayland`) |
 | `src/wsm-runtime/src/webdav_server.cpp` | port | P1 | P1 done E1 |
-| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops); P3 done D1 (mark_move_proven at the first sign-in) |
+| `src/wsm-runtime/src/window_streamer.cpp` | port | P3 | Wayland `xdg_toplevel` per Mac window, input → QMP; P3 done W2 (VNC/QMP/JXA on POSIX, joined threads; W3-W6 finish input, behaviour, clipboard, drops); P3 done D1 (mark_move_proven at the first sign-in); P5 done D2 (window_script, [experimental] quietWatcher) |
 | `src/wsm-runtime/src/wsm_app_launcher.cpp` | port | P3 | becomes `quince-launch`; P3 L4 done (notifications via gdbus, xdg-activation token, --install); P3 done |
 | `src/wsm-runtime/src/wsm_cli.cpp` | port | P2 | debug CLI `quince-debug`; keeps doctor, vm-cmd, apps. Deleted: snap-manager, qmp, qmp-reset-hold (closes P1 raw QMP send-key hand-off), relink-shortcuts, hide-runtime-windows, qmp-status, qmp-type, qmp-dump, import, open, register-shell, bench, compositor-verify, and inspect (its backend inspect_macos_app went in P1 A6 r6); P2 done F3 |
 | `src/wsm-runtime/src/wsmd.cpp` | port | P1 | becomes `quinced` (systemd user unit, spec 9); the maintenance compact block (the consumer of `/api/vm/compact`'s compact-pending) moves to P4, the `PortRuleSync` tick to P3; the guest app sync (`wsmac-appsync`, `plan_app_sync` in `app_installer.cpp`) and the warm boot stay in P1 (fix round 1); P1 done A5b; P2 done D1 (interop token, register_interop_routes); P2 done E2 (PortForwarder, forwarded_ports, extra_busy via runtime_busy); P3 done W7 (WindowStreamer, LazyDesktop lazy Wayland connect, register_desktop_routes, clipboard and ui-scale wiring, portal pickers, shutdown order); P3 done M1 (L-326 quit marker); P3 done D1 (mark_move_proven when the guest link comes up) |
@@ -377,7 +377,7 @@ P7 iOS, P8 release and packaging.
 | `tests/wsmac_sleep_ledger_tests.cpp` | builds | P0 | |
 | `tests/wsmac_ssh_tests.cpp` | port | P1 | P1 done E3 |
 | `tests/wsmac_storage_move_tests.cpp` | port | P3 | moved from P4 to P3 (P3 ruling 3); P3 done D1 (registered; symlinks, `MoveEnv` fakes, link-step, rollback and L-13 checks) |
-| `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | |
+| `tests/wsmac_stream_dirty_tests.cpp` | builds | P0 | P5 done D2 (watcher_backs_off) |
 | `tests/wsmac_system_keys_tests.cpp` | delete | P0 | tests `wsm-compositor` (`system_keys.hpp` and its test left with the import; the Wayland shortcuts inhibitor, `zwp_keyboard_shortcuts_inhibit_manager_v1`, replaces the Windows hook, P3 W3) |
 | `tests/wsmac_updater_tests.cpp` | delete | P0 | updater removed |
 | `tests/wsmac_usb_filter_tests.cpp` | port | P3 | USB passthrough device filter; P3 done D2 (registered; the Windows network_adapter_ids block deleted) |

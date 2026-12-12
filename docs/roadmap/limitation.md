@@ -115,3 +115,4 @@ WSMac history: see upstream.
 ### P5
 
 - **L-501 No QEMU-window check on Wayland (D1).** QEMU runs with `-display none` and no Wayland or X11 in its environment, so there is no QEMU window to hide and WSMac's 400 ms window poll has no Linux counterpart. Nothing is measured or removed for it. Fix: none needed unless K2 brings back `set_on_started`.
+- **L-503 Quiet guest watcher is experimental (D2).** `[experimental] quietWatcher` (off by default, read when the watcher next starts) makes the guest watcher poll every 0.25 s once the window list has been still for 2 s (0.05 s otherwise) and read the pasteboard every 300 ms. A window that appears after a quiet spell can show up to 0.2 s later than today, and the full window list is re-sent every 20 s instead of every 4 s at idle. Not measured on a real VM yet (T2 pending: guest `osascript` CPU, launch median, Mac copy to GNOME paste within 1 s). Fix: the D2 T2 runs decide whether it becomes the default or is removed.
