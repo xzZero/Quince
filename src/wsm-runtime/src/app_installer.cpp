@@ -274,6 +274,8 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
                 if (f.size() < 5) return;
                 // The id becomes a file name: anything but a valid bundle id is dropped here.
                 if (!valid_bundle_id(f[0])) { std::cerr << "[apps] skipped an APP line with an invalid bundle id\n"; return; }
+                // L2: a builtin run adds only the app it was started for, whatever else the guest prints.
+                if (!builtin.empty() && f[3] != builtin) { std::cerr << "[apps] skipped an APP line the builtin run did not ask for\n"; return; }
                 found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
@@ -304,12 +306,18 @@ void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, 
         info.arch = BinaryArch::Universal;
         {
             std::lock_guard<std::mutex> lk(registry_mu_);
+            // L2: hidden-apps.txt is read again under the lock (as in the sync path, L-105): the guest can't bring back a removed app.
+            std::set<std::string> hidden;
+            std::ifstream in(fs::path(root_) / "runtime" / "config" / "hidden-apps.txt");
+            for (std::string l; std::getline(in, l);) if (!l.empty()) hidden.insert(l);
+            if (hidden.count(a.id)) continue;
             registry_.upsert(info);
             registry_.save();
         }
         ids.push_back(a.id);
         names.push_back(a.name);
     }
+    if (ids.empty()) { fail("Couldn't add " + what + ": it was removed from the library."); return; }
     {
         std::lock_guard<std::mutex> lk(mu_);
         st_.app_ids = ids;

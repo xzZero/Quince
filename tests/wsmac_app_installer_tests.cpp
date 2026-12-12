@@ -260,6 +260,26 @@ static int run(const fs::path& tmp) {
         CHECK(text.find("Contents/Info.plist") != std::string::npos);   // the tar went over stdin
         CHECK(fs::is_empty(root / "cache" / "tmp" / "wsm-import"));
     }
+    {   // L2: a guest APP line never brings back an app the user removed and hid; a builtin run takes only its own path.
+        std::ofstream(root / "runtime/config/hidden-apps.txt") << "com.example.Hidden\n";
+        setenv("WSMAC_FAKE_SSH_STDOUT",
+               "APP com.example.Hidden\tHidden\t1\t/Applications/Hidden.app\t/x.png\n"
+               "APP com.example.Shown\tShown\t1\t/Applications/Shown.app\t/x.png\n", 1);
+        installed.clear();
+        CHECK(installer.start(ok) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        AppBundleInfo h;
+        CHECK(installer.status().ok && !registry.find("com.example.Hidden", h) && registry.find("com.example.Shown", h));
+        CHECK(installed.size() == 1 && installed[0] == std::vector<std::string>{"com.example.Shown"});
+        installed.clear();
+        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);   // the guest answers with other apps only
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(!installer.status().ok && installed.empty() && !registry.find("com.example.Hidden", h));
+        setenv("WSMAC_FAKE_SSH_STDOUT", "APP com.example.Wanted\tWanted\t1\t/Applications/Wanted.app\t/x.png\n", 1);
+        CHECK(installer.start_builtin("/Applications/Wanted.app", false) != 0);
+        CHECK(eventually([&] { return installer.status().done && !installer.busy(); }));
+        CHECK(installer.status().ok && registry.find("com.example.Wanted", h));
+    }
     {   // guest_copy_to refuses a remote path outside the allowed set; guest_copy_from keeps a bounded copy.
         const int fd = ::open((S / "x.zip").c_str(), O_RDONLY | O_CLOEXEC);
         CHECK(!guest_copy_to(g, fd, "../x", 1000) && !guest_copy_to(g, fd, "a/../../x", 1000));
