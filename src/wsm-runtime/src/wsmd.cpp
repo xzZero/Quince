@@ -181,6 +181,7 @@ int main() {
     // H5: tokens, the runtime, Quince's own binaries and autostart folders, never shared.
     share.set_protected_paths(wsm::runtime::share_protected_paths(root_path, wsm::core::exe_dir(), assets));
     share.set_enabled(!fs::exists(share_off_file));
+    share.set_allow_hard_links(wsm::runtime::load_wsmac_config(wsm::runtime::wsmac_config_path()).automount_allow_hard_links);   // L-106
     if (std::string serr; !share.start(serr)) std::cerr << "[quinced] Host folders not shared: " << serr << "\n";
 
     const auto guest_ssh = [&wsm_root]() -> std::optional<wsm::runtime::GuestSsh> { return wsm::runtime::guest_ssh_for_root(wsm_root); };

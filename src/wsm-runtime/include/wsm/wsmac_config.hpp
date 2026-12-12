@@ -44,6 +44,7 @@ struct Experimental {
 
 struct WsmacConfig {
     bool automount_enabled = true;             // automount.enabled: C2 letter links
+    bool automount_allow_hard_links = false;   // automount.allowHardLinks: L-106, WebDAV serves hard-linked files
     bool interop_enabled = true;               // interop.enabled: D1 answers 403 when false
     bool interop_append_host_path = true;      // interop.appendHostPath: D3
     std::vector<std::string> interop_allow = {"xdg-open", "code"};   // interop.allow
@@ -152,6 +153,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
             else warn("'" + value + "' is not true or false; default kept");
         };
         if (key == "automount.enabled") set_bool(cfg.automount_enabled);
+        else if (key == "automount.allowHardLinks") set_bool(cfg.automount_allow_hard_links);
         else if (key == "interop.enabled") set_bool(cfg.interop_enabled);
         else if (key == "interop.appendHostPath") set_bool(cfg.interop_append_host_path);
         else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
@@ -255,6 +257,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
 struct WsmacSettableKey { const char* key; bool now; };
 inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"automount.enabled", false},          // guest setup at each share mount
+    {"automount.allowHardLinks", true},    // L-106: given to the WebDAV server when saved
     {"interop.enabled", true},             // read per interop request
     {"interop.appendHostPath", false},     // guest setup
     {"network.localhostForwarding", false},// the port watcher's session

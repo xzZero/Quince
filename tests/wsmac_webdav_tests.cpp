@@ -4,6 +4,7 @@
 #include "wsm/webdav_server.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -226,6 +227,30 @@ int main() {
         CHECK(status(get(p)) >= 400);                                     // traversal_refused
     CHECK(status(req("MOVE", "/t/Quince-share/plain.txt", "Destination: /t/Quince-share/%2e%2e/plain.txt")) >= 400);
     CHECK(fs::exists(tmpA / "plain.txt") && !fs::exists(tmp / "plain.txt"));
+    // L-106: a hard link to a protected file is that file: never served, copied or listed by default.
+    fs::create_hard_link(home / ".ssh/id_ed25519", tmpA / "hl");
+    CHECK(status(get("/t/Quince-share/hl")) == 403 && status(req("HEAD", "/t/Quince-share/hl")) == 403);
+    CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) >= 403 && !fs::exists(tmpA / "hl2"));
+    CHECK(propfind_names("/t/Quince-share/").count("hl") == 0 && propfind_names("/t/Quince-share/").count("plain.txt") == 1);
+    // [automount] allowHardLinks on: served, copied and listed as before L-106; off again: refused.
+    CHECK(!server.allow_hard_links());
+    server.set_allow_hard_links(true);
+    CHECK(get("/t/Quince-share/hl").find("PRIVATE KEY") != std::string::npos && propfind_names("/t/Quince-share/").count("hl") == 1);
+    CHECK(status(req("COPY", "/t/Quince-share/hl", "Destination: /t/Quince-share/hl2")) == 201 && fs::exists(tmpA / "hl2"));
+    server.set_allow_hard_links(false);
+    CHECK(status(get("/t/Quince-share/hl")) == 403);
+    fs::remove(tmpA / "hl2");
+    fs::remove(tmpA / "hl");
+    {   // L-106 review: COPY re-checks the opened fd, so a name swapped (MOVE) between its stat and open fails.
+        struct stat seen{}, other{};
+        CHECK(::stat((tmpA / "plain.txt").c_str(), &seen) == 0 && ::stat(home.c_str(), &other) == 0);
+        const int fd = ::open((tmpA / "plain.txt").c_str(), O_RDONLY | O_CLOEXEC);
+        CHECK(fd >= 0 && copy_source_ok(fd, seen, false) && !copy_source_ok(fd, other, true));   // another file: refused
+        fs::create_hard_link(tmpA / "plain.txt", tmp / "plain-link");                          // now hard-linked
+        CHECK(!copy_source_ok(fd, seen, false) && copy_source_ok(fd, seen, true));
+        fs::remove(tmp / "plain-link");
+        ::close(fd);
+    }
 
     // share_root_canonical
     CHECK(default_share_folder(root) == home / "Quince-share");

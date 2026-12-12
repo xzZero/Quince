@@ -878,7 +878,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             values[std::string("keyboard.") + kKeyboardKeys[i]] = mac_key_name(cfg.keyboard.keys[i]);
             keyboard_map[kKeyboardKeys[i]] = mac_key_name(keyboard_target(cfg.keyboard, i));
         }
-        values.update(json{{"automount.enabled", cfg.automount_enabled}, {"interop.enabled", cfg.interop_enabled},
+        values.update(json{{"automount.enabled", cfg.automount_enabled}, {"automount.allowHardLinks", cfg.automount_allow_hard_links},
+                        {"interop.enabled", cfg.interop_enabled},
                         {"interop.appendHostPath", cfg.interop_append_host_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
                         {"user.default", cfg.user_default}, {"runtime.graphics", cfg.runtime_graphics}, {"proxy.mode", cfg.proxy_mode},
@@ -941,6 +942,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             case ConfResult::Saved: break;
         }
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
+        if (key == "automount.allowHardLinks") ctx.share.set_allow_hard_links(value == "true");   // L-106: at once
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "next-start"},
                                                   {"capture_turned_on", capture_turned_on}});
     }, kDefault, true, false});

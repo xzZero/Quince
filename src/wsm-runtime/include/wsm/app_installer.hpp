@@ -16,6 +16,7 @@
 #include "wsm/share_policy.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -28,6 +29,10 @@
 #include <vector>
 
 namespace wsm::runtime {
+
+// L-112: the one bound for getting a file into the guest: packing a .app with tar and the copy
+// itself (an Xcode .xip is over 10 GB).
+inline constexpr std::chrono::milliseconds kInstallCopyTimeout = std::chrono::hours(2);
 
 enum class InstallKind { Dmg, Pkg, Archive, App };   // Archive: .zip .tar .tar.gz .tgz .tar.bz2 .tar.xz .xip
 // The one extension list (round 6, I6): lower-cased match on the name only, no file check.
