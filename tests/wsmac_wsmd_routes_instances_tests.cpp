@@ -337,6 +337,20 @@ static int run(const fs::path& base, const fs::path& fake_reims, const fs::path&
         std::ofstream(disk, std::ios::binary | std::ios::trunc) << kept;
         CHECK(!fs::exists(base / "big.tar") && !fs::exists(vms / "c-big"));
     }
+    {   // L-406: the copy is flattened, so a small overlay over a 2 TiB backing image doesn't fit either.
+        const auto disk = vms / "sonoma" / "disk.qcow2", backing = base / "l406-base.qcow2";
+        { std::ofstream(backing, std::ios::binary); }
+        fs::resize_file(backing, 2ull << 40);   // sparse: the fake reports the file size
+        std::ofstream(disk.string() + ".backing") << backing.string() << "\n";
+        const auto r = post("/api/instances/export", json{{"name", "sonoma"}, {"file", (base / "ovl.tar").string()}}.dump());
+        CHECK(r.status == 409 && error_of(r).rfind("Not enough free space in " + base.string() + ": ", 0) == 0);
+        const auto c = post("/api/instances/clone", R"({"name":"sonoma","new_name":"c-ovl"})");
+        CHECK(c.status == 409 && error_of(c).rfind("Not enough free space in " + vms.string() + ": ", 0) == 0);
+        CHECK(slurp(qbin / "qemu-img.log").find("info --backing-chain --output=json " + disk.string()) != std::string::npos);
+        fs::remove(disk.string() + ".backing");
+        fs::remove(backing);
+        CHECK(!fs::exists(base / "ovl.tar") && !fs::exists(vms / "c-ovl"));
+    }
     // An export through the production qemu-img path (fake_qemu_img at the root's dev path).
     const auto e_tar = base / "e.tar";
     CHECK(job_ok(post("/api/instances/export", json{{"name", "quince-default"}, {"file", e_tar.string()}}.dump())));
