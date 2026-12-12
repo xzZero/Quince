@@ -28,13 +28,13 @@ void runtime_log_line(const std::string& root, const std::string& line) {
 // P2 C2: WSMac's guest helpers, the /Volumes/<share> links and the interop token, sent on stdin to
 // "sh -s" after each share change. Sharing off (or automount off) removes the share links.
 // shortcut: runs on every mount, one ssh call; add a version check if reconnects get slow.
-void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacConfig& cfg, bool share_on, const GuestSpawn* spawn) {
+bool deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacConfig& cfg, bool share_on, const GuestSpawn* spawn) {
     const fs::path assets = wsm::core::asset_dir();
     const auto files = load_guest_setup_files(assets.empty() ? fs::path() : assets / "guest" / "agent");
     const std::string token = load_or_create_interop_token(root);
     if (!files || token.empty() || g.ssh_exe.empty() || g.key.empty()) {
         runtime_log_line(root, "Guest setup skipped: helpers, interop token or ssh missing");
-        return;
+        return true;
     }
     std::vector<Share> shares;
     if (share_on) shares = effective_shares(load_shares(root));
@@ -44,9 +44,11 @@ void deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
             effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [] { return read_host_proxy(); }),
             cfg.interop_enabled && cfg.interop_git_credentials), 60000, spawn);
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
+        return rc == 0;
     } catch (const std::invalid_argument& e) {
         runtime_log_line(root, std::string("Guest setup not sent: ") + e.what());
     }
+    return true;   // not sent: sending it again cannot help
 }
 
 } // namespace
@@ -230,8 +232,8 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
     return out;
 }
 
-void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn) {
-    if (url.empty() || url.find_first_of("'\"\\") != std::string::npos) return;
+bool mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn) {
+    if (url.empty() || url.find_first_of("'\"\\") != std::string::npos) return true;
     const auto cfg = load_wsmac_config(wsmac_config_path());
     // Alpha T2: [automount] enabled = false must keep ~/Linux unmounted too, not only the links.
     on = on && cfg.automount_enabled;
@@ -249,11 +251,12 @@ void mount_guest_share(const std::string& root, const GuestSsh& g, const std::st
     // The URL carries the share token: stdin only, never argv (ps shows argv to every user).
     const int rc = detail::guest_run(g, "/bin/sh -s", 90000, {}, &script, false, -1, spawn);   // guest_exec, through spawn
     runtime_log_line(root, std::string("Share ") + (on ? "mount" : "unmount") + " exited with " + std::to_string(rc));
-    deploy_guest_setup(root, g, cfg, on, spawn);
+    return deploy_guest_setup(root, g, cfg, on, spawn);
 }
 
-ShareMounter::ShareMounter(std::function<void(bool on)> mount, std::function<bool()> skip)
-    : mount_(std::move(mount)), skip_(std::move(skip)), thread_([this] { run(); }) {}
+ShareMounter::ShareMounter(std::function<bool(bool on)> mount, std::function<bool()> skip,
+                           std::vector<std::chrono::milliseconds> retry_delays)
+    : mount_(std::move(mount)), skip_(std::move(skip)), retry_delays_(std::move(retry_delays)), thread_([this] { run(); }) {}
 
 ShareMounter::~ShareMounter() { stop(); }
 
@@ -276,6 +279,7 @@ void ShareMounter::abandon() {
 
 void ShareMounter::run() {
     std::unique_lock<std::mutex> lk(mu_);
+    size_t retry = 0;   // index into retry_delays_ for the failed mount; a new request starts over
     for (;;) {
         cv_.wait(lk, [&] { return stopping_ || pending_.has_value(); });
         if (stopping_) return;
@@ -289,8 +293,15 @@ void ShareMounter::run() {
         const bool on = *pending_;
         pending_.reset();
         lk.unlock();
-        mount_(on);
+        const bool ok = mount_(on);
         lk.lock();
+        if (ok || !on || retry >= retry_delays_.size()) { retry = 0; continue; }
+        if (cv_.wait_for(lk, retry_delays_[retry], [&] { return stopping_ || pending_.has_value(); })) {
+            retry = 0;   // stopping, or a newer request: that one runs with a fresh schedule
+            continue;
+        }
+        pending_ = true;
+        ++retry;
     }
 }
 
