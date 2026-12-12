@@ -134,6 +134,18 @@ function world() {
   await w.ctx.refreshWsmacConfig(); await settle();
   check(/no Command key/.test($("cfg-warnings-keyboard").textContent), "warning on the page: " + $("cfg-warnings-keyboard").textContent);
 
+  // P6 UI-9: on the Instances page every enabled Make default button is in the Tab order (DOM order, named); a disabled one is skipped.
+  {
+    const list = [{ name: "a", state: "stopped", ready: true }, { name: "b", state: "stopped", ready: true }, { name: "c", state: "stopped", ready: true }];
+    const f = async (url, init) => { const p = url.replace(/^https?:\/\/[^/]+/, ""); return p === "/api/instances" ? reply({ default: "a", instances: list }) : p === "/api/vm/status" ? reply({ state: "stopped" }) : s.fetch(url, init); };
+    const w2 = load(file, { fetch: f, hash: "#settings/instances" });
+    await settle(); await w2.ctx.refreshInstances(); await settle();
+    const tabbable = (root) => root._all().filter((e) => (e.tagName === "BUTTON" && !e.disabled) || (e.getAttribute("tabindex") !== null && Number(e.getAttribute("tabindex")) >= 0));
+    const ids = tabbable(w2.document.getElementById("instances-list")).map((e) => e.id);
+    check(JSON.stringify(ids) === JSON.stringify(["make-default-b", "make-default-c"]), "instances_rows_reachable_by_tab: " + ids.join(","));
+    check(tabbable(w2.document.getElementById("instances-list")).every((e) => /^Make \w+ the default instance$/.test(e.getAttribute("aria-label"))), "each Make default button is named");
+  }
+
   // Markup: labelled controls, the status region for Narrator, the switches as switches.
   const html = fs.readFileSync(path.join(path.dirname(file), "index.html"), "utf8");
   check(/<select id="kb-preset"[^>]*aria-labelledby="t-kb-preset"/.test(html), "preset picker labelled");
