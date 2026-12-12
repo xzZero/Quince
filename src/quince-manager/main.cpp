@@ -113,7 +113,9 @@ void connect_service() {
         // only to this install's quinced, run by this user, on the API port.
         for (int i = 0; i < 50 && c.token.empty(); ++i) {
             if (auto t = wsm::core::read_api_token(c.root);
-                t && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), port))
+                t && (wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), port) ||
+                      // AppImage: the unit's quinced runs from another FUSE mount (as ensure_service).
+                      wsm::api::listener_is_unit(wsm::core::tcp_listener_owners(port), wsm::api::unit_main_pid)))
                 c.token = *t;
             else std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
