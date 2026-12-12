@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Verifies a downloaded draft release (P8 V1; WSMac's verify-release.ps1 on Linux). Decision 8: no signing, SHA256SUMS only.
-#   packaging/verify-release.sh --dir <asset folder> --tag v<version>
+#   packaging/verify-release.sh --dir <asset folder> --tag v<version> --excludelist <AppImage project excludelist>
+# The excludelist is pkg2appimage's (build-appimage.sh pins its SHA-256 and names the URL); with excludelist.local
+# it says which libraries the host must provide.
 # Run from a checkout of the release commit: the pins (manifest, patches, lock, runtime hash) come from the repo.
 # Prints PASS <name> or FAIL <name> with reasons (never a secret's match); any FAIL exits 1, bad usage 2.
 # Test hook: QUINCE_VERIFY_EXTRACTED=1 skips --appimage-extract and reads the tree at <dir>.extracted; the
@@ -8,12 +10,13 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
-dir= tag=
-usage() { echo "usage: verify-release.sh --dir <asset folder> --tag v<version>" >&2; exit 2; }
+dir= tag= exl=
+usage() { echo "usage: verify-release.sh --dir <asset folder> --tag v<version> --excludelist <file>" >&2; exit 2; }
 while (( $# )); do
   case $1 in
     --dir) [[ $# -ge 2 ]] || usage; dir=$2; shift 2 ;;
     --tag) [[ $# -ge 2 ]] || usage; tag=$2; shift 2 ;;
+    --excludelist) [[ $# -ge 2 ]] || usage; exl=$2; shift 2 ;;
     *) dir= ; break ;;
   esac
 done
@@ -21,7 +24,7 @@ done
 dir=${dir%/}
 v=${tag#v}
 app=Quince-$v-x86_64.AppImage bun=Quince-$v-gpl-sources.tar.xz sums=SHA256SUMS-$v.txt
-work=$(mktemp -d -t verify.XXXXXX) || { echo "verify-release: no temp dir" >&2; exit 2; }
+work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify.XXXXXX") || { echo "verify-release: no temp dir" >&2; exit 2; }
 trap 'rm -rf "$work"' EXIT
 rc=0
 reasons=()
@@ -101,6 +104,42 @@ if (( have_tree )); then
   while IFS= read -r -d '' f; do is_elf "$f" && elfs+=("$f"); done < <(find "$tree" -type f -print0)
 fi
 done_check package
+
+# --- layout: AppRun parses; modes and links stay safe; every runtime ELF's libraries are bundled or host
+# prerequisites (both excludelists); every runtime/bin ELF that loads bundled libraries has its wrapper (A1).
+check_layout() {
+  local f n p real pin wrap rt=$tree/usr/lib/quince/runtime excl=() bundled
+  (( have_tree )) || { no "no tree"; return; }
+  [[ -f $tree/AppRun ]] && bash -n "$tree/AppRun" 2>/dev/null || no "AppRun is missing or does not parse (bash -n)"
+  while IFS= read -r -d '' f; do no "${f#"$tree"/}: setuid, setgid or world-writable"; done \
+    < <(find "$tree" ! -type l \( -perm /6000 -o -perm -0002 \) -print0)
+  real=$(realpath "$tree")
+  while IFS= read -r -d '' f; do
+    case $(realpath -m -- "$f") in "$real"/*) ;; *) no "${f#"$tree"/}: symlink leaves the tree" ;; esac
+  done < <(find "$tree" -type l -print0)
+  pin=$(sed -n 's/^EXCLUDELIST_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$root/packaging/build-appimage.sh" 2>/dev/null)
+  [[ -n $exl ]] || { no "--excludelist not given: the host libraries cannot be checked"; return; }
+  [[ -f $exl && -n $pin && $(h "$exl") == "$pin" ]] || { no "the excludelist is not the one build-appimage.sh pins (EXCLUDELIST_SHA256)"; return; }
+  while read -r n _; do [[ -z $n || $n == \#* ]] || excl+=("$n"); done < <(cat "$exl" "$root/packaging/appimage/excludelist.local" 2>/dev/null)
+  excluded() { local x; for x in "${excl[@]}"; do [[ $1 == $x ]] && return 0; done; return 1; }   # excludelist.local holds globs
+  needed() { readelf -d -- "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
+  for f in "${elfs[@]}"; do
+    p=${f#"$tree"/}
+    case $p in usr/lib/quince/runtime/bin/*|usr/lib/quince/runtime/lib/*) ;; usr/bin/*) ;; *) continue ;; esac
+    bundled=
+    for n in $(needed "$f"); do
+      if [[ $p != usr/bin/* && -e $rt/lib/$n ]]; then bundled=1
+      elif ! excluded "$n"; then no "$p needs $n: neither bundled nor in an excludelist"; fi
+    done
+    [[ $p == usr/lib/quince/runtime/bin/* ]] || continue
+    n=${p##*/}
+    [[ -n $bundled || $n == qemu-* ]] || continue
+    wrap=$tree/usr/lib/quince/bin/$n
+    [[ -f $wrap && -x $wrap ]] || { no "$p loads bundled libraries but usr/lib/quince/bin/$n (its wrapper) is missing"; continue; }
+    grep -qxF "exec \"\$here/../runtime/bin/$n\" \"\$@\"" "$wrap" || no "usr/lib/quince/bin/$n does not exec ../runtime/bin/$n"
+  done
+}
+check_layout; done_check layout
 
 # --- update information: the .upd_info section of the runtime is empty or all zero
 upd_info() { # FILE: reasons if it has update information
@@ -235,7 +274,8 @@ check_version() {
   [[ $v == "$cm" || $v == "$cm"[-+]* ]] || no "version $v does not start with the CMake version $cm"
   (( have_tree )) && [[ -x $tree/usr/bin/quince ]] || { no "usr/bin/quince is missing"; return; }
   out=$(QUINCE_ROOT=$work "$tree/usr/bin/quince" --version 2>&1) || no "quince --version failed"
-  [[ $out == "$v" || $out == *" $v" ]] || no "quince --version does not print $v"
+  # The first line is this binary's; a second (quinced: ...) is whatever service runs on this host.
+  [[ ${out%%$'\n'*} == "Quince version: $v" ]] || no "quince --version does not print $v on its first line"
 }
 check_version; done_check version
 
@@ -251,7 +291,7 @@ check_notices() {
 }
 check_notices; done_check notices
 
-# --- glibc: nothing needs a symbol version above 2.39
+# --- glibc: nothing needs a symbol version above 2.39, nor libstdc++ above GLIBCXX_3.4.32 (Ubuntu 24.04's floor)
 check_glibc() {
   local f g
   (( have_tree )) || { no "no tree"; return; }
@@ -259,6 +299,9 @@ check_glibc() {
     while IFS= read -r g; do
       [[ $(printf '%s\n' 2.39 "${g#GLIBC_}" | sort -V | tail -1) == 2.39 ]] || no "${f#"$tree"/}: needs $g"
     done < <(grep -aoE 'GLIBC_[0-9]+([.][0-9]+)+' -- "$f" | sort -uV)
+    while IFS= read -r g; do
+      [[ $(printf '%s\n' 3.4.32 "${g#GLIBCXX_}" | sort -V | tail -1) == 3.4.32 ]] || no "${f#"$tree"/}: needs $g"
+    done < <(grep -aoE 'GLIBCXX_[0-9]+([.][0-9]+)+' -- "$f" | sort -uV)
   done
 }
 check_glibc; done_check glibc

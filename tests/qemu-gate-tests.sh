@@ -55,6 +55,10 @@ mk bogus '.provenance="x"';                                       expect bogus 1
 cp -r "$t/tree" "$t/t2"; echo x >>"$t/t2/bin/qemu-system-x86_64"; DIR=$t/t2 expect good 1 "stripped SHA-256"
 cp -r "$t/tree" "$t/t3"; echo x >"$t/t3/lib.so"; mkdir "$t/t3/lib"; echo x >"$t/t3/lib/libx.so"; DIR=$t/t3 expect good 1 "not listed"
 cp -r "$t/tree" "$t/t4"; rm "$t/t4/share/qemu/bios.bin"; DIR=$t/t4 expect good 1 "bios.bin"
+# M8: setuid, world-writable and a symlink that leaves the tree are refused.
+cp -r "$t/tree" "$t/t5"; chmod u+s "$t/t5/bin/qemu-img"; DIR=$t/t5 expect good 1 "setuid"
+cp -r "$t/tree" "$t/t6"; chmod o+w "$t/t6/share/qemu/bios.bin"; DIR=$t/t6 expect good 1 "world-writable"
+cp -r "$t/tree" "$t/t7"; ln -s /etc "$t/t7/share/qemu/out"; DIR=$t/t7 expect good 1 "leaves the tree"
 
 # check-apt-snapshot.sh: the lists allowlist and the policy parser.
 chk=$root/scripts/check-apt-snapshot.sh; L=$t/lists; mkdir -p $L/partial; touch $L/lock $L/archive.ubuntu.com_ubuntu_dists_noble_InRelease $L/archive.ubuntu.com_ubuntu_dists_noble-security_main_binary-amd64_Packages

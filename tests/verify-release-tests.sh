@@ -30,7 +30,13 @@ mkcase() {
   pa=$(h "$c/root/packaging/patches/qemu-a.patch"); pb=$(h "$c/root/packaging/patches/metal2vulkan-b.patch")
   printf 'x\nqemu-a.patch %s\nmetal2vulkan-b.patch %s\n' "$pa" "$pb" >"$c/root/packaging/patches/QEMU-SOURCES.txt"
   R=$c/tree/usr/lib/quince/runtime
-  echo qemu >"$R/bin/qemu-system-x86_64"; echo img >"$R/bin/qemu-img"; echo "so" >"$R/lib/libfoo.so.1"
+  echo qemu >"$R/bin/qemu-system-x86_64"; cp "$(type -P true)" "$R/bin/qemu-img"; echo "so" >"$R/lib/libfoo.so.1"
+  # I4: a real ELF (NEEDED libc.so.6, an excluded library) with its wrapper; AppRun must parse.
+  mkdir -p "$c/tree/usr/lib/quince/bin" "$c/root/packaging/appimage"
+  printf '%s\n' '#!/bin/sh' 'here=$(dirname "$(readlink -f "$0")")' 'exec "$here/../runtime/bin/qemu-img" "$@"' >"$c/tree/usr/lib/quince/bin/qemu-img"
+  chmod 755 "$c/tree/usr/lib/quince/bin/qemu-img"
+  printf '#!/bin/bash\nexit 0\n' >"$c/tree/AppRun"; chmod 755 "$c/tree/AppRun"
+  printf '# upstream\nlibc.so.6\n' >"$c/root/excl"; echo 'libvulkan.so.1  # local' >"$c/root/packaging/appimage/excludelist.local"
   jq -n --arg qs "$(h "$R/bin/qemu-system-x86_64")" --arg qi "$(h "$R/bin/qemu-img")" --arg pa "$pa" --arg pb "$pb" '{
     provenance:"runner", source_runs:["1","2"], sources:{"reims-vgpu":"a","metal2vulkan":"b","qemu-reims-vgpu":"c","reims-util":"d"},
     patches:[{name:"qemu-a.patch",sha256:$pa},{name:"metal2vulkan-b.patch",sha256:$pb}],
@@ -51,13 +57,15 @@ mkcase() {
   echo "libfoo.so.1 libfoo1 foo 1:1.2-3 https://example.invalid/foo.dsc $(h "$U/foo_1.2-3.dsc")" >"$c/root/packaging/ubuntu-sources.lock"
   echo map >"$c/b/source-map.txt"; echo src >"$c/b/SOURCES.txt"; echo sums >"$c/b/SHA256SUMS"
   eval "${2:-:}"
+  xpin
   tar --sort=name --owner=0 --group=0 -C "$c/b" -cJf "$c/dir/$BUN" .
   rm -rf "$c/dir.extracted"; cp -a "$c/tree" "$c/dir.extracted"
   ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )
   eval "${3:-:}"
 }
+xpin() { echo "EXCLUDELIST_SHA256=$(h "$c/root/excl")" >>"$c/root/packaging/build-appimage.sh"; }
 # expect NAME EXIT [TEXT...]: run the script on the case; each TEXT must appear in the output.
-run() { mkdir -p "$t/tmp"; ( cd "$c/root" && env TMPDIR=$t/tmp ${XPATH:+PATH=$XPATH} QUINCE_VERIFY_EXTRACTED=1 packaging/verify-release.sh --dir "$c/dir" --tag "${TAG:-v$V}" 2>&1 ); }
+run() { local x=(--excludelist "$c/root/excl"); [[ -z ${NOEXL:-} ]] || x=(); mkdir -p "$t/tmp"; ( cd "$c/root" && env TMPDIR=$t/tmp ${XPATH:+PATH=$XPATH} QUINCE_VERIFY_EXTRACTED=1 packaging/verify-release.sh --dir "$c/dir" --tag "${TAG:-v$V}" "${x[@]}" 2>&1 ); }
 expect() {
   local n=$1 want=$2 out code; shift 2
   out=$(run); code=$?
@@ -67,7 +75,7 @@ expect() {
 }
 
 mkcase good : :
-expect good 0 "PASS checksums" "PASS package" "PASS runtime" "PASS GPL source bundle" "PASS secrets" "PASS version" "PASS notices" "PASS glibc" "PASS no updater"
+expect good 0 "PASS checksums" "PASS package" "PASS layout" "PASS runtime" "PASS GPL source bundle" "PASS secrets" "PASS version" "PASS notices" "PASS glibc" "PASS no updater"
 ! grep -q '^FAIL' <<<"$last" || fail "good: a FAIL line"
 [[ -d $t/tmp && -z $(ls -A "$t/tmp") ]] || fail "good: temp dir left behind: $(ls -A "$t/tmp")"
 ! grep -qE '^(PASS|FAIL).*(/home/|\.quince-dev)' <<<"$last" || fail "good: output leaks a path"
@@ -109,6 +117,7 @@ rtpost() { # UPD: .upd_info content file
   head -c 16 /dev/zero >"$t/d0"; printf '0123456789abcdef' >"$t/d1"; head -c 1024 /dev/zero >"$t/u0"
   objcopy --add-section .digest_md5="$t/d0" --add-section .upd_info="${UPD:-$t/u0}" "$(type -P true)" "$t/rt"
   echo "RUNTIME_SHA256=$(h "$t/rt")" >"$c/root/packaging/build-appimage.sh"
+  xpin
   objcopy --update-section .digest_md5="$t/d1" "$t/rt" "$c/dir/$APP"
   ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )
 }
@@ -134,7 +143,7 @@ mkcase ubuntu_no_debian 'rm "$c/b/ubuntu-sources/foo_1.2-3.debian.tar.xz"'; expe
 mkcase ubuntu_bad_orig 'echo x >>"$c/b/ubuntu-sources/foo_1.2.orig.tar.xz"'; expect ubuntu_bad_orig 1 "FAIL GPL source bundle" "orig"
 mkcase ubuntu_bad_dsc 'echo "# x" >>"$c/b/ubuntu-sources/foo_1.2-3.dsc"'; expect ubuntu_bad_dsc 1 "FAIL GPL source bundle" "differs from ubuntu-sources.lock"
 # the runtime pin line: A1 may indent, quote or export it, or comment it
-pinfile() { printf '%s\n' "$1" >"$c/root/packaging/build-appimage.sh"; }
+pinfile() { printf '%s\n' "$1" >"$c/root/packaging/build-appimage.sh"; xpin; }
 for form in '  RUNTIME_SHA256="@"' "export RUNTIME_SHA256='@' # pin" 'RUNTIME_SHA256=@   ' '	RUNTIME_SHA256=@'; do
   mkcase pin_form ':'; pinfile "${form//@/$(h "$c/dir/$APP")}"; expect pin_form 0 "PASS runtime"
 done
@@ -168,4 +177,24 @@ rv=$(sed -n 's/.*for r in "\${revs\[@\]}" \([0-9a-f ]*\);.*/\1/p' "$root/packagi
 for r in $rv; do
   grep -qE "^archives [A-Za-z0-9-]+-$r[0-9a-f]*\.tar" "$root/packaging/make-source-bundle.sh" || fail "verify-release.sh revision $r is no archive pinned in make-source-bundle.sh"
 done
+# I4 layout: AppRun parses, safe modes and links, NEEDED within the bundle or the excludelists, wrappers.
+mkcase no_excl : :; NOEXL=1 expect no_excl 1 "FAIL layout" "excludelist"
+mkcase excl_unpinned : 'echo libz.so.1 >>"$c/root/excl"'; expect excl_unpinned 1 "FAIL layout" "EXCLUDELIST_SHA256"
+mkcase need_unexcluded 'printf "libz.so.1\n" >"$c/root/excl"'; expect need_unexcluded 1 "FAIL layout" "needs libc.so.6"
+mkcase apprun_syntax 'printf "#!/bin/bash\nif then\n" >"$c/tree/AppRun"'; expect apprun_syntax 1 "FAIL layout" "AppRun"
+mkcase setuid 'chmod u+s "$c/tree/usr/bin/quince"'; expect setuid 1 "FAIL layout" "usr/bin/quince: setuid"
+mkcase world_writable 'chmod o+w "$c/tree/usr/share/quince/licenses/NOTICE"'; expect world_writable 1 "FAIL layout" "world-writable"
+mkcase link_escape 'ln -s /etc "$c/tree/usr/share/quince/etc"'; expect link_escape 1 "FAIL layout" "leaves the tree"
+mkcase link_inside 'ln -s licenses/NOTICE "$c/tree/usr/share/quince/n"'; expect link_inside 0 "PASS layout"
+mkcase no_wrapper 'rm "$c/tree/usr/lib/quince/bin/qemu-img"'; expect no_wrapper 1 "FAIL layout" "wrapper"
+mkcase wrapper_target 'sed -i "s|runtime/bin/qemu-img|runtime/bin/other|" "$c/tree/usr/lib/quince/bin/qemu-img"'; expect wrapper_target 1 "FAIL layout" "does not exec"
+# M1: GLIBCXX floor 3.4.32
+mkcase glibcxx 'printf "\177ELF\0GLIBCXX_3.4.33\0" >"$c/tree/usr/bin/cxx"'; expect glibcxx 1 "FAIL glibc" "GLIBCXX_3.4.33"
+mkcase glibcxx_ok 'printf "\177ELF\0GLIBCXX_3.4.32\0" >"$c/tree/usr/bin/cxx"'; expect glibcxx_ok 0 "PASS glibc"
+# I5: the first line is quince's own; a quinced line after it is the host's service
+mkcase version_quinced_line 'printf "#!/bin/sh\necho \"Quince version: %s\"\necho \"quinced: 0.0.9\"\n" "$V" >"$c/tree/usr/bin/quince"'; expect version_quinced_line 0 "PASS version"
+mkcase version_only_quinced 'printf "#!/bin/sh\necho \"Quince version: 9\"\necho \"quinced: %s\"\n" "$V" >"$c/tree/usr/bin/quince"'; expect version_only_quinced 1 "FAIL version"
+# M10: the temp dir follows RUNNER_TEMP
+mkdir -p "$t/rtmp"; mkcase runner_temp : :
+out=$(cd "$c/root" && RUNNER_TEMP=$t/rtmp TMPDIR=/nonexistent QUINCE_VERIFY_EXTRACTED=1 packaging/verify-release.sh --dir "$c/dir" --tag "v$V" --excludelist "$c/root/excl" 2>&1) || fail "runner_temp: $out"
 exit $rc

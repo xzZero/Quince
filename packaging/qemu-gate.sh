@@ -73,5 +73,11 @@ while IFS= read -r -d '' f; do
   case $p in bin/qemu-system-x86_64|SHA256SUMS|.build-qemu-reims-out) continue ;; esac
   [[ -n ${listed[$p]:-} ]] || bad "$p is not listed in the manifest"
 done < <(find "$dir" \( -type f -o -type l \) -print0)
+# M8: no setuid, setgid or world-writable file, and no symlink that leaves the tree.
+real=$(realpath "$dir")
+while IFS= read -r -d '' f; do bad "${f#"$dir"/}: setuid, setgid or world-writable"; done < <(find "$dir" ! -type l \( -perm /6000 -o -perm -0002 \) -print0)
+while IFS= read -r -d '' f; do
+  case $(realpath -m -- "$f") in "$real"/*) ;; *) bad "${f#"$dir"/}: symlink leaves the tree" ;; esac
+done < <(find "$dir" -type l -print0)
 (( rc == 0 )) && echo "qemu-gate: ok"
 exit "$rc"
