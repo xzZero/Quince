@@ -143,6 +143,9 @@ bool is_put_temp(const std::string& name) {
 // and spaces are ignored too, as vfat and exFAT drop them ("x.desktop." is stored as x.desktop).
 bool is_desktop_entry(std::string name) {
     while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
+    // L3: an NTFS stream name ("x.desktop::$DATA", "x.desktop:foo") lands in x.desktop.
+    name = name.substr(0, name.find(':'));
+    while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
     return name.size() >= 8 && lower(name.substr(name.size() - 8)) == ".desktop";
 }
 
