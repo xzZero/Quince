@@ -222,8 +222,9 @@ void test_thread_names_and_stats() {
     WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
     ws.handle_watch_line("S 1440 900");
     ws.handle_watch_line("W 7|42|0|10|20|640|480|TextEdit|com.apple.TextEdit");
-    sink.set_stats(WindowStreamer::kIdBase | 7, {5, 2});
+    sink.set_stats(WindowStreamer::kIdBase | 7, {5, 2, 1.25});
     const std::string body = ws.debug_json();
+    CHECK(body.find("\"host_scale\":1.25") != std::string::npos);   // P6 G2: /api/stream/windows, additive
     CHECK(body.find("\"presented\":5") != std::string::npos);
     CHECK(body.find("\"skipped\":2") != std::string::npos);
     CHECK(body.find("\"bundle\":\"com.apple.TextEdit\"") != std::string::npos);
@@ -996,6 +997,11 @@ void test_title_bar_close_and_scale() {
     he.pointer(id, 150, 75);
     CHECK(screen->sent(abs_x(100, 400)) && screen->sent(abs_y(50, 300)));
     sink.scale = 1.0f;
+    // pointer_mapping_ignores_host_scale (P6 G2): GNOME at 150 % changes nothing; logical px / ui_scale only.
+    sink.set_stats(id, {0, 0, 1.5});
+    screen->clear();
+    he.pointer(id, 100, 50);
+    CHECK(screen->sent(abs_x(100, 400)) && screen->sent(abs_y(50, 300)));
 
     // Close (GNOME's button, Alt+F4): the red button at (close_x, btn_y), then a graceful quit.
     screen->clear();
@@ -1156,6 +1162,9 @@ void test_bind_input_clipboard() {
     h.display_lost = [&] { ++lost; };
     ws.bind_input(h);
     CHECK(h.host_selection && h.clipboard_on && h.pointer && h.display_lost);
+    CHECK(h.fractional_scale_on && !h.fractional_scale_on());   // P6 G2: off by default
+    ws.set_fractional_scale(true);
+    CHECK(h.fractional_scale_on());
     h.display_lost();
     CHECK(lost == 1);
     CHECK(h.clipboard_on());

@@ -43,7 +43,8 @@ public:
     virtual void inhibit_shortcuts(bool on) = 0;
     // presented: wl_surface.commit calls with a new buffer; skipped: frames replaced by a newer
     // one before they were committed. P5 reads both through /api/stream/windows (W2).
-    struct Stats { uint64_t presented = 0, skipped = 0; };
+    // host_scale (P6 G2): GNOME's preferred scale for the window (wp_fractional_scale_v1; 1 without it).
+    struct Stats { uint64_t presented = 0, skipped = 0; double host_scale = 1.0; };
     virtual Stats stats(uint64_t id) const = 0;
 };
 

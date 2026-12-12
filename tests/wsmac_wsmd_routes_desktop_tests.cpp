@@ -368,6 +368,7 @@ static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_pat
         // P6 N1b/N2a: the [experimental] flags (off by default) reach the streamer on each display connect.
         CHECK(wsmd_src.find("streamer_p->set_horizontal_scroll(cfg.experimental.horizontal_scroll);") != std::string::npos);
         CHECK(wsmd_src.find("streamer_p->set_text_input(cfg.experimental.text_input);") != std::string::npos);
+        CHECK(wsmd_src.find("streamer_p->set_fractional_scale(cfg.experimental.fractional_scale);") != std::string::npos);   // P6 G2
     }
     return 0;
 }

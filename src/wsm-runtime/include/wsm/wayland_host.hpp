@@ -29,6 +29,9 @@ struct HostEvents {              // called on the Wayland thread; must not block
     std::function<void(uint64_t id, std::string utf8)> text;
     // [experimental] textInput: true = enable zwp_text_input_v3 on our surfaces. Empty or false: never enabled.
     std::function<bool()> text_input_on;
+    // [experimental] fractionalScale (P6 G2): true = bind wp_fractional_scale_v1 (host_scale in stats, a sharp
+    // pointer at 125-200 %). Empty or false: never bound, the pointer as before.
+    std::function<bool()> fractional_scale_on;
     std::function<void(uint64_t id, bool focused)> focus;
     std::function<void(uint64_t id, int w_px, int h_px, WinState)> configure;   // logical px, 0 = client chooses
     std::function<void(uint64_t id)> close;
@@ -46,6 +49,11 @@ struct HostEvents {              // called on the Wayland thread; must not block
 KeyInfo xkb_key_info(xkb_state* state, xkb_compose_state* compose, uint32_t evdev, bool down, std::string* composed);
 
 // Pure parts, tested without a compositor.
+// P6 G2: wp_fractional_scale_v1.preferred_scale is the scale times 120.
+inline double scale_from_v120(uint32_t v) { return v ? v / 120.0 : 1.0; }
+// The pointer image size in buffer px for a logical size at the host scale: lround(logical * scale), 16..256.
+int cursor_buffer_px(int logical, double host_scale);
+
 class FramePacer {               // one per surface
 public:
     bool may_commit() const { return !pending_; }   // no frame callback pending

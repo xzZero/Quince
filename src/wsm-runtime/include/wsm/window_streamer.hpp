@@ -259,6 +259,8 @@ public:
     void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     // [experimental] horizontalScroll (P6 N1b; off by default): horizontal steps as Shift + vertical wheel.
     void set_horizontal_scroll(bool on) { horizontal_scroll_.store(on); }
+    // [experimental] fractionalScale (P6 G2; off by default): the host binds wp_fractional_scale_v1 (read at connect).
+    void set_fractional_scale(bool on) { fractional_scale_.store(on); }
     // [experimental] textInput (P6 N2a; off by default). Text goes to the text sink (send_text by default);
     // with the sink set to nullptr every key stays a positional key, as with the flag off.
     void set_text_input(bool on) { text_input_.store(on); }
@@ -530,6 +532,7 @@ private:
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     std::atomic<bool> natural_scroll_{false};   // set_natural_scroll; read on the Wayland thread
     std::atomic<bool> horizontal_scroll_{false};   // set_horizontal_scroll; read on the Wayland thread
+    std::atomic<bool> fractional_scale_{false};    // set_fractional_scale; read when the host connects
     std::atomic<bool> text_input_{false};          // set_text_input; read on the Wayland thread
     std::function<void(uint64_t, std::string)> text_out_;   // set_text_out, before bind_input
     // P6 N2b: texts waiting for the pasteboard helper, each with the guest modifiers held when it came.

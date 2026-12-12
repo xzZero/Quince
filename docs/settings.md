@@ -45,7 +45,7 @@ header (or `quince --quit`) to shut macOS down and stop `quinced`.
 | Theme | Settings > Appearance | Follow GNOME | Light, Dark or Follow GNOME (the desktop's light or dark style). Stored in the state file `theme`. Now. |
 | Style | Settings > Appearance | Orchard | The Manager's colours: Orchard, Pear, Graphite, Evergreen or High contrast (black and white, 2 px borders), each in light and dark. Independent of the theme; Mac app windows keep their own look. Stored with the theme (`style=`); an unknown value reads as Orchard. Now. |
 | Accent colour | Settings > Appearance | GNOME accent | The GNOME accent (GNOME 47 and later), or a preset `#rrggbb`, for switches, main buttons and the selected page. With a style other than Orchard, GNOME accent keeps the style's own accent; a preset still replaces it. Quince lightens or darkens it until it is readable. Stored with the theme. Now. |
-| Mac app size | Settings > Appearance | Auto | Auto (the desktop's scaling), or 100 % to 250 % in 25 % steps (the API also takes 275 % and 300 %). Stored in the state file `ui-scale`. Now. |
+| Mac app size | Settings > Appearance | Auto | Auto follows GNOME's scale; a fixed value (100 % to 250 % in 25 % steps) multiplies it (the API also takes 275 % and 300 %). Stored in the state file `ui-scale`. Now. |
 
 ## Keyboard
 
@@ -155,13 +155,14 @@ The switch only controls access from this computer. Remote Login in macOS always
 
 ## Experimental
 
-Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput` and `horizontalScroll` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
+Features that are not tested on a real VM yet. All are off by default; turn one on in `quince.conf` or with `quince --config set experimental.<key> true`. `textInput`, `horizontalScroll` and `fractionalScale` are read each time Quince connects to the desktop (the first Mac window after `quinced` starts, and again after the GNOME session comes back), so a change applies the next time `quinced` starts. `quietWatcher` applies the next time macOS starts.
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
 | `[experimental] textInput` | `quince.conf`, `quince --config` | `false` | Typed text follows your Linux keyboard layout and input method (IBus). Characters a US key cannot type are pasted into the Mac app (L-603). |
 | `[experimental] horizontalScroll` | `quince.conf`, `quince --config` | `false` | Sideways scrolling reaches macOS (sent as Shift + scroll). Not tested on a real VM yet. |
 | `[experimental] quietWatcher` | `quince.conf`, `quince --config` | `false` | A quieter guest window watcher that uses less CPU when idle. Not tested on a real VM yet. |
+| `[experimental] fractionalScale` | `quince.conf`, `quince --config` | `false` | With GNOME's fractional or 200 % scaling, the pointer over Mac windows is drawn sharp, and diagnostics (`/api/stream/windows` `host_scale`) show GNOME's scale per window. Mac windows themselves look the same either way. Not tested on a real VM yet. |
 
 ## `quince --config`
 
@@ -216,6 +217,7 @@ translateShortcuts = true
 # textInput = false
 # horizontalScroll = false
 # quietWatcher = false
+# fractionalScale = false
 ```
 
 ## For developers

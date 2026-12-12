@@ -1139,7 +1139,7 @@ std::string WindowStreamer::debug_json() const {
         const auto st = sink_.stats(kIdBase | g.wid);
         list.push_back({{"wid", g.wid}, {"pid", g.pid}, {"layer", g.layer}, {"z", g.z}, {"x", g.x}, {"y", g.y}, {"w", g.w},
                         {"h", g.h}, {"missing", g.missing}, {"covered", g.covered_rects}, {"owner", g.owner}, {"bundle", g.bundle},
-                        {"identity_sent", g.created}, {"presented", st.presented}, {"skipped", st.skipped}});
+                        {"identity_sent", g.created}, {"presented", st.presented}, {"skipped", st.skipped}, {"host_scale", st.host_scale}});
     }
     return list.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
@@ -2471,6 +2471,7 @@ void WindowStreamer::bind_input(desktop::HostEvents& h) {
         if (text_input_.load() && text_out_ && (id & kIdBase) != 0 && text_ok(t)) text_out_(id, std::move(t));
     };
     h.text_input_on = [this] { return text_input_.load() && text_out_ != nullptr; };
+    h.fractional_scale_on = [this] { return fractional_scale_.load(); };   // P6 G2
     // Focus in: the window is raised in macOS (beta.1 focus_guest_window: queued input or a helper,
     // never a wait on the Wayland thread). Focus out: nothing may stay held in macOS.
     h.focus = [this](uint64_t id, bool focused) {

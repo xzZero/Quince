@@ -65,7 +65,8 @@ file(MAKE_DIRECTORY "${_wl_gen}")
 set(_wl_c)
 foreach(_x IN ITEMS stable/xdg-shell/xdg-shell staging/xdg-activation/xdg-activation-v1 stable/viewporter/viewporter
         unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1
-        unstable/text-input/text-input-unstable-v3)
+        unstable/text-input/text-input-unstable-v3
+        staging/fractional-scale/fractional-scale-v1)
     get_filename_component(_n "${_x}" NAME)
     if(NOT EXISTS "${WL_PROTOCOLS}/${_x}.xml")
         message(FATAL_ERROR "wayland-protocols is missing ${WL_PROTOCOLS}/${_x}.xml (install wayland-protocols >= 1.32)")
