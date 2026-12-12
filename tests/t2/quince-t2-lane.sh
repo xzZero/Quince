@@ -45,9 +45,12 @@ reims() {  # run reims-ctl against lane a's root
 
 cmd_freeze() {
     local inst=${1:?instance} slug=${2:?slug}; name_ok "$inst"; [[ $slug =~ ^[a-z0-9]+$ ]] || die 2 "bad slug"
+    # Its config is lane a's runtime/config itself, which the rm -rf below would delete.
+    [ "$inst" != quince-default ] || die 2 "quince-default is never frozen; freeze an imported or cloned instance"
     local r=$T2/data/quince vm cfg base
     vm=$r/runtime/reims-ctl/vms/$inst cfg=$r/runtime/config/instances/$inst base=$GOLD/$slug-$(date +%F)
     [ -f "$vm/disk.qcow2" ] || die 1 "no $vm/disk.qcow2"
+    [ -d "$cfg/guest" ] || die 1 "no $cfg/guest: a golden image needs the instance's guest key and password"
     ! pgrep -f "$vm/" >/dev/null || die 1 "$inst is running; stop it first"
     [ ! -e "$base.qcow2" ] || die 1 "$base.qcow2 exists"
     mkdir -p "$GOLD"

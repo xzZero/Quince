@@ -97,6 +97,15 @@ mkfrozen() {
     printf '#!/bin/sh\necho "$*" >>"%s"\nexit 0\n' "$work/log" >"$r/cache/cargo/bin/reims-ctl"; chmod +x "$r/cache/cargo/bin/reims-ctl"
 }
 fresh; mkfrozen
+# final review I6: quince-default and an instance without guest/ are refused before any delete, mv or rm
+out=$(lane "$script" freeze quince-default sequoia 2>&1); rc=$?
+{ [ $rc != 0 ] && [[ $out == *"quince-default is never frozen"* ]]; } || bad "freeze of quince-default not refused: $out"
+ci=$T/data/quince/runtime/config/instances/inst1
+mv "$ci/guest" "$ci/guest.away"
+out=$(lane "$script" freeze inst1 sequoia 2>&1); rc=$?
+{ [ $rc != 0 ] && [[ $out == *"guest"* ]]; } || bad "freeze without guest/ not refused: $out"
+[ -f "$T/data/quince/runtime/reims-ctl/vms/inst1/disk.qcow2" ] && [ ! -s "$work/log" ] && [ -z "$(ls "$G")" ] || bad "refused freeze touched files"
+mv "$ci/guest.away" "$ci/guest"
 printf '#!/bin/sh\ncase "$3" in *vms/golden*) echo 1 ;; *) echo 2 ;; esac\n' >"$S/stat"; chmod +x "$S/stat"
 out=$(lane "$script" freeze inst1 sequoia 2>&1); rc=$?
 { [ $rc != 0 ] && [[ $out == *"device"* ]]; } || bad "freeze across devices not refused: $out"
