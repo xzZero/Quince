@@ -1,6 +1,6 @@
 "use strict";
-// Quince library. Talks to quinced on the page origin (127.0.0.1, port from location.port). Never shows virtualization vocabulary to the user.
-const API = "http://127.0.0.1:" + location.port;
+// Quince library. Talks to quinced through the page origin: quince://app in quince-manager (its scheme handler adds the token), or quinced's own http://127.0.0.1:<port> in a browser. Never shows virtualization vocabulary to the user.
+const API = location.origin;
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const SYSTEM_APPS = [
@@ -70,10 +70,13 @@ async function api(path, opts = {}) {
 async function apiJob(path, json, onProgress) {
   const r = await api(path, { method: "POST", json });
   if (!r || !r.job) return r;
+  let id = r.job;
   for (;;) {
     await new Promise((done) => setTimeout(done, 300));
-    const s = await api("/api/jobs?id=" + r.job);
-    if (onProgress) onProgress(s, r.job);   // percent, stage and cancellable, when the job reports them
+    const s = await api("/api/jobs?id=" + id);
+    if (onProgress) onProgress(s, id);   // percent, stage and cancellable, when the job reports them
+    // A picker job (storage move) answers with the job it started: follow that one.
+    if (s.state === "done" && s.result && s.result.ok && typeof s.result.job === "number") { id = s.result.job; continue; }
     if (s.state === "done") return s.result || {};
     if (s.state === "failed" || s.ok === false) return { ok: false, error: s.error || "The operation failed." };
   }
@@ -473,13 +476,14 @@ const PAGES = [
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
   { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
-  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshWsmacConfig()] },
+  { id: "interop", title: "Interop", words: "command line interop linux apps code files path default user", refresh: () => [refreshWsmacConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
   { id: "about", title: "About", words: "version about licence license update updater package", refresh: () => [refreshAbout()] },
 ];
 const absent = new Set();   // pages quinced answered 404 for (probePages)
+let noInstanceList = false;   // /api/instances answered 404: the Instances page keeps its versions and password only
 let probed = false;
 const LAST_PAGE = "wsmac-settings-page";
 let currentPage = null;
@@ -556,7 +560,7 @@ $("settings-search").addEventListener("input", () => {
     const text = (p.title + " " + p.words).toLowerCase();
     const hit = words.every((w) => text.includes(w));
     $("nav-" + p.id).hidden = !hit || absent.has(p.id);
-    if (hit) shown++;
+    if (hit && !absent.has(p.id)) shown++;   // final review I3: a hidden page is no result
   }
   $("search-empty").hidden = shown > 0;
 });
@@ -677,7 +681,8 @@ function applyTheme(t = {}) {
     root.style.setProperty("--accent", ui);
     root.style.setProperty("--on-accent", onAccent(ui));
   }
-  host?.postMessage("theme:" + root.dataset.theme);
+  // Follow GNOME stays "system" for the window too (final review I1): a fixed scheme would stop following it.
+  host?.postMessage("theme:" + (themeState.theme === "system" ? "system" : root.dataset.theme));
 }
 darkQuery.addEventListener?.("change", () => applyTheme());
 async function refreshTheme() {
@@ -691,6 +696,7 @@ async function saveTheme(change) {
   let r; try { r = await api("/api/settings/theme", { method: "POST", json: change }); } catch { r = null; }
   if (!r || !r.ok) { toast((r && r.error) || "Couldn't change the theme.", "bad"); return refreshTheme(); }
   applyTheme(change);
+  return refreshTheme();   // final review M1: "system" needs GNOME's accent, which only the GET carries
 }
 $("theme-select").onchange = () => saveTheme({ theme: $("theme-select").value });
 $("accent-select").onchange = () => saveTheme({ accent: $("accent-select").value });
@@ -981,7 +987,7 @@ async function refreshUiScale() {
   try { r = await api("/api/settings/ui-scale"); } catch { return; }
   $("ui-scale-select").value = r.setting;
   $("ui-scale-note").textContent = "How big Mac apps and their text appear. Auto matches your desktop's display scaling" +
-    (r.setting === "auto" ? ` (${r.scale}% on this PC).` : ".");
+    (r.setting === "auto" ? ` (${r.scale}% on this computer).` : ".");
 }
 $("ui-scale-select").onchange = async () => {
   const sel = $("ui-scale-select");
@@ -999,7 +1005,7 @@ async function refreshIdleShutdown() {
   try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
   setSwitch($("idle-shutdown-toggle"), !!r.enabled);
   if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
-    $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to this computer; the next app takes longer to open.";
+    $("idle-shutdown-note").textContent = "Recommended on this computer: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Linux; the next app takes longer to open.";
 }
 bindSwitch("idle-shutdown-toggle", refreshIdleShutdown, (on) => api("/api/settings/idle-shutdown", { method: "POST", json: { enabled: on } }), "Couldn't change the setting.");
 
@@ -1323,7 +1329,7 @@ let knownVersions = [];
 const INSTANCE_STATE = { running: "Running", stopped: "Stopped", paused: "Paused", broken: "Needs repair" };
 async function refreshInstances(focusName) {
   let r, v;
-  try { [r, v] = await Promise.all([api("/api/instances"), api("/api/versions")]); } catch { r = null; v = null; }
+  [r, v] = await Promise.all([api("/api/instances").catch(() => null), api("/api/versions").catch(() => null)]);   // each on its own
   const versions = v && Array.isArray(v.versions) ? v.versions : [];
   // Each version is a row with its GPU text; "Select" shows the no-Metal note.
   if (versions.length) {
@@ -1341,6 +1347,7 @@ async function refreshInstances(focusName) {
   const sel = $("new-instance-version"), chosen = sel.value;
   sel.replaceChildren(...knownVersions.map((x) => { const o = document.createElement("option"); o.value = x.slug; o.textContent = x.name + (x.supported ? "" : " (not verified)"); return o; }));
   if (chosen) sel.value = chosen;
+  if (noInstanceList) return;   // final review I3: quinced without the instance routes (P3): versions and password only
   const list = $("instances-list");
   if (!r || !Array.isArray(r.instances)) { list.textContent = "Couldn't list the macOS instances."; $("instances-note").hidden = true; return; }
   // The default can change only while no macOS runs (wsmacd answers 409 otherwise).
@@ -1452,14 +1459,22 @@ async function refreshFileAssoc() {
 }
 bindSwitch("file-assoc-toggle", refreshFileAssoc, (on) => api("/api/settings/file-associations", { method: "POST", json: { enabled: on } }), "Couldn't change the file associations.");
 // P3 D2: the filtered list from quinced (reims-ctl usb attaches); polled every 2 s while the page shows (hot-plug).
+// Final review I2: the list is rebuilt only when it changed, keeps keyboard focus on the same device's
+// button, and the poll waits while a Connect or Disconnect is in flight (no second attach).
+let usbShown = "", usbBusy = false;
 async function refreshUsbDevices(quiet) {
   const list = $("usb-devices");
-  if (!quiet) list.textContent = "Looking for USB devices…";
+  const say = (text) => { usbShown = ""; list.textContent = text; };
+  if (!quiet) say("Looking for USB devices…");
   try {
     const r = await api("/api/usb/devices");
-    if (!Array.isArray(r.devices)) { list.textContent = r.error || "USB support is unavailable."; return; }
+    if (!Array.isArray(r.devices)) { say(r.error || "USB support is unavailable."); return; }
+    const shown = JSON.stringify(r.devices.map((d) => [d.id, d.kind, d.vendor, d.product, !!d.attached, d.offered, d.reason]));
+    if (quiet && shown === usbShown) return;
+    if (!r.devices.length) { say("No iPhone, iPad, USB Bluetooth adapter or USB serial device found."); return; }
+    const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.usbId : undefined;
     list.replaceChildren();
-    if (!r.devices.length) { list.textContent = "No iPhone, iPad, USB Bluetooth adapter or USB serial device found."; return; }
+    usbShown = shown;
     for (const d of r.devices) {
       const row = document.createElement("div"); row.className = "row";
       const name = document.createElement("span");
@@ -1468,23 +1483,27 @@ async function refreshUsbDevices(quiet) {
       const label = `${kinds[d.kind] || "USB device"} ${hex(d.vendor)}:${hex(d.product)}`;
       name.textContent = d.offered === false ? `${label} · ${d.reason}` : label;   // a saved choice Quince no longer offers: Disconnect only
       const button = document.createElement("button"); button.className = "btn";
+      button.dataset.usbId = d.id;
       button.textContent = d.attached ? "Disconnect" : "Connect";
       button.setAttribute("aria-label", `${button.textContent} ${label}`);
       button.onclick = async () => {
-        button.disabled = true;
+        if (usbBusy) return;
+        usbBusy = true; button.disabled = true;
         try {
           const result = await api(d.attached ? "/api/usb/detach" : "/api/usb/attach", { method: "POST", json: { id: d.id } });
           if (!result.ok) toast(result.error || "Couldn't change USB connection.", "bad");
           else if (result.applies === "next-start") toast(d.attached ? "Disconnected. macOS no longer gets it at its next start." : "Connected. macOS gets it at its next start.");
         } catch { toast("Couldn't change USB connection.", "bad"); }
+        usbBusy = false; usbShown = "";   // rebuilt below: the button is enabled again
         await refreshUsbDevices(true);
       };
       row.append(name, button); list.appendChild(row);
+      if (d.id === focused) button.focus();
     }
-  } catch { list.textContent = "Couldn't list USB devices."; }
+  } catch { say("Couldn't list USB devices."); }
 }
 $("usb-refresh").onclick = () => refreshUsbDevices();
-setInterval(() => { if (currentPage === "devices" && !document.hidden && !absent.has("devices")) refreshUsbDevices(true); }, 2000);
+setInterval(() => { if (currentPage === "devices" && !document.hidden && !absent.has("devices") && !usbBusy) refreshUsbDevices(true); }, 2000);
 $("open-shared").onclick = async () => {
   const r = await apiJob("/api/fs/open");
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
@@ -1659,6 +1678,11 @@ async function probePages() {
     let missing = false;
     try { missing = (await fetch(API + path)).status === 404; } catch {}
     if (!missing) continue;
+    if (id === "instances") {   // final review I3: the versions list and the runtime password stay
+      noInstanceList = true;
+      for (const part of ["instances-list", "instances-note", "instances-cli", "new-instance"]) $(part).hidden = true;
+      continue;
+    }
     absent.add(id); $("nav-" + id).hidden = true; $("page-" + id).hidden = true;
     const li = $("nav-" + id).closest("li"); if (li) li.hidden = true;
     if (currentPage === id) showSettings("general");

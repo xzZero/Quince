@@ -209,6 +209,10 @@ void quit_quince() {
 
 // ---------- quince:// proxy ----------
 
+// No inline scripts in index.html or setup.html; inline styles (style="") are used. No frames, no objects.
+constexpr const char* kManagerCsp = "default-src quince:; connect-src quince:; img-src quince: data:; "
+                                    "style-src quince: 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'";
+
 struct Proxy {
     WebKitURISchemeRequest* request;   // kept alive by the GTask (its source object)
     std::string method, path, content_type, token;
@@ -258,6 +262,13 @@ void on_scheme(WebKitURISchemeRequest* request, gpointer) {
             WebKitURISchemeResponse* resp = webkit_uri_scheme_response_new(stream, static_cast<gint64>(body.size()));
             webkit_uri_scheme_response_set_status(resp, static_cast<guint>(status), nullptr);
             webkit_uri_scheme_response_set_content_type(resp, type.empty() ? "application/octet-stream" : type.c_str());
+            // The page loads, fetches and frames nothing outside quince:. A header, not a <meta>: the same
+            // pages served over http by quinced (a plain browser) keep working.
+            if (type.rfind("text/html", 0) == 0) {
+                SoupMessageHeaders* h = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+                soup_message_headers_append(h, "Content-Security-Policy", kManagerCsp);
+                webkit_uri_scheme_response_set_http_headers(resp, h);   // takes ownership
+            }
             webkit_uri_scheme_request_finish_with_response(p.request, resp);
             g_object_unref(resp);
             g_object_unref(stream);
@@ -330,7 +341,8 @@ void password_message(const BridgeMsg& m) {
 }
 
 void on_bridge(WebKitUserContentManager*, JSCValue* value, gpointer) {
-    // Only the Manager's own page talks to the host.
+    // Only the Manager's own page talks to the host. The UI process is not told which frame sent a
+    // message; on_decide_policy lets no frame load anything but quince://app/, so every sender is ours.
     if (!g.view || !jsc_value_is_string(value) || navigation(webkit_web_view_get_uri(g.view) ? webkit_web_view_get_uri(g.view) : "", false) != Nav::Load)
         return;
     char* raw = jsc_value_to_string(value);
@@ -416,6 +428,17 @@ void build_window(GtkApplication* app) {
 
     g.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", ctx, "user-content-manager", ucm, nullptr));
     g_object_unref(ucm);
+    // Final review M8: what the page may do, set here rather than left to WebKit's defaults.
+    WebKitSettings* settings = webkit_web_view_get_settings(g.view);
+    webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
+    webkit_settings_set_allow_universal_access_from_file_urls(settings, FALSE);
+    webkit_settings_set_allow_top_navigation_to_data_urls(settings, FALSE);
+    webkit_settings_set_javascript_can_open_windows_automatically(settings, FALSE);
+#ifdef NDEBUG
+    webkit_settings_set_enable_developer_extras(settings, FALSE);
+#else
+    webkit_settings_set_enable_developer_extras(settings, TRUE);   // debug builds: the inspector
+#endif
     g_signal_connect(g.view, "decide-policy", G_CALLBACK(on_decide_policy), nullptr);
     g_signal_connect(g.view, "context-menu", G_CALLBACK(+[](WebKitWebView*, WebKitContextMenu*, gpointer) -> gboolean { return TRUE; }), nullptr);
     // Native drop (TD-34): the page cannot fake one, and it never sees more than the path.

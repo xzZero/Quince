@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <fstream>
 #include <map>
@@ -25,9 +26,9 @@ namespace {
 
 constexpr const char* kMarker = "X-Quince-Bundle=";
 constexpr const char* kInstallFile = "quince-install.desktop";
-constexpr const char* kInstallTypes =
-    "application/x-apple-diskimage;application/x-xar;application/zip;application/x-tar;application/x-compressed-tar;"
-    "application/x-bzip2-compressed-tar;application/x-xz-compressed-tar;";
+// Final review M6: only the two Apple types. zip and tar are not claimed: "Open With" for every archive would
+// offer Quince (and a desktop with no archive tool could make it the default) even with associations off.
+constexpr const char* kInstallTypes = "application/x-apple-diskimage;application/x-xar;";
 
 // Length of the well-formed UTF-8 sequence at s[i] (no overlongs, surrogates or > U+10FFFF), else 0.
 size_t utf8_len(std::string_view s, size_t i) {
@@ -86,13 +87,14 @@ void write_atomic(const fs::path& dir, const std::string& name, const std::strin
     if (::lstat(dest.c_str(), &st) == 0 && S_ISREG(st.st_mode) && read_all(dest) == text) return;
     // A temp name of its own per write, so two writers never share one.
     std::string tmpl = (dir / ("." + name + ".XXXXXX")).string();
-    const int fd = ::mkstemp(tmpl.data());
+    const int fd = ::mkostemp(tmpl.data(), O_CLOEXEC);   // never inherited by a child spawned meanwhile
     if (fd < 0) return;
     ::fchmod(fd, 0644);
     const fs::path tmp = tmpl;
     bool ok = true;
     for (size_t done = 0; ok && done < text.size();) {
         const ssize_t n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) ok = false; else done += static_cast<size_t>(n);
     }
     ::close(fd);
@@ -135,11 +137,18 @@ std::string desktop_string(std::string_view s, std::string_view fallback) {
     return e == std::string::npos ? std::string(fallback) : esc.substr(0, e + 1);
 }
 
+// A desktop-entry string value (TryExec=, Icon=): the backslash is its one escape here (control characters are refused).
+static std::string desktop_string_value(const std::string& s) {
+    std::string out;
+    for (char c : s) out += c == '\\' ? std::string("\\\\") : std::string(1, c);
+    return out;
+}
+
 std::string desktop_exec_quote(const std::string& path) {
     std::string out = "\"";
     for (char c : path) {
         if (c == '\\') out += "\\\\\\\\";   // the string escape (\\) first, then the quoting rule (\\): four
-        else if (c == '"' || c == '`' || c == '$') out += std::string("\\") + c;
+        else if (c == '"' || c == '`' || c == '$') out += std::string("\\\\") + c;   // \\" in the file: the string escape gives \", the quoting rule "
         else if (c == '%') out += "%%";
         else out += c;
     }
@@ -154,7 +163,7 @@ std::string desktop_entry_text(const DesktopEntry& e, const fs::path& launcher_e
     const bool own_icon = !e.icon_path.empty() && e.icon_path[0] == '/' && !has_control(e.icon_path);
     return "[Desktop Entry]\nType=Application\nVersion=1.5\nName=" + desktop_string(e.name, e.bundle_id) +
            "\nComment=macOS app in Quince\nExec=" + desktop_exec_quote(launcher_exe.string()) + " " + e.bundle_id +
-           " %U\nTryExec=" + launcher_exe.string() + "\nIcon=" + (own_icon ? e.icon_path : id) + "\nStartupWMClass=" + id + "\nStartupNotify=true\n" +
+           " %U\nTryExec=" + desktop_string_value(launcher_exe.string()) + "\nIcon=" + (own_icon ? desktop_string_value(e.icon_path) : id) + "\nStartupWMClass=" + id + "\nStartupNotify=true\n" +
            (types.empty() ? "" : "MimeType=" + types + "\n") + kMarker + e.bundle_id + "\n";
 }
 
@@ -189,12 +198,12 @@ void sync_app_launchers(const LauncherPaths& lp, const std::vector<AppBundleInfo
     }
     const std::string q = desktop_exec_quote(lp.launcher_exe.string());
     wanted[kInstallFile] = "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Install with Quince\nNoDisplay=true\nExec=" + q +
-                           " --install %f\nTryExec=" + lp.launcher_exe.string() + "\nIcon=quince\nMimeType=" + kInstallTypes +
+                           " --install %f\nTryExec=" + desktop_string_value(lp.launcher_exe.string()) + "\nIcon=quince\nMimeType=" + kInstallTypes +
                            "\n" + kMarker + "quince-install\n";
     if (!lp.manager_exe.empty() && !has_control(lp.manager_exe.string()))
         wanted[std::string(product::kManagerAppId) + ".desktop"] =
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Quince\nComment=macOS apps on Linux\nExec=" +
-            desktop_exec_quote(lp.manager_exe.string()) + "\nTryExec=" + lp.manager_exe.string() +
+            desktop_exec_quote(lp.manager_exe.string()) + "\nTryExec=" + desktop_string_value(lp.manager_exe.string()) +
             "\nIcon=quince\nStartupWMClass=" + product::kManagerAppId + "\nCategories=System;Emulator;\n" + kMarker +
             product::kManagerAppId + "\n";
     if (has_control(lp.launcher_exe.string())) wanted.erase(kInstallFile);

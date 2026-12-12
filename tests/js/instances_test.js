@@ -64,7 +64,7 @@ const rowOf = (w, name) => w.document.getElementById(`instance-${name}`);
   check($("version-note").hidden === true, "reims entry: no Metal warning");
   await $("pick-version-sonoma").click(); await settle();
   const L312 = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
-  check($("version-note").hidden === false && $("version-note").textContent === L312, "L-312 text: " + $("version-note").textContent);
+  check($("version-note").hidden === false && $("version-note").textContent === L312, "L-340 text: " + $("version-note").textContent);
   check(!s.posts.length, "picking sends nothing");
 
   // ---- Narrator: one name per button; the row can take focus ----

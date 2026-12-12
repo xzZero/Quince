@@ -58,6 +58,8 @@ int main() {
           "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Safari\nComment=macOS app in Quince\n"
           "Exec=\"/opt/q b/quince-launch\" com.apple.Safari %U\nTryExec=/opt/q b/quince-launch\nIcon=quince.com.apple.Safari\n"
           "StartupWMClass=quince.com.apple.Safari\nStartupNotify=true\nX-Quince-Bundle=com.apple.Safari\n");
+    // final review M5: TryExec= is a string value too: its backslash is escaped.
+    CHECK(desktop_entry_text({"com.x", "X", {}}, R"(/opt/a\b/quince-launch)").find(R"(TryExec=/opt/a\\b/quince-launch)" "\n") != std::string::npos);
     CHECK(desktop_entry_text({"com.x", "X", {"text/plain", "bad type", "image/png"}}, launcher).find("MimeType=text/plain;image/png;\n") != std::string::npos);
 
     // desktop_injection_newline
@@ -117,8 +119,8 @@ int main() {
     // install_handler_types
     const std::string install = slurp(lp.apps_dir / "quince-install.desktop");
     CHECK(install.find("NoDisplay=true\n") != std::string::npos && install.find("Exec=\"/opt/q b/quince-launch\" --install %f\n") != std::string::npos);
-    CHECK(install.find("application/zip;") != std::string::npos && install.find("application/x-compressed-tar;") != std::string::npos &&
-          install.find("application/x-bzip2-compressed-tar;") != std::string::npos && install.find("Icon=quince\n") != std::string::npos);
+    CHECK(install.find("MimeType=application/x-apple-diskimage;application/x-xar;\n") != std::string::npos &&   // final review M6: no zip or tar
+          install.find("Icon=quince\n") != std::string::npos);
     // validator
     if (fs::exists("/usr/bin/desktop-file-validate")) {
         for (auto& e : fs::directory_iterator(lp.apps_dir)) {

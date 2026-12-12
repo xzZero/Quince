@@ -185,6 +185,7 @@
               <option value="150">150%</option>
               <option value="175">175%</option>
               <option value="200">200%</option>
+              <option value="225">225%</option>
               <option value="250">250%</option>
             </select>
           </div>
@@ -329,7 +330,7 @@
             <div>
               <div class="row-line">
                 <div><div class="row-title" id="t-proxy">Proxy</div>
-                  <div class="row-sub" id="d-proxy">For the wsmac command and for macOS. Automatic uses the proxy set in your desktop; a proxy on this PC is reached as 10.0.2.2.</div></div>
+                  <div class="row-sub" id="d-proxy">For the wsmac command and for macOS. Automatic uses the proxy set in your desktop; a proxy on this computer is reached as 10.0.2.2.</div></div>
                 <select id="cfg-proxy-mode" aria-labelledby="t-proxy" aria-describedby="d-proxy">
                   <option value="auto">Automatic</option>
                   <option value="manual">Manual</option>
@@ -365,7 +366,7 @@
               <label class="field-label" for="rule-guest">macOS port</label>
               <input id="rule-guest" class="field" type="text" inputmode="numeric" maxlength="5" placeholder="22" autocomplete="off" aria-describedby="rule-error" />
               <div class="row-line">
-                <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this PC can use the port.</div></div>
+                <div><div class="row-title" id="t-rule-lan">Reachable from other devices</div><div class="row-sub" id="d-rule-lan">Off: only this computer can use the port.</div></div>
                 <button class="switch" id="rule-lan" type="button" role="switch" aria-checked="false" aria-labelledby="t-rule-lan" aria-describedby="d-rule-lan rule-lan-warning">Off</button>
               </div>
               <p class="note warn-note" id="rule-lan-warning" hidden>Devices on your network can reach this macOS service. Check your firewall (ufw).</p>
@@ -447,7 +448,7 @@
           <div class="row">
             <div>
               <div class="row-title">File access for the command line</div>
-              <div class="row-sub">Lets the wsmac command read your shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, select +, press Cmd+Shift+G, enter /usr/libexec/sshd-keygen-wrapper, select Open, and turn it on. If your macOS shows "Allow full disk access for remote users" under General &gt; Sharing &gt; Remote Login (i), that does the same. It lets any SSH login to the Mac read all of its files; only this PC can log in, with Quince's key.</div>
+              <div class="row-sub">Lets the wsmac command read your shared folders and the Mac's Desktop, Documents and Downloads. In macOS, open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, select +, press Cmd+Shift+G, enter /usr/libexec/sshd-keygen-wrapper, select Open, and turn it on. If your macOS shows "Allow full disk access for remote users" under General &gt; Sharing &gt; Remote Login (i), that does the same. It lets any SSH login to the Mac read all of its files; only this computer can log in, with Quince's key.</div>
               <div class="row-sub" id="file-access-state" role="status" aria-live="polite">—</div>
             </div>
             <div class="row-control"><button class="btn" id="file-access-open" type="button">Open Mac settings</button><button class="btn" id="file-access-check" type="button">Check</button></div>
@@ -556,7 +557,7 @@
           <h2 id="page-instances-title" tabindex="-1">macOS instances</h2>
           <div id="instances-list"></div>
           <p class="row-sub" id="instances-note" hidden></p>
-          <p class="row-sub">Create, import, export and remove instances with the quince command: quince --install, --import, --export and --unregister.</p>
+          <p class="row-sub" id="instances-cli">Create, import, export and remove instances with the quince command: quince --install, --import, --export and --unregister.</p>
           <div class="row stacked"><div class="row-title">macOS versions</div><div id="versions-list" class="row-sub">—</div><p class="row-sub" id="version-note" hidden></p></div>
           <form class="row stacked" id="new-instance">
             <div class="row-title">New instance</div>

@@ -49,7 +49,6 @@ std::string list_items(const std::string& s, std::vector<std::string>& warnings)
 
 // The default runner: /usr/bin/gsettings, no shell, 2 s; stdout, or "" when it failed or timed out.
 std::string run_gsettings_default(const std::vector<std::string>& args) {
-    if (std::getenv("QUINCE_NO_GSETTINGS")) return {};   // tests: never the real dconf
     std::vector<std::string> argv = {"/usr/bin/gsettings"};
     argv.insert(argv.end(), args.begin(), args.end());
     int fd = -1;
@@ -122,6 +121,10 @@ HostProxy read_host_proxy(const GsettingsRunner& run) {
     return hp;
 }
 
-HostProxy read_host_proxy() { return read_host_proxy(run_gsettings_default); }
+static GsettingsRunner& default_runner() { static GsettingsRunner r; return r; }
+
+void set_default_gsettings_runner(GsettingsRunner run) { default_runner() = std::move(run); }
+
+HostProxy read_host_proxy() { return read_host_proxy(default_runner() ? default_runner() : GsettingsRunner(run_gsettings_default)); }
 
 } // namespace wsm::runtime

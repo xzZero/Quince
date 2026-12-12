@@ -11,6 +11,7 @@
 #include "wsm/conf_file.hpp"
 #include "wsm/port_rules.hpp"
 #include "wsm/share_policy.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/window_sink.hpp"
 #include "wsm/window_streamer.hpp"
@@ -163,7 +164,6 @@ static void register_port_rules_routes(wsm::http::ApiRouter& r, WsmdContext& ctx
         return json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
 }
-
 
 void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     register_port_rules_routes(r, ctx);
@@ -434,6 +434,8 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         r.add({"POST", add ? "/api/usb/attach" : "/api/usb/detach", [&ctx, usb_rows, add](const HttpRequest& req, const json& j) {
             const auto it = j.find("id");
             if (it == j.end() || !it->is_string()) return fail(400, "Send the device's id.");
+            // I1: reims-ctl usb saves vm.toml, which a storage move copies and switches.
+            if (const auto busy = move_block_reason(std::filesystem::path(ctx.root)); !busy.empty()) return fail(409, busy);
             if (std::filesystem::exists(ctx.runtime.current().setup_running())) return fail(409, "macOS is still being set up.");
             std::vector<UsbRow> rows;
             if (const auto why = usb_rows(rows); !why.empty()) return fail(502, why);
@@ -443,7 +445,7 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const bool running = ctx.runtime.pid() != 0;
             std::string out;
             const int rc = ctx.runtime.reims_command("usb " + vm + (add ? " --add " : " --remove ") + row->arg, &out);
-            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-310), or
+            // reims-ctl exits 0 when it saved the choice but the device can't be opened (L-338), or
             // QMP failed now: then the attach is not done, and nothing may stay armed (review I1, I2).
             std::string why;
             for (const auto& [marker, say] : std::vector<std::pair<std::string, std::string>>{
@@ -474,27 +476,4 @@ void register_desktop_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         }, std::chrono::seconds(30), true, false});
 }
 
-
-// D2's USB routes are in register_desktop_routes (through reims-ctl usb), N1's port-rules routes are
-// register_port_rules_routes (above); the clipboard routes below are register_desktop_routes'.
-#if 0
-void register_port_usb_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
-    // D2: the beta.1 USB handler (raw QMP device_add, libusb list) is replaced by /api/usb/* in
-    // register_desktop_routes, through reims-ctl usb.
-
-    // Clipboard sharing with Mac apps (TD-35): on unless runtime\config\clipboard-off exists.
-    const auto clipboard_off = std::filesystem::path(ctx.root) / "runtime" / "config" / "clipboard-off";
-    r.add({"GET", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
-        return wsm::http::json_response(200, {{"enabled", wsm::runtime::clipboard_flag_on(clipboard_off)}});
-    }, kDefault, false, false});
-
-    r.add({"POST", "/api/settings/clipboard", [&ctx, clipboard_off](const HttpRequest& req, const json& j) {
-        const bool enabled = j.at("enabled").get<bool>();
-        const bool ok = wsm::runtime::set_clipboard_flag(clipboard_off, enabled);
-        if (ok && ctx.clipboard_changed) ctx.clipboard_changed(enabled);   // quinced: streamer.set_clipboard_enabled
-        return wsm::http::json_response(ok ? 200 : 500, {{"ok", ok}, {"enabled", enabled}});
-    }, kDefault, true, false});
-
-}
-#endif
 } // namespace wsm::runtime

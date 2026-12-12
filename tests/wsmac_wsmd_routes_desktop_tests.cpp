@@ -8,6 +8,7 @@
 #include "wsm/guest_link.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/storage_move.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/wsmac_config.hpp"
 #include "wsm/wsmd_routes.hpp"
@@ -540,6 +541,17 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
             CHECK(post("/api/usb/attach", R"({"id":"3-p2-4776"})").status == 409);
             fs::remove(setup);
         }
+        {   // final review I1: nor during a storage move (reims-ctl usb writes vm.toml)
+            const auto journal = wsm::runtime::move_journal_path(root_path);
+            fs::create_directories(journal.parent_path());
+            std::ofstream(journal) << R"({"state":"copying","to":"/x/Quince-Runtime","src":[]})";
+            for (const char* p : {"/api/usb/attach", "/api/usb/detach"}) {
+                const auto blocked = post(p, R"({"id":"3-p2-4776"})");
+                CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
+            }
+            CHECK(log().find("--add") == std::string::npos && log().find("--remove") == std::string::npos);
+            fs::remove(journal);
+        }
         auto r = post("/api/usb/attach", R"({"id":"3-p2-4776"})");
         CHECK(r.status == 200 && json::parse(r.body) == json({{"ok", true}, {"applies", "next-start"}}));   // macOS not running
         CHECK(log().find("usb " + vm + " --add 3-2\n") != std::string::npos && log().find("--remove") == std::string::npos);
@@ -550,7 +562,7 @@ static int run(const fs::path& base, const fs::path& fake_reims) {
         CHECK(log().find("usb " + vm + " --remove 3-2\n") != std::string::npos);
         fs::remove(listing);
 
-        // I1: a failed attach takes the saved choice back: this user can't open the device (L-310),
+        // I1: a failed attach takes the saved choice back: this user can't open the device (L-338),
         // QMP failed now (I2: never "applies now"), or reims-ctl failed.
         for (const std::string& says : {std::string("quince-default: Apple iPhone can't be the guest's: you can't open /dev/bus/usb/003/005: add yourself to kvm\n"),
                                         std::string("quince-default: Apple iPhone is the guest's from its next start; attaching it now failed: device busy\n"),

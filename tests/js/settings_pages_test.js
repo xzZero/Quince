@@ -48,8 +48,14 @@ function world(over = {}) {
     if (path === "/api/settings/storage") return s.storage ? reply(s.storage) : reply("Not Found", 404);
     if (path === "/api/settings/disk" && init.method === "POST") return job({ ok: true, applies: "now", warn_overcommit: true });
     if (path === "/api/settings/disk") return s.disk ? reply(s.disk) : reply("Not Found", 404);
-    if (path === "/api/settings/storage/move")
-      return s.holdMove ? job({ ok: false, error: "Cancelled." }, { hold: true }) : job({ ok: true, path: "/mnt/data/Quince-Runtime", same_volume: false });
+    if (path === "/api/settings/storage/move") {
+      if (s.holdMove) return job({ ok: false, error: "Cancelled." }, { hold: true });
+      // The picker's job answers with the move job it started (final review M4); the Manager follows it.
+      const picker = s.nextJob++, move = s.nextJob++;
+      s.jobs[move] = { state: "done", result: { ok: true, path: "/mnt/data/Quince-Runtime", same_volume: false } };
+      s.jobs[picker] = { state: "done", result: { ok: true, job: move } };
+      return reply({ job: picker }, 202);
+    }
     if (path === "/api/settings/storage/cleanup") return job({ ok: true, freed_bytes: 30 * GiB });
     if (path === "/api/vm/compact") return reply({ ok: true, scheduled: true });
     if (path === "/api/settings/resources" && init.method === "POST") {
@@ -84,13 +90,21 @@ function world(over = {}) {
   check(root.dataset.theme === "dark", "system theme follows GNOME (dark): " + root.dataset.theme);
   const dk = w.ctx.uiAccent("#0078d4", true);
   check(dk !== "#0078d4" && root.style._props["--accent"] === dk && root.style._props["--on-accent"] === w.exposed.onAccent(dk), "GNOME accent lightened on dark, with readable text: " + JSON.stringify(root.style._props));
-  check(messages.includes("theme:dark"), "host told to darken the caption");
+  check(messages.includes("theme:system") && !messages.includes("theme:dark"), "Follow GNOME: the window is told system, not dark: " + messages);
   $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
   check(s.posts.some((p) => p.path === "/api/settings/theme" && p.body.theme === "light") && root.dataset.theme === "light", "light theme applied");
   check(messages.at(-1) === "theme:light", "caption follows");
   $("accent-select").value = "#ffb900"; await $("accent-select").onchange(); await settle();
   const lt = w.ctx.uiAccent("#ffb900", false);
   check(lt !== "#ffb900" && root.style._props["--accent"] === lt && root.style._props["--on-accent"] === w.exposed.onAccent(lt), "preset accent darkened on light, with readable text: " + JSON.stringify(root.style._props));
+  // Final review M1: back to the GNOME accent, the page asks for it again (it may have changed meanwhile).
+  s.theme.accent_system = "#2190a4";
+  $("accent-select").value = "system"; await $("accent-select").onchange(); await settle();
+  check(root.style._props["--accent"] === w.ctx.uiAccent("#2190a4", false), "GNOME's accent fetched after choosing it: " + root.style._props["--accent"]);
+  // Final review I1: Follow GNOME tells the window "system", never a fixed scheme it would then keep.
+  $("theme-select").value = "system"; await $("theme-select").onchange(); await settle();
+  check(messages.at(-1) === "theme:system", "window follows GNOME again: " + messages.at(-1));
+  $("theme-select").value = "light"; await $("theme-select").onchange(); await settle();
   // One style (Quince, from Orchard): no data-style and no Style row; an old theme file with a style field still loads.
   s.theme.style = "orchard";
   await w.ctx.refreshTheme(); await settle();
@@ -320,14 +334,22 @@ function world(over = {}) {
   qanswer = true; await wq.document.getElementById("quit-quince").click(); await settle();
   check(quits() === 1, "Quit Quince posts exactly one `quit`: " + quits());
 
-  // ---- P3 M3: Instances and Devices are probed when Settings opens; a 404 hides the nav item and page ----
+  // ---- P3 M3: Instances and Devices are probed when Settings opens; a 404 hides the Devices nav item and page.
+  // Final review I3: without /api/instances only the instance list goes; versions and the runtime password stay. ----
   for (const [noInst, noDev] of [[true, true], [false, false]]) {
     const s2 = world({ noInstances: noInst, noDevices: noDev });
     const w2 = load(file, { fetch: s2.fetch, extra: { quinceHost: { postMessage() {}, addEventListener() {} } } });
     await settle();
     await w2.ctx.document.getElementById("open-settings").click(); await settle();
     const d = w2.document;
-    check(d.getElementById("nav-instances").hidden === noInst && d.getElementById("page-instances").hidden === true, "Instances nav hidden=" + noInst);
+    check(d.getElementById("nav-instances").hidden === false && d.getElementById("instances-list").hidden === noInst &&
+          d.getElementById("instances-cli").hidden === noInst, "Instances page kept, its list hidden=" + noInst);
+    if (noInst) {
+      w2.ctx.location.hash = "#settings/instances"; fire(w2.ctx, "hashchange"); await settle();
+      check(d.getElementById("page-instances").hidden === false && d.getElementById("versions-list").textContent.includes("macOS Tahoe"), "versions still listed: " + d.getElementById("versions-list").textContent);
+      d.getElementById("settings-search").value = "usb"; fire(d.getElementById("settings-search"), "input");
+      check(d.getElementById("search-empty").hidden === false, "a hit only on the hidden Devices page counts as no result");
+    }
     check(d.getElementById("nav-devices").hidden === noDev, "Devices nav hidden=" + noDev);
   }
 
@@ -335,12 +357,14 @@ function world(over = {}) {
   {
     const u = world();
     let usb = [{ id: "3-p2-4776", kind: "apple", vendor: 0x05ac, product: 0x12a8, attached: false }];
+    let usbGate = null;   // set: attach and detach wait for it
     const base = u.fetch;
     u.fetch = async (url, init = {}) => {
       const path = url.replace(/^https?:\/\/[^/]+/, "");
       if (path === "/api/usb/devices") return reply({ ok: true, devices: usb });
       if (path === "/api/usb/attach" || path === "/api/usb/detach") {
         const body = JSON.parse(init.body); u.posts.push({ path, body });
+        if (usbGate) await usbGate;
         if (body.id === "chosen-046d:c31c" && path === "/api/usb/detach") { usb = []; return reply({ ok: true, applies: "next-start" }); }
         if (body.id !== "3-p2-4776") return reply({ ok: false, error: "No such USB device. Refresh the list." }, 404);
         usb[0].attached = path === "/api/usb/attach";
@@ -366,6 +390,29 @@ function world(over = {}) {
     usb = [...usb, { id: "3-p1-60000", kind: "serial", vendor: 0x10c4, product: 0xea60, attached: false }];
     await poll[0](); await settle();
     check(rows().length === 2 && rows()[1].children[0].textContent.includes("10c4:ea60"), "poll refreshed the list");
+    // Final review I2: an unchanged list is not rebuilt (focus stays on the same button); a changed one keeps
+    // focus on the same device's button; the poll waits while a Connect is in flight, and a second click waits too.
+    const kept = rows()[0].children[1];
+    kept.focus();
+    await poll[0](); await settle();
+    check(rows()[0].children[1] === kept && wu.document.activeElement === kept, "unchanged list: same button, still focused");
+    usb = [...usb, { id: "3-p3-1", kind: "bluetooth", vendor: 0x0a12, product: 0x0001, attached: false }];
+    await poll[0](); await settle();
+    check(rows().length === 3 && wu.document.activeElement === rows()[0].children[1] && rows()[0].children[1].dataset.usbId === "3-p2-4776",
+          "changed list: focus kept on the same device");
+    let release;
+    usbGate = new Promise((r) => (release = r));
+    const sent = () => u.posts.filter((p) => p.path === "/api/usb/attach" || p.path === "/api/usb/detach").length;
+    const before = sent();
+    const busyBtn = rows()[1].children[1];
+    const pending = busyBtn.click(); await settle();
+    usb = usb.slice(0, 2);
+    await poll[0](); await settle();
+    check(rows().length === 3 && rows()[1].children[1] === busyBtn && busyBtn.disabled, "no rebuild while the attach is in flight");
+    await rows()[2].children[1].click(); await settle();
+    check(sent() === before + 1, "a second click waits for the first: " + (sent() - before));
+    release(); usbGate = null; await pending; await settle();
+    check(rows().length === 2 && !rows()[1].children[1].disabled, "rebuilt after it answered");
     wu.ctx.location.hash = "#settings/general"; fire(wu.ctx, "hashchange"); await settle();
     usb = [];
     await poll[0](); await settle();
@@ -492,5 +539,17 @@ function world(over = {}) {
   }
 
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
+
+  // ---- Final re-review: under quince-manager the page is quince://app (no port); every call stays on that origin ----
+  {
+    const urls = [];
+    const so = world();
+    const wo = load(file, { fetch: async (url, init = {}) => { urls.push(url); return so.fetch(url, init); },
+                            extra: { location: { origin: "quince://app", port: "", hash: "", href: "quince://app/" },
+                                     quinceHost: { postMessage() {}, addEventListener() {} } } });
+    await settle();
+    await wo.ctx.refreshTheme(); await settle();
+    check(urls.length > 0 && urls.every((u) => u.startsWith("quince://app/api/")), "API calls go to quince://app/api/: " + urls.slice(0, 3));
+  }
   done("settings_pages_test");
 })().catch((e) => { console.error("settings_pages_test: " + (e && e.stack || e)); process.exit(1); });

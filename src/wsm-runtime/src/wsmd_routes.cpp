@@ -272,24 +272,36 @@ std::string dash_error() {
         : "Quince can't reach your desktop session, so it can't change the dash. Open Quince from your desktop session.";
 }
 
-// GNOME's accent-color name as a palette colour (the nine presets of the Appearance page); the default blue otherwise.
+// GNOME's accent-color name as a palette colour (the nine presets of the Appearance page); GNOME's own default blue
+// (#3584e4) otherwise (final review M1).
 std::string gnome_accent(WsmdContext& ctx) {
     static const std::vector<std::pair<std::string, std::string>> palette = {
         {"blue", "#3584e4"}, {"teal", "#2190a4"}, {"green", "#3a944a"}, {"yellow", "#c88800"}, {"orange", "#ed5b00"},
         {"red", "#e62d42"}, {"pink", "#d56199"}, {"purple", "#9141ac"}, {"slate", "#6f8396"}};
     std::string out;
-    if (run_gsettings(ctx, {"get", "org.gnome.desktop.interface", "accent-color"}, &out) != 0) return "#005fb8";
+    if (run_gsettings(ctx, {"get", "org.gnome.desktop.interface", "accent-color"}, &out) != 0) return "#3584e4";
     for (const auto& [name, hex] : palette) if (out.find("'" + name + "'") != std::string::npos) return hex;
-    return "#005fb8";
+    return "#3584e4";
 }
 
 } // namespace
 
 HostProxy host_proxy_for(WsmdContext& ctx) {
-    return read_host_proxy([&ctx](const std::vector<std::string>& args) {
+    // M3: up to 4 gsettings reads of 2 s each, from exclusive routes the Settings page calls often: reuse a recent one.
+    static std::mutex mu;
+    static const WsmdContext* who = nullptr;
+    static std::chrono::steady_clock::time_point at;
+    static HostProxy cached;
+    std::lock_guard<std::mutex> l(mu);
+    const auto now = std::chrono::steady_clock::now();
+    if (who == &ctx && now - at < ctx.host_proxy_ttl) return cached;
+    cached = read_host_proxy([&ctx](const std::vector<std::string>& args) {
         std::string out;
         return run_gsettings(ctx, args, &out, std::chrono::seconds(2)) == 0 ? out : std::string();
     });
+    who = &ctx;
+    at = now;
+    return cached;
 }
 
 bool auto_start_enabled(WsmdContext& ctx) {
@@ -461,7 +473,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             const auto selected = ctx.pick_storage ? ctx.pick_storage() : ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal
             if (selected.empty()) {
                 resp = http_response(200, "OK", "{\"ok\":false,\"cancelled\":true}");
-            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error)) {
+            } else if (wsm::runtime::select_runtime_storage(ctx.root, std::filesystem::path(selected) / "WSMac-Runtime", error, ctx.free_bytes)) {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             }
         }
@@ -480,7 +492,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (ctx.jobs.serial_busy()) return busy_response();   // never beside a VM job (L-106)
         if (auto w = move_wait()) return *w;
         if (ctx.runtime.reims_ctl_state() == "missing")   // TD-07: checked at wsmacd startup
-            return http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"WSMac's reims-ctl is missing or broken. Repair the WSMac installation.\"}");
+            return http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"Quince's reims-ctl is missing or broken. Repair the Quince installation.\"}");
         const auto bad = [](const std::string& why) {
             return http_response(400, "Bad Request", json{{"ok", false}, {"error", why}}.dump());
         };
@@ -698,6 +710,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const auto picked = ctx.pick_folder ? ctx.pick_folder() : std::string();   // quinced: the portal (P3 W7)
         if (picked.empty()) return wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}});
         const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(picked.data()), picked.size()));
+        std::error_code ec;   // as POST /api/shares: the portal may hand back a file or a vanished folder
+        if (!p.is_absolute() || !std::filesystem::is_directory(p, ec))
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "Choose an existing folder on this computer."}});
         if (!valid_share_path(p)) return wsm::http::json_response(400, {{"ok", false}, {"error", kShareRefused}});
         auto entries = load_shares(std::filesystem::path(ctx.root));
         if (std::none_of(entries.begin(), entries.end(), [&](const ShareEntry& e) { return e.path == p; }))
@@ -917,9 +932,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             }
             return true;
         })) {
-            case ConfResult::CannotRead: return fail(500, "WSMac can't read " + path_utf8(path) + ".");
+            case ConfResult::CannotRead: return fail(500, "Quince can't read " + path_utf8(path) + ".");
             case ConfResult::Refused: return fail(400, refusal);
-            case ConfResult::CannotWrite: return fail(500, "WSMac can't write " + path_utf8(path) + ".");
+            case ConfResult::CannotWrite: return fail(500, "Quince can't write " + path_utf8(path) + ".");
             case ConfResult::Saved: break;
         }
         if (keyboard && ctx.apply_keyboard) ctx.apply_keyboard(next.keyboard);   // at once, no macOS restart
@@ -937,9 +952,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             std::ofstream out(path, std::ios::binary);
             out << "# Quince settings: [section] lines and key = value lines.\n"
                    "# A line starting with # or ; is a comment. See docs/settings.md for every key.\n";
-            if (!out.flush()) return wsm::http::json_response(500, json{{"ok", false}, {"error", "WSMac can't create " + path_utf8(path) + "."}});
+            if (!out.flush()) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince can't create " + path_utf8(path) + "."}});
         }
-        if (!open_with_default(ctx, path)) return wsm::http::json_response(500, json{{"ok", false}, {"error", "WSMac couldn't open " + path_utf8(path) + "."}});
+        if (!open_with_default(ctx, path)) return wsm::http::json_response(500, json{{"ok", false}, {"error", "Quince couldn't open " + path_utf8(path) + "."}});
         return wsm::http::json_response(200, json{{"ok", true}, {"path", path_utf8(path)}});
     }, kDefault, true, false});
 
@@ -1082,7 +1097,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (choice.empty()) return fail(400, "Choose \"auto\" or a GPU from the list.");
         if (wsm::runtime::running_instance(ctx.root) == vm.name) return fail(409, "Stop " + vm.name + " first: the GPU applies at the next start.");
         if (std::filesystem::exists(vm.setup_running())) return fail(409, "macOS is still being set up.");
-        if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "WSMac couldn't save the GPU choice.");
+        if (ctx.runtime.reims_command(wsm::runtime::set_gpu_args(vm, choice)) != 0) return fail(500, "Quince couldn't save the GPU choice.");
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", "next-start"}});
     }, kDefault, true, false});
 
@@ -1114,7 +1129,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                                                   {"command", std::string("ssh ") + wsm::product::kGuestHostKeyAlias}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/ssh", [&ctx, ssh_paths, move_wait](const HttpRequest& req, const json& j) {
         const auto fail = [](int status, const std::string& why) { return wsm::http::json_response(status, json{{"ok", false}, {"error", why}}); };
         if (!j.is_object() || j.size() != 1) return fail(400, "Send enabled (true or false) or port (a whole number).");
         if (j.contains("enabled")) {
@@ -1130,6 +1145,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             return wsm::http::json_response(200, json{{"ok", true}, {"applies", "now"}});
         }
         if (!j.contains("port") || !j["port"].is_number_integer()) return fail(400, "port must be a whole number.");
+        if (auto w = move_wait()) return *w;   // I1: vm.toml must not change under a storage move
         // Settings map: 1024..65535, not Quince's own ports or a ports.rules host port, free on 127.0.0.1 and ::1.
         const long long port = j["port"].get<long long>();
         const auto vm = ctx.runtime.current();
@@ -1223,7 +1239,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     };
     r.add({"GET", "/api/settings/theme", [&ctx, read_theme](const HttpRequest& req, const json& j) {
         json t = read_theme();
-        t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#005fb8");   // GNOME is asked only when it is used
+        t["accent_system"] = t["accent"] == "system" ? gnome_accent(ctx) : std::string("#3584e4");   // GNOME is asked only when it is used
         return wsm::http::json_response(200, t);
     }, kDefault, true, false});
     r.add({"POST", "/api/settings/theme", [&ctx, read_theme, theme_file](const HttpRequest& req, const json& j) {
@@ -1364,7 +1380,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         uint64_t job = ctx.installer.start_builtin(app, true);
         resp = http_response(job ? 200 : 409, job ? "OK" : "Conflict",
                              job ? "{\"ok\":true,\"job\":" + std::to_string(job) + "}"
-                                 : std::string("{\"ok\":false,\"error\":\"WSMac is busy adding another app. Try again when it finishes.\"}"));
+                                 : std::string("{\"ok\":false,\"error\":\"Quince is busy adding another app. Try again when it finishes.\"}"));
         return resp;
     }, kDefault, true, false});
 

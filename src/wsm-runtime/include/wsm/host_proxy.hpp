@@ -167,9 +167,12 @@ inline HostProxy choose_host_proxy(const HostProxySettings& s, const std::functi
 // The host's proxy (L-101): quinced's *_proxy / *_PROXY and no_proxy environment first, then GNOME's
 // org.gnome.system.proxy (gsettings). `run` is gsettings with these arguments and returns its stdout, "" on
 // any failure (2 s each); the no-argument form runs /usr/bin/gsettings. mode 'auto' (a PAC script) is not
-// evaluated (L-309): no proxy plus a warning. Never throws. URL credentials are dropped, never logged.
+// evaluated (L-337): no proxy plus a warning. Never throws. URL credentials are dropped, never logged.
 using GsettingsRunner = std::function<std::string(const std::vector<std::string>&)>;
 HostProxy read_host_proxy(const GsettingsRunner& run);
 HostProxy read_host_proxy();
+// Replaces the no-argument form's runner for the whole process (tests: never the real dconf). Set it before
+// any thread reads the proxy; empty restores /usr/bin/gsettings.
+void set_default_gsettings_runner(GsettingsRunner run);
 
 } // namespace wsm::runtime

@@ -361,6 +361,7 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
+    if (err = move_block_reason(root_); !err.empty()) return false;   // M7: the move copies this disk
     const fs::path dir = vm_dir();
     const std::string disk = (dir / "disk.qcow2").string(), tmp = (dir / "disk.compact.qcow2").string(), old = (dir / "disk.old.qcow2").string();
     std::error_code ec;

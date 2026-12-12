@@ -1,6 +1,6 @@
 #pragma once
 // P3 W5: the clipboard's pure parts (replaces WSMac's Win32 ClipboardBridge, which is deleted). Text only
-// (L-304). WaylandHost reads the host selection and offers the guest's text; WindowStreamer moves it
+// (L-332). WaylandHost reads the host selection and offers the guest's text; WindowStreamer moves it
 // to and from the Mac. Everything from the guest or the host is untrusted: capped, UTF-8 checked, never run.
 #include <poll.h>
 #include <unistd.h>

@@ -330,6 +330,13 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             picked = (home / ".ssh" / "keys").string();   // M7: the policy's reason, as POST /api/shares gives it
             auto refused_pick = add("{}");
             CHECK(refused_pick.at("ok") == false && refused_pick.at("error").get<std::string>().find("keys or settings") != std::string::npos);
+            std::ofstream(home / "a-file.txt") << "x";   // final review: a picked file (or a gone folder) is not a share
+            for (const auto& p : {home / "a-file.txt", home / "gone"}) {
+                picked = p.string();
+                auto not_dir = add("{}");
+                CHECK(not_dir.at("ok") == false && not_dir.at("error") == "Choose an existing folder on this computer.");
+            }
+            fs::remove(home / "a-file.txt");
             ctx.pick_folder = nullptr;
             CHECK(with_list(opt_in.at("shares"), false).status == 200);   // back to the list above
         }
@@ -468,7 +475,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(nlohmann::json::parse(router.dispatch(req("GET", "/api/health", H)).body).at("reims_ctl") == "unchecked");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Missing);
         auto missing = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
-        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "WSMac's reims-ctl is missing or broken. Repair the WSMac installation.");
+        CHECK(missing.status == 503 && nlohmann::json::parse(missing.body).at("error") == "Quince's reims-ctl is missing or broken. Repair the Quince installation.");
         fs::create_directories(root_path / "cache" / "cargo" / "bin");
         fs::copy_file(fake_reims, root_path / "cache" / "cargo" / "bin" / "reims-ctl");
         CHECK(runtime.check_reims_ctl() == wsm::runtime::ReimsVersion::Mismatch);
@@ -951,6 +958,27 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(running.status == 409 && error_of(running).find("Stop ") == 0);
         fs::remove(pid_file);
         CHECK(!fs::exists(dest));
+        {   // final review M4: no destination: the picker runs in its own non-serial job; its result is the move's start.
+            const auto result_of = [&](const wsm::http::HttpResponse& started) {
+                const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+                nlohmann::json st;
+                for (int i = 0; i < 200; ++i) {
+                    st = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                    if (st.at("state") != "running") break;
+                    std::this_thread::sleep_for(10ms);
+                }
+                return st;
+            };
+            std::string pick;
+            ctx.pick_storage = [&] { return pick; };
+            auto started = post("/api/settings/storage/move", "{}");
+            auto st = result_of(started);
+            CHECK(started.status == 202 && st.at("kind") == "storage-dialog" && st.at("result").at("cancelled") == true);
+            pick = "/usr/quince";   // the picked folder gets the same checks as a destination
+            st = result_of(post("/api/settings/storage/move", "{}"));
+            CHECK(st.at("result").at("ok") == false && !st.at("result").contains("job"));
+            ctx.pick_storage = nullptr;
+        }
         CHECK(post("/api/settings/storage/move/resume", "{}").status == 409);
         CHECK(post("/api/settings/storage/move/rollback", "{}").status == 409);
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);
@@ -965,12 +993,17 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         blocked = post("/api/setup/repair", "{}");   // I1: it starts macOS itself
         CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
         CHECK(post("/api/settings/storage/cleanup", "{}").status == 409);   // not switched
+        {   // final review M7: nor a compaction (the move copies the disk)
+            std::string why;
+            CHECK(!runtime.compact(why) && why == wsm::runtime::kMoveUnfinished);
+        }
         CHECK(post("/api/settings/storage/move", nlohmann::json{{"destination", dest}}.dump()).status == 409);   // one at a time
         // M1: resource, GPU and disk changes wait for the move too (instance routes: P4)
         for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
                  {"/api/settings/resources", R"({"cpus":2,"memory_mib":4096})"},
                  {"/api/settings/gpu", R"({"gpu":"auto"})"},
-                 {"/api/settings/disk", R"({"size_gib":160})"}}) {
+                 {"/api/settings/disk", R"({"size_gib":160})"},
+                 {"/api/settings/ssh", R"({"port":2299})"}}) {   // final review I1: reims-ctl set writes vm.toml
             blocked = post(path, body);
             if (blocked.status != 409 || error_of(blocked) != wsm::runtime::kMoveUnfinished) std::cerr << path << ": " << blocked.body << "\n";
             CHECK(blocked.status == 409 && error_of(blocked) == wsm::runtime::kMoveUnfinished);
@@ -1170,12 +1203,19 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             return v.empty() ? 1 : 0;
         };
         const auto eff = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/wsmacconfig", H)).body).at("proxy_effective").get<std::string>(); };
+        const auto ttl = ctx.host_proxy_ttl;
+        ctx.host_proxy_ttl = std::chrono::milliseconds(0);   // an earlier GET's reading is not reused
         CHECK(eff() == "http proxy.corp:8080; skipped for localhost, *.corp");
+        ctx.host_proxy_ttl = ttl;   // final review M3: within the TTL GNOME is not asked again
+        mode = "'none'\n";
+        CHECK(eff() == "http proxy.corp:8080; skipped for localhost, *.corp");
+        ctx.host_proxy_ttl = std::chrono::milliseconds(0);
         mode = "'auto'\n";
         CHECK(eff().rfind("No proxy. Your system uses an automatic proxy script", 0) == 0);
         mode = "'none'\n";
         CHECK(eff() == "No proxy");
         ctx.gsettings = nullptr;
+        ctx.host_proxy_ttl = ttl;
     }
     {   // P3 M3 (M2 review): the Linux theme route. Theme and accent persist; "system" accent is GNOME's accent-color.
         std::string accent_color = "'purple'\n";
@@ -1206,9 +1246,9 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             CHECK(theme().at("accent_system") == hex);
         }
         accent_color = "'chartreuse'\n";
-        CHECK(theme().at("accent_system") == "#005fb8");   // an unknown name: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // an unknown name: the default
         accent_color = "'red'\n"; gs_rc = 1;
-        CHECK(theme().at("accent_system") == "#005fb8");   // no gsettings or no key: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // no gsettings or no key: the default
         ctx.gsettings = nullptr;
         // The default runner, against a fake gsettings script of this test (never the real dconf): argv, output, exit code, hang.
         const fs::path gs_log = base / "gsettings.log", gs_bin = base / "fake-gsettings";
@@ -1218,14 +1258,14 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         ctx.gsettings_bin = gs_bin.string();   // from here on, no route can reach the real gsettings
         CHECK(theme().at("accent_system") == "#2190a4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"#3FB6FF"})")).status == 200);
-        CHECK(theme().at("accent_system") == "#005fb8" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
+        CHECK(theme().at("accent_system") == "#3584e4" && slurp(gs_log) == "get org.gnome.desktop.interface accent-color\n");   // a fixed accent does not ask GNOME
         setenv("FAKE_GS_RC", "1", 1);
         CHECK(router.dispatch(req("POST", "/api/settings/theme", with(H, json_ct), R"({"accent":"system"})")).status == 200);
-        CHECK(theme().at("accent_system") == "#005fb8");   // a failing gsettings: the default
+        CHECK(theme().at("accent_system") == "#3584e4");   // a failing gsettings: the default
         unsetenv("FAKE_GS_RC");
         setenv("FAKE_GS_HANG", "1", 1);
         const auto t0 = std::chrono::steady_clock::now();
-        CHECK(theme().at("accent_system") == "#005fb8" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
+        CHECK(theme().at("accent_system") == "#3584e4" && std::chrono::steady_clock::now() - t0 < 8s);   // a hang is killed after 3 s
         unsetenv("FAKE_GS_HANG");
     }
     {   // P3 M3: Pin to dash. Reads and writes org.gnome.shell favorite-apps, changing only quince.<id>.desktop.
@@ -1274,7 +1314,6 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
 // beside it. Its own root: storage can only be chosen while vms, installers and tmp are empty.
 static int storage_then_begin(const std::filesystem::path& base, const std::filesystem::path& fake_reims) {
     namespace fs = std::filesystem;
-    setenv("QUINCE_TEST_FREE_BYTES", "100000000000", 1);   // do not depend on the host disk
     const fs::path root_path = base / "root2";
     const std::string root = root_path.string();
     setenv(wsm::product::kRootEnvVar, root.c_str(), 1);
@@ -1301,6 +1340,7 @@ static int storage_then_begin(const std::filesystem::path& base, const std::file
                                   [](bool) { return true; }, [] { return false; },
                                   [] { return std::vector<uint16_t>{}; }, {},
                                   [&] { while (picker_open) std::this_thread::sleep_for(20ms); return picked.string(); }};
+    ctx.free_bytes = [](const fs::path&) -> uint64_t { return 100000000000ull; };   // do not depend on the host disk
     CHECK(runtime.check_reims_ctl() != wsm::runtime::ReimsVersion::Missing);
 
     const std::string token(64, 'f');

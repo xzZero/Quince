@@ -18,6 +18,7 @@
 #include "wsm/webdav_server.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -53,6 +54,7 @@ struct WsmdContext {
     std::function<bool()> extra_busy;                       // default: false; P2 E2: forwarder.active()
     std::function<std::string()> pick_folder;               // default: "" (cancelled); quinced (P3 W7): portal_pick
     std::function<std::string()> pick_storage;              // /api/setup/storage's own picker (title); default: pick_folder
+    std::function<uint64_t(const std::filesystem::path&)> free_bytes;   // /api/setup/storage's 59.7 GB check; default: std::filesystem::space
     std::function<int(const std::string&, std::string*)> guest_command;
         // default: guest_exec when guest_link.connected() (then note_activity), else -1
     std::function<bool(const std::filesystem::path&)> open_file;
@@ -63,6 +65,7 @@ struct WsmdContext {
     std::function<int(const std::vector<std::string>& args, std::string* out)> gsettings;
     std::string gsettings_bin;   // default /usr/bin/gsettings; tests point it at a fake script
         // P3 M3: runs gsettings <args> (the theme accent, Pin to dash); default /usr/bin/gsettings, no shell, 3 s; the exit code, -1 when it did not run
+    std::chrono::milliseconds host_proxy_ttl{5000};   // GNOME's proxy (up to 4 gsettings reads) is reused this long; tests: 0
     // P2 D1 (I7, R1): the interop group (wsmd_routes_interop.cpp).
     std::string interop_token;   // the guest's own token (load_or_create_interop_token); empty: no guest routes
     std::function<std::string(const InteropPlan&)> interop_launch;

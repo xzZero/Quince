@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -498,22 +499,38 @@ void test_icon_tar() {
 
 } // namespace
 
-// Important 1: finished helpers are joined as new ones start; the live count stays bounded.
+GuestSsh pinned_ssh(const fs::path& root);
+
+// Important 1: finished helpers are joined; final review I2 (b) and M3: no scheduling bound. Host
+// clipboard changes share one paste worker: while it is stuck in ssh, newer texts replace the waiting one.
 void test_helpers_bounded() {
     FakeSink sink;
     GuestLink link = idle_link();
     const auto root = temp_root("helpers");
-    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    const GuestSsh g = pinned_ssh(root);
+    WindowStreamer ws(sink, root.string(), [g] { return std::optional<GuestSsh>(g); }, link);
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
+    bool open = false;
+    std::vector<std::string> pasted;   // one entry per paste ssh started
+    ws.set_spawn_for_tests([&](const std::vector<std::string>&, int*, int*, bool) -> pid_t {
+        std::unique_lock<std::mutex> l(gate_mu);
+        pasted.push_back("spawn");
+        gate_cv.wait(l, [&] { return open; });
+        return -1;   // the paste fails: nothing to wait for
+    });
     ws.handle_watch_line("S 64 48");   // watching: host clipboard changes go to the guest
-    size_t most = 0;
-    std::string err;
-    for (int i = 0; i < 500; ++i) {
-        ws.set_guest_clipboard("copy " + std::to_string(i));   // one helper each (quick fails fast: no ssh)
-        ws.launch_app("com.apple.TextEdit", err);
-        most = std::max(most, ws.helper_count());
-    }
-    CHECK(most <= 64);
+    ws.set_guest_clipboard("copy 0");
+    CHECK(wait_until([&] { std::lock_guard<std::mutex> l(gate_mu); return pasted.size() == 1; }, 3000));
+    for (int i = 1; i < 500; ++i) ws.set_guest_clipboard("copy " + std::to_string(i));
+    CHECK(ws.helper_count() == 1);   // one worker, held in its first ssh
+    { std::lock_guard<std::mutex> l(gate_mu); open = true; }
+    gate_cv.notify_all();
     CHECK(wait_until([&] { return ws.helper_count() == 0; }, 3000));
+    { std::lock_guard<std::mutex> l(gate_mu); CHECK(pasted.size() == 2); }   // the first text, then only the newest
+    std::string err;
+    for (int i = 0; i < 200; ++i) ws.launch_app("com.apple.TextEdit", err);   // each a helper that fails fast
+    CHECK(wait_until([&] { return ws.helper_count() == 0; }, 5000));          // every one joined
     ws.stop();
     fs::remove_all(root);
 }
@@ -629,7 +646,7 @@ void test_title_hit_and_rules() {
     CHECK(ui_scale_setting(1.75) == 1.75f && ui_scale_setting(2.5) == 2.5f && ui_scale_setting(1.0) == 1.0f);
     CHECK(!ui_scale_setting(1.1) && !ui_scale_setting(0.75) && !ui_scale_setting(2.75) && !ui_scale_setting(-1));
 
-    MenuBarHover h;   // L-306: 300 ms in the strip shows it; 1 s after leaving both hides it
+    MenuBarHover h;   // L-334: 300 ms in the strip shows it; 1 s after leaving both hides it
     CHECK(!h.update(true, false, false, 1000));
     CHECK(!h.update(true, false, false, 1299));
     CHECK(h.update(true, false, false, 1300));
@@ -843,7 +860,7 @@ void test_title_bar_close_and_scale() {
     ws.handle_watch_line("S 400 300");
     ws.handle_watch_line("W 7|42|0|0|0|400|300|TextEdit|com.apple.TextEdit");
     CHECK(wait_until([&] { return has(sink.calls(), "present " + std::to_string(id)); }, 5000));
-    CHECK(ws.hit_title(id, 300, 8) == TitleHit::Caption);
+    CHECK(wait_until([&] { return ws.hit_title(id, 300, 8) == TitleHit::Caption; }, 5000));   // final review I2 (a)
     const auto press = [&](int x, int y) {
         screen->clear();
         he.pointer(id, x, y);
@@ -854,7 +871,7 @@ void test_title_bar_close_and_scale() {
     press(300, 8);
     CHECK(has(sink.calls(), "move " + std::to_string(id)));
     CHECK(!screen->sent("\"button\":\"left\"", 300));
-    // Yellow: minimised on the desktop, not in macOS (L-302). Green: maximised.
+    // Yellow: minimised on the desktop, not in macOS (L-330). Green: maximised.
     press(49, 26);
     CHECK(has(sink.calls(), "state " + std::to_string(id) + " minimized"));
     press(72, 26);
@@ -878,9 +895,46 @@ void test_title_bar_close_and_scale() {
     CHECK(screen->sent(abs_x(26, 400)) && screen->sent(abs_y(26, 300)));
     CHECK(screen->sent("\"down\":true,\"button\":\"left\""));
     // beta.1's 2.5 s grace after the last window went: lists keep coming until the quit starts.
-    CHECK(wait_until([&] { ws.handle_watch_line("W "); return guest.ran("tell application id"); }, 5000));
+    CHECK(wait_until([&] { ws.handle_watch_line("W "); return guest.ran("tell application id"); }, 15000));   // final review I2: room on a loaded host
     CHECK(guest.ran("com.apple.TextEdit"));
     CHECK(!guest.ran("kill"));
+    ws.stop();
+    screen.reset();
+    fs::remove_all(root);
+}
+
+// Final review I1: a new host connection (quinced: on_connected -> rescale) gets every window's pixels
+// again, though they did not change, and parents are made before their popups.
+void test_reconnect_repaints() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("reconnect");
+    const std::string dir = runtime_socket_dir(root.string());
+    CHECK(!dir.empty());
+    if (dir.empty()) return;
+    auto screen = std::make_unique<FakeScreen>(dir, 400, 300);
+    WindowStreamer ws(sink, root.string(), [] { return std::optional<GuestSsh>(); }, link);
+    ws.start();
+    const std::string top = std::to_string(WindowStreamer::kIdBase | 7), menu = std::to_string(WindowStreamer::kIdBase | 5);
+    ws.handle_watch_line("S 400 300");
+    const auto presented = [&] { const auto c = sink.calls(); return has(c, "present " + top + " ") && has(c, "present " + menu + " "); };
+    // wid 5 sorts before its parent 7: the first list makes only 7; the menu, moved, is made under it.
+    ws.handle_watch_line("W 5|42|101|30|40|100|80|TextEdit|com.apple.TextEdit;7|42|0|0|0|400|300|TextEdit|com.apple.TextEdit");
+    ws.handle_watch_line("W 5|42|101|30|41|100|80|TextEdit|com.apple.TextEdit;7|42|0|0|0|400|300|TextEdit|com.apple.TextEdit");
+    CHECK(sink.desc(WindowStreamer::kIdBase | 5).popup);
+    CHECK(wait_until(presented, 5000));
+    for (int i = 0; i < 20; ++i) {   // until a quiet stretch: the screen does not change, so nothing is presented
+        sink.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        const auto c = sink.calls();
+        if (!has(c, "present " + top + " ") && !has(c, "present " + menu + " ")) break;
+    }
+    sink.clear();
+    ws.rescale();   // the new host's surfaces
+    const auto c = sink.calls();
+    const auto at = [&](const std::string& line) { return std::find_if(c.begin(), c.end(), [&](const std::string& s) { return s.rfind(line, 0) == 0; }) - c.begin(); };
+    CHECK(at("upsert " + top + " ") < at("upsert " + menu + " ") && at("upsert " + menu + " ") < static_cast<long>(c.size()));
+    CHECK(wait_until(presented, 5000));
     ws.stop();
     screen.reset();
     fs::remove_all(root);
@@ -1019,6 +1073,7 @@ int main() {
     test_popups_focus_configure();
     test_launch_token();
     test_title_bar_close_and_scale();
+    test_reconnect_repaints();
     test_parse_uri_list();
     test_drop_files();
     test_bind_input_clipboard();

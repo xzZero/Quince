@@ -32,6 +32,17 @@
   - P4 verbs print "available in a later Quince release (P4)" and exit 2.
   - Open limits: L-201 to L-210 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
     [docs/roadmap/reports/P2.md](docs/roadmap/reports/P2.md).
+- Quince P4, instances and macOS versions on Linux:
+  - Instances on Linux: list, make default, unregister, export, import (`--import-in-place`), clone,
+    offline snapshots (`--snapshot`, `--restore`, `--snapshot-delete`), resource changes, and a
+    new-instance form in Settings. Exports stay WSMac format 1 (interchangeable both ways) with
+    optional SHA-256 checksums, GNU-tar member checks and size caps.
+  - Sequoia 15 and Sonoma 14 run on the fallback display (`vmware-svga`); `graphics` is shown per
+    instance and in `quince -l -v`. Sequoia is verified on a real VM (15.8.3); Sonoma and the T2
+    suites are pending.
+  - One running macOS per `quinced`; no `quince -d`. T2 lanes `b` and `c` run their own `quinced`.
+  - Open limits: L-401 to L-404 in [docs/roadmap/limitation.md](docs/roadmap/limitation.md). Report:
+    [docs/roadmap/reports/P4.md](docs/roadmap/reports/P4.md).
 
 Everything since the fork. The first alpha (0.1.0-alpha) ships this. User notes:
 [docs/release/alpha-notes.md](docs/release/alpha-notes.md). Limitation numbers (L-...) refer to

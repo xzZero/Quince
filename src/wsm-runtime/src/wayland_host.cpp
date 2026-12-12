@@ -420,7 +420,8 @@ wl_keyboard_listener make_keyboard_listener() {
         if (!s) return;
         h->kbd_focus = s->d.id;
         h->last_serial = serial;
-        if (h->pending_text) h->offer_text(std::exchange(*h->pending_text, std::string()));
+        // Final review M2: a text held while unfocused is dropped if sharing was turned off meanwhile.
+        if (h->pending_text && (!h->ev.clipboard_on || h->ev.clipboard_on())) h->offer_text(std::exchange(*h->pending_text, std::string()));
         h->pending_text.reset();
         if (h->ev.focus) h->ev.focus(s->d.id, true);
     };
@@ -1000,7 +1001,7 @@ std::unique_ptr<WaylandHost> WaylandHost::connect(const std::string& display, Ho
     }
     im->efd = UniqueFd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     if (im->efd.v < 0) return nullptr;
-    // The theme's "default" pointer (L-307: not macOS's cursor shape).
+    // The theme's "default" pointer (L-335: not macOS's cursor shape).
     const char* size_env = std::getenv("XCURSOR_SIZE");
     int size = size_env ? std::atoi(size_env) : 0;
     im->ctheme.reset(wl_cursor_theme_load(std::getenv("XCURSOR_THEME"), size > 0 && size <= 256 ? size : 24, im->shm.get()));
