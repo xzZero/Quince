@@ -26,7 +26,7 @@ std::string extra_args_value(const ExtraArgs& e) {
     auto add = [&out](const std::string& part) { out += (out.empty() ? "" : " ") + part; };
     const std::string payload = e.payload_dir.empty() ? std::string() : no_quote(e.payload_dir.string());
     const std::string sockets = no_quote(e.socket_dir);
-    if (!sockets.empty()) add(wsmac_qemu_extra_args(sockets));   // already sets the 32 MiB L2 cache
+    if (!sockets.empty()) add(wsmac_qemu_extra_args(sockets, e.disk_direct));   // already sets the 32 MiB L2 cache
     if (e.install_io) {
         if (sockets.empty()) add("-set drive.disk.l2-cache-size=32M");
         add("-set drive.disk.cache.no-flush=on");

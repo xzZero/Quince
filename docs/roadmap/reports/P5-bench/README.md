@@ -115,3 +115,16 @@ Summary tables: `docs/roadmap/reports/P5.md`.
    `keys --count 50`, `launch` x5 each for Calculator, TextEdit and Terminal (warm), `api --count 200`,
    `boot --runs 3`, `disk`; plus a cold Terminal launch as the first launch after each VM start.
 3. `setup-phases` on the newest complete setup in `logs/provision.log`.
+
+## K1 disk rows (combined VM session, 2 runs per row)
+
+`scripts/bench-disk-chain.sh` (dev only). Per row, on a quiet host:
+
+1. Layout. L0: the VM on `vms/bench/bench-full.qcow2`. L1: `bench-disk-chain.sh make L1 <golden> vms/bench/ov-L1.qcow2`
+   (append the printed line to `LEDGER.tsv`), the VM on that overlay; afterwards `--clean vms/bench`.
+2. Cache. Default: no `[runtime] diskCache` line. C2: `[runtime] diskCache = direct` in the T2 root's
+   `quince.conf`, then a VM start (applied at the next start). `bench-disk-chain.sh probe <disk>` first, on the
+   same chain, records which sets this QEMU accepts.
+3. `TERMINAL_APP_ID=<id> EXPECT_CACHE_DIRECT=<off|on> bench-disk-chain.sh row <L0|L1|C2> <dir>`: `boot --runs 2 --cold`,
+   `launch --cold --runs 2` (Terminal), `disk` x2. A result whose `env.disk."cache.direct"` is not the
+   expected value is reported `DISCARD` and the script exits 1.

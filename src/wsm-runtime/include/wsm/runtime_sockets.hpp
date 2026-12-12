@@ -50,10 +50,13 @@ inline std::string runtime_socket_problem(const std::string& socket_dir) {
 
 // WSMac's QEMU options for the runtime: frames pushed over VNC, zero writes stored as nothing,
 // a 32 MiB qcow2 L2 cache, and two QMP sockets of its own (input and frame capture).
-inline std::string wsmac_qemu_extra_args(const std::string& socket_dir) {
+// disk_direct: [runtime] diskCache = direct (P5 K1): O_DIRECT for the whole backing chain, aio stays
+// threads (the reims build has neither linux-aio nor io_uring).
+inline std::string wsmac_qemu_extra_args(const std::string& socket_dir, bool disk_direct = false) {
     const std::string d = qemu_option_path(socket_dir);
     return "-vnc " + qemu_extra_arg("unix:" + d + "/vnc.sock,display=gfx") +
            " -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M" +
+           (disk_direct ? " -set drive.disk.cache.direct=on" : "") +
            " -qmp " + qemu_extra_arg("unix:" + d + "/in.sock,server=on,wait=off") +
            " -qmp " + qemu_extra_arg("unix:" + d + "/cap.sock,server=on,wait=off");
 }

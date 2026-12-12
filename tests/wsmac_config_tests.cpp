@@ -263,6 +263,15 @@ int main() {
         CHECK(set == "[experimental]\nquietWatcher = true\n" && parse_wsmac_config(set).experimental.quiet_watcher);
     }
 
+    {   // P5 K1: runtime.diskCache = writeback (default, no QEMU option) | direct; file only, never shipped on without numbers.
+        CHECK(parse_wsmac_config("").runtime_disk_cache == "writeback");
+        const auto dc = parse_wsmac_config("[runtime]\ndiskCache = direct\n");
+        CHECK(dc.runtime_disk_cache == "direct" && dc.warnings.empty());
+        const auto bad = parse_wsmac_config("[runtime]\ndiskCache = native\n");
+        CHECK(bad.runtime_disk_cache == "writeback" && has_warning(bad.warnings, "runtime.diskCache: 'native' is not writeback or direct"));
+        CHECK(!wsm::runtime::find_settable_key("runtime.diskCache") && !wsmac_config_value_error("runtime.diskCache", "direct").empty());
+    }
+
     // A missing file gives the defaults without warnings; an existing one is read.
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("wsmac-config-test-" + std::to_string(getpid()));
