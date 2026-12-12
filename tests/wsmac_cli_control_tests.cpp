@@ -370,7 +370,7 @@ static int run() {
         quince_list = true;
         auto lv = ctl({"-l", "-v"}, tok, port);
         quince_list = false;
-        CHECK(has(lv.out, "* quince-default  Running    tahoe      reims Metal\n") && has(lv.out, "  seq-1           Stopped    sequoia    fallback\n"));
+        CHECK(has(lv.out, "* quince-default  Running                 tahoe      reims Metal\n") && has(lv.out, "  seq-1           Stopped                 sequoia    fallback\n"));
         const auto saved = std::filesystem::current_path();
         const char* td = std::getenv("TMPDIR");
         const auto w = std::filesystem::path(td ? td : ".") / "c1-w";
@@ -389,8 +389,8 @@ static int run() {
 
     {   // P3 L1
         auto lv = ctl({"-l", "-v"}, tok, port);
-        CHECK(lv.rc == 0 && has(lv.out, "  NAME            STATE      MACOS      GPU\n"));
-        CHECK(has(lv.out, "* wsmac-default   Running    tahoe\n") && has(lv.out, "  sonoma-2        Stopped    sonoma\n"));
+        CHECK(lv.rc == 0 && has(lv.out, "  NAME            STATE      READY        MACOS      GPU\n"));
+        CHECK(has(lv.out, "* wsmac-default   Running    Ready        tahoe\n") && has(lv.out, "  sonoma-2        Stopped    Needs repair sonoma\n"));
         auto l = ctl({"-l"}, tok, port);
         CHECK(l.rc == 0 && has(l.out, "* wsmac-default\n") && has(l.out, "  sonoma-2\n") && !has(l.out, "Running"));
         auto on = ctl({"--list", "--online"}, tok, port);
