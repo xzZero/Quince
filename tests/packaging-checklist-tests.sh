@@ -3,7 +3,7 @@
 # parked items sit in their gates; the notes template keeps the must-keep lines.
 set -u
 root=${1:-.}
-c=$root/docs/release/0.1.0-beta.2-checklist.md n=$root/docs/release/0.1.0-beta.2-notes.md
+c=$root/docs/release/0.1.0-beta.3-checklist.md n=$root/docs/release/0.1.0-beta.3-notes.md
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 gate() { awk -v i="$1" '$0 ~ "^"i"\\. \\[" {on=1; print; next} on && /^[0-9]\. \[|^## / {exit} on {print}' "$c"; }
@@ -35,7 +35,7 @@ want 4 vvfat; want 4 audible; want 5 MainPID; want 6 --appimage-extract-and-run;
 g8=$(gate 8)
 for t in SHA256SUMS L-802 L-803 L-801 L-804 L-340 L-403 --appimage-extract-and-run 'no automatic updates'; do has "${g8,,}" "${t,,}" || fail "gate 8 lacks '$t'"; done
 for s in 'SHA256SUMS' 'L-802' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
-         'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator: not supported yet' \
+         'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator (experimental)' \
          '## What' '## Install' '## Known issues' '## Source'; do
   grep -qF -- "$s" "$n" || fail "notes lack '$s'"
 done

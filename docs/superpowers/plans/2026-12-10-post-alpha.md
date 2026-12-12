@@ -242,7 +242,7 @@ Release-specific gates are listed per release below.
 | beta.2 gates, owner 20-minute session | 2026-12-12 | done |
 | **beta.2 published** | 2026-12-12 18:12 UTC | done |
 | Lane a lost to an `uninstall --purge` incident | 2026-12-12 13:51 | recorded |
-| P7 Simulator retry (3 h, 12 GB RAM, 6 vCPU, rebuilt VM) | now | **in progress** |
+| P7 Simulator retry (3 h, 12 GB RAM, 6 vCPU, rebuilt VM) | 2026-12-12 | done: boots, data migration fails, screen corrupted on reims; shipped as experimental (docs/roadmap/reports/P7-retry.md) |
 | P5 measurement (H2, K1; about 8 h VM) | next | not run |
 | Storage-move tests on a quiet host | next | not run |
 | 0.2.0 planning | next | not started |
@@ -251,7 +251,7 @@ No dates for the remaining work. The January dates in earlier versions of this p
 
 ### Remaining work
 
-1. P7 Simulator retry (running).
+1. P7 Simulator retry: retry done 2026-12-12: boots (25 min first, <1 min later), data migration fails, screen corrupted on reims; shipped as experimental.
 2. P5 measurement: H2 = 2 runs x 6 scenarios; K1 = L0 vs L1 and default vs direct disk cache.
 3. `wsmac_storage_move_tests` and `wsmac_wsmd_routes_tests` on a quiet host.
 4. 0.2.0 planning.
@@ -675,10 +675,10 @@ Plan: [2026-12-08-P6-ui-input.md](2026-12-08-P6-ui-input.md) and
 
 ### 4.6 P7 iOS development: Simulator path only (0.2.0-alpha.1)
 
-**Status 2026-12-12: in progress.** P7 was shortened to one 3 h Simulator retry with 12 GB RAM and
+**Status 2026-12-12: retry done, retry done 2026-12-12: boots (25 min first, <1 min later), data migration fails, screen corrupted on reims; shipped as experimental.** P7 was shortened to one 3 h Simulator retry with 12 GB RAM and
 6 vCPU on a rebuilt test VM, after Xcode 26.6 was reinstalled from the .xip. Lane a was lost on
-2026-12-12 13:51 to an `uninstall --purge` incident. The retry is running; the result is pending.
-The first try (S2.7) stayed in Data Migration for 46+ minutes. P7-A waits for this result.
+2026-12-12 13:51 to an `uninstall --purge` incident. Result: see docs/roadmap/reports/P7-retry.md.
+The first try (S2.7) stayed in Data Migration for 46+ minutes. The retry reaches a terminal boot status; the remaining blocker is the Simulator's graphics on reims (0.2.0 work).
 
 Owner (2026-12-10): the owner has an Apple ID, no iPhone. P7 is the Simulator path.
 
