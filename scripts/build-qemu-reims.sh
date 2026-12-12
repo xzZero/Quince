@@ -140,7 +140,6 @@ done
 # OUT is replaced at the end: only an empty folder, a folder this script made, or nothing, and never the repo.
 [[ -z $(ls -A "$OUT" 2>/dev/null) || -f $OUT/.build-qemu-reims-out ]] || die "$OUT exists and is not a build-qemu-reims output dir"
 case $REPO/ in "$OUT"/*) die "OUT $OUT contains the repository" ;; esac
-export $PROFILE_ENV
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" CARGO_BUILD_JOBS="$JOBS" CMAKE RUSTFLAGS
 
 # WORK starts empty: a reproducible build is a clean build.
@@ -206,7 +205,7 @@ fi
 apply "$QEMU" "${QEMU_PATCHES[@]}"
 
 say "building QEMU (make qemu, $JOBS jobs)"
-(cd "$REIMS" && make -j"$JOBS" qemu CARGO_TARGET_DIR="$REIMS/target" \
+(cd "$REIMS" && env $PROFILE_ENV make -j"$JOBS" qemu CARGO_TARGET_DIR="$REIMS/target" \
   QEMU_CONFIGURE="$QEMU_CONFIGURE_MAKE")
 BUILD="$REIMS/build/qemu"
 [[ -x $BUILD/qemu-system-x86_64 && -x $BUILD/reims-vgpu-compile ]] || die "make qemu left no qemu-system-x86_64 and reims-vgpu-compile"
