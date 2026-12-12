@@ -68,6 +68,11 @@ function accName(n) {
   const n = byId.get("rt-instance");
   check(n && n.tag === "div" && n.attrs.class === "row-sub" && !focusable(n) && !("tabindex" in n.attrs) && !("role" in n.attrs), "#rt-instance is a text-only row-sub");
 }
+// P6 U2: the library line naming the instance is text under the library heading, not a Tab stop.
+{
+  const n = byId.get("lib-instance");
+  check(n && n.tag === "p" && !focusable(n) && !("tabindex" in n.attrs) && !("role" in n.attrs) && ancestors(n).includes(byId.get("library")), "#lib-instance is a text-only line in the library");
+}
 
 // Keyboard order: no positive tabindex anywhere.
 for (const n of nodes) if ("tabindex" in n.attrs) check(Number(n.attrs.tabindex) <= 0, `tabindex ${n.attrs.tabindex} on #${n.attrs.id || n.tag} changes the keyboard order`);
