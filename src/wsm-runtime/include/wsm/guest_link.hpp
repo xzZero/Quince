@@ -121,13 +121,20 @@ std::vector<std::string> share_mount_commands(bool on, const std::string& url, c
 // (helpers, /Volumes/<share> links, interop token) from asset_dir()/guest/agent. on is ANDed with
 // [automount] enabled. A URL with a quote or backslash is refused.
 // spawn: a tracked spawner for both ssh calls (WindowStreamer, P3 W2), else detail::spawn_ssh.
-void mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn = nullptr);
+// Returns false only when the guest setup was sent and failed or timed out (ShareMounter tries again).
+bool mount_guest_share(const std::string& root, const GuestSsh& g, const std::string& url, bool on, const GuestSpawn* spawn = nullptr);
 
 // One worker with a latest-state queue: flapping edges never mount concurrently, and only the
-// newest state runs once the worker is free.
+// newest state runs once the worker is free. A mount (on) that returns false runs again after each
+// of retry_delays in turn, unless a newer request comes first: a first boot of the Sonoma golden
+// blocks every sudo for ~12 min, so the guest setup times out until then. The default adds up to
+// 15.5 min.
 class ShareMounter {
 public:
-    ShareMounter(std::function<void(bool on)> mount, std::function<bool()> skip /* provisioner.busy() */);
+    ShareMounter(std::function<bool(bool on)> mount, std::function<bool()> skip /* provisioner.busy() */,
+                 std::vector<std::chrono::milliseconds> retry_delays = {std::chrono::seconds(30), std::chrono::seconds(60),
+                                                                        std::chrono::seconds(120), std::chrono::seconds(240),
+                                                                        std::chrono::seconds(240), std::chrono::seconds(240)});
     ~ShareMounter();
     ShareMounter(const ShareMounter&) = delete;
     ShareMounter& operator=(const ShareMounter&) = delete;
@@ -139,8 +146,9 @@ public:
 
 private:
     void run();
-    std::function<void(bool)> mount_;
+    std::function<bool(bool)> mount_;
     std::function<bool()> skip_;
+    std::vector<std::chrono::milliseconds> retry_delays_;
     std::mutex mu_;
     std::condition_variable cv_;
     std::optional<bool> pending_;

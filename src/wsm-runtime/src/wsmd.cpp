@@ -192,8 +192,8 @@ int main() {
     wsm::runtime::AppInstaller installer(wsm_root, runtime, guest_link, guest_ssh, apps, apps_mu);
     wsm::runtime::ShareMounter mounter(
         [&](bool up) {
-            if (up) wsm::runtime::mount_guest_share(wsm_root, wsm::runtime::guest_ssh_for_root(wsm_root), share.guest_url(),
-                                                    !fs::exists(share_off_file));
+            return !up || wsm::runtime::mount_guest_share(wsm_root, wsm::runtime::guest_ssh_for_root(wsm_root), share.guest_url(),
+                                                          !fs::exists(share_off_file));
         },
         [&] { return provisioner.busy(); });
     guest_link.subscribe([&](bool up) { mounter.request(up); });

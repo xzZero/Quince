@@ -177,7 +177,7 @@ static int run(const fs::path& base) {
         // with the latest state.
         std::mutex mu;
         std::vector<bool> mounts;
-        ShareMounter m([&](bool on) { { std::lock_guard<std::mutex> lk(mu); mounts.push_back(on); } std::this_thread::sleep_for(50ms); },
+        ShareMounter m([&](bool on) { { std::lock_guard<std::mutex> lk(mu); mounts.push_back(on); } std::this_thread::sleep_for(50ms); return true; },
                        [] { return false; });
         for (int i = 0; i < 10; ++i) m.request(i % 2 == 0);   // the last one is false
         std::this_thread::sleep_for(300ms);
@@ -189,7 +189,7 @@ static int run(const fs::path& base) {
         std::atomic<bool> busy{true};
         std::atomic<int> count{0};
         std::atomic<bool> last{false};
-        ShareMounter m([&](bool on) { last = on; ++count; }, [&] { return busy.load(); });
+        ShareMounter m([&](bool on) { last = on; ++count; return true; }, [&] { return busy.load(); });
         m.request(false);
         m.request(true);
         std::this_thread::sleep_for(200ms);
@@ -199,11 +199,46 @@ static int run(const fs::path& base) {
         m.stop();
         CHECK(count.load() == 1 && last.load());
     }
+    {   // A failed mount (the guest setup timed out: Sonoma's sudo blocks for ~12 min after a first
+        // boot) is tried again after each retry delay, then given up until the next request.
+        std::atomic<int> count{0};
+        ShareMounter m([&](bool) { ++count; return false; }, [] { return false; }, {10ms, 10ms});
+        m.request(true);
+        CHECK(eventually([&] { return count.load() == 3; }));
+        std::this_thread::sleep_for(100ms);
+        CHECK(count.load() == 3);
+        m.request(true);   // a new connect edge starts the schedule again
+        CHECK(eventually([&] { return count.load() == 6; }));
+        m.stop();
+    }
+    {   // Success stops the retries; an unmount (false) is never retried.
+        std::atomic<int> count{0};
+        ShareMounter ok([&](bool) { ++count; return count.load() >= 2; }, [] { return false; }, {10ms, 10ms, 10ms});
+        ok.request(true);
+        CHECK(eventually([&] { return count.load() == 2; }));
+        std::this_thread::sleep_for(100ms);
+        CHECK(count.load() == 2);
+        ok.stop();
+        std::atomic<int> offs{0};
+        ShareMounter off([&](bool) { ++offs; return false; }, [] { return false; }, {10ms});
+        off.request(false);
+        std::this_thread::sleep_for(100ms);
+        CHECK(offs.load() == 1);
+        off.stop();
+    }
+    {   // stop() during a retry wait returns at once.
+        ShareMounter m([](bool) { return false; }, [] { return false; }, {10s});
+        m.request(true);
+        std::this_thread::sleep_for(50ms);
+        const auto t0 = std::chrono::steady_clock::now();
+        m.stop();
+        CHECK(elapsed_ms(t0) < 500);
+    }
     {   // abandon() (quinced's shutdown) never waits for a mount in flight. m is leaked on purpose,
         // as quinced _exits: the detached worker uses it after its mount returns. LeakSanitizer
         // reports this one ShareMounter: intended; suppress it there, never delete m here.
         static std::atomic<bool> in_mount{false};
-        auto* m = new ShareMounter([](bool) { in_mount = true; std::this_thread::sleep_for(400ms); }, [] { return false; });
+        auto* m = new ShareMounter([](bool) { in_mount = true; std::this_thread::sleep_for(400ms); return true; }, [] { return false; });
         m->request(true);
         CHECK(eventually([&] { return in_mount.load(); }));
         const auto t0 = std::chrono::steady_clock::now();
@@ -224,7 +259,7 @@ static int run(const fs::path& base) {
         setenv("WSMAC_FAKE_SSH_RC", "0", 1);
         const GuestSsh g{WSMAC_FAKE_SSH, base / "id", kh, 2422, {}};
         const std::string url = "http://10.0.2.2:17622/0123456789abcdef0123456789abcdef/";
-        wsm::runtime::mount_guest_share(root, g, url, true);
+        CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
         const std::string seen = slurp(log);
         CHECK(seen.find("--stdin--") != std::string::npos);
         CHECK(args_of(seen).find("0123456789abcdef") == std::string::npos);
@@ -242,6 +277,9 @@ static int run(const fs::path& base) {
         fs::remove(log);
         wsm::runtime::mount_guest_share(root, g, "http://x/'q", true);   // a quote never reaches the guest
         CHECK(!fs::exists(log));
+        setenv("WSMAC_FAKE_SSH_RC", "1", 1);   // the guest setup fails: the caller is told, to try again
+        CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
+        setenv("WSMAC_FAKE_SSH_RC", "0", 1);
         unsetenv("WSMAC_FAKE_SSH_LOG");
     }
 
