@@ -722,7 +722,8 @@ bool Provisioner::step_create_runtime() {
     auto p = plan();
     const MacosProfile& profile = *macos_profile(setup_macos());
     // K5: both checks come before any download or create.
-    {   // L-111: reims-ctl gpus exits 0 with this line on a host without Vulkan; refuse before the download.
+    if (p.graphics == "reims-vgpu") {   // L-111: reims-ctl gpus exits 0 with this line on a host without Vulkan;
+        // refuse before the download. vmware-svga (the CLI-only display) needs no Vulkan.
         std::string gpus;
         reims("gpus", &gpus);
         if (gpus.find("No Vulkan GPU found") != std::string::npos) { fail(kNoVulkanText); return false; }
