@@ -16,7 +16,7 @@ Quince is built on WSMac and on WSM by its author, mxhm11cr, and WSM contributor
 
 Non-goals: shipping a macOS image (macOS is always downloaded from Apple during setup), macOS newer than Tahoe, GPU compute, mirrored networking, an updater.
 
-The code in this repository is still mostly the Windows code base. The Linux port is in progress, see `docs/superpowers/specs/2026-12-10-quince-design.md`.
+The code in this repository is still mostly the Windows code base. The Linux port is in progress; open limits are listed in [docs/limitations.md](docs/limitations.md).
 
 ## Legal
 
