@@ -208,8 +208,11 @@ jobs:
           if (( rc )); then tail -n1 "$RUNNER_TEMP/lock-stage.err" | grep -q '^copy-notices: ' || exit 1; fi
           libs=$RUNNER_TEMP/lock-stage/stage/usr/lib/quince/runtime/lib
           echo "LIBS=$libs" >>"$GITHUB_ENV"
-          printf 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/%s noble noble-updates noble-backports noble-security main universe restricted multiverse\n' \
-            "$UBUNTU_SNAPSHOT" >"$RUNNER_TEMP/deb-src.list"
+          # One-line format takes one suite per line; extra suites would be read as components.
+          for s in noble noble-updates noble-backports noble-security; do
+            printf 'deb-src [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/%s %s main universe restricted multiverse\n' \
+              "$UBUNTU_SNAPSHOT" "$s"
+          done >"$RUNNER_TEMP/deb-src.list"
           lock=$RUNNER_TEMP/ubuntu-sources-runner.lock
           QUINCE_LOCK_DEBSRC=$RUNNER_TEMP/deb-src.list packaging/lock-ubuntu-sources.sh "$libs" >"$lock"
           bad=$(awk -v p="https://snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT/pool/" 'index($5, p) != 1' "$lock")
