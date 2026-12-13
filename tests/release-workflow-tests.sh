@@ -41,7 +41,9 @@ grep -A1 '^    permissions:' <<<"$rel" | grep -qx '      contents: write' || fai
 ! grep -qE "^      actions:" <<<"$build" || fail "build job keeps an actions permission (R-2: QEMU comes from the pin release)"
 ! grep -E 'write-all|: write' <<<"$rel" | grep -vqx '      contents: write' || fail "a write permission other than contents: write"
 # The token only in the release job; the checkouts keep no credentials.
-[[ $(grep -cE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build") == 1 ]] && grep -qx '          GH_TOKEN: ${{ github.token }}' <<<"$build" || fail "the build job uses the token anywhere but the pin release download"
+# Two read-only uses: the QEMU pin and the AppImage tools pin downloads.
+[[ $(grep -cE 'github\.token|GITHUB_TOKEN|GH_TOKEN' <<<"$build") == 2 && $(grep -cx '          GH_TOKEN: ${{ github.token }}' <<<"$build") == 2 ]] \
+  || fail "the build job uses the token anywhere but the two pin release downloads"
 n=$(grep -c 'uses: actions/checkout@' "$w")
 [[ $n -ge 2 && $(grep -A2 'uses: actions/checkout@' "$w" | grep -c 'persist-credentials: false') == "$n" ]] || fail "a checkout without persist-credentials: false"
 ! grep -qE 'continue-on-error: *true|always\(\)' "$w" || fail "continue-on-error or always()"
@@ -57,7 +59,7 @@ inrun=$(awk '
 
 # Draft only: one gh release call, with --draft, and nothing that publishes, edits or pushes.
 [[ $(grep -c 'gh release' <<<"$rel") == 1 && $(grep -c 'gh release create' <<<"$flat") == 1 ]] || fail "not exactly one 'gh release' call in the release job"
-! grep 'gh release' <<<"$build" | grep -vq 'gh release download "$PIN_TAG" ' || fail "the build job uses gh release for more than the pin download"
+! grep 'gh release' <<<"$build" | grep -vq 'gh release download "$PIN_TAG" ' || fail "the build job uses gh release for more than the pin downloads"
 grep -qE 'gh release create .* --draft( |$)' <<<"$flat" || fail "gh release create without --draft"
 ! grep -qE 'gh release (edit|upload|delete)|--draft=false|draft: false|"draft": *false|git push|softprops/' "$w" || fail "a step publishes, edits or pushes"
 ! grep -qE 'api\.github\.com|gh api .*(-X|--method|-f |-F |--field|--raw-field|--input)' "$w" || fail "a GitHub API write or direct API call"
@@ -102,6 +104,15 @@ grep -q "jq -r .\.source_runs\[0\]. packaging/qemu-manifest.json" "$w" && grep -
 ! grep -q 'actions/download-artifact' <<<"$build" || fail "the build job still downloads an Actions artifact"
 sl=$(line 'qemu-gate.sh --sums qemu-dl/SHA256SUMS') xl=$(line 'tar --no-same-owner -xf qemu-dl/qemu-reims.tar')
 [[ -n $sl && -n $xl && -n $g ]] && (( sl < xl && xl < g )) || fail "order: SHA256SUMS check ${sl:-none}, unpack ${xl:-none}, tree gate ${g:-none}"
+# P8-W1 (L-805): appimagetool and runtime-x86_64 come from the owner's appimage-tools-<date> prerelease, never from an
+# upstream "continuous" URL, and every tool is checked against build-appimage.sh's SHA-256 pins before chmod.
+! grep -q '/continuous/' <<<"$flat" || fail "a tool is fetched from an upstream \"continuous\" URL (L-805)"
+grep -qE '^ +PIN_TAG: appimage-tools-[0-9]{8}$' <<<"$build" \
+  && grep -qF 'gh release download "$PIN_TAG" -R "$GITHUB_REPOSITORY" -p appimagetool-x86_64.AppImage -p runtime-x86_64 -D "$t"' <<<"$build" \
+  || fail "the AppImage tools are not fetched from an appimage-tools-<date> pin release"
+for k in APPIMAGETOOL RUNTIME EXCLUDELIST; do grep -qF "\$(pin ${k}_SHA256)" <<<"$flat" || fail "no SHA-256 check for $k"; done
+hl=$(line '"$t/excludelist" | sha256sum --strict -c$') cl=$(line 'chmod 755 "$t/appimagetool-x86_64.AppImage"')
+[[ -n $hl && -n $cl ]] && (( hl < cl )) || fail "order: tool hash check ${hl:-none}, chmod ${cl:-none}"
 apt() { sed -n '/sudo rm -f \/etc\/apt\/sources.list.d\/\*/,/check-apt-snapshot.sh packages/p' "$1"; }
 [[ -n $(apt "$q") && "$(apt "$w")" == "$(apt "$q")" ]] || fail "apt snapshot block differs from qemu-build.yml"
 # C1: the GUI -dev packages are not in the shared block and are installed only after the ship gate (QEMU's SDL3
