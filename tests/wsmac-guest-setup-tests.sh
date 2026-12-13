@@ -148,8 +148,8 @@ check grep -q 'changed outside Quince' "$base/out-sudo4"
 sh -s < "$first" > /dev/null 2>&1
 check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
 rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\n' > "$sudoers"
-# On, with the probe file left by an off run cut short (macOS shut down mid-setup): NOPASSWD is back with
-# no password and no probe (the probe file still lets everything but /usr/bin/true run without one).
+# Pin, not a fix: on, with the probe file an off run left when cut short, the on path writes NOPASSWD back
+# without the probe (on macOS the probe file's NOPASSWD: ALL lets setup's own sudo do it; rules not modelled here).
 rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\nwsm ALL=(root) PASSWD: /usr/bin/true\n' > "$sudoers"
 : > "$base/sudo.log"
 WSMAC_STUB_SUDO_RC=1 sh -s < "$first" > "$base/out-sudo6" 2>&1

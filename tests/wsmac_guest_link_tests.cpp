@@ -300,20 +300,52 @@ static int run(const fs::path& base) {
         fs::remove(log);   // on, the file back: setup gets no password (the default never sends it)
         CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
         CHECK(slurp(log).find("pw secret") == std::string::npos);
-        // On, no marker (the host root purged after an off run), the file gone: setup fails without the
-        // password and plain sudo -n is refused (1), so the marker is set and setup runs again with it.
+        // On, no marker (the host root purged after an off run), the file gone (the check answers 0): setup
+        // fails without the password, then runs once more with it. No marker is left either way.
+        const auto count = [](const std::string& s, const std::string& what) {
+            size_t n = 0;
+            for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+            return n;
+        };
+        const auto setup_runs = [](const std::string& s) {   // each ssh call's record that carries the setup
+            std::vector<std::string> runs;
+            for (size_t at = s.find("pid:"); at != std::string::npos;) {
+                const size_t next = s.find("pid:", at + 1);
+                const std::string r = s.substr(at, next == std::string::npos ? std::string::npos : next - at);
+                if (r.find("WSMAC_TOKEN='") != std::string::npos) runs.push_back(r);
+                at = next;
+            }
+            return runs;
+        };
         setenv("WSMAC_FAKE_SSH_RC", "1", 1);
-        setenv("WSMAC_FAKE_SSH_PROBE_RC", "1", 1);
+        setenv("WSMAC_FAKE_SSH_PROBE_RC", "0", 1);
         fs::remove(log);
         CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
-        CHECK(fs::exists(marker) && slurp(log).find("--stdin--\n#pw secret\n") != std::string::npos);
-        fs::remove(marker);   // ssh down (255) or another failure with sudo -n working: no retry, no marker
-        for (const char* rc : {"255", "0"}) {
+        const std::string retried = slurp(log);
+        CHECK(retried.find("arg:test ! -e /private/etc/sudoers.d/wsm && ! /usr/bin/sudo -n -k /usr/bin/true\n") != std::string::npos);
+        const auto runs = setup_runs(retried);
+        CHECK(runs.size() == 2 && runs[0].find("pw secret") == std::string::npos);
+        CHECK(count(retried, "pw secret") == 1 && runs.size() == 2 && runs[1].find("--stdin--\n#pw secret\n") != std::string::npos);
+        CHECK(!fs::exists(marker));
+        // The file is there (the probe's, or changed by hand), or ssh is down: no retry, no password, no marker.
+        for (const char* rc : {"1", "255"}) {
             setenv("WSMAC_FAKE_SSH_PROBE_RC", rc, 1);
             fs::remove(log);
             CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
             CHECK(!fs::exists(marker) && slurp(log).find("pw secret") == std::string::npos);
         }
+        // runtime.log gets setup's warnings, and on failure its last line: ssh's own error for a 255.
+        const fs::path rlog = fs::path(root) / "logs" / "runtime.log";
+        fs::remove(rlog);
+        setenv("WSMAC_FAKE_SSH_RC", "255", 1);
+        setenv("WSMAC_FAKE_SSH_STDOUT", "wsmac-guest-setup: warning: passwordless sudo kept\n", 1);
+        setenv("WSMAC_FAKE_SSH_STDERR", "kex_exchange_identification: read: Connection reset by peer\n", 1);
+        CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
+        const std::string rl = slurp(rlog);
+        CHECK(rl.find("wsmac-guest-setup: warning: passwordless sudo kept\n") != std::string::npos);
+        CHECK(rl.find("Guest setup said: kex_exchange_identification: read: Connection reset by peer\n") != std::string::npos);
+        unsetenv("WSMAC_FAKE_SSH_STDOUT");
+        unsetenv("WSMAC_FAKE_SSH_STDERR");
         setenv("WSMAC_FAKE_SSH_RC", "0", 1);
         unsetenv("WSMAC_FAKE_SSH_PROBE_RC");
         unsetenv("XDG_CONFIG_HOME");

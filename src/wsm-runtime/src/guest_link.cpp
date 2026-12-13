@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace wsm::runtime {
@@ -48,25 +49,42 @@ bool deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     if (!cfg.user_passwordless_sudo || fs::exists(marker, ec)) with_password.sudo_password = guest_sudo_password(root);
     GuestSsh plain = g;
     plain.sudo_password.clear();
-    const auto sudo_n_rc = [&] { return detail::guest_run(plain, "/usr/bin/sudo -n -k /usr/bin/true", 15000, {}, nullptr, false, -1, spawn); };
     try {
         const std::string input = guest_setup_stdin(
             *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,
             effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [] { return read_host_proxy(); }),
             cfg.interop_enabled && cfg.interop_git_credentials, cfg.user_passwordless_sudo);
-        int rc = run_guest_setup(with_password, input, 60000, spawn);
-        // Switch on with no marker (the host root purged after an off run) yet the file gone: setup's
-        // own sudo is refused (1), so it needs the password once to put the file back.
-        if (rc != 0 && with_password.sudo_password.empty() && sudo_n_rc() == 1) {
+        // The script's warnings, and on failure its last line (ssh's own error when the connection went).
+        const auto run = [&](const GuestSsh& s) {
+            std::string out;
+            const int rc = run_guest_setup(s, input, 60000, spawn, &out);
+            std::istringstream lines(out);
+            std::string line, last;
+            while (std::getline(lines, line)) {
+                if (line.empty()) continue;
+                if (line.find("warning:") != std::string::npos) runtime_log_line(root, line);
+                last = line;
+            }
+            if (rc != 0 && !last.empty()) runtime_log_line(root, "Guest setup said: " + last.substr(0, 300));
+            return rc;
+        };
+        int rc = run(with_password);
+        // Switch on, no marker (the host root purged after an off run), the file gone: setup's own sudo is
+        // refused, so it runs once more with the saved password to put the file back. No marker is set: a
+        // file that is there (the probe's, or one changed by hand) never gets here, so commands stay plain.
+        if (rc != 0 && with_password.sudo_password.empty() &&
+            detail::guest_run(plain, "test ! -e /private/etc/sudoers.d/wsm && ! /usr/bin/sudo -n -k /usr/bin/true", 15000,
+                              {}, nullptr, false, -1, spawn) == 0) {
             if (with_password.sudo_password = guest_sudo_password(root); !with_password.sudo_password.empty()) {
-                std::ofstream(marker).flush();
-                runtime_log_line(root, "Guest setup: sudo asks for a password; trying again with the saved one");
-                rc = run_guest_setup(with_password, input, 60000, spawn);
+                runtime_log_line(root, "Guest setup: /etc/sudoers.d/wsm is gone and sudo asks for a password; trying again with the saved one");
+                rc = run(with_password);
             }
         }
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
         // Switch on again: stop sending the password once plain sudo -n works (the file is back).
-        if (rc == 0 && cfg.user_passwordless_sudo && fs::exists(marker, ec) && sudo_n_rc() == 0) fs::remove(marker, ec);
+        if (rc == 0 && cfg.user_passwordless_sudo && fs::exists(marker, ec) &&
+            detail::guest_run(plain, "/usr/bin/sudo -n -k /usr/bin/true", 15000, {}, nullptr, false, -1, spawn) == 0)
+            fs::remove(marker, ec);
         return rc == 0;
     } catch (const std::invalid_argument& e) {
         runtime_log_line(root, std::string("Guest setup not sent: ") + e.what());
