@@ -2,6 +2,11 @@
 
 ## Supported versions
 
+| Version | Supported |
+| ------- | --------- |
+| 0.2.x   | Yes       |
+| < 0.2   | No        |
+
 Security fixes target the latest Quince release. Update before checking
 whether an issue remains reproducible. Older versions do not have a separate
 security maintenance branch. This policy does not imply a completed security
@@ -10,7 +15,8 @@ audit or guarantee that Quince or its bundled components are free of vulnerabili
 ## Report a vulnerability privately
 
 Use [Report a vulnerability](https://github.com/xzZero/Quince/security/advisories/new)
-in this repository's Security tab. Do not post exploit details or sensitive
+in the Security tab of [xzZero/Quince](https://github.com/xzZero/Quince)
+(GitHub private vulnerability reporting). Do not post exploit details or sensitive
 information in public issues, pull requests or messages.
 
 Include the affected Quince version, Linux distribution and kernel version, relevant configuration,
@@ -24,7 +30,7 @@ keys, full runtime disks or unrelated personal files. Review diagnostic reports
 and screenshots before sharing; automatic redaction may not remove everything.
 
 Ordinary setup failures, app compatibility problems and feature requests belong
-in the public issue forms, with appropriate non-sensitive diagnostics. For an
+in the public [issue forms](https://github.com/xzZero/Quince/issues/new/choose), with appropriate non-sensitive diagnostics. For an
 upstream component vulnerability, identify the component so we can coordinate
 with its maintainers rather than disclosing it publicly prematurely.
 
