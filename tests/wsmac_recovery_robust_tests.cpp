@@ -4,6 +4,7 @@
 #include "wsm/recovery_script.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/vm_toml.hpp"
+#include "setup_assistant_frames.hpp"
 
 #include <unistd.h>
 
@@ -25,15 +26,6 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 using namespace wsm::runtime;
 
-static bool read_ppm(const fs::path& file, std::vector<uint8_t>& rgb, int& w, int& h) {
-    std::ifstream f(file, std::ios::binary);
-    std::string magic; int maxv = 0;
-    f >> magic >> w >> h >> maxv; f.get();
-    if (magic != "P6" || w <= 0 || h <= 0) return false;
-    rgb.resize(static_cast<size_t>(w) * h * 3);
-    f.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
-    return static_cast<size_t>(f.gcount()) == rgb.size();
-}
 
 int main() {
     // Stall watchdog: stalled once the value has not grown for the whole period.
@@ -96,7 +88,7 @@ int main() {
     // Verdict colours: Recovery's own screen is none; a blue Terminal is the ack; green and red stay.
     {
         std::vector<uint8_t> px; int w = 0, h = 0;
-        CHECK(read_ppm(fs::path(WSM_TEST_FIXTURE_DIR) / "recovery_tahoe.ppm", px, w, h));
+        px = sa_frames::recovery(); w = 160; h = 90;
         CHECK(read_verdict(px, w, h) == Verdict::None);
         auto paint = [&](uint8_t r, uint8_t g, uint8_t b) {
             auto copy = px;
@@ -105,7 +97,7 @@ int main() {
         };
         CHECK(paint(0, 0, 178) == Verdict::Ack);
         CHECK(paint(73, 114, 200) == Verdict::Ack);
-        // Tahoe 26.7 Recovery's muted ANSI blue (A2-8 T2, logs\last-recovery-screen.ppm): only
+        // Tahoe 26.7 Recovery's muted ANSI blue (A2-8 T2): only
         // ~29 above green. Missed, the long install command was never acked and setup failed.
         CHECK(paint(109, 150, 179) == Verdict::Ack);
         CHECK(paint(107, 146, 174) == Verdict::Ack);
@@ -116,13 +108,13 @@ int main() {
         CHECK(paint(194, 54, 33) == Verdict::Red);
     }
 
-    // L-311: Terminal detection that holds on other macOS versions. The real Tahoe Recovery desktop
-    // (fixture) shows no Terminal; a Terminal window painted in Tahoe's measured slate is seen by
+    // L-311: Terminal detection that holds on other macOS versions. A synthetic Recovery desktop
+    // (tests/setup_assistant_frames.hpp) shows no Terminal; a Terminal window painted in Tahoe's measured slate is seen by
     // colour; lighter or darker themes are seen by colour only when the profile lists them, and
     // by structure (a new uniform window since the screen before) whatever their colour.
     {
         std::vector<uint8_t> desk; int w = 0, h = 0;
-        CHECK(read_ppm(fs::path(WSM_TEST_FIXTURE_DIR) / "recovery_tahoe.ppm", desk, w, h));
+        desk = sa_frames::recovery(); w = 160; h = 90;
         const auto tahoe = macos_profile("tahoe")->terminal_backgrounds;
         auto window = [&](uint8_t r, uint8_t g, uint8_t b) {   // a Terminal window over a third of the screen
             auto copy = desk;
@@ -155,11 +147,9 @@ int main() {
             for (int c = 0; c < 3; ++c) menu[(static_cast<size_t>(y) * w + x) * 3 + c] = 236;
         CHECK(!new_uniform_area(desk.data(), menu.data(), w, h));
         CHECK(!new_uniform_area(nullptr, desk.data(), w, h));
-        for (const char* name : {"country.ppm", "welcome_tahoe.ppm", "normal_app.ppm", "voiceover_tahoe.ppm", "boot_logo.ppm"}) {
-            std::vector<uint8_t> other; int ow = 0, oh = 0;
-            CHECK(read_ppm(fs::path(WSM_TEST_FIXTURE_DIR) / name, other, ow, oh));
-            CHECK(!terminal_background_seen(other.data(), ow, oh, tahoe));
-        }
+        for (const auto& other : {sa_frames::screen("country"), sa_frames::screen("welcome_tahoe"), sa_frames::normal_app(1920, 1080),
+                                  sa_frames::voiceover(), sa_frames::boot_logo()})
+            CHECK(!terminal_background_seen(other.data(), 160, 90, tahoe));
         // Failure evidence: the screen's main colours with their share.
         const std::string summary = screen_colour_summary(slate.data(), w, h);
         CHECK(summary.find("38,44,56 30%") != std::string::npos);

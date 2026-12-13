@@ -20,6 +20,7 @@
 #include "wsm/input_batches.hpp"
 #include "wsm/window_focus.hpp"
 #include "wsm/ssh_port.hpp"
+#include "setup_assistant_frames.hpp"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -238,39 +239,36 @@ int main() {
     CHECK(guest_shell_quote("a'b") == "'a'\\''b'");
     CHECK(guest_command_base64("hello") == "aGVsbG8=");
 
-    const struct { const char* file; SetupAssistantStep step; int x, y; } screens[] = {
-        {"country.ppm", SetupAssistantStep::Country, 0, 0},
-        {"country_25g342.ppm", SetupAssistantStep::Country, 0, 0},
-        {"country_tahoe_hidpi.ppm", SetupAssistantStep::Country, 0, 0},
-        {"update.ppm", SetupAssistantStep::Update, 325, 414},
-        {"account.ppm", SetupAssistantStep::Account, 335, 401},
-        {"apple_account.ppm", SetupAssistantStep::AppleAccount, 335, 402},
-        {"account_menu.ppm", SetupAssistantStep::AccountMenu, 335, 429},
-        {"account_menu_tahoe.ppm", SetupAssistantStep::AccountMenu, 335, 429},
-        {"account_confirm.ppm", SetupAssistantStep::AccountConfirm, 509, 331},
-        {"account_confirm_tahoe.ppm", SetupAssistantStep::AccountConfirm, 509, 331},
-        {"age_range.ppm", SetupAssistantStep::AgeRange, 480, 382},
-        {"age_range_tahoe.ppm", SetupAssistantStep::AgeRange, 480, 379},
-        {"analytics_tahoe.ppm", SetupAssistantStep::Analytics, 637, 404},
-        {"filevault.ppm", SetupAssistantStep::FileVault, 566, 401},
-        {"filevault_confirm.ppm", SetupAssistantStep::FileVaultConfirm, 510, 306},
-        {"filevault_confirm_tahoe.ppm", SetupAssistantStep::FileVaultConfirm, 510, 306},
-        {"welcome.ppm", SetupAssistantStep::Welcome, 480, 481},
-        {"welcome_tahoe.ppm", SetupAssistantStep::Welcome, 480, 477},
-        {"welcome_pending.ppm", SetupAssistantStep::WelcomePending, 0, 0},
-        {"welcome_pending_tahoe.ppm", SetupAssistantStep::WelcomePending, 0, 0},
-        {"normal_app.ppm", SetupAssistantStep::Unknown, 0, 0},
+    const struct { std::string_view file; SetupAssistantStep step; int x, y; } screens[] = {
+        {"country", SetupAssistantStep::Country, 0, 0},
+        {"country_25g342", SetupAssistantStep::Country, 0, 0},
+        {"country_tahoe_hidpi", SetupAssistantStep::Country, 0, 0},
+        {"update", SetupAssistantStep::Update, 325, 414},
+        {"account", SetupAssistantStep::Account, 335, 401},
+        {"apple_account", SetupAssistantStep::AppleAccount, 335, 402},
+        {"apple_account_inner", SetupAssistantStep::AppleAccount, 335, 402},
+        {"account_menu", SetupAssistantStep::AccountMenu, 335, 429},
+        {"account_menu_tahoe", SetupAssistantStep::AccountMenu, 335, 429},
+        {"account_confirm", SetupAssistantStep::AccountConfirm, 509, 331},
+        {"account_confirm_tahoe", SetupAssistantStep::AccountConfirm, 509, 331},
+        {"age_range", SetupAssistantStep::AgeRange, 480, 382},
+        {"age_range_tahoe", SetupAssistantStep::AgeRange, 480, 379},
+        {"analytics_tahoe", SetupAssistantStep::Analytics, 637, 404},
+        {"filevault", SetupAssistantStep::FileVault, 566, 401},
+        {"filevault_confirm", SetupAssistantStep::FileVaultConfirm, 510, 306},
+        {"filevault_confirm_tahoe", SetupAssistantStep::FileVaultConfirm, 510, 306},
+        {"welcome", SetupAssistantStep::Welcome, 480, 481},
+        {"welcome_tahoe", SetupAssistantStep::Welcome, 480, 477},
+        {"welcome_pending", SetupAssistantStep::WelcomePending, 0, 0},
+        {"welcome_pending_tahoe", SetupAssistantStep::WelcomePending, 0, 0},
+        {"normal_app", SetupAssistantStep::Unknown, 0, 0},
     };
     for (const auto& s : screens) {
-        std::ifstream f(fs::path(WSM_TEST_FIXTURE_DIR) / s.file, std::ios::binary);
-        std::string magic; int width=0, height=0, max=0;
-        f >> magic >> width >> height >> max; f.get();
-        CHECK(f && magic == "P6" && width == 160 && height == 90 && max == 255);
-        std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 3);
-        f.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
-        CHECK(static_cast<size_t>(f.gcount()) == pixels.size());
+        const int width = 160, height = 90;
+        const auto pixels = s.file == "normal_app" ? sa_frames::normal_app(1920, 1080) : sa_frames::screen(s.file);
+        CHECK(pixels.size() == static_cast<size_t>(width) * height * 3);
         const auto action = recognize_setup_assistant(pixels.data(), width, height);
-        if (action.step != s.step) { std::cerr << "setup fixture mismatch: " << s.file << " got " << static_cast<int>(action.step) << " expected " << static_cast<int>(s.step) << "\n"; return 1; }
+        if (action.step != s.step) { std::cerr << "setup frame mismatch: " << s.file << " got " << static_cast<int>(action.step) << " expected " << static_cast<int>(s.step) << "\n"; return 1; }
         CHECK(action.x == s.x * 32767 / 960 && action.y == s.y * 32767 / 540);
         if (s.step == SetupAssistantStep::Country) {
             for (int offset : {-2, 2}) {
@@ -284,18 +282,14 @@ int main() {
     }
     CHECK(recognize_setup_assistant(nullptr, 0, 0).step == SetupAssistantStep::Unknown);
     {
-        auto load_screen = [](const char* name) {
-            std::ifstream f(fs::path(WSM_TEST_FIXTURE_DIR) / name, std::ios::binary);
-            std::string magic; int w = 0, h = 0, max = 0; f >> magic >> w >> h >> max; f.get();
-            std::vector<uint8_t> p(static_cast<size_t>(w) * h * 3);
-            f.read(reinterpret_cast<char*>(p.data()), static_cast<std::streamsize>(p.size()));
-            return p;
-        };
-        auto parent = load_screen("apple_account.ppm");
-        const auto menu = load_screen("account_menu.ppm");
-        CHECK(parent.size() == 160 * 90 * 3 && menu.size() == parent.size());
-        for (int y = 60; y < 80; ++y) for (int x = 40; x < 75; ++x)
-            for (int c = 0; c < 3; ++c) parent[(y * 160 + x) * 3 + c] = menu[(y * 160 + x) * 3 + c];
+        // A popup leaves its parent screen unchanged: the parent alone is the parent, the popup over it
+        // (account_menu is the parent plus the popup's crop) reads as the popup.
+        const auto parent_alone = sa_frames::screen("apple_account");
+        CHECK(recognize_setup_assistant(parent_alone.data(), 160, 90).step == SetupAssistantStep::AppleAccount);
+        const auto parent = sa_frames::screen("account_menu");
+        CHECK(parent.size() == 160 * 90 * 3);
+        CHECK(recognize_setup_assistant(parent.data(), 160, 90).step == SetupAssistantStep::AccountMenu);
+        const auto normal_app_frame = sa_frames::normal_app(1920, 1080);
         CHECK(recognize_setup_assistant(parent.data(), 160, 90).step == SetupAssistantStep::AccountMenu);
 
         // Centered-card cross-resolution tests: macOS Setup Assistant draws its 800x600 card at
@@ -323,85 +317,113 @@ int main() {
             return dst;
         };
         // 1744x984 templates (Update, AgeRange) recognized on a 1920x1080 display with remapped click targets.
-        const auto update_on_1080 = project_centered(load_screen("update.ppm"), 1744, 984, 1920, 1080);
+        const auto update_on_1080 = project_centered(sa_frames::screen("update"), 1744, 984, 1920, 1080);
         const auto update_action = recognize_setup_assistant(update_on_1080.data(), 1920, 1080);
         CHECK(update_action.step == SetupAssistantStep::Update);
         CHECK(update_action.x > 11300 && update_action.x < 11900 && update_action.y > 24000 && update_action.y < 24800);
 
-        const auto age_on_1080 = project_centered(load_screen("age_range.ppm"), 1744, 984, 1920, 1080);
+        const auto age_on_1080 = project_centered(sa_frames::screen("age_range"), 1744, 984, 1920, 1080);
         const auto age_action = recognize_setup_assistant(age_on_1080.data(), 1920, 1080);
         CHECK(age_action.step == SetupAssistantStep::AgeRange);
         CHECK(age_action.x > 16200 && age_action.x < 16600 && age_action.y > 22200 && age_action.y < 23000);
 
         // Windows-taskbar-clamped 1818x1033 display with off-center (+5px vertical, -3px horizontal) card shift.
-        const auto country_on_1818 = project_centered(load_screen("country_25g342.ppm"), 1920, 1080, 1818, 1033, -3, 5);
+        const auto country_on_1818 = project_centered(sa_frames::screen("country_25g342"), 1920, 1080, 1818, 1033, -3, 5);
         CHECK(recognize_setup_assistant(country_on_1818.data(), 1818, 1033).step == SetupAssistantStep::Country);
-        const auto update_on_1818 = project_centered(load_screen("update.ppm"), 1744, 984, 1818, 1033, -3, 5);
+        const auto update_on_1818 = project_centered(sa_frames::screen("update"), 1744, 984, 1818, 1033, -3, 5);
         CHECK(recognize_setup_assistant(update_on_1818.data(), 1818, 1033).step == SetupAssistantStep::Update);
 
         // 16:10 (1920x1200) and 21:9 ultrawide (3440x1440) displays with non-16:9 aspect ratios.
-        const auto country_on_1200 = project_centered(load_screen("country_25g342.ppm"), 1920, 1080, 1920, 1200, 0, 12);
+        const auto country_on_1200 = project_centered(sa_frames::screen("country_25g342"), 1920, 1080, 1920, 1200, 0, 12);
         CHECK(recognize_setup_assistant(country_on_1200.data(), 1920, 1200).step == SetupAssistantStep::Country);
-        const auto country_on_ultrawide = project_centered(load_screen("country_25g342.ppm"), 1920, 1080, 3440, 1440, 0, 10);
+        const auto country_on_ultrawide = project_centered(sa_frames::screen("country_25g342"), 1920, 1080, 3440, 1440, 0, 10);
         CHECK(recognize_setup_assistant(country_on_ultrawide.data(), 3440, 1440).step == SetupAssistantStep::Country);
 
         // 1920x1080 templates (Country 25G342, AppleAccount, AccountMenu popup, FileVault) on 1744x984 & 2560x1440.
-        const auto country_on_1744 = project_centered(load_screen("country_25g342.ppm"), 1920, 1080, 1744, 984);
+        const auto country_on_1744 = project_centered(sa_frames::screen("country_25g342"), 1920, 1080, 1744, 984);
         CHECK(recognize_setup_assistant(country_on_1744.data(), 1744, 984).step == SetupAssistantStep::Country);
         // Unfocused Country screen on 1712x964 where the first list row turns grey (#D4D4D4) instead of blue.
-        auto country_unfocused_160 = load_screen("country_25g342.ppm");
+        auto country_unfocused_160 = sa_frames::screen("country_25g342");
         for (int y = 36; y < 40; ++y) for (int x = 58; x < 102; ++x)
             for (int c = 0; c < 3; ++c) country_unfocused_160[(y * 160 + x) * 3 + c] = 212;
         const auto country_unfocused_1712 = project_centered(country_unfocused_160, 1920, 1080, 1712, 964);
         CHECK(recognize_setup_assistant(country_unfocused_1712.data(), 1712, 964).step == SetupAssistantStep::Country);
-        const auto apple_on_1744 = project_centered(load_screen("apple_account.ppm"), 1920, 1080, 1744, 984);
+        const auto apple_on_1744 = project_centered(sa_frames::screen("apple_account"), 1920, 1080, 1744, 984);
         CHECK(recognize_setup_assistant(apple_on_1744.data(), 1744, 984).step == SetupAssistantStep::AppleAccount);
         const auto popup_on_1744 = project_centered(parent, 1920, 1080, 1744, 984);
         CHECK(recognize_setup_assistant(popup_on_1744.data(), 1744, 984).step == SetupAssistantStep::AccountMenu);
-        const auto fv_on_1440 = project_centered(load_screen("filevault.ppm"), 1920, 1080, 2560, 1440);
+        const auto fv_on_1440 = project_centered(sa_frames::screen("filevault"), 1920, 1080, 2560, 1440);
         CHECK(recognize_setup_assistant(fv_on_1440.data(), 2560, 1440).step == SetupAssistantStep::FileVault);
 
         // 2x HiDPI/Retina 3488x1968 and 3616x2040 displays (1600x1200 card) + 1280x720 small display.
-        const auto country_on_retina = project_centered(load_screen("country_tahoe_hidpi.ppm"), 3488, 1968, 3488, 1968);
+        const auto country_on_retina = project_centered(sa_frames::screen("country_tahoe_hidpi"), 3488, 1968, 3488, 1968);
         CHECK(recognize_setup_assistant(country_on_retina.data(), 3488, 1968).step == SetupAssistantStep::Country);
-        const auto age_on_retina = project_centered(load_screen("age_range_tahoe.ppm"), 3616, 2040, 3616, 2040);
+        const auto age_on_retina = project_centered(sa_frames::screen("age_range_tahoe"), 3616, 2040, 3616, 2040);
         CHECK(recognize_setup_assistant(age_on_retina.data(), 3616, 2040).step == SetupAssistantStep::AgeRange);
-        const auto analytics_on_retina = project_centered(load_screen("analytics_tahoe.ppm"), 3840, 2160, 3616, 2040);
+        const auto analytics_on_retina = project_centered(sa_frames::screen("analytics_tahoe"), 3840, 2160, 3616, 2040);
         CHECK(recognize_setup_assistant(analytics_on_retina.data(), 3616, 2040).step == SetupAssistantStep::Analytics);
-        const auto analytics_on_1280 = project_centered(load_screen("analytics_tahoe.ppm"), 1920, 1080, 1280, 800);
+        const auto analytics_on_1280 = project_centered(sa_frames::screen("analytics_tahoe"), 1920, 1080, 1280, 800);
         CHECK(recognize_setup_assistant(analytics_on_1280.data(), 1280, 800).step == SetupAssistantStep::Analytics);
-        const auto welcome_tahoe_on_1080 = project_centered(load_screen("welcome_tahoe.ppm"), 1808, 1020, 1920, 1080);
+        const auto welcome_tahoe_on_1080 = project_centered(sa_frames::screen("welcome_tahoe"), 1808, 1020, 1920, 1080);
         CHECK(recognize_setup_assistant(welcome_tahoe_on_1080.data(), 1920, 1080).step == SetupAssistantStep::Welcome);
-        // Lake Tahoe backdrop with a blank white pill (no "Get Started" text) must never trigger Welcome.
-        auto tahoe_blank_pill = project_centered(load_screen("welcome_pending_tahoe.ppm"), 1712, 964, 1712, 964);
-        for (int y = 829; y < 863; ++y) for (int x = 804; x < 908; ++x)
-            for (int c = 0; c < 3; ++c) tahoe_blank_pill[(static_cast<size_t>(y) * 1712 + x) * 3 + c] = 250;
+        // Lake Tahoe backdrop at a size no template was drawn for, with the "Get Started" pill
+        // (pass 4: backdrop plus pill, found by shape and read against the 1x pill crop). The
+        // backdrop is the Welcome crop above the pill rows; the pill is a 104x34 bright rounded
+        // block centred at (856, 846) whose centre 80x20 holds the crop on a 20x5 grid of 4x4 px.
+        auto backdrop160 = sa_frames::screen("welcome_tahoe");
+        for (int y = 77; y < 84; ++y) for (int x = 55; x < 105; ++x)
+            for (int c = 0; c < 3; ++c) backdrop160[(y * 160 + x) * 3 + c] = (c == 0 ? 112 : c == 1 ? 172 : 208);
+        auto with_pill = [&](bool text) {
+            auto px = project_centered(backdrop160, 1712, 964, 1712, 964);
+            auto put = [&](int x, int y, const uint8_t* v) { for (int c = 0; c < 3; ++c) px[(static_cast<size_t>(y) * 1712 + x) * 3 + c] = v[c]; };
+            const uint8_t flat250[3] = {250, 250, 250};
+            for (int y = 829; y < 863; ++y) for (int x = 804; x < 908; ++x) put(x, y, flat250);
+            // Each 4x4 block averages to its crop value, but its first column stays bright (250) like the
+            // gaps between glyph strokes, so the pill still reads as one bright shape row by row.
+            if (text)
+                for (int gy = 0; gy < 5; ++gy) for (int gx = 0; gx < 20; ++gx)
+                    for (int dy = 0; dy < 4; ++dy) for (int dx = 0; dx < 4; ++dx) {
+                        uint8_t v[3];
+                        for (int c = 0; c < 3; ++c) {
+                            const int mean = ::sample_get_started_1x[(gy * 20 + gx) * 3 + c];
+                            v[c] = dx == 0 ? 250 : static_cast<uint8_t>(std::clamp((16 * mean - 4 * 250 + 6) / 12, 0, 255));
+                        }
+                        put(816 + gx * 4 + dx, 836 + gy * 4 + dy, v);
+                    }
+            return px;
+        };
+        const auto pill_with_text = with_pill(true);
+        const auto pill_action = recognize_setup_assistant(pill_with_text.data(), 1712, 964);
+        CHECK(pill_action.step == SetupAssistantStep::Welcome);
+        CHECK(std::abs(pill_action.x - 856 * 32767 / 1712) <= 40 && std::abs(pill_action.y - 846 * 32767 / 964) <= 40);
+        // The same backdrop with a blank white pill (no "Get Started" text) must never trigger Welcome.
+        const auto tahoe_blank_pill = with_pill(false);
         CHECK(recognize_setup_assistant(tahoe_blank_pill.data(), 1712, 964).step != SetupAssistantStep::Welcome);
-        const auto age_tahoe_on_1080 = project_centered(load_screen("age_range_tahoe.ppm"), 1808, 1020, 1920, 1080);
+        const auto age_tahoe_on_1080 = project_centered(sa_frames::screen("age_range_tahoe"), 1808, 1020, 1920, 1080);
         const auto age_tahoe_action = recognize_setup_assistant(age_tahoe_on_1080.data(), 1920, 1080);
         CHECK(age_tahoe_action.step == SetupAssistantStep::AgeRange);
         CHECK(age_tahoe_action.x > 16200 && age_tahoe_action.x < 16600 && age_tahoe_action.y > 22400 && age_tahoe_action.y < 23000);
-        const auto apple_on_720 = project_centered(load_screen("apple_account.ppm"), 1920, 1080, 1280, 720);
+        const auto apple_on_720 = project_centered(sa_frames::screen("apple_account"), 1920, 1080, 1280, 720);
         CHECK(recognize_setup_assistant(apple_on_720.data(), 1280, 720).step == SetupAssistantStep::AppleAccount);
-        const auto fv_on_retina = project_centered(load_screen("filevault.ppm"), 3840, 2160, 3488, 1968);
+        const auto fv_on_retina = project_centered(sa_frames::screen("filevault"), 3840, 2160, 3488, 1968);
         CHECK(recognize_setup_assistant(fv_on_retina.data(), 3488, 1968).step == SetupAssistantStep::FileVault);
         // Dark-grey (#808080) reduceTransparency footer bar on a 1280x800 FileVault card must still
         // restore full 4:3 height and land clicks accurately on "Not Now".
-        auto fv_grey_footer = project_centered(load_screen("filevault.ppm"), 1920, 1080, 1280, 800);
+        auto fv_grey_footer = project_centered(sa_frames::screen("filevault"), 1920, 1080, 1280, 800);
         for (int y = 637; y < 700; ++y) for (int x = 240; x < 1040; ++x)
             for (int c = 0; c < 3; ++c) fv_grey_footer[(static_cast<size_t>(y) * 1280 + x) * 3 + c] = 128;
         const auto fv_grey_action = recognize_setup_assistant(fv_grey_footer.data(), 1280, 800);
         CHECK(fv_grey_action.step == SetupAssistantStep::FileVault);
         CHECK(fv_grey_action.y > 26600 && fv_grey_action.y < 27600);
-        const auto fv_confirm_on_retina = project_centered(load_screen("filevault_confirm_tahoe.ppm"), 3840, 2160, 3488, 1968);
+        const auto fv_confirm_on_retina = project_centered(sa_frames::screen("filevault_confirm_tahoe"), 3840, 2160, 3488, 1968);
         CHECK(recognize_setup_assistant(fv_confirm_on_retina.data(), 3488, 1968).step == SetupAssistantStep::FileVaultConfirm);
 
         // Non-setup screens must still be rejected at full resolution (strict <= 1.5 threshold intact).
-        const auto normal_on_1080 = project_centered(load_screen("normal_app.ppm"), 1920, 1080, 1920, 1080);
+        const auto normal_on_1080 = project_centered(normal_app_frame, 1920, 1080, 1920, 1080);
         CHECK(recognize_setup_assistant(normal_on_1080.data(), 1920, 1080).step == SetupAssistantStep::Unknown);
-        const auto normal_on_1818 = project_centered(load_screen("normal_app.ppm"), 1920, 1080, 1818, 1033);
+        const auto normal_on_1818 = project_centered(normal_app_frame, 1920, 1080, 1818, 1033);
         CHECK(recognize_setup_assistant(normal_on_1818.data(), 1818, 1033).step == SetupAssistantStep::Unknown);
-        const auto normal_on_1744 = project_centered(load_screen("normal_app.ppm"), 1744, 984, 1744, 984);
+        const auto normal_on_1744 = project_centered(sa_frames::normal_app(1744, 984), 1744, 984, 1744, 984);
         CHECK(recognize_setup_assistant(normal_on_1744.data(), 1744, 984).step == SetupAssistantStep::Unknown);
         std::vector<uint8_t> blank_1080(1920 * 1080 * 3, 255);
         CHECK(recognize_setup_assistant(blank_1080.data(), 1920, 1080).step == SetupAssistantStep::Unknown);
@@ -413,7 +435,7 @@ int main() {
 
         // L-19: keys for Recovery go only to Recovery, never to Setup Assistant (Esc there starts
         // the VoiceOver tutorial) or a screen still booting.
-        const auto recovery = load_screen("recovery_tahoe.ppm");
+        const auto recovery = sa_frames::recovery();
         CHECK(recovery_screen_visible(recovery.data(), 160, 90));
         CHECK(recognize_setup_assistant(recovery.data(), 160, 90).step == SetupAssistantStep::Unknown);
         CHECK(!setup_assistant_card_visible(recovery.data(), 160, 90));
@@ -422,7 +444,7 @@ int main() {
         // V2 T2: Sequoia's Country screen has no template, so first boot is the card on a quiet
         // disk. Its card is light grey (236), and idle Sequoia still adds one 64 KB qcow2 cluster
         // about every minute.
-        const auto sequoia_country = load_screen("country_sequoia.ppm");
+        const auto sequoia_country = sa_frames::sequoia_country();
         const auto sequoia_on_1080 = project_centered(sequoia_country, 1920, 1080, 1920, 1080);
         CHECK(setup_assistant_card_visible(sequoia_on_1080.data(), 1920, 1080, kGreyCardLevel));
         CHECK(!setup_assistant_card_visible(sequoia_on_1080.data(), 1920, 1080));   // Tahoe's level: white only
@@ -436,9 +458,11 @@ int main() {
         CHECK(disk_still_quiet(34207956992ull, 34207956992ull));
         CHECK(disk_still_quiet(34207956992ull, 34207956992ull + 30 * 65536));
         CHECK(!disk_still_quiet(34207956992ull, 34207956992ull + 17ull * 1024 * 1024));
-        for (const char* name : {"country.ppm", "country_25g342.ppm", "voiceover_tahoe.ppm", "boot_logo.ppm", "welcome.ppm",
-                                 "welcome_pending.ppm", "welcome_tahoe.ppm", "normal_app.ppm", "filevault.ppm", "update.ppm"}) {
-            const auto screen = load_screen(name);
+        for (const auto& [name, screen] : std::vector<std::pair<const char*, std::vector<uint8_t>>>{
+                 {"country", sa_frames::screen("country")}, {"country_25g342", sa_frames::screen("country_25g342")},
+                 {"voiceover", sa_frames::voiceover()}, {"boot_logo", sa_frames::boot_logo()}, {"welcome", sa_frames::screen("welcome")},
+                 {"welcome_pending", sa_frames::screen("welcome_pending")}, {"welcome_tahoe", sa_frames::screen("welcome_tahoe")},
+                 {"normal_app", normal_app_frame}, {"filevault", sa_frames::screen("filevault")}, {"update", sa_frames::screen("update")}}) {
             if (screen.size() != 160 * 90 * 3 || recovery_screen_visible(screen.data(), 160, 90)) {
                 std::cerr << "recovery screen mismatch: " << name << "\n";
                 return 1;
@@ -451,7 +475,7 @@ int main() {
     CHECK(recognize_setup_assistant(blank.data(), 160, 90).step == SetupAssistantStep::Unknown);
     if (const char* full_dir = std::getenv("WSM_SETUP_FULL_FRAME_DIR")) {
         for (const auto& s : screens) {
-            std::ifstream f(fs::path(full_dir) / s.file, std::ios::binary);
+            std::ifstream f(fs::path(full_dir) / (std::string(s.file) + ".ppm"), std::ios::binary);
             std::string magic; int w = 0, h = 0, max = 0;
             f >> magic >> w >> h >> max; f.get();
             CHECK(f && magic == "P6" && w == 960 && h == 540 && max == 255);
