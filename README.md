@@ -69,13 +69,20 @@ by Apple Inc.** Read [docs/LEGAL.md](docs/LEGAL.md) before you install.
 
 ## Install
 
-1. Download `Quince-<version>-x86_64.AppImage` and `SHA256SUMS-<version>.txt` from the
-   [latest release](https://github.com/xzZero/Quince/releases).
-2. Check the download:
+1. Download `Quince-<version>-x86_64.AppImage`, `SHA256SUMS-<version>.txt` and `SHA256SUMS-<version>.txt.asc`
+   from the [latest release](https://github.com/xzZero/Quince/releases).
+2. Check the download. From 0.2.0 on, the checksum file is signed with the Quince release key
+   ([packaging/release-key.asc](packaging/release-key.asc), fingerprint
+   `F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8`):
 
    ```bash
+   gpg --import release-key.asc
+   gpg --verify SHA256SUMS-<version>.txt.asc SHA256SUMS-<version>.txt
    sha256sum -c SHA256SUMS-<version>.txt --ignore-missing
    ```
+
+   `gpg --verify` must say "Good signature" from that fingerprint. Get `release-key.asc` from this repository
+   and compare the fingerprint above with the one in [SECURITY.md](SECURITY.md).
 
 3. Install it for your user:
 

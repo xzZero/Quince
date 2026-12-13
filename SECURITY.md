@@ -40,3 +40,17 @@ We aim to acknowledge private reports within seven days. This is a best-effort
 target, not a guaranteed service level or fix deadline. We will investigate,
 communicate progress when possible and coordinate disclosure after assessing
 the report. Please allow time for reproduction, a fix and verification.
+
+## Release signing key
+
+From 0.2.0 on, each release's `SHA256SUMS-<version>.txt` is signed by the maintainer with this OpenPGP key
+(ed25519, created 2026-12-13, expires 2029-12-12):
+
+```text
+Quince releases <gbson96@gmail.com>
+F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8
+```
+
+The public key is [packaging/release-key.asc](packaging/release-key.asc). A release whose checksum file has no
+`.asc`, or whose signature does not verify against this fingerprint, did not come from the Quince maintainer:
+do not install it, and report it as above.
