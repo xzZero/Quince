@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+The first stable release: 0.3.3 promoted after the owner's desktop checks. No code changes from 0.3.3.
+
+- Version `1.0.0`; SECURITY.md supports 1.0.x. Notes: [docs/release/1.0.0-notes.md](docs/release/1.0.0-notes.md).
+
 ## 0.3.3
 
 Patch release after 0.3.2. Theme: fixes to the passwordless-sudo switch.
