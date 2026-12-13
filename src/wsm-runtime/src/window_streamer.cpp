@@ -585,7 +585,7 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
         // The newline before ")" keeps a trailing comment in the command from swallowing it.
         const std::string line = g->sudo_password.empty()
             ? command + " 2>&1; echo \"__WSM_RC__ $?\"\n"
-            : "(" + guest_sudo_wrap(*g, command) + "\n) 2>&1; echo \"__WSM_RC__ $?\"\n" + g->sudo_password + "\n";
+            : "(" + guest_sudo_wrap(*g, command) + "\n) 2>&1; echo \"__WSM_RC__ $?\"\n" + guest_sudo_line(*g);
         if (!write_all(sh_in_, line)) { close_shell(); continue; }
         std::string buf;
         const int64_t deadline = now_ms() + timeout_ms;

@@ -142,7 +142,7 @@ static int run(const fs::path& base) {
     CHECK(guest_exec(g, "/bin/sh -s", 10000, nullptr, &x) == 7);
     const std::string wrapped = slurp(log);
     args = logged_args(wrapped);
-    CHECK(wrapped.find("--stdin--\npw secret\nx--end--") != npos);
+    CHECK(wrapped.find("--stdin--\n#pw secret\nx--end--") != npos);
     CHECK(args.back().rfind("IFS= read -r QUINCE_SUDO_PW; ", 0) == 0 && args.back().size() > 10 &&
           args.back().compare(args.back().size() - 10, 10, "/bin/sh -s") == 0);
     CHECK(args.back().find("PATH=/usr/local/wsmac/sudo:$PATH") != npos);
@@ -151,7 +151,7 @@ static int run(const fs::path& base) {
     CHECK(guest_exec(g, "true", 10000) == 7);
     const std::string no_stdin = slurp(log);
     args = logged_args(no_stdin);
-    CHECK(std::find(args.begin(), args.end(), "-n") == args.end() && no_stdin.find("--stdin--\npw secret\n--end--") != npos);
+    CHECK(std::find(args.begin(), args.end(), "-n") == args.end() && no_stdin.find("--stdin--\n#pw secret\n--end--") != npos);
     CHECK(guest_sudo_wrap(g, "true") == args.back());
     g.sudo_password.clear();
     CHECK(guest_sudo_wrap(g, "true") == "true");

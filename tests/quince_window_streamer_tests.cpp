@@ -885,9 +885,27 @@ void test_quick_sudo_password() {
     CHECK(ws.quick("sudo -n true") == 0);
     const std::string all = slurp();
     CHECK(all.find("\n(IFS= read -r QUINCE_SUDO_PW; ") != std::string::npos);
-    CHECK(all.find("sudo -n true # note\n) 2>&1; echo \"__WSM_RC__ $?\"\npw one\n") != std::string::npos);
-    CHECK(all.find(") 2>&1; echo \"__WSM_RC__ $?\"\npw two\n") != std::string::npos);
+    CHECK(all.find("sudo -n true # note\n) 2>&1; echo \"__WSM_RC__ $?\"\n#pw one\n") != std::string::npos);
+    CHECK(all.find(") 2>&1; echo \"__WSM_RC__ $?\"\n#pw two\n") != std::string::npos);
     CHECK(shells.load() == 1 && spawned.find("QUINCE") == std::string::npos && spawned.find("pw one") == std::string::npos);
+    // The exact byte stream through real shells over a pipe, as sshd gives it: a shell that reads one line
+    // at a time hands the command the password without its "#"; one that reads ahead runs the line as a
+    // comment. Either way the password never shows in the output.
+    { std::lock_guard<std::mutex> l(g_mu); g.sudo_password = "pw; three"; }
+    CHECK(ws.quick("[ \"$QUINCE_SUDO_PW\" = 'pw; three' ] && echo match") == 0);
+    const std::string last = slurp();
+    const fs::path stream = root / "stream", seen = root / "seen";
+    { std::ofstream(stream, std::ios::binary) << last.substr(last.rfind("(IFS= read -r")); }
+    for (const char* shell : {"/bin/sh", "/bin/bash", "/bin/dash", "/usr/bin/dash"}) {
+        if (!fs::exists(shell)) continue;
+        const std::string cmd = std::string("cat '") + stream.string() + "' | " + shell + " -s > '" + seen.string() + "' 2>&1";
+        CHECK(std::system(cmd.c_str()) == 0);
+        std::ifstream f(seen);
+        std::stringstream s;
+        s << f.rdbuf();
+        CHECK(s.str().find("__WSM_RC__") != std::string::npos && s.str().find("three") == std::string::npos);
+        if (std::string(shell) == "/bin/bash") CHECK(s.str() == "match\n__WSM_RC__ 0\n");
+    }
     ws.stop();
     fs::remove_all(root);
 }

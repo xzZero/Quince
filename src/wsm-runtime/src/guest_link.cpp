@@ -39,12 +39,13 @@ bool deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     }
     std::vector<Share> shares;
     if (share_on) shares = effective_shares(load_shares(root));
-    // Setup always gets the stored password: with the switch back on it may have to restore the NOPASSWD file.
-    GuestSsh with_password = g;
-    with_password.sudo_password = guest_sudo_password(root);
+    // Setup gets the stored password only with the switch off, or on again before the NOPASSWD file is back
+    // (the marker): it may have to restore it. The default never sends it.
     const fs::path marker = sudo_password_marker(root);
     std::error_code ec;
     if (!cfg.user_passwordless_sudo && !fs::exists(marker, ec)) std::ofstream(marker).flush();   // before the file can go
+    GuestSsh with_password = g;
+    if (!cfg.user_passwordless_sudo || fs::exists(marker, ec)) with_password.sudo_password = guest_sudo_password(root);
     try {
         const int rc = run_guest_setup(with_password, guest_setup_stdin(
             *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,

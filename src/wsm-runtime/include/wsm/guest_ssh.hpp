@@ -126,13 +126,17 @@ private:
     std::string pending_;
 };
 
+// The password line guest_sudo_wrap reads. The "#" makes it a comment if a shell ever reads its script
+// ahead and runs the line itself: nothing runs and no error message repeats the password.
+inline std::string guest_sudo_line(const GuestSsh& g) { return "#" + g.sudo_password + "\n"; }
+
 // With a stored password, remote first reads it from stdin into QUINCE_SUDO_PW, and Quince's sudo
 // wrapper (/usr/local/wsmac/sudo/sudo, from guest setup) comes first on PATH: its sudo -A asks
 // quince-askpass, which prints that variable. So the existing "sudo -n ..." commands keep working
-// when [user] passwordlessSudo is off. The caller writes sudo_password + "\n" before any other stdin.
+// when [user] passwordlessSudo is off. The caller sends guest_sudo_line(g) before any other stdin.
 inline std::string guest_sudo_wrap(const GuestSsh& g, const std::string& remote) {
     if (g.sudo_password.empty()) return remote;
-    return "IFS= read -r QUINCE_SUDO_PW; export QUINCE_SUDO_PW SUDO_ASKPASS=/usr/local/wsmac/libexec/quince-askpass "
+    return "IFS= read -r QUINCE_SUDO_PW; QUINCE_SUDO_PW=${QUINCE_SUDO_PW#\\#}; export QUINCE_SUDO_PW SUDO_ASKPASS=/usr/local/wsmac/libexec/quince-askpass "
            "PATH=/usr/local/wsmac/sudo:$PATH; " + remote;
 }
 
@@ -167,7 +171,7 @@ inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t time
                      int timeout_rc = -1, const GuestSpawn* spawn = nullptr) {
     std::string with_password;   // guest_sudo_wrap's first stdin line, then the caller's text
     if (!g.sudo_password.empty()) {
-        with_password = g.sudo_password + "\n" + (stdin_text ? *stdin_text : std::string());
+        with_password = guest_sudo_line(g) + (stdin_text ? *stdin_text : std::string());
         stdin_text = &with_password;
     }
     const auto planned = guest_argv(g, guest_sudo_wrap(g, remote), !stdin_text);

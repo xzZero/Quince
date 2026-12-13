@@ -288,7 +288,7 @@ static int run(const fs::path& base) {
         { std::ofstream(wsm::runtime::wsmac_config_path()) << "[user]\npasswordlessSudo = false\n"; }
         fs::remove(log);
         CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
-        CHECK(fs::exists(marker) && slurp(log).find("--stdin--\npw secret\n") != std::string::npos);
+        CHECK(fs::exists(marker) && slurp(log).find("--stdin--\n#pw secret\n") != std::string::npos);
         fs::remove(wsm::runtime::wsmac_config_path());
         setenv("WSMAC_FAKE_SSH_PROBE_RC", "1", 1);   // the file is not back yet: the marker stays
         CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
@@ -297,6 +297,9 @@ static int run(const fs::path& base) {
         fs::remove(log);
         CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
         CHECK(!fs::exists(marker) && slurp(log).find("arg:/usr/bin/sudo -n -k /usr/bin/true\n") != std::string::npos);
+        fs::remove(log);   // on, the file back: setup gets no password (the default never sends it)
+        CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
+        CHECK(slurp(log).find("pw secret") == std::string::npos);
         unsetenv("WSMAC_FAKE_SSH_PROBE_RC");
         unsetenv("XDG_CONFIG_HOME");
         setenv("WSMAC_FAKE_SSH_RC", "1", 1);   // the guest setup fails: the caller is told, to try again
