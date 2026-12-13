@@ -340,8 +340,10 @@ check_updater() {
   for f in "$tree/AppRun" "$tree"/usr/bin/*; do
     [[ -f $f ]] || continue
     # A Quince release URL (up to its last "releases") or any GitHub API URL; other projects' downloads (MacPorts) are not updates.
+    # Matched by prefix: an optimised build stores a long literal as overlapping pieces, so the match can run past
+    # the real URL (".../releases/downloe/releases" in a Release quinced); the host and the repository still decide.
     while IFS= read -r url; do
-      case $url in https://api.github.com/repos/xzZero/Quince/releases|https://github.com/xzZero/Quince/releases) ;;
+      case $url in https://api.github.com/repos/xzZero/Quince/releases|https://api.github.com/repos/xzZero/Quince/releases/*|https://github.com/xzZero/Quince/releases|https://github.com/xzZero/Quince/releases/*) ;;
         *) no "${f#"$tree"/}: update URL on another host or repository" ; break ;; esac
     done < <(grep -aoiE 'https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*quince[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*releases|https?://api[.]github[.]com[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*' -- "$f")
   done
