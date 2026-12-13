@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+Patch release after 0.3.1. Themes: the iOS Simulator on older NVIDIA GPUs, and a passwordless-sudo switch.
+
+- metal2vulkan reads a kernel's run-time-indexed constant tables from device memory on pre-Turing NVIDIA, so Apple's
+  ASTC decoder fits the 8 KiB per-thread budget and runs instead of being refused (L-343, PR #72). New QEMU pin.
+- Settings: passwordless sudo in macOS can be turned off; Quince answers its own sudo prompts (L-812, PR #71).
+- Version `0.3.2`. Notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
 ## 0.3.1
 
 Patch release after 0.3.0. Theme: the iOS Simulator on older NVIDIA GPUs.
