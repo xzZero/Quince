@@ -572,12 +572,14 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
         }
         if (sh_pid_ <= 0) {
             const auto g = ssh_();
-            const auto argv = g ? detail::guest_argv(*g, "exec /bin/zsh -s", false) : std::nullopt;
+            const auto argv = g ? detail::guest_argv(*g, guest_sudo_wrap(*g, "exec /bin/zsh -s"), false) : std::nullopt;
             if (!argv) return -1;
             int in = -1, o = -1;
             const pid_t pid = spawn_tracked(*argv, &o, &in, false);
             if (pid <= 0) return -1;
             sh_pid_ = pid; sh_in_ = in; sh_out_ = o;
+            // guest_sudo_wrap's first line: this shell's sudo (xcodebuild, restart) works with passwordlessSudo off.
+            if (!g->sudo_password.empty() && !write_all(sh_in_, g->sudo_password + "\n")) { close_shell(); continue; }
         }
         const std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
         if (!write_all(sh_in_, line)) { close_shell(); continue; }

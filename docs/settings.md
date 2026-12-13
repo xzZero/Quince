@@ -1,3 +1,4 @@
+| `[user] passwordlessSudo` | Settings > Interop, `quince.conf`, `quince --config` | `true` | `true`: `sudo` in macOS needs no password for `wsm` (`/etc/sudoers.d/wsm`, as every install has it). `false`: the file is removed and `sudo` asks for your Mac password; Quince's own tasks keep working with its saved password, and the file goes only once that password is proven. Next start. See L-812. |
 # Quince settings
 
 Quince keeps its settings in three places, like WSL:
@@ -195,7 +196,7 @@ quince --config set network.localhostForwarding false  # prints "applies: now" o
 `set` sends `true` and `false` as JSON booleans, like Settings. A refused value prints quinced's
 reason and exits 1 (for example `interop.allow: file only: this setting cannot be changed here, only in quince.conf`). Wrong
 usage exits 2. The settable keys are `automount.enabled`, `automount.allowHardLinks`, `interop.enabled`,
-`interop.appendHostPath`, `network.localhostForwarding`, `network.excludePorts`, `user.default`,
+`interop.appendHostPath`, `network.localhostForwarding`, `network.excludePorts`, `user.default`, `user.passwordlessSudo`,
 `proxy.mode`, `proxy.server`, `proxy.bypass`, `resources.maxDiskSize`, `runtime.graphics` and the
 `keyboard.*` keys above and the `experimental.*` keys.
 

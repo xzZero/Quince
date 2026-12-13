@@ -36,9 +36,11 @@ std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::pat
 // payload line that would end its heredoc. proxy becomes WSMAC_PROXY_HTTP, _HTTPS, _BYPASS (comma
 // list) and _PAC for the system proxy ("" each when there is none). git_credentials becomes
 // WSMAC_GIT_CREDENTIALS: the guest's Git credential helper and its ~/.gitconfig block (P4 E3).
+// passwordless_sudo becomes WSMAC_PASSWORDLESS_SUDO: wsm's /etc/sudoers.d/wsm ([user] passwordlessSudo).
 std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Share>& shares, bool append_path,
                               const std::string& token, uint16_t api_port, const std::string& version,
-                              const HostProxy& proxy = {}, bool git_credentials = false);
+                              const HostProxy& proxy = {}, bool git_credentials = false,
+                              bool passwordless_sudo = true);
 
 // guest_exec(g, "/bin/sh -s", timeout_ms, nullptr, &stdin_text): the exit code, or -1 when ssh
 // could not start or timeout_ms passed (ssh is then killed).

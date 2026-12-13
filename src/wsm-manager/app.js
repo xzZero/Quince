@@ -493,7 +493,7 @@ const PAGES = [
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount hard links file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshWsmacConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics mode metal basic display", refresh: () => [refreshResources(), refreshGpu(), refreshWsmacConfig()] },
   { id: "ssh", title: "SSH", words: "ssh terminal quince-guest command port key fingerprint remote login host key", refresh: () => [refreshSsh()] },
-  { id: "interop", title: "Interop", words: "command line interop linux apps code files path default user", refresh: () => [refreshWsmacConfig()] },
+  { id: "interop", title: "Interop", words: "command line interop linux apps code files path default user sudo password administrator", refresh: () => [refreshWsmacConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32 camera webcam audio smart card printer", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair wsmacconfig warnings troubleshooting", refresh: () => [refreshWsmacConfig()] },
@@ -1165,7 +1165,7 @@ async function refreshShareDrives() {
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
 const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-hardlinks": "automount.allowHardLinks", "cfg-forwarding": "network.localhostForwarding",
-  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendHostPath",
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendHostPath", "cfg-passwordless-sudo": "user.passwordlessSudo",
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };

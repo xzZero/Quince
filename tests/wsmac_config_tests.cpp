@@ -47,6 +47,13 @@ int main() {
     CHECK(!d.automount_allow_hard_links);   // L-106: hard links refused by default
     CHECK(parse_wsmac_config("[automount]\nallowHardLinks = true\n").automount_allow_hard_links);
     CHECK(d.user_default == "wsm");
+    // Passwordless sudo for wsm: on by default (as every install had it), settable, next start.
+    CHECK(d.user_passwordless_sudo);
+    CHECK(!parse_wsmac_config("[user]\npasswordlessSudo = false\n").user_passwordless_sudo);
+    const auto ps = parse_wsmac_config("[user]\npasswordlessSudo = yes\n");
+    CHECK(ps.user_passwordless_sudo && has_warning(ps.warnings, "yes"));
+    CHECK(wsm::runtime::find_settable_key("user.passwordlessSudo") != nullptr && !wsm::runtime::find_settable_key("user.passwordlessSudo")->now);
+    CHECK(wsm::runtime::wsmac_config_value_error("user.passwordlessSudo", "false").empty());
     CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
     CHECK(d.warnings.empty());
     CHECK(parse_wsmac_config("[interop]\ngitCredentials = true\n").interop_git_credentials);

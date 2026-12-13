@@ -14,7 +14,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
 (async () => {
   const values = {
     "automount.enabled": true, "interop.enabled": true, "interop.appendHostPath": true,
-    "network.localhostForwarding": true, "network.excludePorts": "", "user.default": "wsm",
+    "network.localhostForwarding": true, "network.excludePorts": "", "user.default": "wsm", "user.passwordlessSudo": true,
     "proxy.mode": "auto", "proxy.server": "", "proxy.bypass": "",
   };
   const posts = [];
@@ -148,6 +148,12 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   check(hl.key === "automount.allowHardLinks" && hl.value === true, "hard-link switch posts: " + JSON.stringify(hl));
   check($("cfg-hardlinks").getAttribute("aria-checked") === "true", "hard links shown on");
   check(/id="cfg-hardlinks"[^>]*aria-labelledby="t-hardlinks"/.test(html) && /Allow hard links in shared folders/.test(html) && /expose a private file/.test(html), "hard-link switch labelled with its warning");
+  // Passwordless sudo: on by default, posts user.passwordlessSudo, applies at the next start.
+  check($("cfg-passwordless-sudo").getAttribute("aria-checked") === "true", "passwordless sudo shown on");
+  await $("cfg-passwordless-sudo").click(); await settle();
+  const ps = posts[posts.length - 1];
+  check(ps.key === "user.passwordlessSudo" && ps.value === false, "passwordless sudo switch posts: " + JSON.stringify(ps));
+  check(/id="cfg-passwordless-sudo"[^>]*aria-labelledby="t-passwordless-sudo"/.test(html) && /id="cfg-passwordless-sudo-badge" data-applies="next-start"/.test(html), "passwordless sudo row");
   check(unhandled.length === 0, "no unhandled rejection: " + unhandled.join("|"));
   done("settings_test");
 })().catch((e) => { console.error("settings_test: " + (e && e.stack || e)); process.exit(1); });
