@@ -98,8 +98,9 @@ private:
     VmPaths sel_;                  // guarded by sel_mu_; changed only by select()
     mutable std::mutex sel_mu_;
     mutable std::mutex mu_;
-    mutable std::mutex gpu_mu_;            // guards the three below (gpu_lost)
-    mutable std::string gpu_log_;          // the qemu.log read so far
+    mutable std::mutex gpu_mu_;            // guards the five below (gpu_lost)
+    mutable std::string gpu_log_;          // the qemu.log read so far, and its file's identity
+    mutable uint64_t gpu_log_dev_ = 0, gpu_log_ino_ = 0;
     mutable std::uintmax_t gpu_log_at_ = 0;
     mutable bool gpu_lost_ = false;
     std::atomic<int> reims_version_{-1};   // -1 unchecked, else a ReimsVersion

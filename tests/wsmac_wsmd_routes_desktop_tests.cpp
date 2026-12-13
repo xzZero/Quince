@@ -373,6 +373,14 @@ static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_pat
             CHECK(!gpu_lost());  // macOS restarted
             std::ofstream(qlog, std::ios::binary | std::ios::app) << "nothing makes the device again (rt-device-lost)\n";
             CHECK(gpu_lost());
+            {   // reims-ctl rotated the log at a restart nobody polled: a new file, longer than the old one.
+                const fs::path fresh = qlog.string() + ".new";
+                std::ofstream(fresh, std::ios::binary) << "reims-ctl 0.1.0 started sonoma at 2026-12-12 21:00:00 +0100\n"
+                                                       << std::string(4096, 'x') << "\n";
+                CHECK(fs::file_size(fresh) > fs::file_size(qlog));
+                fs::rename(fresh, qlog);
+            }
+            CHECK(!gpu_lost());
             kill(qpid, SIGKILL);
             waitpid(qpid, nullptr, 0);
             CHECK(!gpu_lost());  // macOS is off: nothing to restart
