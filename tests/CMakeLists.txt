@@ -35,7 +35,6 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
 endforeach()
 target_link_libraries(wsmac_stream_dirty_tests PRIVATE quince-wayland)   # window_script (P5 D2)
 target_include_directories(wsmac_bench_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsmac-bench/include")
-target_compile_definitions(wsmac_window_pixels_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/window_pixels")
 target_compile_definitions(wsm_app_sync_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/setup_assistant")
 target_compile_definitions(wsmac_gpu_choice_tests PRIVATE WSM_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_compile_definitions(wsmac_vm_toml_tests PRIVATE WSMAC_VM_TOML_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/vm.toml")

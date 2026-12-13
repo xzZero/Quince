@@ -46,7 +46,7 @@ int main() {
     CHECK(close_button(sonoma->geometry, 34, 14) == std::make_pair(14, 14));
     CHECK(close_button(sequoia->geometry, 38, 18) == std::make_pair(18, 18));   // Sequoia's Calculator
     // Both title-bar layouts, from the yellow centre find_title_buttons measures on the G1
-    // fixtures (tests/fixtures/window_pixels): the red button sits at 15.5,15.5 in Tahoe's plain
+    // frames (tests/wsmac_window_pixels_tests.cpp): the red button sits at 15.5,15.5 in Tahoe's plain
     // Terminal, 25.5,25.5 in its toolbar Calculator and in Sequoia's System Settings.
     CHECK(close_button(tahoe->geometry, 38, 15) == std::make_pair(15, 15));     // Tahoe Terminal
     CHECK(close_button(tahoe->geometry, 48, 25) == std::make_pair(25, 25));     // Tahoe Calculator
@@ -80,8 +80,8 @@ int main() {
         CHECK(!own_title_buttons(g, std::nullopt, std::nullopt));
     }
     {   // A window never seen active shows grey buttons, and the window list carries no hint of
-        // its title-bar layout, so both measured layouts are the buttons (fixtures in
-        // tests/fixtures/window_pixels): minimize 8, zoom 9, close and an empty title bar 0.
+        // its title-bar layout, so both measured layouts are the buttons (frames in
+        // tests/wsmac_window_pixels_tests.cpp): minimize 8, zoom 9, close and an empty title bar 0.
         struct Click { const MacosProfile* p; const char* window; int x, y, hit; };
         const Click clicks[] = {
             {tahoe, "Terminal", 38, 15, 8}, {tahoe, "Terminal", 61, 15, 9}, {tahoe, "Terminal", 15, 15, 0},
