@@ -19,6 +19,7 @@
 #include "wsm/usb_passthrough.hpp"
 
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -121,6 +122,31 @@ uint32_t RuntimeHost::pid() const {
 
 bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeout_ms) const {
     return wsm::core::QmpUnixClient(qmp_socket()).execute(json, resp, timeout_ms);
+}
+
+bool RuntimeHost::gpu_lost() const {
+    std::lock_guard<std::mutex> l(gpu_mu_);
+    const std::string log = qemu_log_path(vm_dir());
+    struct stat st{};
+    const bool ok = ::stat(log.c_str(), &st) == 0;
+    const auto size = ok ? static_cast<std::uintmax_t>(st.st_size) : 0;
+    // Another instance's log, a log cut, or a new file (reims-ctl rotates qemu.log at each start, and
+    // the new one may already be longer than what was read): read it from the start.
+    if (!ok || log != gpu_log_ || static_cast<uint64_t>(st.st_dev) != gpu_log_dev_ || static_cast<uint64_t>(st.st_ino) != gpu_log_ino_ ||
+        size < gpu_log_at_) {
+        gpu_log_ = log; gpu_log_at_ = 0; gpu_lost_ = false;
+        gpu_log_dev_ = ok ? static_cast<uint64_t>(st.st_dev) : 0; gpu_log_ino_ = ok ? static_cast<uint64_t>(st.st_ino) : 0;
+    }
+    if (!ok || size == gpu_log_at_) return gpu_lost_;
+    std::ifstream f(log, std::ios::binary);
+    f.seekg(static_cast<std::streamoff>(gpu_log_at_));
+    std::string text(size - gpu_log_at_, '\0');
+    f.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(f.gcount()));
+    text.resize(text.rfind('\n') + 1);   // whole lines only: a line still being written is read next time
+    gpu_lost_ = gpu_lost_after(text, gpu_lost_);
+    gpu_log_at_ += text.size();
+    return gpu_lost_;
 }
 
 RtStatus RuntimeHost::status() const {

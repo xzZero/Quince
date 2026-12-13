@@ -40,6 +40,9 @@ public:
     explicit RuntimeHost(std::string wsm_root, std::string vm = wsm::product::kVmName);
 
     RtStatus status() const;
+    // P7: reims lost the GPU device in the current run (its qemu.log since reims-ctl's last start
+    // line; gpu_lost_after). Reads only what was appended since the last call.
+    bool gpu_lost() const;
     uint32_t pid() const;           // the selected instance's running QEMU, 0 = none
     // Running afterwards (resumes a paused runtime or boots one). Returns ms taken.
     bool ensure_running(std::string& err, uint64_t* took_ms = nullptr);
@@ -100,6 +103,11 @@ private:
     mutable std::mutex sel_mu_;
     mutable std::mutex mu_;
     std::string start_block_;      // guarded by mu_ (block_starts)
+    mutable std::mutex gpu_mu_;            // guards the five below (gpu_lost)
+    mutable std::string gpu_log_;          // the qemu.log read so far, and its file's identity
+    mutable uint64_t gpu_log_dev_ = 0, gpu_log_ino_ = 0;
+    mutable std::uintmax_t gpu_log_at_ = 0;
+    mutable bool gpu_lost_ = false;
     std::atomic<int> reims_version_{-1};   // -1 unchecked, else a ReimsVersion
 };
 

@@ -53,6 +53,10 @@
 
     <p class="note warn-note" id="banner-graphics" role="status" hidden>Graphics acceleration is off (CLI-only mode). Mac apps open but draw slowly, and apps that need Metal may not start.</p>
     <p class="note warn-note" id="banner-display" role="status" hidden>Open Quince from your desktop session to show Mac apps.</p>
+    <section class="banner" id="banner-gpu-lost" role="region" aria-label="Graphics device lost" hidden>
+      <span class="banner-text" id="banner-gpu-lost-text">The graphics device stopped working. Mac windows may show garbage until macOS restarts.</span>
+      <span class="banner-actions"><button class="btn primary" id="gpu-lost-restart" type="button">Restart macOS</button></span>
+    </section>
 
     <section class="note update-bar" id="update-bar" role="status" aria-live="polite" hidden>
       <span id="update-text"></span>
