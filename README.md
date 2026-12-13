@@ -69,6 +69,8 @@ by Apple Inc.** Read [docs/LEGAL.md](docs/LEGAL.md) before you install.
 
 ## Install
 
+The step-by-step guide, with troubleshooting, is [docs/INSTALL.md](docs/INSTALL.md). In short:
+
 1. Download `Quince-<version>-x86_64.AppImage`, `SHA256SUMS-<version>.txt` and `SHA256SUMS-<version>.txt.asc`
    from the [latest release](https://github.com/xzZero/Quince/releases).
 2. Check the download. From 0.2.0 on, the checksum file is signed with the Quince release key
