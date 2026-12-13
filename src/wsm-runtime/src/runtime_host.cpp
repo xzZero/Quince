@@ -164,6 +164,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return true;
     };
     auto st = status();
+    if (err = start_block(); !err.empty()) return false;   // auto-update: a swap and restart are on their way
     if (err = instance_dir_conflict(current()); !err.empty()) return false;   // L-810: reims-ctl would start another folder
     if (st.state == RtState::NotInstalled) { err = "The macOS runtime isn't installed."; return false; }
     // Setup drives the runtime itself (stops, boots Recovery, restarts): never start it alongside
@@ -198,6 +199,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
             return false;
         }
         std::lock_guard<std::mutex> l(mu_);
+        if (!start_block_.empty()) { err = start_block_; return false; }
         if (reims("stop " + vm_name() + " --force") != 0 || reims("start " + vm_name()) != 0) {
             err = "The stopped macOS runtime couldn't be restarted."; return false;
         }
@@ -208,6 +210,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     // never interleave: the mark comes first and this refuses, or the start ends first and the
     // job sees its QEMU.
     if (in_maintenance()) return false;
+    if (!start_block_.empty()) { err = start_block_; return false; }   // auto-update, checked again under the start lock
     // A PID may now belong to another program. Preserve its file for diagnostics, and
     // never let a stale PID prevent startup or cause an unrelated process to be stopped.
     if (!pid() && fs::exists((fs::path(vm_dir()) / "qemu.pid").string())) {
@@ -257,6 +260,16 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     }
     if (want_mib) std::ofstream((fs::path(vm_dir()) / "wsm-last-memory").string(), std::ios::trunc) << want_mib << "\n";
     return done();
+}
+
+void RuntimeHost::block_starts(const std::string& why) {
+    std::lock_guard<std::mutex> l(mu_);
+    start_block_ = why;
+}
+
+std::string RuntimeHost::start_block() const {
+    std::lock_guard<std::mutex> l(mu_);
+    return start_block_;
 }
 
 void RuntimeHost::set_maintenance(const VmPaths& vm, bool on) {

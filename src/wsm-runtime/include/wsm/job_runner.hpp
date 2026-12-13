@@ -51,6 +51,8 @@ public:
     bool running(const std::string& kind) const;
     // True while any job runs (quinced keeps the VM awake, P2-JOBS).
     bool any_running() const;
+    // True while a job of any other kind runs (auto-update: nothing but the update job itself).
+    bool any_running_except(const std::string& kind) const;
     // {"id","kind","state":"running"|"done"|"failed"} plus "result" (done) or "error" (failed).
     // nullopt for an unknown id; the last 64 finished jobs are kept.
     std::optional<nlohmann::json> status(uint64_t id) const;

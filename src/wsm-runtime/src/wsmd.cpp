@@ -356,7 +356,7 @@ int main() {
         std::this_thread::sleep_for(std::chrono::minutes(2));
         for (; !quitting.load(); std::this_thread::sleep_for(std::chrono::minutes(10))) {
             wsm::runtime::check_for_update(ctx, false);
-            if (!jobs.any_running() && !installer.busy() && !provisioner.busy()) wsm::runtime::apply_staged_update(ctx);
+            wsm::runtime::apply_staged_update(ctx);   // checks, with macOS starts held, that nothing runs
         }
     }).detach();
 

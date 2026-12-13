@@ -356,6 +356,7 @@ bool auto_start_enabled(WsmdContext& ctx) {
 namespace {
 
 constexpr const char* kReleasesApi = "https://api.github.com/repos/xzZero/Quince/releases";
+constexpr const char* kUpdatingText = "Quince is updating, try again in a minute.";
 
 // The host proxy for curl, wget and the AppRun verb, as the Manager shows it (proxy.mode, else GNOME).
 std::vector<std::pair<std::string, std::string>> update_proxy_env(WsmdContext& ctx) {
@@ -446,13 +447,24 @@ bool write_update_state(const WsmdContext& ctx, const json& st) {
 } // namespace
 
 bool apply_staged_update(WsmdContext& ctx) {
+    static std::mutex mu;   // the install job and quinced's 10-minute loop
+    std::lock_guard<std::mutex> lock(mu);
     const auto img = installed_appimage(ctx);
     std::error_code ec;
     const auto v = img.empty() ? std::filesystem::path() : std::filesystem::read_symlink(img.parent_path() / ".update" / "ready", ec);
-    if (ec || v.empty() || !is_valid_version(v.string()) || wsm::runtime::running_instance(ctx.root)) return false;
-    // The exact version the user chose: never a newer one nobody asked for.
-    const std::vector<std::string> args = {"--version", v.string()};
-    return (ctx.run_updater ? ctx.run_updater(args) : run_updater_default(ctx, args)) == 0;
+    if (ec || v.empty() || !is_valid_version(v.string())) return false;
+    // C2: macOS starts are held from here until quinced restarts; the checks below run under the hold, so a Mac app
+    // that started meanwhile, or any other job, keeps the update staged instead of being killed by the restart.
+    ctx.runtime.block_starts(kUpdatingText);
+    const bool idle = !wsm::runtime::running_instance(ctx.root) && !ctx.jobs.any_running_except("update") &&
+                      !ctx.installer.busy() && !ctx.provisioner.busy();
+    if (!idle || (ctx.run_updater ? ctx.run_updater({"--apply"}) : run_updater_default(ctx, {"--apply"})) != 0) {
+        ctx.runtime.block_starts("");
+        return false;
+    }
+    // The AppRun verb asked systemd to restart quinced; a quinced outside the unit is not restarted, so lift the hold later.
+    std::thread([&rt = ctx.runtime] { std::this_thread::sleep_for(std::chrono::minutes(2)); rt.block_starts(""); }).detach();
+    return true;
 }
 
 json check_for_update(WsmdContext& ctx, bool force) {
@@ -824,7 +836,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, true, false});
 
     // Auto-update (0.3.0). status never sends anything; check asks GitHub now (an explicit check, also with [update] check = off);
-    // install runs the installed AppImage's `update` verb as a job, staged (--when-stopped) while macOS runs.
+    // install runs the installed AppImage's `update --version <v>` as a job (download, verify, stage), then applies it
+    // only if nothing runs at that moment; else it applies when macOS next shuts down (apply_staged_update).
     r.add({"GET", "/api/update/status", [&ctx](const HttpRequest&, const json&) {
         return wsm::http::json_response(200, update_status(ctx));
     }, kDefault, false, false});
@@ -839,13 +852,13 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (st["is_signed"] != true)
             return refuse("Quince " + v + " is available. It isn't signed, so Quince won't install it: download it from the release page.");
         if (!ctx.run_updater && installed_appimage(ctx).empty()) return refuse("Quince updates itself only when it runs from its AppImage.");
-        std::vector<std::string> args = {"--version", v};
-        const bool staged = wsm::runtime::running_instance(ctx.root).has_value();   // never close Mac apps
-        if (staged) args.push_back("--when-stopped");
-        const uint64_t id = ctx.jobs.start("update", [&ctx, args, staged, v] {
-            const int rc = ctx.run_updater ? ctx.run_updater(args) : run_updater_default(ctx, args);
+        if (ctx.jobs.running("update")) return refuse("An update is already running.");   // C1: one at a time
+        // Stage (download and verify), then apply only if nothing runs at that moment (apply_staged_update decides).
+        const uint64_t id = ctx.jobs.start("update", [&ctx, v] {
+            const int rc = ctx.run_updater ? ctx.run_updater({"--version", v}) : run_updater_default(ctx, {"--version", v});
             if (rc != 0) return json{{"ok", false}, {"error", "Quince " + v + " wasn't installed: the download or its check failed. Nothing was changed."}};
-            return json{{"ok", true}, {"version", v}, {"staged", staged}};
+            const bool applied = apply_staged_update(ctx);
+            return json{{"ok", true}, {"version", v}, {"applied", applied}, {"staged", !applied}};
         });
         return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});
     }, kDefault, true, false});
@@ -1017,7 +1030,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     }, kDefault, false, false});
 
-    r.add({"POST", "/api/vm/start", [move_wait, start = serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/vm/start", [&ctx, move_wait, start = serial_job(ctx, fixed_kind("vm-start"), [&ctx](const HttpRequest& req, const json& j) {
         HttpResponse resp;
         ctx.guest_link.note_activity();
         std::string start_err;
@@ -1031,6 +1044,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return resp;
     })](const HttpRequest& req, const json& j) {
         if (auto w = move_wait()) return *w;   // an unfinished storage move
+        if (const auto why = ctx.runtime.start_block(); !why.empty())   // auto-update: a swap and restart are on their way
+            return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
         return start(req, j);
     }, kDefault, true, false});
 

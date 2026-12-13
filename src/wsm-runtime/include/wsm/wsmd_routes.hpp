@@ -130,8 +130,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 // returns GET /api/update/status's answer. [update] check = off stops the automatic checks only: force (the user
 // asked: POST /api/update/check, quince --update) always asks.
 nlohmann::json check_for_update(WsmdContext& ctx, bool force);
-// A staged update (.update/ready -> <v>, from an install while macOS ran) once no instance runs: the AppRun verb
-// verifies it again, swaps it in and restarts quinced. False (nothing run) when none is staged or macOS runs.
+// A staged update (.update/ready -> <v>): holds macOS starts, then, if no macOS runs and no other job, app install or
+// setup is busy, runs the AppRun verb `update --apply` (verifies again, swaps, restarts quinced). False (starts free
+// again) when nothing is staged, something runs, or the apply failed.
 bool apply_staged_update(WsmdContext& ctx);
 // GET /api/settings/auto-start's answer: ctx.auto_start_enabled, else systemctl --user is-enabled quinced.service.
 bool auto_start_enabled(WsmdContext& ctx);
