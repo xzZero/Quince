@@ -3,7 +3,7 @@
 # docs/limitations.md. (The release checklist moved to the private repo in 0.2.0; its checks went with it.)
 set -u
 root=${1:-.}
-n=$root/docs/release/0.1.0-beta.3-notes.md
+n=$root/docs/release/0.2.0-notes.md
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 for s in 'SHA256SUMS' 'L-802' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
