@@ -1,10 +1,10 @@
-// P6 G1 (TD-23): the title-bar heuristics of the window streamer on real frames of Sonoma,
-// Sequoia and Tahoe, light and dark title bars. Fixtures and their measured values:
-// tests/fixtures/window_pixels/README.md.
+// P6 G1 (TD-23): the title-bar heuristics of the window streamer on synthetic frames. Each frame
+// is drawn here from a Spec (title-bar height, background, button centres and colours), so no
+// third-party artwork is needed; the specs mirror the geometry measured on Sonoma, Sequoia and
+// Tahoe windows, light and dark (P6 G1 plan values).
 #include "wsm/window_pixels.hpp"
 
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -22,21 +22,65 @@ namespace {
 
 struct Image { int w = 0, h = 0; std::vector<uint8_t> px; };   // BGRA, like a streamed frame
 
-Image load(const std::string& name) {
+struct Rgb { uint8_t r, g, b; };
+
+// A window frame at scale 1: title bar of bar_h rows, three buttons of radius 6 spaced `step`
+// apart on the line y = cy (minimize at min_x), a title text, optionally a toolbar icon.
+struct Spec {
+    const char* name;
+    bool dark;
+    int bar_h;
+    double min_x, cy, step;
+    bool zoom_disabled = false;   // Calculator-style: grey green button
+    bool inactive = false;        // all three buttons grey
+    bool toolbar_icon = false;    // glyph at x 112..130 of the title bar
+    bool orange_keys = false;     // orange keys in the body, below the title bar
+    bool cover_right = false;     // another window covers the right part of the frame
+};
+
+constexpr int kW = 400, kH = 300;
+constexpr int kTextX = 230, kTextW = 40;   // title text stripes
+constexpr int kIconX = 112, kIconW = 18;
+
+void fill(Image& im, int x0, int y0, int x1, int y1, Rgb c) {
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            uint8_t* q = &im.px[(static_cast<size_t>(y) * im.w + x) * 4];
+            q[0] = c.b; q[1] = c.g; q[2] = c.r; q[3] = 255;
+        }
+}
+
+void disc(Image& im, double cx, double cy, double r, Rgb c) {
+    for (int y = 0; y < im.h; ++y)
+        for (int x = 0; x < im.w; ++x)
+            if ((x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy) <= r * r) fill(im, x, y, x + 1, y + 1, c);
+}
+
+Image make(const Spec& s) {
     Image im;
-    std::ifstream f(std::string(WSM_TEST_FIXTURE_DIR) + "/" + name + ".ppm", std::ios::binary);
-    std::string magic;
-    int max = 0;
-    f >> magic >> im.w >> im.h >> max;
-    f.get();
-    if (!f || magic != "P6" || max != 255 || im.w <= 0 || im.h <= 0) { im.w = im.h = 0; return im; }
-    std::vector<uint8_t> rgb(static_cast<size_t>(im.w) * im.h * 3);
-    f.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
-    if (!f) { im.w = im.h = 0; return im; }
-    im.px.resize(static_cast<size_t>(im.w) * im.h * 4);
-    for (size_t i = 0, j = 0; i < rgb.size(); i += 3, j += 4) {
-        im.px[j] = rgb[i + 2]; im.px[j + 1] = rgb[i + 1]; im.px[j + 2] = rgb[i]; im.px[j + 3] = 255;
+    im.w = kW; im.h = kH;
+    im.px.resize(static_cast<size_t>(kW) * kH * 4);
+    const Rgb bar = s.dark ? Rgb{44, 44, 46} : Rgb{238, 238, 238};
+    const Rgb body = s.dark ? Rgb{30, 30, 30} : Rgb{246, 246, 246};
+    const Rgb ink = s.dark ? Rgb{235, 235, 235} : Rgb{40, 40, 40};
+    fill(im, 0, 0, kW, s.bar_h, bar);
+    fill(im, 0, s.bar_h, kW, kH, body);
+    // Title text: vertical strokes of ink, i.e. edges as in glyphs.
+    for (int x = kTextX; x < kTextX + kTextW; x += 4)
+        fill(im, x, static_cast<int>(s.cy) - 5, x + 2, static_cast<int>(s.cy) + 6, ink);
+    if (s.toolbar_icon) {
+        fill(im, kIconX, static_cast<int>(s.cy) - 7, kIconX + kIconW, static_cast<int>(s.cy) + 8, ink);
+        fill(im, kIconX + 4, static_cast<int>(s.cy) - 3, kIconX + kIconW - 4, static_cast<int>(s.cy) + 4, bar);
     }
+    if (s.orange_keys)   // would pass for the yellow button, but lies below the title-bar search area
+        for (int i = 0; i < 3; ++i) fill(im, 20 + i * 30, 100, 40 + i * 30, 120, Rgb{255, 159, 10});
+    const Rgb grey{200, 200, 200};
+    const Rgb red = s.inactive ? grey : Rgb{255, 95, 87}, yellow = s.inactive ? grey : Rgb{254, 188, 46};
+    const Rgb green = s.inactive || s.zoom_disabled ? grey : Rgb{40, 200, 64};
+    disc(im, s.min_x - s.step, s.cy, 6, red);
+    disc(im, s.min_x, s.cy, 6, yellow);
+    disc(im, s.min_x + s.step, s.cy, 6, green);
+    if (s.cover_right) fill(im, kW / 2, 0, kW, kH, Rgb{200, 60, 160});
     return im;
 }
 
@@ -44,91 +88,96 @@ bool near(const std::optional<std::pair<int, int>>& p, double x, double y) {
     return p && std::abs(p->first - x) <= 2 && std::abs(p->second - y) <= 2;
 }
 
-struct Buttons { const char* name; double min_x, min_y, zoom_x, zoom_y; };
+// Specs follow the geometry measured per macOS version (the old fixtures' README values).
+const Spec kSonomaLight{"sonoma_light", false, 28, 33.5, 13.5, 20};
+const Spec kSonomaDark{"sonoma_dark", true, 28, 33.5, 13.5, 20, false, false, false, true};
+const Spec kSequoiaLight{"sequoia_light", false, 28, 33.5, 13.5, 20};
+const Spec kSequoiaSettings{"sequoia_settings", false, 52, 45.5, 25.5, 20};
+const Spec kSequoiaDark{"sequoia_dark", true, 38, 38.5, 18.5, 20, true};
+const Spec kTahoeLight{"tahoe_light", false, 32, 38.5, 15.5, 23};
+const Spec kTahoeDark{"tahoe_dark", true, 52, 48.5, 25.5, 23, true, false, true};
+const Spec kSequoiaLightInactive{"sequoia_light_inactive", false, 28, 33.5, 13.5, 20, false, true};
+const Spec kSequoiaDarkInactive{"sequoia_dark_inactive", true, 38, 38.5, 18.5, 20, false, true, false, false, true};
 
 }  // namespace
 
 int main() {
-    // find_title_buttons: centres within 2 px of the README values. The Calculators' zoom button
-    // is disabled (grey), so its centre comes from the red-to-yellow spacing.
-    const Buttons buttons[] = {
-        {"sonoma_light_terminal", 33.5, 13.5, 53.5, 13.5},
-        {"sonoma_dark_calculator", 33.5, 13.5, 53.5, 13.5},
-        {"sequoia_light_terminal", 33.5, 13.5, 53.5, 13.5},
-        {"sequoia_light_settings", 45.5, 25.5, 65.5, 25.5},
-        {"sequoia_dark_calculator", 38.5, 18.5, 58.5, 18.5},
-        {"tahoe_light_terminal", 38.5, 15.5, 61.5, 15.5},
-        {"tahoe_dark_calculator", 48.5, 25.5, 71.5, 25.5},
-    };
-    for (const Buttons& b : buttons) {
-        const Image im = load(b.name);
-        CHECK(im.w > 0);
+    // find_title_buttons: centres within 2 px of the spec. The Calculators' zoom button is
+    // disabled (grey), so its centre comes from the red-to-yellow spacing.
+    for (const Spec* s : {&kSonomaLight, &kSonomaDark, &kSequoiaLight, &kSequoiaSettings, &kSequoiaDark, &kTahoeLight, &kTahoeDark}) {
+        const Image im = make(*s);
         const ButtonCentres c = find_title_buttons(im.px.data(), im.w, im.h, 1.0);
-        if (!near(c.minimize, b.min_x, b.min_y) || !near(c.zoom, b.zoom_x, b.zoom_y)) {
-            std::cerr << b.name << ": minimize " << (c.minimize ? std::to_string(c.minimize->first) + "," + std::to_string(c.minimize->second) : "none")
+        if (!near(c.minimize, s->min_x, s->cy) || !near(c.zoom, s->min_x + s->step, s->cy)) {
+            std::cerr << s->name << ": minimize " << (c.minimize ? std::to_string(c.minimize->first) + "," + std::to_string(c.minimize->second) : "none")
                       << " zoom " << (c.zoom ? std::to_string(c.zoom->first) + "," + std::to_string(c.zoom->second) : "none") << "\n";
             CHECK(false);
         }
     }
     // Inactive windows (and a Graphite accent, T2) show grey buttons: nothing is found, so the
     // streamer keeps the profile geometry (or the centres it saw last).
-    for (const char* name : {"sequoia_light_terminal_inactive", "sequoia_dark_calculator_inactive"}) {
-        const Image im = load(name);
-        CHECK(im.w > 0);
+    for (const Spec* s : {&kSequoiaLightInactive, &kSequoiaDarkInactive}) {
+        const Image im = make(*s);
         const ButtonCentres c = find_title_buttons(im.px.data(), im.w, im.h, 1.0);
         CHECK(!c.minimize && !c.zoom);
     }
-    // The orange Calculator keys below the title bar are never taken for the yellow button.
+    // The orange Calculator keys below the title bar are never taken for the yellow button:
+    // without the real buttons (inactive), the keys alone yield nothing; with them, the buttons win.
     {
-        Image im = load("sonoma_dark_calculator");
-        CHECK(im.w > 0);
+        Spec keys_only = kSonomaDark;
+        keys_only.inactive = true;
+        const Image im = make(keys_only);
         const ButtonCentres c = find_title_buttons(im.px.data(), im.w, im.h, 1.0);
-        CHECK(near(c.minimize, 33.5, 13.5));
+        CHECK(!c.minimize && !c.zoom);
+        const Image im2 = make(kSonomaDark);
+        CHECK(near(find_title_buttons(im2.px.data(), im2.w, im2.h, 1.0).minimize, 33.5, 13.5));
     }
 
     // caption_is_plain: an empty title-bar point is plain; the title text and the toolbar icons
     // are not, light and dark.
-    struct Point { const char* name; int x, y; bool plain; };
+    struct Point { const Spec* spec; int x, y; bool plain; };
     const Point points[] = {
-        {"sonoma_light_terminal", 150, 14, true},
-        {"sonoma_light_terminal", 245, 14, false},   // "wsm" of the title
-        {"sequoia_light_terminal", 150, 14, true},
-        {"sequoia_light_terminal", 245, 14, false},
-        {"tahoe_light_terminal", 275, 16, true},
-        {"tahoe_light_terminal", 110, 16, false},    // "Terminal" of the title
-        {"sonoma_dark_calculator", 150, 14, true},
-        {"sequoia_dark_calculator", 120, 18, true},
-        {"tahoe_dark_calculator", 160, 26, true},
-        {"tahoe_dark_calculator", 123, 26, false},   // the sidebar button's icon
+        {&kSonomaLight, 150, 14, true},
+        {&kSonomaLight, kTextX + 15, 14, false},   // the title text
+        {&kSequoiaLight, 150, 14, true},
+        {&kSequoiaLight, kTextX + 15, 14, false},
+        {&kTahoeLight, 150, 16, true},
+        {&kTahoeLight, kTextX + 15, 16, false},
+        {&kSonomaDark, 150, 14, true},
+        {&kSequoiaDark, 150, 18, true},
+        {&kTahoeDark, 160, 26, true},
+        {&kTahoeDark, kIconX + kIconW / 2, 26, false},   // the toolbar button's icon
     };
     for (const Point& p : points) {
-        const Image im = load(p.name);
-        CHECK(im.w > 0);
+        const Image im = make(*p.spec);
         if (caption_is_plain(im.px.data(), im.w, im.h, p.x, p.y) != p.plain) {
-            std::cerr << p.name << " at " << p.x << "," << p.y << "\n";
+            std::cerr << p.spec->name << " at " << p.x << "," << p.y << "\n";
             CHECK(false);
         }
     }
 
     // background_fill: a dark window's own background is dark (no light-grey patch), also when
     // part of it is covered; a light one stays light.
-    for (const char* name : {"sonoma_dark_calculator", "sequoia_dark_calculator", "tahoe_dark_calculator"}) {
-        const Image im = load(name);
-        CHECK(im.w > 0);
+    for (const Spec* s : {&kSonomaDark, &kSequoiaDark, &kTahoeDark}) {
+        const Image im = make(*s);
         for (const auto& cover : {std::vector<PixelRect>{}, std::vector<PixelRect>{{0, 60, im.w / 2, im.h}}}) {
             const auto f = background_fill(im.px.data(), im.w, im.h, cover);
             CHECK(f[0] < 80 && f[1] < 80 && f[2] < 80 && f[3] == 255);
         }
     }
     {
-        const Image im = load("sonoma_light_terminal");
-        CHECK(im.w > 0);
+        // A foreign window over the right half is not the window's own background.
+        const Image im = make(kSequoiaDarkInactive);
+        const auto f = background_fill(im.px.data(), im.w, im.h, {{im.w / 2, 0, im.w, im.h}});
+        CHECK(f[0] < 80 && f[1] < 80 && f[2] < 80);
+    }
+    {
+        const Image im = make(kSonomaLight);
         const auto f = background_fill(im.px.data(), im.w, im.h, {});
         CHECK(f[0] > 200 && f[1] > 200 && f[2] > 200);
     }
     {
         // Nothing of the window visible: no sample, so the neutral light grey of before.
-        const Image im = load("tahoe_dark_calculator");
+        const Image im = make(kTahoeDark);
         const auto f = background_fill(im.px.data(), im.w, im.h, {{0, 0, im.w, im.h}});
         CHECK(f[0] == 236 && f[1] == 236 && f[2] == 236 && f[3] == 255);
     }
