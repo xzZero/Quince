@@ -155,6 +155,8 @@ do_uninstall() {
       echo "quince: --purge without a terminal needs --yes; nothing was removed" >&2; return 1
     fi
   fi
+  # Auto-update: a staged update goes first, so the stop below (stop-post) does not apply what is being removed.
+  [[ -d $app_dir/.update && ! -L $app_dir/.update ]] && rm -rf -- "$app_dir/.update" && echo "removed $app_dir/.update"
   sctl stop "$unit" 2>/dev/null; sctl disable "$unit" 2>/dev/null
   # M6: the ssh entry and shell launcher (`quince --integrate`), then the launchers quinced wrote (they carry its marker).
   "$APPDIR/usr/bin/quince" --integrate --remove || echo "quince: could not remove the ssh entry; run 'quince --integrate --remove'" >&2
@@ -165,7 +167,7 @@ do_uninstall() {
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
   done
-  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
+  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest" "$dest.prev" "$app_dir/.update.lock"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
   rm -f "$data_home"/icons/hicolor/*/apps/quince.png
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload

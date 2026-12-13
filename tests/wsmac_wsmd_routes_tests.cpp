@@ -241,7 +241,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
                 return stage_rc;
             }
             if (on_apply) on_apply();
-            if (apply_rc == 0) fs::remove(u / "ready");
+            fs::remove(u / "ready");   // AppRun's apply drops the link whether it applies or fails
             return apply_rc;
         };
         const auto runs = [&] { std::lock_guard<std::mutex> l(up_mu); return updater; };
@@ -284,10 +284,22 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
             else fs::remove(pid_file);
         };
         const auto start_error = [&] { std::string e; ctx.runtime.ensure_running(e); return e; };
+        using wsm::runtime::ApplyResult;
+        const auto stage_again = [&] { fs::create_directories(app / ".update"); fs::remove(app / ".update" / "ready"); fs::create_symlink("99.0.0", app / ".update" / "ready"); };
         // install_idle_applies: the job stages (--version), then quinced applies at once (--apply): nothing runs.
         // During the apply and after it, until quinced restarts, a macOS start is refused (C2).
+        // N1: during the apply, setup (begin, repair) and every job route (serial or not) answer 409 too.
         std::string start_err_during_apply;
-        on_apply = [&] { start_err_during_apply = start_error(); };
+        int begin_during_apply = 0, repair_during_apply = 0, job_during_apply = 0;
+        std::string begin_error;
+        on_apply = [&] {
+            start_err_during_apply = start_error();
+            auto b = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
+            begin_during_apply = b.status;
+            begin_error = nlohmann::json::parse(b.body, nullptr, false).value("error", "");
+            repair_during_apply = router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), "{}")).status;
+            job_during_apply = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}")).status;   // a serial job
+        };
         auto in = install();
         CHECK(in.status == 202);
         auto job = wait_job(in);
@@ -295,6 +307,8 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
               job.at("result").at("staged") == false);
         CHECK(runs() == (std::vector<std::vector<std::string>>{{"--version", "99.0.0"}, {"--apply"}}));
         CHECK(start_err_during_apply.find("Quince is updating") != std::string::npos);
+        CHECK(begin_during_apply == 409 && begin_error == "Quince is updating, try again in a minute." && !provisioner.busy());
+        CHECK(repair_during_apply == 409 && job_during_apply == 409);
         CHECK(start_error().find("Quince is updating") != std::string::npos);
         auto vm_start = router.dispatch(req("POST", "/api/vm/start", with(H, json_ct), "{}"));
         CHECK(vm_start.status == 409 && nlohmann::json::parse(vm_start.body).at("error") == "Quince is updating, try again in a minute.");
@@ -307,27 +321,46 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(job.at("result").at("ok") == true && job.at("result").at("staged") == true && job.at("result").at("applied") == false);
         CHECK(runs().back() == (std::vector<std::string>{"--version", "99.0.0"}));
         CHECK(status().at("staged") == true);
-        CHECK(!wsm::runtime::apply_staged_update(ctx) && runs().back().at(0) == "--version");   // still runs
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");   // still runs
+        // N4: while macOS runs, a held start check never refuses: it is already running.
+        {
+            const auto toml = runtime.current().vm_dir() / "vm.toml";   // an installed runtime, so its QEMU counts as up
+            const bool had = fs::exists(toml);
+            if (!had) std::ofstream(toml) << "";
+            ctx.runtime.block_starts("Quince is updating, try again in a minute.");
+            std::string e;
+            const bool ok = ctx.runtime.ensure_running(e);
+            CHECK(ok && e.find("Quince is updating") == std::string::npos);
+            ctx.runtime.block_starts("");
+            if (!had) fs::remove(toml);
+        }
         macos_runs(false);
         CHECK(start_error().find("Quince is updating") == std::string::npos);   // a refused apply lifts the block
         // apply_refused_while_a_job_runs: another job (an install, a storage move...) holds the apply off.
         std::atomic<bool> hold{true};
         const auto other = ctx.jobs.start("other", [&] { while (hold) std::this_thread::sleep_for(5ms); return nlohmann::json{{"ok", true}}; });
-        CHECK(other != 0 && !wsm::runtime::apply_staged_update(ctx) && runs().back().at(0) == "--version");
+        CHECK(other != 0 && wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");
         hold = false;
         for (int i = 0; i < 100 && ctx.jobs.running("other"); ++i) std::this_thread::sleep_for(10ms);
-        // a failed apply lifts the block; then a good one applies the staged version.
+        // N1: a serial job (storage move, disk resize, an instance job) holds it off as well.
+        hold = true;
+        const auto serial = ctx.jobs.start("other-serial", [&] { while (hold) std::this_thread::sleep_for(5ms); return nlohmann::json{{"ok", true}}; }, true);
+        CHECK(serial != 0 && wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");
+        hold = false;
+        for (int i = 0; i < 100 && ctx.jobs.running("other-serial"); ++i) std::this_thread::sleep_for(10ms);
+        // a failed apply lifts the block and says so; then a good one applies the staged version.
         apply_rc = 1;
-        CHECK(!wsm::runtime::apply_staged_update(ctx) && runs().back() == std::vector<std::string>{"--apply"});
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Failed && runs().back() == std::vector<std::string>{"--apply"});
         CHECK(start_error().find("Quince is updating") == std::string::npos);
         apply_rc = 0;
-        CHECK(wsm::runtime::apply_staged_update(ctx) && runs().back() == std::vector<std::string>{"--apply"});
+        stage_again();
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Applied && runs().back() == std::vector<std::string>{"--apply"});
         ctx.runtime.block_starts("");
-        CHECK(status().at("staged") == false && !wsm::runtime::apply_staged_update(ctx));   // nothing staged: nothing run
+        CHECK(status().at("staged") == false && wsm::runtime::apply_staged_update(ctx) == ApplyResult::None);   // nothing staged: nothing run
         fs::create_directories(app / ".update");
         fs::create_symlink("../../x", app / ".update" / "ready");
         auto n = runs().size();
-        CHECK(!wsm::runtime::apply_staged_update(ctx) && runs().size() == n);   // never a path from the link
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::None && runs().size() == n);   // never a path from the link
         fs::remove(app / ".update" / "ready");
         // one_update_at_a_time (C1): a second install while the first job runs answers 409.
         std::atomic<bool> stage_hold{true};
@@ -341,6 +374,13 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         job = wait_job(first);
         on_stage = nullptr;
         ctx.runtime.block_starts("");
+        // N2: the stage verified but --apply failed: a failure, and no stage left to promise.
+        apply_rc = 1;
+        job = wait_job(install());
+        CHECK(job.at("result").at("ok") == false && job.at("result").at("staged") == false &&
+              job.at("result").at("error").get<std::string>().find("couldn't be put in place") != std::string::npos);
+        CHECK(start_error().find("Quince is updating") == std::string::npos);
+        apply_rc = 0;
         // a failed stage: nothing applied
         stage_rc = 1;
         n = runs().size();

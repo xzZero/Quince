@@ -174,8 +174,12 @@ mkdir -p "$H/.local/share/applications"
 printf '[Desktop Entry]\nX-Quince-Bundle=com.a\n' >"$H/.local/share/applications/quince.com.a.desktop"
 printf '[Desktop Entry]\nX-Quince-Bundle=quince-install\n' >"$H/.local/share/applications/quince-install.desktop"
 printf '[Desktop Entry]\nName=foreign\n' >"$H/.local/share/applications/quince.foreign.desktop"
+# uninstall_removes_updater_files (N3): the previous version, the stage and the lock go too; the app dir with them.
+AD=$H/.local/share/quince/app; echo prev >"$AD/Quince.AppImage.prev"; mkdir -p "$AD/.update/0.3.0"; echo x >"$AD/.update/0.3.0/f"
+ln -sfn 0.3.0 "$AD/.update/ready"; : >"$AD/.update.lock"
 : >"$t/syslog"; out=$(ar -- uninstall); code=$?
 [[ $code == 0 ]] || fail "uninstall exit $code: $out"
+[[ ! -e $AD/Quince.AppImage.prev && ! -e $AD/.update && ! -e $AD/.update.lock && ! -e $AD ]] || fail "uninstall left updater files: $(ls -A "$AD" 2>/dev/null)"
 [[ -e $H/.local/share/quince/vms/x ]] || fail "uninstall removed data"
 [[ $(readlink "$H/.local/bin/quince") == /elsewhere ]] || fail "foreign link removed"
 [[ ! -e $H/.local/bin/quince-manager && ! -e $DEST && ! -e $U && ! -e $H/.local/share/applications/io.github.xzzero.Quince.desktop && ! -e $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail "uninstall left files"

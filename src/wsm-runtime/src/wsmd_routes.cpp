@@ -447,25 +447,36 @@ bool write_update_state(const WsmdContext& ctx, const json& st) {
 
 } // namespace
 
-bool apply_staged_update(WsmdContext& ctx) {
+ApplyResult apply_staged_update(WsmdContext& ctx) {
     static std::mutex mu;   // the install job and quinced's 10-minute loop
     std::lock_guard<std::mutex> lock(mu);
     const auto img = installed_appimage(ctx);
     std::error_code ec;
     const auto v = img.empty() ? std::filesystem::path() : std::filesystem::read_symlink(img.parent_path() / ".update" / "ready", ec);
-    if (ec || v.empty() || !is_valid_version(v.string())) return false;
-    // C2: macOS starts are held from here until quinced restarts; the checks below run under the hold, so a Mac app
-    // that started meanwhile, or any other job, keeps the update staged instead of being killed by the restart.
-    ctx.runtime.block_starts(kUpdatingText);
-    const bool idle = !wsm::runtime::running_instance(ctx.root) && !ctx.jobs.any_running_except("update") &&
-                      !ctx.installer.busy() && !ctx.provisioner.busy();
-    if (!idle || (ctx.run_updater ? ctx.run_updater({"--apply"}) : run_updater_default(ctx, {"--apply"})) != 0) {
-        ctx.runtime.block_starts("");
-        return false;
+    if (ec || v.empty() || !is_valid_version(v.string())) return ApplyResult::None;
+    if (wsm::runtime::running_instance(ctx.root)) return ApplyResult::Held;   // N4: no hold at all while macOS runs
+    const auto release = [&ctx](ApplyResult r) { ctx.runtime.block_starts(""); return r; };
+    // C2, N1: under update_gate, hold macOS starts (and so every job route and setup), check that nothing runs, and
+    // register the apply as a serial job: nothing can begin between the check and the restart.
+    auto rc = std::make_shared<std::atomic<int>>(-1);
+    uint64_t id = 0;
+    {
+        std::lock_guard<std::mutex> gate(ctx.update_gate);
+        ctx.runtime.block_starts(kUpdatingText);
+        const bool idle = !wsm::runtime::running_instance(ctx.root) && !ctx.jobs.any_running_except("update") &&
+                          !ctx.installer.busy() && !ctx.provisioner.busy();
+        if (!idle) return release(ApplyResult::Held);
+        id = ctx.jobs.start("update-apply", [&ctx, rc] {
+            *rc = ctx.run_updater ? ctx.run_updater({"--apply"}) : run_updater_default(ctx, {"--apply"});
+            return json{{"ok", *rc == 0}};
+        }, true);
     }
+    if (id == 0) return release(ApplyResult::Held);   // a serial job got in first
+    while (ctx.jobs.running("update-apply")) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (rc->load() != 0) return release(ApplyResult::Failed);
     // The AppRun verb asked systemd to restart quinced; a quinced outside the unit is not restarted, so lift the hold later.
     std::thread([&rt = ctx.runtime] { std::this_thread::sleep_for(std::chrono::minutes(2)); rt.block_starts(""); }).detach();
-    return true;
+    return ApplyResult::Applied;
 }
 
 json check_for_update(WsmdContext& ctx, bool force) {
@@ -682,6 +693,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     r.add({"POST", "/api/setup/begin", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
+        // Auto-update: setup starts QEMU itself; never while an update is applied (held to the start, see update_gate).
+        std::lock_guard<std::mutex> gate(ctx.update_gate);
+        if (const auto why = ctx.runtime.start_block(); !why.empty()) return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
         if (ctx.jobs.serial_busy()) return busy_response();   // never beside a VM job (L-106)
         if (auto w = move_wait()) return *w;
         if (ctx.runtime.reims_ctl_state() == "missing")   // TD-07: checked at wsmacd startup
@@ -730,6 +744,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     r.add({"POST", "/api/setup/repair", [&ctx, move_wait](const HttpRequest& req, const json& j) {
         HttpResponse resp;
+        // Auto-update: setup starts QEMU itself; never while an update is applied (held to the start, see update_gate).
+        std::lock_guard<std::mutex> gate(ctx.update_gate);
+        if (const auto why = ctx.runtime.start_block(); !why.empty()) return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
         if (ctx.jobs.serial_busy()) return busy_response();
         if (auto w = move_wait()) return *w;   // I1: it starts macOS itself
         // Re-runs macOS's first-boot setup for WSM (account, key, auto-login, sudo) on an
@@ -858,8 +875,14 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const uint64_t id = ctx.jobs.start("update", [&ctx, v] {
             const int rc = ctx.run_updater ? ctx.run_updater({"--version", v}) : run_updater_default(ctx, {"--version", v});
             if (rc != 0) return json{{"ok", false}, {"error", "Quince " + v + " wasn't installed: the download or its check failed. Nothing was changed."}};
-            const bool applied = apply_staged_update(ctx);
-            return json{{"ok", true}, {"version", v}, {"applied", applied}, {"staged", !applied}};
+            const auto r = apply_staged_update(ctx);
+            if (r == ApplyResult::Applied) return json{{"ok", true}, {"version", v}, {"applied", true}, {"staged", false}};
+            if (r == ApplyResult::Held) return json{{"ok", true}, {"version", v}, {"applied", false}, {"staged", true}};
+            // N2: --apply failed (AppRun drops a stage that no longer verifies): say so, and whether anything is left.
+            std::error_code e2;
+            const bool left = std::filesystem::is_symlink(installed_appimage(ctx).parent_path() / ".update" / "ready", e2);
+            return json{{"ok", false}, {"version", v}, {"applied", false}, {"staged", left},
+                        {"error", "Quince " + v + " was downloaded and checked, but it couldn't be put in place. Nothing was changed."}};
         });
         return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});
     }, kDefault, true, false});

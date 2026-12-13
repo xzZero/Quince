@@ -164,7 +164,10 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return true;
     };
     auto st = status();
-    if (err = start_block(); !err.empty()) return false;   // auto-update: a swap and restart are on their way
+    // Auto-update: a swap and restart are on their way. It holds only a new start (N4): a running macOS is not stopped by it.
+    if (st.state != RtState::Running && st.state != RtState::Starting) {
+        if (err = start_block(); !err.empty()) return false;
+    }
     if (err = instance_dir_conflict(current()); !err.empty()) return false;   // L-810: reims-ctl would start another folder
     if (st.state == RtState::NotInstalled) { err = "The macOS runtime isn't installed."; return false; }
     // Setup drives the runtime itself (stops, boots Recovery, restarts): never start it alongside
