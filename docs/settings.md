@@ -168,7 +168,7 @@ The switch only controls access from this computer. Remote Login in macOS always
 | Diagnostic report | Settings > Developer | Saves logs with your user name and file paths removed (job), then "Show in folder" opens the report's folder. |
 | Repair | Settings > Developer | Reinstalls the macOS runtime. Files in the shared folders are kept. |
 | Open quince.conf | Settings > Developer | Opens your `quince.conf` in the default editor (creating it with a comment header when it is missing). Settings also shows the file's path and its warnings. |
-| About | Settings > About | Quince's version (from `GET /api/health`), its licences, "Quince is not affiliated with Apple", and "Quince has no updater: update it with your package". |
+| About | Settings > About | Quince's version (from `GET /api/health`), its licences, "Quince is not affiliated with Apple", and "Quince checks for updates daily (Settings › General)". |
 
 ## Experimental
 

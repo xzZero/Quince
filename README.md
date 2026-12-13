@@ -168,8 +168,15 @@ Quince has no terminal app of its own. There are three ways to get a macOS shell
 
 ## Update and uninstall
 
-- **Update:** download the new AppImage and run `install` again. Your macOS and its data are kept. There is no
-  automatic updater.
+- **Updates:** Quince checks GitHub once a day for a newer release and the Manager shows "Quince X.Y.Z is
+  available" with **Update**, **Later** and **What's new**. From a terminal: `quince --update` installs it,
+  `quince --update --check` only reports, and `quince --update --rollback` goes back to the version before.
+  Quince installs an update only when the owner's signature on its `SHA256SUMS` verifies against the release key
+  built into Quince and the AppImage matches its checksum; otherwise nothing changes. While macOS runs, the update
+  waits and applies when macOS next shuts down, so open Mac apps are never closed. Your macOS and its data are
+  kept. The check is one request to `api.github.com` with the User-Agent `Quince/<version>`, nothing else; turn it
+  off in Settings › General or with `quince --config set update.check off`. You can still update by hand: download
+  the new AppImage, check it as in [Install](#install), and run `install` again.
 - **Uninstall:** `./Quince-<version>-x86_64.AppImage uninstall` removes Quince and keeps your macOS machines.
   `uninstall --purge` deletes them too.
 
