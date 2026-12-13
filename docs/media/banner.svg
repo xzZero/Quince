@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="t">
+  <title id="t">Quince: macOS apps in their own windows on your Linux desktop</title>
+  <defs>
+    <!-- Dusk sky: deep indigo through plum to a warm quince-orange horizon. -->
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1A1446"/>
+      <stop offset="0.45" stop-color="#4A1D63"/>
+      <stop offset="0.8" stop-color="#B03A5B"/>
+      <stop offset="1" stop-color="#F08A3C"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFD37A" stop-opacity="0.75"/>
+      <stop offset="0.55" stop-color="#F08A3C" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#F08A3C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="name" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF4D6"/>
+      <stop offset="1" stop-color="#FFC861"/>
+    </linearGradient>
+    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1280" height="340" rx="28"/></clipPath>
+    <clipPath id="tile"><rect x="32" y="32" width="448" height="448" rx="112"/></clipPath>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#12082E" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="340" fill="url(#sky)"/>
+    <!-- stars -->
+    <g fill="#FFFFFF">
+      <circle cx="420" cy="38" r="1.6" opacity="0.7"/><circle cx="530" cy="70" r="1.1" opacity="0.5"/>
+      <circle cx="660" cy="30" r="1.4" opacity="0.6"/><circle cx="760" cy="58" r="1" opacity="0.45"/>
+      <circle cx="350" cy="300" r="1.2" opacity="0.35"/><circle cx="60" cy="40" r="1.3" opacity="0.5"/>
+      <circle cx="880" cy="24" r="1.2" opacity="0.4"/><circle cx="230" cy="20" r="1" opacity="0.5"/>
+    </g>
+    <!-- glow behind the logo -->
+    <circle cx="208" cy="170" r="190" fill="url(#sun)"/>
+    <!-- app windows floating on the right, a nod to Mac apps on the Linux desktop -->
+    <g transform="rotate(-8 1080 170) translate(60 -10)">
+      <rect x="930" y="70" width="230" height="150" rx="16" fill="url(#win)" stroke="#FFFFFF" stroke-opacity="0.25"/>
+      <rect x="930" y="70" width="230" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.12"/>
+      <g><circle cx="948" cy="83" r="5" fill="#FF6159"/><circle cx="966" cy="83" r="5" fill="#FFBD2E"/><circle cx="984" cy="83" r="5" fill="#28C941"/></g>
+    </g>
+    <g transform="rotate(6 1110 230) translate(50 10)">
+      <rect x="1010" y="170" width="210" height="130" rx="16" fill="url(#win)" stroke="#FFFFFF" stroke-opacity="0.22"/>
+      <rect x="1010" y="170" width="210" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.1"/>
+      <g><circle cx="1027" cy="182" r="4.5" fill="#FF6159"/><circle cx="1043" cy="182" r="4.5" fill="#FFBD2E"/><circle cx="1059" cy="182" r="4.5" fill="#28C941"/></g>
+    </g>
+    <!-- horizon line -->
+    <rect x="0" y="322" width="1280" height="18" fill="#12082E" opacity="0.35"/>
+  </g>
+
+  <!-- assets/icons/quince.svg, scaled to 224 px -->
+  <g transform="translate(82 46) scale(0.4375)" filter="url(#shadow)">
+    <g clip-path="url(#tile)">
+      <rect x="32" y="32" width="448" height="448" fill="#FBE8B0"/>
+      <circle cx="256" cy="300" r="128" fill="#E8A33A"/>
+      <path d="M256 176 C256 150 262 132 274 118" fill="none" stroke="#6B4E1F" stroke-width="14" stroke-linecap="round"/>
+      <path d="M272 126 C298 98 340 94 362 110 C342 136 300 142 272 126 Z" fill="#5F7012"/>
+      <rect x="32" y="300" width="448" height="180" fill="#26292E"/>
+      <g fill="#3A3E45">
+        <rect x="72" y="336" width="104" height="64" rx="12"/>
+        <rect x="204" y="336" width="104" height="64" rx="12"/>
+        <rect x="336" y="336" width="104" height="64" rx="12"/>
+      </g>
+      <g fill="#E8C547">
+        <rect x="72" y="336" width="104" height="14" rx="7"/>
+        <rect x="204" y="336" width="104" height="14" rx="7"/>
+        <rect x="336" y="336" width="104" height="14" rx="7"/>
+      </g>
+    </g>
+  </g>
+
+  <g font-family="Inter, 'Segoe UI', Ubuntu, Cantarell, 'Helvetica Neue', Arial, sans-serif">
+    <text x="364" y="168" font-size="112" font-weight="800" fill="url(#name)" letter-spacing="-3">Quince</text>
+    <text x="368" y="222" font-size="27" font-weight="500" fill="#FFFFFF" fill-opacity="0.92">macOS apps in their own windows on your Linux desktop</text>
+    <g font-size="19" font-weight="600" fill="#FFF4D6">
+      <rect x="368" y="246" width="136" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.14"/>
+      <text x="436" y="271" text-anchor="middle">QEMU / KVM</text>
+      <rect x="516" y="246" width="160" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.14"/>
+      <text x="596" y="271" text-anchor="middle">Metal on Tahoe</text>
+      <rect x="688" y="246" width="180" height="38" rx="19" fill="#FFFFFF" fill-opacity="0.14"/>
+      <text x="778" y="271" text-anchor="middle">GNOME Wayland</text>
+    </g>
+  </g>
+</svg>
