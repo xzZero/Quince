@@ -925,6 +925,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                     {"keyboard.translateShortcuts", cfg.keyboard.translate_shortcuts},
                     {"keyboard.captureSystemKeys", cfg.keyboard.capture_system_keys},
                     {"input.scrollDirection", cfg.scroll_natural ? "natural" : "traditional"},
+                    {"update.check", cfg.update_check_daily ? "daily" : "off"},
+                    {"update.channel", cfg.update_prerelease ? "prerelease" : "stable"},
                     {"experimental.textInput", cfg.experimental.text_input},
                     {"experimental.horizontalScroll", cfg.experimental.horizontal_scroll},
                     {"experimental.quietWatcher", cfg.experimental.quiet_watcher},

@@ -180,6 +180,24 @@ int main() {
     CHECK(wsmac_config_value_error("input.scrollDirection", "traditional").empty());
     CHECK(!wsmac_config_value_error("input.scrollDirection", "Natural").empty());
 
+    // Auto-update (0.3.0) [update]: check = daily (default) | off, channel = stable (default) | prerelease; settable.
+    CHECK(d.update_check_daily && !d.update_prerelease);
+    {
+        const auto u = wsm::runtime::parse_wsmac_config("[update]\ncheck = off\nchannel = prerelease\n");
+        CHECK(!u.update_check_daily && u.update_prerelease && u.warnings.empty());
+        const auto back = wsm::runtime::parse_wsmac_config("[update]\ncheck = daily\nchannel = stable\n");
+        CHECK(back.update_check_daily && !back.update_prerelease && back.warnings.empty());
+        const auto bad = wsm::runtime::parse_wsmac_config("[update]\ncheck = weekly\nchannel = beta\n");
+        CHECK(bad.update_check_daily && !bad.update_prerelease && bad.warnings.size() == 2);
+        CHECK(has_warning(bad.warnings, "update.check: 'weekly' is not daily or off"));
+        CHECK(has_warning(bad.warnings, "update.channel: 'beta' is not stable or prerelease"));
+    }
+    CHECK(wsm::runtime::find_settable_key("update.check") && wsm::runtime::find_settable_key("update.check")->now);
+    CHECK(wsm::runtime::find_settable_key("update.channel") && wsm::runtime::find_settable_key("update.channel")->now);
+    CHECK(wsmac_config_value_error("update.check", "off").empty());   // quince --config set update.check off
+    CHECK(wsmac_config_value_error("update.channel", "prerelease").empty());
+    CHECK(!wsmac_config_value_error("update.check", "Off").empty());
+
     // KB-1 [keyboard]: preset, per-key overrides, translateShortcuts, captureSystemKeys.
     {
         using wsm::runtime::MacKey;
