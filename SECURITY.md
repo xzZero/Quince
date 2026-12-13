@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.2.x   | Yes       |
-| < 0.2   | No        |
+| 1.0.x   | Yes       |
+| < 1.0   | No: update (0.3.x updates itself) |
 
 Security fixes target the latest Quince release. Update before checking
 whether an issue remains reproducible. Older versions do not have a separate
