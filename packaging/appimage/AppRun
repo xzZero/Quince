@@ -211,11 +211,17 @@ keyring=$APPDIR/usr/share/quince/release-key.gpg
 release_dl=https://github.com/xzZero/Quince/releases/download
 valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; }
 version_of() { "$1" --version 2>/dev/null </dev/null | sed -n 's/^Quince version: //p' | head -n1; }
-fetch() {   # fetch <url> <file> <user agent>: https only (redirects too), bounded
-  local ua=$3
-  if command -v curl >/dev/null; then curl -fsSL --proto =https --proto-redir =https --connect-timeout 20 --max-time 1800 -A "$ua" -o "$2" "$1"
-  elif command -v wget >/dev/null; then wget -q --https-only --timeout=20 -U "$ua" -O "$2" "$1"
-  else echo "quince: update needs curl or wget" >&2; return 1; fi
+# fetch <url> <file> <user agent>: curl only (wget cannot limit where a redirect goes), https only, at most 3
+# redirects, and the download must end where it began or on GitHub's file host (*.githubusercontent.com).
+fetch() {
+  local eff host
+  command -v curl >/dev/null || { echo "quince: update needs curl (wget cannot limit where a download is redirected); install curl" >&2; return 1; }
+  eff=$(curl -fsSL --proto =https --proto-redir =https --max-redirs 3 --connect-timeout 20 --max-time 1800 -A "$3" \
+        -w '%{url_effective}' -o "$2" "$1") || return 1
+  host=${eff#https://}; host=${host%%[/?#]*}
+  if [[ $eff != "$1" && ! ( $eff == https://* && $host =~ ^[a-z0-9-]+([.][a-z0-9-]+)*[.]githubusercontent[.]com$ ) ]]; then
+    rm -f -- "$2"; echo "quince: update: the download was redirected to another host ($host); refused" >&2; return 1
+  fi
 }
 # verify_update <dir> <v>: the signature, then the AppImage's own checksum line, then its reported version.
 verify_update() {

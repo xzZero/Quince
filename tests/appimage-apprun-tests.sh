@@ -206,11 +206,14 @@ mkrel() {   # mkrel <ver> [<version it reports>]: the release files for <ver>
 }
 cat >"$t/bin/curl" <<'CU'
 #!/bin/bash
-out= url=; while (( $# )); do case $1 in -o) out=$2; shift ;; -A) echo "$2" >"$T/ua" ;; https://*) url=$1 ;; esac; shift; done
+echo "$*" >"$T/curlargs"
+out= url= w=; while (( $# )); do case $1 in -o) out=$2; shift ;; -A) echo "$2" >"$T/ua" ;; -w) w=$2; shift ;; https://*) url=$1 ;; esac; shift; done
 echo "$url" >>"$T/curllog"
 [[ -n ${CURL_FAIL:-} && $url == *"$CURL_FAIL" ]] && { printf part >"$out"; exit 23; }
 [[ $url == https://github.com/xzZero/Quince/releases/download/v*/* && -f $T/rel/${url##*/} ]] || exit 22
 cp "$T/rel/${url##*/}" "$out"
+# -w '%{url_effective}': where the download ended after redirects (CURL_EFFECTIVE stands in for GitHub's file host)
+if [[ $w == '%{url_effective}' ]]; then printf '%s' "${CURL_EFFECTIVE:-$url}"; fi
 CU
 printf '#!/bin/sh\necho "$*" >>"$T/gpgvlog"\n[ -z "${GPGV_FAIL:-}" ]\n' >"$t/bin/gpgv"; chmod +x "$t/bin/curl" "$t/bin/gpgv"
 same_dest() { [[ $(cat "$DEST") == "$1" && ! -e $UD/$2 ]] || fail "$3: installed copy changed or $UD/$2 left: $(ls -A "$UD" 2>/dev/null)"; }
@@ -239,8 +242,17 @@ ar CURL_FAIL=x86_64.AppImage -- update --version 0.3.0 >/dev/null; code=$?
 # update-version-check: a verified file that is not Quince <v> is refused
 mkrel 0.3.0 0.2.9; ar -- update --version 0.3.0 >/dev/null; code=$?
 [[ $code == 1 ]] || fail "update-version-check: exit $code"; same_dest old 0.3.0 update-version-check
-# update-swaps-keeps-prev: the old file is kept as .prev, the unit restarted (only if it runs: try-restart)
-mkrel 0.3.0; : >"$t/syslog"; : >"$t/curllog"; out=$(ar -- update --version 0.3.0); code=$?
+# update-redirect-host: https only, at most 3 redirects, and the download must end on GitHub's file host (or not move)
+mkrel 0.3.0
+for eff in https://evil.example/x "https://evil.example/a.githubusercontent.com/x" "https://u@objects.githubusercontent.com.evil.example/x" \
+           "http://objects.githubusercontent.com/x" "https://githubusercontent.com/x"; do
+  out=$(ar CURL_EFFECTIVE="$eff" -- update --version 0.3.0); code=$?
+  [[ $code == 1 ]] || fail "update-redirect-host $eff: exit $code"; has "$out" "redirected" update-redirect-msg; same_dest old 0.3.0 "update-redirect-host $eff"
+done
+has "$(cat "$t/curlargs")" "--proto =https --proto-redir =https --max-redirs 3" update-curl-limits
+# update-swaps-keeps-prev: the old file is kept as .prev, the unit restarted (only if it runs: try-restart); here the
+# download ends on GitHub's file host, as a real one does
+mkrel 0.3.0; : >"$t/syslog"; : >"$t/curllog"; out=$(ar CURL_EFFECTIVE=https://release-assets.githubusercontent.com/github-production-release-asset/1/x -- update --version 0.3.0); code=$?
 [[ $code == 0 && $(cat "$DEST.prev") == old && $(cmp "$DEST" "$R/Quince-0.3.0-x86_64.AppImage" && echo same) == same && -x $DEST ]] || fail "update-swaps: exit $code: $out"
 grep -q -- "--no-block try-restart quinced.service" "$t/syslog" || fail "update-swaps: no restart: $(cat "$t/syslog")"
 [[ ! -e $UD/0.3.0 && $(grep -c . "$t/curllog") == 3 ]] || fail "update-swaps: work dir left or $(grep -c . "$t/curllog") downloads"
