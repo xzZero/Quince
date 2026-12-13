@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <istream>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -118,6 +120,32 @@ inline std::map<std::string, double> setup_phase_seconds(std::istream& provision
         out[lines[i].state] += static_cast<double>(b - a);
     }
     return out;
+}
+
+// The guest's 1-minute load from `sysctl -n vm.loadavg` ("{ 1.23 1.10 0.98 }"), -1 when unknown.
+// The text may hold the quince CLI's own stderr lines (they share the pipe), so the first line
+// that parses wins.
+inline double parse_guest_load(const std::string& text) {
+    std::istringstream in(text);
+    double a = -1;
+    for (std::string line; std::getline(in, line);)
+        if (std::sscanf(line.c_str(), " { %lf", &a) == 1) return a;
+    return -1;
+}
+
+// --settle (P5-bench README, "the guest settled"): wait at least min_s, then until the guest's
+// 1-minute load < threshold, polling every poll_s, at most max(min_s, max_s) in all. An unknown
+// load (-1) is not settled. min_s <= 0: no wait. Returns the seconds waited (env.settle_wait_s).
+template <class Now, class Sleep, class Load>
+double settle_wait(double min_s, double max_s, double threshold, double poll_s, Now now, Sleep sleep_s, Load load) {
+    if (min_s <= 0) return 0;
+    const double t0 = now();
+    sleep_s(min_s);
+    for (;;) {
+        const double l = load(), t = now() - t0;
+        if ((l >= 0 && l < threshold) || t >= max_s) return t;
+        sleep_s(std::min(poll_s, max_s - t));
+    }
 }
 
 } // namespace wsmac::bench

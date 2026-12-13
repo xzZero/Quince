@@ -74,6 +74,35 @@ int main() {
     CHECK(!qemu_pid_matches("/w/bin/qemu-system-x86_64 (deleted)", "/w/bin/qemu-system-x86_64"));
     CHECK(!qemu_pid_matches("/usr/bin/qemu-system-x86_64", "/w/bin/qemu-system-x86_64"));
     CHECK(!qemu_pid_matches("", ""));
+
+    // guest_load_survives_cli_notice: the CLI's stderr shares the pipe with sysctl's stdout.
+    CHECK(parse_guest_load("{ 1.23 1.10 0.98 }\n") == 1.23);
+    CHECK(parse_guest_load("quince: /home/u/x is not in a shared folder; starting in ~\n{ 0.75 1.10 0.98 }\n") == 0.75);
+    CHECK(parse_guest_load("quince: not running\n") == -1);
+    CHECK(parse_guest_load("") == -1);
+
+    // settle_waits_min_then_load_then_cap: a fake clock; each load sample is one 10 s poll later.
+    {
+        double t = 0;
+        std::vector<double> loads;
+        size_t i = 0;
+        auto run = [&](double min_s, double max_s) {
+            t = 0; i = 0;
+            return settle_wait(min_s, max_s, 1.5, 10, [&] { return t; }, [&](double s) { t += s; },
+                               [&] { return i < loads.size() ? loads[i++] : loads.back(); });
+        };
+        loads = {1.0};
+        CHECK(run(300, 600) == 300);                 // settled already: the minimum still holds
+        loads = {2.0, 1.8, 1.4};
+        CHECK(run(300, 600) == 320);                 // waits on past the minimum until load < 1.5
+        loads = {3.0};
+        CHECK(run(300, 600) == 600);                 // never settles: capped
+        loads = {-1};
+        CHECK(run(300, 600) == 600);                 // an unknown load is not "settled"
+        loads = {3.0};
+        CHECK(run(0, 600) == 0 && i == 0);           // --settle 0 (default): no wait, no guest call
+        CHECK(run(700, 600) == 700);                 // a minimum above the cap: the minimum wins
+    }
     std::cout << "wsmac_bench_tests passed\n";
     return 0;
 }
