@@ -1,31 +1,200 @@
-# Quince
+<p align="center">
+  <img src="docs/media/banner.svg" alt="Quince: macOS apps in their own windows on your Linux desktop" width="100%">
+</p>
 
-**Status: pre-alpha, not released.** There is no installer, no download and no supported build yet. Expect breakage.
+<p align="center">
+  <a href="https://github.com/xzZero/Quince/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/xzZero/Quince?include_prereleases&label=release&color=E8A33A"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5F7012"></a>
+  <img alt="Platform: Linux x86_64" src="https://img.shields.io/badge/platform-Linux%20x86__64-26292E">
+  <img alt="Guests: macOS Tahoe, Sequoia, Sonoma" src="https://img.shields.io/badge/macOS-Tahoe%20%C2%B7%20Sequoia%20%C2%B7%20Sonoma-3A3E45">
+</p>
 
-Quince runs macOS in a KVM virtual machine on a Linux desktop, and shows macOS apps in their own Linux windows. It is a fork of WSMac (private fork of WSM), itself a fork of [WSM](https://github.com/mxhm11cr/WSM) (Windows Subsystem for macOS), ported from Windows to a Linux host. It uses QEMU with the reims-vgpu GPU stack.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#first-start">First start</a> ·
+  <a href="#using-quince">Using Quince</a> ·
+  <a href="#command-line">Command line</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="docs/limitations.md">Known limits</a>
+</p>
+
+Quince runs macOS in a KVM virtual machine on your Linux desktop and shows each macOS app in **its own Linux
+window**, next to your Linux apps. Mac apps get launchers in the GNOME app grid, share your clipboard and folders,
+and on macOS Tahoe draw with Metal through the reims GPU. A `quince` command runs anything in macOS from your Linux
+terminal, Xcode builds included.
+
+Quince does not include macOS: setup downloads it from Apple. It is **not affiliated with, authorized by or endorsed
+by Apple Inc.** Read [docs/LEGAL.md](docs/LEGAL.md) before you install.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/screens/setup.png" alt="Quince setup: the welcome step"><br><sub><b>Setup.</b> A few minutes once, then Mac apps just open.</sub></td>
+    <td width="50%"><img src="docs/media/screens/library.png" alt="The Quince Manager library with Safari, TextEdit and App Store"><br><sub><b>Your Mac apps.</b> Click one and it opens in its own window.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/screens/settings-resources.png" alt="Settings: memory, CPU cores and graphics mode"><br><sub><b>Resources.</b> Memory, cores and graphics for macOS.</sub></td>
+    <td width="50%"><img src="docs/media/screens/settings-appearance.png" alt="Settings: theme, style, accent colour and Mac app size"><br><sub><b>Appearance.</b> Light or dark, styles and accent colours.</sub></td>
+  </tr>
+</table>
+
+## Features
+
+- **Mac apps in Linux windows.** Each Mac app opens in its own GNOME window, with launchers in the app grid you can
+  pin to the dash.
+- **Metal on Tahoe.** macOS Tahoe 26 draws with Metal through the reims GPU. Sequoia 15 and Sonoma 14 run on a
+  simpler display without Metal.
+- **The Manager.** A library of your Mac apps, macOS setup, settings and several macOS instances, in one window.
+- **The `quince` command.** Runs macOS commands from Linux, like `wsl.exe` on Windows: shells, scripts, `xcodebuild`.
+- **Shared folders and clipboard.** Linux folders show up in macOS. Text copies both ways, and you can drag files
+  onto a Mac window.
+- **Instances.** Snapshots, clones, export and import of whole macOS machines.
+- **One file.** A single AppImage, no root after one-time host setup.
+
+## Requirements
+
+- A 64-bit Intel or AMD PC with hardware virtualisation (KVM): `/dev/kvm` exists and you are in the `kvm` group.
+- **Ubuntu 24.04 or newer** (glibc 2.39), on a **GNOME Wayland** session for Mac windows. Choose "Ubuntu on Wayland"
+  at the login screen; NVIDIA laptops start Xorg by default. On Xorg the Manager and command line still work.
+- 16 GB of RAM or more is comfortable, and enough free disk for the macOS download and its disk. Setup checks the
+  space first and tells you how much it needs.
+- These packages:
+
+  ```bash
+  sudo apt install libwebkitgtk-6.0-4 libadwaita-1-0 libvulkan1 libxkbcommon0 libusb-1.0-0 openssh-client
+  ```
+
+- A host with an AMD GPU needs Linux 7.2 or later.
+
+## Install
+
+1. Download `Quince-<version>-x86_64.AppImage` and `SHA256SUMS-<version>.txt` from the
+   [latest release](https://github.com/xzZero/Quince/releases).
+2. Check the download:
+
+   ```bash
+   sha256sum -c SHA256SUMS-<version>.txt --ignore-missing
+   ```
+
+3. Install it for your user:
+
+   ```bash
+   chmod +x Quince-<version>-x86_64.AppImage
+   ./Quince-<version>-x86_64.AppImage install
+   ```
+
+   This copies the AppImage into your home folder, adds the `quince` command to `~/.local/bin`, adds Quince to
+   the app grid and sets up the `quinced` background service.
+
+4. Check the host:
+
+   ```bash
+   quince check
+   ```
+
+   It lists anything still missing, such as a package or the `kvm` group.
+
+No FUSE on your system? Use `./Quince-<version>-x86_64.AppImage --appimage-extract-and-run install`.
+
+## First start
+
+1. Open **Quince** from the app grid.
+2. Pick a macOS version (Tahoe is recommended) and accept Apple's licence. Quince downloads macOS from Apple and
+   installs it. This takes a while; you can leave it running.
+3. When setup finishes, the Manager shows your Mac apps. Click one to open it in its own window.
+
+Prefer the terminal? `quince --install --accept-license` installs macOS Tahoe without the setup window.
+
+## Using Quince
+
+**Open Mac apps.** Click an app in the Manager, or find it in the GNOME app grid and pin it to the dash. The first
+app after macOS starts can take up to a minute to appear.
+
+**Install Mac apps.** Click **Install app** in the Manager, or drop a `.dmg`, `.pkg`, `.zip` or `.app` onto it, or
+double-click one in Files. The app lands in the app grid and opens in its own window.
+
+**Share files.** Add Linux folders in **Settings › Storage › Shared folders**. They appear in macOS; drag files from Files onto
+a Mac window to hand them to the app.
+
+**Clipboard.** Copy text in Linux and paste it in macOS, and the other way round.
+
+**Settings.** Open **Settings** in the Manager for memory, cores, disk size, shared folders, keyboard, mouse (scroll
+direction included) and USB devices. Every setting also works from the terminal, see
+[docs/settings.md](docs/settings.md):
+
+```bash
+quince --config set input.scrollDirection natural
+quince --set-resources --memory 12G --cpus 6 --restart
+```
+
+**Stop macOS.** macOS keeps running in the background when you close Mac windows. Shut it down with
+`quince --shutdown`.
+
+## Command line
+
+```bash
+quince                         # a macOS login shell
+quince sw_vers                 # run one command in macOS
+quince --cd ~/project make     # run in a Linux folder shared with macOS
+quince --status                # is macOS running?
+quince --list -v               # your macOS instances
+quince --devtools --accept-license   # Xcode Command Line Tools and MacPorts
+quince xcodebuild -scheme App build  # build with Xcode from Linux
+quince --shutdown              # shut macOS down
+```
+
+`quince --help` lists everything: instances, snapshots, clones, export and import, disk and storage moves,
+keychains for code signing, and Xcode installs.
+
+### A macOS terminal
+
+Quince has no terminal app of its own. There are three ways to get a macOS shell:
+
+- **Your Linux terminal.** Type `quince` in GNOME Terminal or any other terminal. Colours, resizing and Ctrl+C
+  work as in a local shell.
+- **The Quince shell launcher.** Run `quince --integrate` once. It adds **Quince (macOS shell)** to the app grid,
+  which opens your desktop's terminal with a macOS shell, and an ssh entry, so `ssh quince-guest` and tools that use
+  ssh (such as VS Code Remote-SSH) reach macOS. `quince --integrate --remove` takes both away. The launcher is
+  tested on GNOME only.
+- **macOS Terminal.** Open **System Apps › Terminal** in the Manager. It opens in its own window, like any Mac app.
+
+## Update and uninstall
+
+- **Update:** download the new AppImage and run `install` again. Your macOS and its data are kept. There is no
+  automatic updater.
+- **Uninstall:** `./Quince-<version>-x86_64.AppImage uninstall` removes Quince and keeps your macOS machines.
+  `uninstall --purge` deletes them too.
+
+## Troubleshooting
+
+- **`quince check`** names missing packages, permissions and host problems.
+- **Save a diagnostic report** with `quince --export-diagnostics`. It writes an archive to `~/Downloads` with the
+  logs and setup state. Passwords and keys are never included. Attach it when you report a problem.
+- **No Mac windows?** Make sure you are on a GNOME Wayland session (`echo $XDG_SESSION_TYPE` prints `wayland`).
+- **The service stops when you log out.** Keep it running with `loginctl enable-linger $USER`.
+- Known problems and workarounds: [docs/limitations.md](docs/limitations.md). Release notes:
+  [docs/release](docs/release).
+
+## Status
+
+Quince is young. Expect bugs, and keep backups of anything in macOS you cannot lose. The iOS Simulator is
+experimental and not usable yet. Experimental features are off by default; the release notes say how to try them.
 
 ## Credit
 
-Quince is built on WSMac and on WSM by its author, mxhm11cr, and WSM contributors. WSM is licensed under Apache-2.0. Upstream is <https://github.com/mxhm11cr/WSM>. Quince is not affiliated with or endorsed by the WSM project, the WSMac project, or their authors. See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## Goals
-
-- macOS app windows as separate windows on the Linux desktop (planned).
-- A `quince` command line that works like `wsl.exe`, including Xcode command-line builds (planned).
-- Runs on a normal user account; root only for one-time setup.
-
-Non-goals: shipping a macOS image (macOS is always downloaded from Apple during setup), macOS newer than Tahoe, GPU compute, mirrored networking, an updater.
-
-The code in this repository is still mostly the Windows code base. The Linux port is in progress; open limits are listed in [docs/limitations.md](docs/limitations.md).
-
-## Legal
-
-macOS is not included and is never redistributed by Quince. You are responsible for complying with Apple's license. See [docs/LEGAL.md](docs/LEGAL.md) (draft, pending owner review).
+Quince is a port of WSMac to Linux, itself a fork of [WSM](https://github.com/mxhm11cr/WSM) (Windows Subsystem for
+macOS) by mxhm11cr and the WSM contributors, licensed under Apache-2.0. Quince is not affiliated with or endorsed by
+the WSM or WSMac projects or their authors. It uses QEMU and the reims-vgpu GPU stack. See [NOTICE](NOTICE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing, support and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). These files are inherited from WSM and may still refer to upstream; they are being reviewed.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), [SECURITY.md](SECURITY.md) and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-Original WSM, WSMac and Quince code and documentation: [Apache-2.0](LICENSE), unless a file states otherwise. Third-party components keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). macOS, Apple, Linux and other names are trademarks of their owners; see [docs/LEGAL.md](docs/LEGAL.md).
+Quince, WSMac and WSM code and documentation: [Apache-2.0](LICENSE), unless a file says otherwise. Third-party
+components keep their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). macOS and Apple are
+trademarks of Apple Inc.; see [docs/LEGAL.md](docs/LEGAL.md).

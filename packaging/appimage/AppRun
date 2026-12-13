@@ -208,6 +208,8 @@ run_tool() {   # exec: no fork, no wrapper left behind
 }
 
 name=$(basename "${ARGV0:-$0}")
+# `quince check` is the host check the install docs name; a guest command called check is `quince -- check`.
+if [[ $name == quince && $# == 1 && $1 == check ]]; then do_check; exit $?; fi
 if run_tool "$name" "$@"; then :; fi   # unreachable on success (exec)
 case $name in quince|quinced|quince-manager|quince-launch|quince-debug) exit 1 ;; esac
 if (( $# == 0 )); then exec "$APPDIR/usr/bin/quince-manager"; fi
