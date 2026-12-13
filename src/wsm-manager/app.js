@@ -485,7 +485,7 @@ document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) h
 // One page per area, like WSL Settings. Each page lists the words search matches and what it
 // reads when it opens; nothing else is fetched.
 const PAGES = [
-  { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory open dmg pkg file associations", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshFileAssoc()] },
+  { id: "general", title: "General", words: "runtime sleep shut down start at login startup clipboard idle free memory open dmg pkg file associations update updates check pre-release beta", refresh: () => [refreshAutoStart(), refreshClipboard(), refreshIdleShutdown(), refreshFileAssoc(), refreshWsmacConfig()] },
   { id: "appearance", title: "Appearance", words: "theme style dark light high contrast accent colour color mac app size scale scaling", refresh: () => [refreshTheme(), refreshUiScale()] },
   { id: "keyboard", title: "Keyboard", words: "keyboard keys layout mac windows style ctrl control command alt option win windows key caps lock shortcuts alt+tab test mouse wheel scroll direction natural traditional", refresh: () => [refreshWsmacConfig()] },
   { id: "network", title: "Network", words: "localhost forwarding ports not to forward exclude excludeports proxy server bypass wsmacconfig", refresh: () => [refreshWsmacConfig()] },
@@ -1009,8 +1009,57 @@ function versionBadge(name, version, graphics) {
 }
 const NO_METAL = "This macOS version runs without Metal acceleration: Mac apps open and draw, more slowly, and apps that need Metal may not start.";
 
+// ---------- updates (0.3.0) ----------
+// quinced checks GitHub daily; the bar shows its answer (GET /api/update/status never sends anything). Update runs
+// the install job, which verifies the owner's signature and the SHA-256 before anything changes. "Later" hides the
+// bar until another version (localStorage).
+const UPDATE_DISMISSED = "quince-update-dismissed";
+function updateBarState(st, dismissed) {
+  if (!st || typeof st !== "object") return "hidden";
+  if (st.staged === true) return "staged";
+  if (st.available !== true || !st.latest || st.latest === dismissed) return "hidden";
+  return st.is_signed === true ? "available" : "unsigned";
+}
+let updateStatus = null;
+function dismissedUpdate() { try { return localStorage.getItem(UPDATE_DISMISSED); } catch { return null; } }
+function renderUpdate(st = updateStatus) {
+  const kind = updateBarState(st, dismissedUpdate());
+  $("update-bar").hidden = kind === "hidden";
+  if (kind === "hidden") return;
+  const v = st.latest;
+  $("update-text").textContent = kind === "staged" ? `${v ? "Quince " + v : "The update"} is ready. Applies when macOS next shuts down.`
+    : kind === "unsigned" ? `Quince ${v} is available. It isn't signed, so Quince won't install it: download it from the release page.`
+    : `Quince ${v} is available.`;
+  if (st.page_url) $("update-notes").setAttribute("href", st.page_url);
+  $("update-notes").hidden = !st.page_url;
+  $("update-now").hidden = kind !== "available";
+  $("update-later").hidden = kind === "staged";
+}
+async function refreshUpdate() {
+  try { updateStatus = await api("/api/update/status"); } catch { return; }
+  renderUpdate();
+}
+$("update-later").onclick = () => {
+  try { localStorage.setItem(UPDATE_DISMISSED, updateStatus && updateStatus.latest || ""); } catch {}
+  renderUpdate();
+};
+$("update-now").onclick = async () => {
+  const b = $("update-now"), v = updateStatus && updateStatus.latest;
+  b.disabled = true;
+  $("update-text").textContent = `Downloading and verifying Quince ${v}…`;
+  let r; try { r = await apiJob("/api/update/install", {}); } catch { r = null; }
+  b.disabled = false;
+  if (r && r.ok && r.staged) { updateStatus = { ...updateStatus, staged: true }; renderUpdate(); return; }
+  if (r && r.ok) { $("update-text").textContent = `Quince ${v} is installed. Quince restarts with it.`; b.hidden = true; return; }
+  toast((r && r.error) || "Quince couldn't install the update. Nothing was changed.", "bad");
+  renderUpdate();
+};
+// Settings > General: [update] check (daily | off) and channel (stable | prerelease), saved like any quince.conf key.
+bindSwitch("cfg-update-check", refreshWsmacConfig, (on) => saveConfig("update.check", on ? "daily" : "off"), "Couldn't save the setting.");
+bindSwitch("cfg-update-prerelease", refreshWsmacConfig, (on) => saveConfig("update.channel", on ? "prerelease" : "stable"), "Couldn't save the setting.");
+
 // ---------- About ----------
-// Quince has no updater (spec 2 non-goal): the package manager updates it. The version is quinced's.
+// The version is quinced's.
 async function refreshAbout() {
   let h; try { h = await api("/api/health"); } catch { return; }
   $("about").textContent = h && h.version ? `Quince ${h.version}` : "Quince";
@@ -1138,6 +1187,8 @@ async function refreshWsmacConfig() {
     err.appendChild(use);
   }
   refreshKeyboard(r);
+  setSwitch($("cfg-update-check"), r.values["update.check"] !== "off");
+  setSwitch($("cfg-update-prerelease"), r.values["update.channel"] === "prerelease");
   $("scroll-direction").value = r.values["input.scrollDirection"] || "traditional";
   $("cfg-graphics").value = r.values["runtime.graphics"] || "reims-vgpu";
   if (r.applies) setBadge("cfg-graphics-badge", r.applies["runtime.graphics"]);
@@ -1719,6 +1770,8 @@ refreshRuntime();
 pollInstall();
 checkStorage();
 setInterval(refreshRuntime, 2500);
+refreshUpdate();
+setInterval(refreshUpdate, 60000);   // a local read: quinced's daily check fills it
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
 setInterval(refreshApps, 10000);
 

@@ -578,6 +578,10 @@ body.dropping .drop { opacity: 1; }
 .quit-row { margin-top: 0; max-width: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .quit-actions { display: flex; gap: 8px; flex: none; }
 #quit-hint { margin: 0; color: var(--ink-3); font-size: 12.5px; }
+.update-bar { margin: 8px 36px 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.update-bar[hidden] { display: none; }
+.update-bar #update-text { flex: 1 1 240px; }
+.update-actions { display: flex; gap: 8px; flex: none; }
 @keyframes shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
 
 /* ---------- small windows ---------- */
