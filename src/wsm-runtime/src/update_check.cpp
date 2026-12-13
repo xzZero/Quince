@@ -88,6 +88,7 @@ std::optional<UpdateInfo> pick_update(const nlohmann::json& releases, std::strin
         const auto& t = tag->get_ref<const std::string&>();
         if (t.size() < 2 || t[0] != 'v' || !is_valid_version(std::string_view(t).substr(1))) continue;
         const std::string ver = t.substr(1);
+        if (!prerelease && !parse(ver)->pre.empty()) continue;   // stable: no -rc/-beta, whatever GitHub's flag says
         if (compare_versions(ver, current) <= 0 || (best && compare_versions(ver, best->version) <= 0)) continue;
         UpdateInfo u{ver, false, "https://github.com/xzZero/Quince/releases/tag/v" + ver};
         if (const auto a = r.find("assets"); a != r.end() && a->is_array())

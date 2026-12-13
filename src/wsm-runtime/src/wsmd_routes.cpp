@@ -371,6 +371,7 @@ std::vector<std::pair<std::string, std::string>> update_proxy_env(WsmdContext& c
 }
 
 // curl, else wget, into a file under the data root (no pipe to fill), 20 s, no redirect: only api.github.com answers.
+// -q / --no-config: the user's ~/.curlrc or ~/.wgetrc never changes what is sent or where.
 // The body is capped at 8 MiB; a redirect's body is no release list, so the check reports an error.
 int fetch_default(WsmdContext& ctx, const std::string& url, std::string* body) {
     namespace fs = std::filesystem;
@@ -379,9 +380,9 @@ int fetch_default(WsmdContext& ctx, const std::string& url, std::string* body) {
     std::vector<std::string> argv;
     std::error_code ec;
     if (fs::exists("/usr/bin/curl", ec))
-        argv = {"/usr/bin/curl", "-fsS", "--proto", "=https", "--max-time", "20", "-A", ua, "-o", tmp, url};   // no redirect followed
+        argv = {"/usr/bin/curl", "-q", "-fsS", "--proto", "=https", "--max-time", "20", "-A", ua, "-o", tmp, url};   // no redirect followed
     else if (fs::exists("/usr/bin/wget", ec))
-        argv = {"/usr/bin/wget", "-q", "--https-only", "--max-redirect=0", "--tries=1", "--timeout=20", "-U", ua, "-O", tmp, url};
+        argv = {"/usr/bin/wget", "--no-config", "-q", "--https-only", "--max-redirect=0", "--tries=1", "--timeout=20", "-U", ua, "-O", tmp, url};
     else return -1;
     SpawnOptions o;
     o.env = update_proxy_env(ctx);

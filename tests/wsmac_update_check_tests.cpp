@@ -56,6 +56,10 @@ int pick_prerelease_only_when_asked() {
     CHECK(pick_update(rel, "0.2.0", false)->version == "0.2.1");
     CHECK(pick_update(rel, "0.2.0", true)->version == "0.3.0-beta.1");
     CHECK(!pick_update(json::array({release("0.3.0-beta.1", true)}), "0.2.0", false));
+    // A pre-release version published without GitHub's pre-release flag stays off the stable channel.
+    CHECK(pick_update(json::array({release("0.4.0-rc.1", false), release("0.3.1")}), "0.2.0", false)->version == "0.3.1");
+    CHECK(!pick_update(json::array({release("0.4.0-rc.1", false)}), "0.2.0", false));
+    CHECK(pick_update(json::array({release("0.4.0-rc.1", false)}), "0.2.0", true)->version == "0.4.0-rc.1");
     return 0;
 }
 

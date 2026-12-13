@@ -23,7 +23,8 @@ struct UpdateInfo {
     std::string page_url;     // https://github.com/xzZero/Quince/releases/tag/v<ver>
 };
 
-// The highest non-draft release above current (pre-releases only when prerelease); nullopt when none.
+// The highest non-draft release above current; nullopt when none. Without prerelease, a release GitHub flags as a
+// pre-release and a version with a pre-release part (-rc.1, -beta.2) are both skipped.
 std::optional<UpdateInfo> pick_update(const nlohmann::json& releases, std::string_view current, bool prerelease);
 
 // https://github.com/xzZero/Quince/releases/download/v<version>/<file>
