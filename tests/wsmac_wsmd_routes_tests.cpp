@@ -291,14 +291,16 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         // N1: during the apply, setup (begin, repair) and every job route (serial or not) answer 409 too.
         std::string start_err_during_apply;
         int begin_during_apply = 0, repair_during_apply = 0, job_during_apply = 0;
-        std::string begin_error;
+        std::string begin_error, job_error;
         on_apply = [&] {
             start_err_during_apply = start_error();
             auto b = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
             begin_during_apply = b.status;
             begin_error = nlohmann::json::parse(b.body, nullptr, false).value("error", "");
             repair_during_apply = router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), "{}")).status;
-            job_during_apply = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}")).status;   // a serial job
+            auto t = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}"));   // a serial job
+            job_during_apply = t.status;
+            job_error = nlohmann::json::parse(t.body, nullptr, false).value("error", "");
         };
         auto in = install();
         CHECK(in.status == 202);
@@ -308,10 +310,18 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(runs() == (std::vector<std::vector<std::string>>{{"--version", "99.0.0"}, {"--apply"}}));
         CHECK(start_err_during_apply.find("Quince is updating") != std::string::npos);
         CHECK(begin_during_apply == 409 && begin_error == "Quince is updating, try again in a minute." && !provisioner.busy());
-        CHECK(repair_during_apply == 409 && job_during_apply == 409);
+        CHECK(repair_during_apply == 409 && job_during_apply == 409 && job_error == "Quince is updating, try again in a minute.");
         CHECK(start_error().find("Quince is updating") != std::string::npos);
         auto vm_start = router.dispatch(req("POST", "/api/vm/start", with(H, json_ct), "{}"));
         CHECK(vm_start.status == 409 && nlohmann::json::parse(vm_start.body).at("error") == "Quince is updating, try again in a minute.");
+        // R1: after the apply (until quinced restarts) the storage move and the disk resize are refused too.
+        for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
+                 {"/api/settings/storage/move", R"({"destination":"/nonexistent-dest"})"},
+                 {"/api/settings/storage/move/resume", "{}"}, {"/api/settings/storage/move/rollback", "{}"},
+                 {"/api/settings/storage/cleanup", "{}"}, {"/api/settings/disk", R"({"size_gib":200})"}}) {
+            auto rr = router.dispatch(req("POST", path, with(H, json_ct), body));
+            CHECK(rr.status == 409 && nlohmann::json::parse(rr.body, nullptr, false).value("error", "") == "Quince is updating, try again in a minute.");
+        }
         ctx.runtime.block_starts("");   // the test's quinced is not restarted
         on_apply = nullptr;
         // macos_starts_during_download: the stage completes, but macOS now runs: no apply, "staged" (C2).

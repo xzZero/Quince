@@ -46,7 +46,15 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
         p.insert(p.end(), extra.begin(), extra.end());
         ctx.share.set_protected_paths(std::move(p));
     };
-    const auto serial_controlled = [&ctx](const char* kind, std::function<json(JobControl&)> work) {
+    // Auto-update: like as_job, nothing starts while an update is applied (the restart would end it); the check and
+    // the start run under update_gate.
+    const auto updating = [&ctx]() -> std::optional<HttpResponse> {
+        if (const auto why = ctx.runtime.start_block(); !why.empty()) return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
+        return std::nullopt;
+    };
+    const auto serial_controlled = [&ctx, updating](const char* kind, std::function<json(JobControl&)> work) {
+        std::lock_guard<std::mutex> gate(ctx.update_gate);
+        if (auto u = updating()) return *u;
         if (ctx.provisioner.busy()) return busy_response();
         const auto id = ctx.jobs.start_controlled(kind, std::move(work), true);
         if (id == 0) return busy_response();
@@ -110,7 +118,8 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
         if (s.empty()) return wsm::http::json_response(200, json{{"ok", false}, {"cancelled", true}});
         return start_move(fs::path(s));
     });
-    r.add({"POST", "/api/settings/storage/move", [refuse, start_move, pick_then_move, running_here](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/storage/move", [updating, refuse, start_move, pick_then_move, running_here](const HttpRequest& req, const json& j) {
+        if (auto u = updating()) return *u;
         // D1: a location per instance and external drives come later, as these optional fields.
         if (j.contains("instance") || j.contains("allow_removable")) return refuse(400, "Not supported yet.");
         if (!j.contains("destination")) {
@@ -121,7 +130,8 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
         return start_move(fs::path(j["destination"].get<std::string>()));
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/storage/move/resume", [&ctx, refuse, protect, serial_controlled, running_here](const HttpRequest&, const json&) {
+    r.add({"POST", "/api/settings/storage/move/resume", [&ctx, updating, refuse, protect, serial_controlled, running_here](const HttpRequest&, const json&) {
+        if (auto u = updating()) return *u;
         const fs::path root(ctx.root);
         const auto jn = read_move_journal(root);
         if (!jn || jn->at("state") == "switched") return refuse(409, "There is no unfinished storage move.");
@@ -132,14 +142,16 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
         });
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/storage/move/rollback", [&ctx, refuse, serial_controlled](const HttpRequest&, const json&) {
+    r.add({"POST", "/api/settings/storage/move/rollback", [&ctx, updating, refuse, serial_controlled](const HttpRequest&, const json&) {
+        if (auto u = updating()) return *u;
         const auto jn = read_move_journal(fs::path(ctx.root));
         if (!jn || (jn->at("state") != "copying" && jn->at("state") != "copied" && jn->at("state") != "switching"))
             return refuse(409, "Only a move that has not switched to the new location can be rolled back.");
         return serial_controlled("storage-move", [&ctx](JobControl&) { return rollback_move(fs::path(ctx.root)); });
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/settings/storage/cleanup", [&ctx, refuse, serial_controlled](const HttpRequest&, const json&) {
+    r.add({"POST", "/api/settings/storage/cleanup", [&ctx, updating, refuse, serial_controlled](const HttpRequest&, const json&) {
+        if (auto u = updating()) return *u;
         const auto jn = read_move_journal(fs::path(ctx.root));
         if (!jn || jn->at("state") != "switched") return refuse(409, "There is no old copy to delete.");
         if (!jn->value("proven", false)) return refuse(409, "Start macOS once from the new location first.");
@@ -174,7 +186,9 @@ void register_storage_routes(wsm::http::ApiRouter& r, WsmdContext& ctx, GuestCom
             {"grow_failed", fs::exists(vm.vm_dir() / "disk-grow-failed", ec)}});
     }, 30s, false, false});
 
-    r.add({"POST", "/api/settings/disk", [&ctx, refuse, selected_disk, drive_free, running_here, move_wait](const HttpRequest&, const json& j) {
+    r.add({"POST", "/api/settings/disk", [&ctx, updating, refuse, selected_disk, drive_free, running_here, move_wait](const HttpRequest&, const json& j) {
+        std::lock_guard<std::mutex> gate(ctx.update_gate);   // held to the job's start, like as_job
+        if (auto u = updating()) return *u;
         if (auto w = move_wait()) return *w;
         if (!j.contains("size_gib") || !j["size_gib"].is_number_integer() || j["size_gib"].get<long long>() <= 0 ||
             j["size_gib"].get<long long>() > (1ll << 26))
