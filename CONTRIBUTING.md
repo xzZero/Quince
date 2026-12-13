@@ -5,11 +5,30 @@ working installations matters more than merging changes quickly.
 
 ## Before starting
 
-Search existing issues and PRs. Discuss substantial architecture, setup, runtime,
+Search existing [issues](https://github.com/xzZero/Quince/issues) and
+[pull requests](https://github.com/xzZero/Quince/pulls), and check
+[docs/limitations.md](docs/limitations.md) for known limits. Discuss substantial architecture, setup, runtime,
 dependency or user-experience changes in an issue first. Keep each PR focused,
 explain the trigger and resulting behavior, and identify its related issue.
 Use the issue forms for bugs and requests; report vulnerabilities through
 [SECURITY.md](SECURITY.md), not a public issue.
+
+## Build and test
+
+Quince builds on Ubuntu 24.04 (x86_64). Install the build tools the CI uses:
+
+```bash
+sudo apt install cmake ninja-build libwayland-dev libxkbcommon-dev wayland-protocols zlib1g-dev \
+  libwebkitgtk-6.0-dev libadwaita-1-dev libgtk-4-dev openssh-client
+```
+
+Then build and run the tests:
+
+```bash
+cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+Running macOS needs KVM (`/dev/kvm` and the `kvm` group); see the requirements in [README.md](README.md).
 
 ## Real Quince testing is required for behavioral changes
 
@@ -36,9 +55,11 @@ Provide:
 
 Use an isolated test installation and preserve working data. Never erase a user's
 runtime to make a test pass. Attach relevant logs/screenshots or concise results,
-reviewed for sensitive information. Setup reports benefit greatly from
-`journalctl --user -u quinced` output and any installer screen capture (ZIP it if necessary).
-Runtime/app reports should include `uname -r`, `ls -l /dev/kvm` and the service journal.
+reviewed for sensitive information. Attach the archive from
+`quince --export-diagnostics` and the output of `quince check`; setup reports
+also benefit from `journalctl --user -u quinced` output and any installer screen
+capture (ZIP it if necessary). Runtime/app reports should include `uname -r`,
+`ls -l /dev/kvm` and the service journal.
 
 Documentation-only changes do not need a full macOS setup. Explain that scope
 and validate links, examples and rendering. Maintainers decide the appropriate
@@ -63,7 +84,9 @@ based solely on checked boxes or a green build.
 
 Original Quince code is Apache-2.0 unless stated otherwise. Submit contributions
 under the same terms for the original code you contribute; you retain your
-copyright. Existing upstream code keeps its own license.
+copyright. Existing upstream code keeps its own license: Quince is a port of
+WSMac, itself a fork of [WSM](https://github.com/mxhm11cr/WSM) by mxhm11cr and the
+WSM contributors (see [NOTICE](NOTICE)).
 
 For borrowed or adapted code, identify its source URL, version/commit, license,
 copyright holder and modifications. Preserve notices and update
