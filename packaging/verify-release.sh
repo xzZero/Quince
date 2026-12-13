@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verifies a downloaded draft release (P8 V1; WSMac's verify-release.ps1 on Linux). Decision 8: no signing, SHA256SUMS only.
+# Verifies a downloaded draft release (P8 V1; WSMac's verify-release.ps1 on Linux). SHA256SUMS, and the owner's
+# SHA256SUMS-<v>.txt.asc when it is already uploaded (D-7; the updater installs only signed releases).
 #   packaging/verify-release.sh --dir <asset folder> --tag v<version> --excludelist <AppImage project excludelist>
 # The excludelist is pkg2appimage's (build-appimage.sh pins its SHA-256 and names the URL); with excludelist.local
 # it says which libraries the host must provide.
@@ -35,7 +36,7 @@ done_check() { # NAME: print the verdict for the reasons collected, then reset t
 }
 h() { sha256sum -- "$1" | cut -d' ' -f1; }
 missing=()
-for x in readelf jq tar xz sha256sum od find grep sort; do command -v "$x" >/dev/null || missing+=("$x"); done
+for x in readelf jq tar xz sha256sum od find grep sort gpg; do command -v "$x" >/dev/null || missing+=("$x"); done
 if (( ${#missing[@]} )); then echo "FAIL tools"; echo "  missing: ${missing[*]}"; exit 1; fi
 # ubuntu-sources.lock lines: "soname binpkg srcpkg version url sha256" (sha256 = of the .dsc). Missing, empty or malformed fails closed.
 lk_so=() lk_bin=() lk_src=() lk_ver=() lk_sha=() lock_err=
@@ -74,7 +75,7 @@ check_checksums() {
   for n in "${want[@]}"; do [[ " ${seen[*]:-} " == *" $n "* ]] || no "$sums does not list $n"; done
   while IFS= read -r -d '' f; do
     n=${f##*/}
-    [[ $n == "$app" || $n == "$bun" || $n == "$sums" ]] || no "unexpected asset $n"
+    [[ $n == "$app" || $n == "$bun" || $n == "$sums" || $n == "$sums.asc" ]] || no "unexpected asset $n"
   done < <(find "$dir" -mindepth 1 -print0)
 }
 check_checksums; done_check checksums
@@ -306,15 +307,33 @@ check_glibc() {
 }
 check_glibc; done_check glibc
 
-# --- no updater
+# --- updater (auto-update, 0.3.0): no zsync or AppImage update information; the keyring gpgv uses holds exactly the
+# release key; every release URL in Quince's own files is on the two hosts the updater may use.
+release_fpr=F3C6D46E8E9350E05D8F7C4C6E480CC9AD6FDAF8
 check_updater() {
-  local f
+  local f k=$tree/usr/share/quince/release-key.gpg fprs url
   while IFS= read -r -d '' f; do no "update asset ${f##*/}"; done < <(find "$dir" -mindepth 1 -iname '*.zsync' -print0)
   (( have_tree )) || { no "no tree"; return; }
   [[ -f $work/runtime ]] && upd_info "$work/runtime"
   for f in "${elfs[@]}"; do
     grep -aqiE 'releases/latest|AppImageUpdate|gh-releases-zsync' -- "$f" && no "${f#"$tree"/}: update URL string"
   done
+  if [[ -f $k && ! -L $k ]]; then
+    mkdir -m 0700 "$work/gnupg"
+    # The fingerprint of each primary key (the fpr line after each pub line); exactly one, the release key.
+    fprs=$(gpg --homedir "$work/gnupg" --batch --with-colons --show-keys -- "$k" 2>/dev/null | awk -F: '$1 == "pub" { p = 1; next } $1 == "fpr" && p { print $10; p = 0 }')
+    [[ $fprs == "$release_fpr" ]] || no "usr/share/quince/release-key.gpg: fingerprint is not $release_fpr (or more than one key)"
+  else
+    no "usr/share/quince/release-key.gpg is missing: the updater could verify nothing"
+  fi
+  for f in "$tree/AppRun" "$tree"/usr/bin/*; do
+    [[ -f $f ]] || continue
+    # A Quince release URL (up to its last "releases") or any GitHub API URL; other projects' downloads (MacPorts) are not updates.
+    while IFS= read -r url; do
+      case $url in https://api.github.com/repos/xzZero/Quince/releases|https://github.com/xzZero/Quince/releases) ;;
+        *) no "${f#"$tree"/}: update URL on another host or repository" ; break ;; esac
+    done < <(grep -aoiE 'https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*quince[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*releases|https?://api[.]github[.]com[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*' -- "$f")
+  done
 }
-check_updater; done_check "no updater"
+check_updater; done_check updater
 exit "$rc"

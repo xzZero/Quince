@@ -82,6 +82,9 @@ expect() { # name, rc, needle
 [[ $(grep -cE '^RUNTIME_SHA256=[0-9a-f]{64}$' "$root/packaging/build-appimage.sh") == 1 ]] || fail "no single RUNTIME_SHA256=<64hex> line"
 
 SOURCES=$t/nope expect no_bundle 1 "source bundle"
+# Auto-update: the release key gpgv uses must be built in; a missing one stops the build.
+QUINCE_RELEASE_KEY=$t/nope expect no_release_key 1 "release key"
+[[ ! -e $st ]] || fail "no_release_key: a stage exists"
 [[ ! -e $st ]] || fail "no_bundle: a stage exists"
 mkdir -p "$t/nosrc"; SOURCES=$t/nosrc expect no_sources_txt 1 "SOURCES.txt"
 VER=0.3.0 expect bad_version 1 "version"
@@ -115,6 +118,8 @@ for p in AppRun quince.desktop quince.png usr/bin/quince usr/bin/quinced usr/bin
   [[ -e $st/$p ]] || fail "dry_ok: stage lacks $p"
 done
 [[ -x $st/AppRun ]] || fail "dry_ok: AppRun not executable"
+# appimage_release_keyring: the dearmored packaging/release-key.asc, so gpgv reads it as a keyring.
+cmp -s "$st/usr/share/quince/release-key.gpg" <(gpg --batch --dearmor <"$root/packaging/release-key.asc") || fail "dry_ok: release-key.gpg is not the dearmored release key"
 # appimage_no_excluded_libs, and the walk: libbaz (through libfoo) is bundled, libonlyvk (only through libvulkan) is not.
 for l in libfoo.so.1 libbaz.so.1; do [[ -f $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l not staged"; done
 for l in libc.so.6 libvulkan.so.1 libonlyvk.so.1; do [[ ! -e $st/usr/lib/quince/runtime/lib/$l ]] || fail "appimage_no_excluded_libs: $l staged"; done
