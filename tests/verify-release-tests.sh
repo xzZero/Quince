@@ -7,7 +7,14 @@ shift; RB=("$@")   # built quince, quinced, quince-debug (CTest passes them)
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 t=${TMPDIR:-$HOME/Working_2/.quince-dev/tmp}/verify-release.$$; rm -rf "$t"; mkdir -p "$t"
-trap 'rm -rf "$t"' EXIT
+# The .asc cases need a key that signs the case's own SHA256SUMS: a throwaway one made here (the fixture key in
+# tests/fixtures/update has no secret part). Its agent is stopped and its home deleted with $t.
+G=$t/gnupg; mkdir -m 700 -p "$G"
+trap 'gpgconf --homedir "$G" --kill gpg-agent 2>/dev/null; rm -rf "$t"' EXIT
+GNUPGHOME=$G gpg --batch --quiet --passphrase '' --quick-gen-key 'Quince verify-release test <test@example.invalid>' ed25519 sign never 2>/dev/null \
+  || { echo "FAIL gpg cannot make the test key"; exit 1; }
+GNUPGHOME=$G gpg --batch --armor --export >"$t/signer.asc"
+sign() { GNUPGHOME=$G gpg --batch --quiet --yes --armor --detach-sign -o "$2" "$1"; }   # sign FILE ASC
 [[ -x $root/packaging/verify-release.sh ]] || { echo "FAIL packaging/verify-release.sh missing or not executable"; exit 1; }
 h() { sha256sum "$1" | cut -d' ' -f1; }
 V=0.1.0-alpha.1
@@ -19,7 +26,7 @@ mkcase() {
   c=$t/$1; rm -rf "$c"
   mkdir -p "$c/root/packaging/patches" "$c/root/scripts" "$c/dir" "$c/tree/usr/bin" "$c/tree/usr/lib/quince/runtime/"{bin,lib} \
     "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1" "$c/b/"{archives,ubuntu-sources,patches,type2-runtime,build/packaging}
-  cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$c/root/packaging/"
+  cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$root/packaging/release-key.asc" "$c/root/packaging/"
   echo 'project(Quince VERSION 0.1.0 LANGUAGES C CXX)' >"$c/root/CMakeLists.txt"
   printf 'REIMS_REV=3731afd9b13416a24f74ec27a90b3913aef2dcc0\nQEMU_REV=4571bc5fecb039e8cfd6837e077810fbe074e11b\nM2V_REV=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699\nUTIL_REV=7867384c0ab703b4c6aae36cbbb1a35fcffc8321\n' >"$c/root/scripts/reims-pins.env"
   echo "fake type2-runtime" >"$c/dir/$APP"
@@ -124,7 +131,13 @@ mkcase foreign_api 'printf "\177ELF\0https://api.github.com/repos/other/Quince/r
 mkcase other_project 'printf "\177ELF\0https://github.com/macports/macports-base/releases/download/v2.12.7/x.pkg\0" >"$c/tree/usr/bin/u"'; expect other_project 0 "PASS updater"
 mkcase allowed_urls 'printf "\177ELF\0https://api.github.com/repos/xzZero/Quince/releases\0https://github.com/xzZero/Quince/releases/tag/v\0" >"$c/tree/usr/bin/u"; printf "#!/bin/bash\nu=https://github.com/xzZero/Quince/releases/download\n" >"$c/tree/AppRun"'
 expect allowed_urls 0 "PASS updater"
-mkcase signed : 'echo sig >"$c/dir/$SUMS.asc"'; expect signed 0 "PASS checksums"
+# SHA256SUMS-<v>.txt.asc, when uploaded, must verify (gpgv) against the checkout's packaging/release-key.asc.
+mkcase signed 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed 0 "PASS checksums"
+mkcase signed_foreign : 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed_foreign 1 "FAIL checksums" "signature does not verify"
+mkcase signed_garbage 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'echo sig >"$c/dir/$SUMS.asc"'; expect signed_garbage 1 "FAIL checksums" "signature does not verify"
+mkcase signed_other 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'echo other >"$t/other"; sign "$t/other" "$c/dir/$SUMS.asc"'
+expect signed_other 1 "FAIL checksums" "signature does not verify"
+mkcase signed_no_key 'rm "$c/root/packaging/release-key.asc"' 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed_no_key 1 "FAIL checksums" "release-key.asc"
 mkcase bad_runtime : 'echo other >"$c/dir/$APP"; ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )'; expect bad_runtime 1 "FAIL runtime"
 # appimagetool_runtime: a real-shaped runtime (ELF with .digest_md5 and .upd_info). appimagetool fills .digest_md5,
 # so the pin is compared with it zeroed; an all-zero .upd_info (several dump lines) is no update information.

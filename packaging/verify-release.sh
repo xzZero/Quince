@@ -36,7 +36,7 @@ done_check() { # NAME: print the verdict for the reasons collected, then reset t
 }
 h() { sha256sum -- "$1" | cut -d' ' -f1; }
 missing=()
-for x in readelf jq tar xz sha256sum od find grep sort gpg; do command -v "$x" >/dev/null || missing+=("$x"); done
+for x in readelf jq tar xz sha256sum od find grep sort gpg gpgv; do command -v "$x" >/dev/null || missing+=("$x"); done
 if (( ${#missing[@]} )); then echo "FAIL tools"; echo "  missing: ${missing[*]}"; exit 1; fi
 # ubuntu-sources.lock lines: "soname binpkg srcpkg version url sha256" (sha256 = of the .dsc). Missing, empty or malformed fails closed.
 lk_so=() lk_bin=() lk_src=() lk_ver=() lk_sha=() lock_err=
@@ -77,6 +77,17 @@ check_checksums() {
     n=${f##*/}
     [[ $n == "$app" || $n == "$bun" || $n == "$sums" || $n == "$sums.asc" ]] || no "unexpected asset $n"
   done < <(find "$dir" -mindepth 1 -print0)
+  # The owner's signature, when uploaded, must verify against this checkout's release key (the key the AppImage
+  # builds in): the updater refuses a release whose .asc does not.
+  if [[ -e $dir/$sums.asc || -L $dir/$sums.asc ]]; then
+    local key=$root/packaging/release-key.asc
+    if [[ ! -f $dir/$sums.asc || -L $dir/$sums.asc ]]; then no "$sums.asc is not a regular file"
+    elif [[ ! -s $key ]]; then no "packaging/release-key.asc is missing: $sums.asc cannot be checked"
+    elif ! gpg --batch --dearmor <"$key" >"$work/release-key.gpg" 2>/dev/null; then no "packaging/release-key.asc cannot be read"
+    elif ! gpgv --keyring "$work/release-key.gpg" "$dir/$sums.asc" "$dir/$sums" >/dev/null 2>&1; then
+      no "$sums.asc: the signature does not verify against packaging/release-key.asc"
+    fi
+  fi
 }
 check_checksums; done_check checksums
 
