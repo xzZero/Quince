@@ -37,6 +37,10 @@ metal2vulkan-maxwell-scratch.patch 3d251f453985cced36bb7bec3123fc8312a531aa0e291
   private memory a thread, not 16 KiB: a kernel past it keeps its arrays in the runtime's arena, and one
   still past it (Apple's astc ASTC decoder) is refused at pipeline creation instead of faulting the
   GPU with Xid 13 and losing reims' device)
+metal2vulkan-constant-tables.patch e41f3a64ae9fa99eca5e14f54db86a04f7b83fdacb4585ca13d01c276aaf2c28
+  (Quince L-343, C2: on those GPUs a kernel past 8 KiB only because its constant lookup tables are copied
+  into every thread reads them from device memory, copied there once per dispatch: Apple's astc keeps
+  3,986 bytes a thread and runs instead of being refused; other GPUs and kernels unchanged)
 reims-vgpu-use-patched-metal2vulkan.patch 765774416cd2068580786bdc1db9180431124f32b8d134120edd7f05b6666a3a
   (a Cargo [patch] in reims-vgpu to that local copy)
 The library is linked statically into qemu-system-x86_64. Built by scripts/build-qemu-reims.sh

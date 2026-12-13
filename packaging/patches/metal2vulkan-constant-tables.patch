@@ -1,0 +1,1023 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's and metal2vulkan's terms)
+Quince L-343 (C2): under the identity domains, a kernel on a device below the 16 KiB floor (a pre-Turing
+NVIDIA device, metal2vulkan-maxwell-scratch.patch) whose private memory passes that device's 8 KiB only
+with its run-time-indexed constant tables copied per thread keeps those tables in one blob in device memory:
+the artifact carries the bytes, each dispatch copies them to the parameter ring and pushes the address
+(PushField::ConstantBlobAddress), and the module reads them through a read-only PhysicalStorageBuffer place,
+contained against their length (a tile function, whose pipeline pushes no address, stays refused). Apple's
+astc kernel then keeps 3,986 bytes a thread instead of being refused. Every other kernel and device is
+unchanged (their artifacts byte-identical); the pre-Turing profile
+fingerprint takes a tag so cached 0.3.1 lowerings and refusals miss. Applies after
+metal2vulkan-maxwell-scratch.patch. Upstream adoption would bump the cache versions and the runtime-sources
+hash instead.
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 8956eb18f..ef59fb8b4 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -1801,6 +1801,7 @@ impl Parameters {
+         self.block.clear();
+         self.block.resize(interface.block_len as usize, 0);
+         self.views.clear();
++        self.blob = None;
+         self.views
+             .extend((interface.views.iter()).map(|&slot| view(slots, slot, align).0));
+         for field in &interface.fields {
+@@ -1887,6 +1888,10 @@ impl Parameters {
+                 }
+                 FieldValue::DispatchRegion => bytes[at..at + 32].copy_from_slice(region),
+                 FieldValue::PrivateArena => bytes[at..at + 8].copy_from_slice(&arena.to_le_bytes()),
++                // Quince: the address goes in once the ring holds the copy (`record_dispatch`).
++                FieldValue::ConstantBlob => {
++                    self.blob = (interface.constant_blob.clone()).map(|blob| (field.place, blob));
++                }
+                 FieldValue::StageInRegion => {
+                     if let Some(stage_in) = stage_in {
+                         bytes[at..at + 32].copy_from_slice(stage_in);
+@@ -1931,6 +1936,9 @@ struct Parameters {
+     block: Vec<u8>,
+     block_address: Option<u32>,
+     views: Vec<Descriptor>,
++    /// Quince (L-343): the kernel's constant blob and where its address goes
++    /// ([`FieldValue::ConstantBlob`]), which [`Building::record_dispatch`] copies to the ring.
++    blob: Option<(Place, Arc<[u8]>)>,
+ }
+ 
+ /// The descriptor of buffer slot `slot` of `slots` as a storage buffer of set 0 (`crate::bound`),
+@@ -2226,6 +2234,20 @@ impl Building {
+         launch: &Launch<'_>,
+     ) -> Result<(), Error> {
+         let device = &core.device;
++        // Quince (L-343): the kernel's constant blob, copied to the ring for this dispatch (the
++        // command buffer keeps the chunk until it retires), its address where the module reads
++        // it: in the window, or in the block, which is written after it.
++        if let Some((place, blob)) = &parameters.blob {
++            let address = self.write_ring(blob)?.to_le_bytes();
++            match *place {
++                Place::Push(at) => {
++                    parameters.push[at as usize..at as usize + 8].copy_from_slice(&address)
++                }
++                Place::Block(at) => {
++                    parameters.block[at as usize..at as usize + 8].copy_from_slice(&address)
++                }
++            }
++        }
+         if let Some(at) = parameters.block_address {
+             let address = self.write_ring(&parameters.block)?;
+             let at = at as usize;
+diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
+index a8e8a4014..98512b154 100644
+--- a/crates/metal2vulkan-runtime/src/error.rs
++++ b/crates/metal2vulkan-runtime/src/error.rs
+@@ -1750,6 +1750,10 @@ pub enum KernelInputKind {
+     /// An entry point whose name holds a NUL byte, which names no Vulkan entry point. Metal's
+     /// counterpart is the function's name.
+     EntryPoint,
++    /// Quince (L-343): a constant blob the kernel reads at a pushed address
++    /// (`PushField::ConstantBlobAddress`) that its stage does not carry, or that is past one chunk
++    /// of the runtime's ring. Metal's counterpart is the kernel's `constant` data.
++    ConstantBlob,
+ }
+ 
+ /// The form of a kernel's `[[stage_in]]` the runtime does not build ([`Gap::StageIn`]). Every
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index 810b53918..33fca7dac 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -754,6 +754,10 @@ pub(crate) struct Interface {
+     /// (`RuntimeFact::PrivateArena`), where its private memory passes the translator's floor: a
+     /// dispatch of it takes the runtime's arena (`crate::arena`, [`FieldValue::PrivateArena`]).
+     pub(crate) private_arena: Option<u32>,
++    /// Quince (L-343): the kernel's constant blob, zero-padded to a multiple of 16, where it reads
++    /// it at a pushed address ([`FieldValue::ConstantBlob`]): the stage's `constant_blob`, which
++    /// each dispatch copies to the ring (at most a chunk: the translator holds a blob to 64 KiB).
++    pub(crate) constant_blob: Option<Arc<[u8]>>,
+     /// The bytes of each cell of the kernel's explicit imageblock (`RuntimeFact::ImageblockSize`),
+     /// where it reaches one. Its extent is what `setImageblockWidth:height:` sets, which each
+     /// `VkPipeline` specializes (`Lengths::imageblock`).
+@@ -947,6 +951,10 @@ pub(crate) enum FieldValue {
+     /// invocation's at its index in the dispatch times the slot's bytes
+     /// (`PushField::PrivateArenaAddress`).
+     PrivateArena,
++    /// Quince (L-343): a `u64`, the address of the dispatch's copy of the kernel's constant blob
++    /// ([`Interface::constant_blob`]), written to the ring for each dispatch
++    /// (`PushField::ConstantBlobAddress`).
++    ConstantBlob,
+     /// A `u32`: the viewports the render encoder set (`setViewports:count:`, at least 1), at or
+     /// past which a vertex function's `[[viewport_array_index]]` stores `ViewportIndex` 0
+     /// (`PushField::ViewportCount`).
+@@ -1653,7 +1661,8 @@ pub(crate) fn interface(
+     // Every argument is a pushed address, a pushed resource ID or index, a specialization, or, on
+     // a device that binds a kernel's buffers, a storage buffer of set 0 with its pushed bind
+     // offset: no other descriptor but set 1's and no table the binder builds (the translator
+-    // holds a kernel's constant data in its module on this device's profile); the stage's flags
++    // holds a kernel's constant data in its module on this device's profile, or, Quince, at a
++    // pushed address, `FieldValue::ConstantBlob`); the stage's flags
+     // are its subgroups'. A `[[stage_in]]` attribute is fetched in the shader from its layout's
+     // buffer slot, at that slot's pushed address, by the pushed stage-in and dispatch regions.
+     let robust = (pipeline.dependencies.iter())
+@@ -1901,6 +1910,7 @@ pub(crate) fn interface(
+                 },
+                 (PushField::ZeroAddress, _) => FieldValue::ZeroAddress,
+                 (PushField::PrivateArenaAddress, _) => FieldValue::PrivateArena,
++                (PushField::ConstantBlobAddress, _) => FieldValue::ConstantBlob,
+                 _ => return Err(KernelInputKind::PushField),
+             };
+             fields.push(Field { place, value });
+@@ -1982,7 +1992,23 @@ pub(crate) fn interface(
+         Some(size) => size.iter().product(),
+         None => pipeline.metal_info.metal_max_total_threads_per_threadgroup,
+     };
++    // Quince: the blob a kernel reads at its pushed address, padded as the module checks it.
++    let constant_blob = match fields
++        .iter()
++        .any(|f| matches!(f.value, FieldValue::ConstantBlob))
++    {
++        false => None,
++        true => match &stage.constant_blob {
++            Some(bytes) if bytes.len() as u64 <= crate::ring::CHUNK => {
++                let mut padded = bytes.to_vec();
++                padded.resize(bytes.len().next_multiple_of(16), 0);
++                Some(Arc::from(padded))
++            }
++            _ => return Err(KernelInputKind::ConstantBlob),
++        },
++    };
+     Ok(Interface {
++        constant_blob,
+         buffers,
+         views,
+         textures,
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 88405a427..632441156 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3931,6 +3931,7 @@ fn fill_push(
+             FieldValue::DispatchRegion
+             | FieldValue::StageInRegion
+             | FieldValue::PrivateArena
++            | FieldValue::ConstantBlob
+             | FieldValue::BindOffset { .. } => {}
+         }
+     }
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index 8adae592a..2b00d158d 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -888,6 +888,7 @@ codec_enum! {
+         ConstexprSampler(f0),
+         TessellationFactorAddress,
+         PrivateArenaAddress,
++        ConstantBlobAddress,
+         SlotBounds(f0),
+         ZeroAddress,
+         FetchedColor { color, texels },
+diff --git a/crates/metal2vulkan/src/device/profile.rs b/crates/metal2vulkan/src/device/profile.rs
+index 4ad135a87..0c0420a1b 100644
+--- a/crates/metal2vulkan/src/device/profile.rs
++++ b/crates/metal2vulkan/src/device/profile.rs
+@@ -370,6 +370,12 @@ fn fingerprint_of(fields: &ProfileFields) -> Hash256 {
+     // `Hashing` never fails, and `Debug` of these plain-data types only fails when the
+     // writer does.
+     let _ = write!(h, "{:?}", fields);
++    // Quince (L-343): a device below the floor (a pre-Turing NVIDIA device) lowers a kernel past
++    // its Function storage anew (`memory::plan::MemoryPlan::blob_device`), so its lowerings and
++    // refusals cached before miss. Every other device's fingerprint is unchanged.
++    if fields.function_storage.bytes() < crate::device::function_storage::FLOOR {
++        h.0.update(b"quince/constant-blob-device\0");
++    }
+     h.0.finalize().into()
+ }
+ 
+diff --git a/crates/metal2vulkan/src/device/tests/profile.rs b/crates/metal2vulkan/src/device/tests/profile.rs
+index ae7bd774e..b0b9602f8 100644
+--- a/crates/metal2vulkan/src/device/tests/profile.rs
++++ b/crates/metal2vulkan/src/device/tests/profile.rs
+@@ -376,7 +376,7 @@ fn fingerprint_covers_every_policy_field() {
+ 
+ /// The fingerprint streams the `Debug` rendering into the hash; it must equal the hash of the
+ /// materialized rendering, so every fingerprint (and every key and cache built on one) is unchanged
+-/// by streaming.
++/// by streaming. Quince: a profile below the floor (pre-Turing NVIDIA) takes its tag after it.
+ #[test]
+ fn streamed_fingerprint_equals_the_hash_of_the_rendering() {
+     use sha2::{Digest, Sha256};
+@@ -385,6 +385,9 @@ fn streamed_fingerprint_equals_the_hash_of_the_rendering() {
+         let mut h = Sha256::new();
+         h.update(b"metal2vulkan/device-profile/v1\0");
+         h.update(format!("{:?}", dev.profile().fields()).as_bytes());
++        if dev.profile().function_storage().bytes() < crate::device::function_storage::FLOOR {
++            h.update(b"quince/constant-blob-device\0");
++        }
+         let materialized: crate::cache::Hash256 = h.finalize().into();
+         assert_eq!(dev.profile().fingerprint(), materialized, "{stem}");
+     }
+diff --git a/crates/metal2vulkan/src/lower/access/blob.rs b/crates/metal2vulkan/src/lower/access/blob.rs
+index 2a0066417..000e66ff3 100644
+--- a/crates/metal2vulkan/src/lower/access/blob.rs
++++ b/crates/metal2vulkan/src/lower/access/blob.rs
+@@ -8,7 +8,8 @@
+ //! root set share the representation, since their offsets are all blob offsets. A load is a
+ //! word-composed leaf from the blob's words (`memory::blob`): a bound blob's storage view, under
+ //! the normative check against the bound size, or under the identity domains the module's
+-//! `Private` words, checked against their length on every load.
++//! `Private` words, or (Quince) the runtime's copy at the pushed address, checked against their
++//! length on every load.
+ //!
+ //! The blob is constant: a store through a blob pointer is refused, as is a root set that mixes
+ //! the blob with a parameter slot or null (not implemented: it needs the blob's root in the
+@@ -20,7 +21,7 @@ use crate::air::ir::{CastOp, Const, Inst, InstId, InstKind, Value, ValueId};
+ use crate::error::Error;
+ use crate::lower::emit::EmitCx;
+ use crate::lower::select::SelectCx;
+-use crate::memory::blob::{BlobDecl, BlobHome, BlobUse};
++use crate::memory::blob::{BlobDecl, BlobHome, BlobUse, DeviceWords};
+ use crate::memory::contain;
+ use crate::memory::leaf::{self, k32, Leaf, WordMem, WordOps};
+ use crate::memory::plan::{ConstGlobalForm, MemoryPlan};
+@@ -154,13 +155,34 @@ pub fn use_blob(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+         Some(b) => Arc::clone(&b.bytes),
+         None => return Err(cx.invariant("a blob pointer without a blob")),
+     };
+-    let home = match super::identity(cx.profile) {
+-        true => BlobHome::Module,
+-        false => BlobHome::Bound,
++    let home = match (super::identity(cx.profile), cx.memory.blob_device) {
++        (true, false) => BlobHome::Module,
++        (true, true) => BlobHome::Device,
++        (false, _) => BlobHome::Bound,
+     };
++    // Quince: a tile function's pipeline pushes no blob address (`render_encoder::fill_push`):
++    // it keeps the refusal of private memory past the device's storage, as `local::device_arena`.
++    if home == BlobHome::Device && super::tile::is_tile(cx) {
++        let limit = crate::error::Capability::Limit {
++            limit: crate::device::VkLimit::FunctionStorageBytesPerThread,
++            required: (cx.memory.private_bytes)
++                .saturating_add(crate::memory::blob::module_bytes(bytes.len() as u64)),
++            available: cx.profile.function_storage().bytes(),
++        };
++        return Err(
++            crate::error::Unsupported::needs(crate::error::Feature::PrivateMemory, limit).into(),
++        );
++    }
+     cx.families.access.blob = Some(BlobUse { bytes, home });
+-    if home == BlobHome::Bound {
+-        cx.descriptors.storage_buffers = cx.descriptors.storage_buffers.saturating_add(1);
++    match home {
++        BlobHome::Bound => {
++            cx.descriptors.storage_buffers = cx.descriptors.storage_buffers.saturating_add(1);
++        }
++        BlobHome::Device => {
++            cx.push
++                .insert(crate::pipeline::sym::PushField::ConstantBlobAddress);
++        }
++        BlobHome::Module => {}
+     }
+     Ok(())
+ }
+@@ -300,14 +322,29 @@ pub fn load_at(
+     let Some(decl) = cx.decl.families.access.blob else {
+         return Err(cx.fail("the constant blob is not declared"));
+     };
+-    load_decl(fb, decl, leaf, off)
++    let placed = placed(cx, fb, decl)?;
++    load_decl(fb, decl, placed, leaf, off)
++}
++
++/// The pointer the function placed to the runtime's copy of declared blob `decl`
++/// ([`EmitCx::blob_words`]), `None` for a blob of another home.
++pub fn placed(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    decl: BlobDecl,
++) -> BResult<Option<SValue>> {
++    match decl {
++        BlobDecl::Device { .. } => cx.blob_words(fb).map(Some),
++        BlobDecl::Bound(_) | BlobDecl::Module(_) => Ok(None),
++    }
+ }
+ 
+-/// Load `leaf` at byte offset `off` of the declared blob `decl`, contained: a bound blob's view
+-/// and the module's words alike.
++/// Load `leaf` at byte offset `off` of the declared blob `decl`, contained: a bound blob's view,
++/// the module's words, and the runtime's copy at `placed` ([`placed`]) alike.
+ pub fn load_decl(
+     fb: &mut FunctionBuilder<'_>,
+     decl: BlobDecl,
++    placed: Option<SValue>,
+     leaf: &Leaf,
+     off: SValue,
+ ) -> BResult<SValue> {
+@@ -322,6 +359,15 @@ pub fn load_decl(
+             let size = k32(fb, words.words.saturating_mul(4))?;
+             contained(fb, &mut words, leaf, off, size)
+         }
++        BlobDecl::Device { words } => {
++            let Some(ptr) = placed else {
++                return Err(crate::spirv::error::BuildError::Dangling(
++                    crate::spirv::error::Dangling::Value(SValue::new(u32::MAX)),
++                ));
++            };
++            let size = k32(fb, words.saturating_mul(4))?;
++            contained(fb, &mut DeviceWords { ptr }, leaf, off, size)
++        }
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/access/emit.rs b/crates/metal2vulkan/src/lower/access/emit.rs
+index 16c49e4bf..8cbb0ece1 100644
+--- a/crates/metal2vulkan/src/lower/access/emit.rs
++++ b/crates/metal2vulkan/src/lower/access/emit.rs
+@@ -533,6 +533,7 @@ pub(super) fn access_at(
+         if stored.is_some() {
+             return Err(cx.fail("a store through a pointer into the constant blob"));
+         }
++        let placed = super::blob::placed(cx, fb, decl)?;
+         let root = fat_part(fb, p, 0)?;
+         let mut cases: Vec<(Vec<u32>, ArmFn<'_, ()>)> = Vec::with_capacity(prepared.len() + 1);
+         for (r, _, prep) in prepared.iter().copied() {
+@@ -543,7 +544,7 @@ pub(super) fn access_at(
+             cases.push((vec![r], arm));
+         }
+         let arm: ArmFn<'_, ()> = Box::new(move |fb, _| {
+-            let v = super::blob::load_decl(fb, decl, &leaf, m)?;
++            let v = super::blob::load_decl(fb, decl, placed, &leaf, m)?;
+             Ok(ArmEnd::FallThrough(leaf::carried(fb, &leaf, Some(v))?))
+         });
+         cases.push((vec![BLOB_ROOT], arm));
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+index a526d00f7..60650f342 100644
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -239,6 +239,9 @@ enum Invariant {
+     /// A kernel's slot of the runtime's private arena, placed as a pointer to its words
+     /// ([`EmitCx::arena_slot`]), in the function's first block.
+     ArenaSlot,
++    /// Quince: the runtime's copy of the constant blob, placed as a read-only pointer to its
++    /// words ([`EmitCx::blob_words`]), in the function's first block.
++    BlobWords,
+     /// The table word of the argument buffer's sampler of a handle, tested for a cubic filter
+     /// (`sampler::emit`'s reach test): an operation through the same handle where an earlier test
+     /// dominates it ran that test on the same sampler, so it needs none of its own.
+@@ -458,6 +461,31 @@ impl<'a> EmitCx<'a> {
+         Ok(v)
+     }
+ 
++    /// Quince (L-343): the runtime's copy of the kernel's constant blob
++    /// (`memory::blob::BlobHome::Device`), placed: a read-only `PhysicalStorageBuffer` pointer to
++    /// a runtime array of `u32` at the pushed `PushField::ConstantBlobAddress`. Made once in the
++    /// function's first block, wherever it is first asked for, as [`EmitCx::arena_slot`] is, so
++    /// it dominates every read of the blob.
++    pub(crate) fn blob_words(&mut self, fb: &mut FunctionBuilder<'_>) -> BResult<SValue> {
++        if let Some(v) = self.recall(fb, Invariant::BlobWords) {
++            return Ok(v);
++        }
++        let v = fb.in_entry_block(|fb| {
++            let address = self.push_field(fb, PushField::ConstantBlobAddress)?;
++            let u32_ = fb.module().ty(Type::Int {
++                width: 32,
++                signed: false,
++            })?;
++            let words = fb.module().ty(Type::RuntimeArray {
++                elem: u32_,
++                stride: Some(4),
++            })?;
++            fb.device_place_read_only(address, words)
++        })?;
++        self.remember_at_entry(fb, Invariant::BlobWords, v);
++        Ok(v)
++    }
++
+     /// An indexed capture form's raw index, read once where it dominates:
+     /// `stage_io::emit_draw_entry` reads it in the function's first block, which dominates every block of the function, the
+     /// merge of the restart test it then closes included.
+diff --git a/crates/metal2vulkan/src/lower/push.rs b/crates/metal2vulkan/src/lower/push.rs
+index 4a531d183..1b4997886 100644
+--- a/crates/metal2vulkan/src/lower/push.rs
++++ b/crates/metal2vulkan/src/lower/push.rs
+@@ -176,7 +176,8 @@ pub const fn shape(f: PushField) -> FieldShape {
+         | PushField::CommandRecordsAddress
+         | PushField::ReplayRegionAddress
+         | PushField::TessellationFactorAddress
+-        | PushField::PrivateArenaAddress => FieldShape::U64,
++        | PushField::PrivateArenaAddress
++        | PushField::ConstantBlobAddress => FieldShape::U64,
+         // A Metal address, low word first: the same eight bytes as a `u64`, readable without
+         // `shaderInt64`.
+         PushField::SlotGuestBase(_) => FieldShape::UVec2,
+diff --git a/crates/metal2vulkan/src/lower/select.rs b/crates/metal2vulkan/src/lower/select.rs
+index 81a055eec..5bd8070d7 100644
+--- a/crates/metal2vulkan/src/lower/select.rs
++++ b/crates/metal2vulkan/src/lower/select.rs
+@@ -1875,7 +1875,8 @@ fn identity_unsourced(f: &RuntimeFact) -> bool {
+ /// or past which a
+ /// vertex function that writes `[[render_target_array_index]]` stores `Layer` 0
+ /// (`PushField::RenderTargetArrayLength`); the address of the runtime's memory that holds a
+-/// kernel's private arena past the floor (`PushField::PrivateArenaAddress`); the draw's viewport
++/// kernel's private arena past the floor (`PushField::PrivateArenaAddress`) and (Quince) of its
++/// constant blob (`PushField::ConstantBlobAddress`); the draw's viewport
+ /// count, at or past which a vertex function that writes `[[viewport_array_index]]` stores
+ /// `ViewportIndex` 0 (`PushField::ViewportCount`); and a vertex function's indirect command buffer
+ /// execution range and command (`PushField::IndirectRange`, `PushField::IndirectSequence`,
+@@ -1927,6 +1928,7 @@ fn identity_refusal(plan: &Plan) -> Option<String> {
+                 | PushField::StencilBit
+                 | PushField::RenderTargetArrayLength
+                 | PushField::PrivateArenaAddress
++                | PushField::ConstantBlobAddress
+                 | PushField::ViewportCount
+                 | PushField::IndirectRange
+                 | PushField::IndirectSequence
+@@ -2031,7 +2033,8 @@ fn identity_refusal(plan: &Plan) -> Option<String> {
+             "state of a bound texture or sampler beyond its resource ID ({f:?})"
+         ));
+     }
+-    // The module holds the blob's words (`memory::blob`) up to its bound.
++    // The module holds the blob's words (`memory::blob`) up to its bound, as (Quince) the
++    // runtime's copy does, in one 64 KiB ring chunk.
+     if let Some(blob) = &plan.families.access.blob {
+         let bytes = blob.bytes.len() as u64;
+         if bytes > crate::memory::blob::MODULE_BYTES {
+diff --git a/crates/metal2vulkan/src/memory/blob.rs b/crates/metal2vulkan/src/memory/blob.rs
+index d89b6b9bb..57c22ef6a 100644
+--- a/crates/metal2vulkan/src/memory/blob.rs
++++ b/crates/metal2vulkan/src/memory/blob.rs
+@@ -13,7 +13,11 @@
+ //! domains, where a function binds no descriptor, the blob is the **module's**: a `Private` array
+ //! of `u32` words whose initializer is the bytes, zero-padded to 16 bytes as a bound blob is
+ //! ([`module_bytes`]), and the artifact carries none. A blob past [`MODULE_BYTES`] is refused
+-//! there, naming the constant data.
++//! there, naming the constant data. Quince (L-343): a kernel past a pre-Turing NVIDIA device's
++//! Function storage with its tables held per thread keeps its blob in the **runtime's memory**
++//! instead ([`BlobHome::Device`]): the artifact carries the bytes, each dispatch copies them,
++//! zero-padded to 16 bytes, where the kernel reads them at its pushed
++//! `PushField::ConstantBlobAddress`, and every constant it indexes at run time is in the blob.
+ //!
+ //! A pointer into the blob is its `u32` byte offset from the blob's start: a constant global's
+ //! address is its blob offset, and GEPs, casts, and `select` are integer operations (the arena
+@@ -38,6 +42,12 @@ pub enum BlobHome {
+     Bound,
+     /// The module's own `Private` words (the identity domains).
+     Module,
++    /// Quince (L-343): under the identity domains, the runtime's copy of the artifact's bytes at
++    /// the address the dispatch pushes (`PushField::ConstantBlobAddress`), read as `u32` words
++    /// through a read-only `PhysicalStorageBuffer` place: no per-thread copy. A kernel on a device
++    /// whose Function storage is below the floor, where its tables would pass it
++    /// (`memory::plan::MemoryPlan::blob_device`).
++    Device,
+ }
+ 
+ /// The blob a function reads: its bytes, and where they live. The artifact carries a bound blob's
+@@ -76,6 +86,43 @@ pub enum BlobDecl {
+     Bound(View),
+     /// The module's `Private` words.
+     Module(ModuleWords),
++    /// The runtime's copy of `words` `u32`s ([`BlobHome::Device`]); each function places its
++    /// pointer once ([`DeviceWords`]).
++    Device { words: u32 },
++}
++
++/// The runtime's copy of a blob ([`BlobHome::Device`]) as a function reads it: `ptr`, a read-only
++/// `PhysicalStorageBuffer` pointer to a runtime array of `u32` at the pushed address.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct DeviceWords {
++    pub ptr: Value,
++}
++
++/// The runtime's copy is constant: it is read, never written. A word is aligned to 4, as a
++/// `PhysicalStorageBuffer` access states.
++impl WordMem for DeviceWords {
++    fn read(&mut self, fb: &mut FunctionBuilder<'_>, word: Value) -> BResult<Value> {
++        let p = fb.access_chain(self.ptr, &[word])?;
++        let access = MemAccess {
++            aligned: Some(4),
++            ..MemAccess::default()
++        };
++        fb.load(p, access)
++    }
++
++    fn write(&mut self, _: &mut FunctionBuilder<'_>, _: Value, _: Value) -> BResult<()> {
++        Err(BuildError::Dangling(Dangling::Value(self.ptr)))
++    }
++
++    fn write_bits(
++        &mut self,
++        _: &mut FunctionBuilder<'_>,
++        _: Value,
++        _: Value,
++        _: Value,
++    ) -> BResult<()> {
++        Err(BuildError::Dangling(Dangling::Value(self.ptr)))
++    }
+ }
+ 
+ /// The module's words of a blob: a `Private` array of `words` `u32`s.
+@@ -90,6 +137,11 @@ pub fn declare(mb: &mut ModuleBuilder, stage: Stage, blob: &BlobUse) -> BResult<
+     match blob.home {
+         BlobHome::Bound => views::declare_at(mb, symbol(stage)).map(BlobDecl::Bound),
+         BlobHome::Module => declare_module(mb, &blob.bytes).map(BlobDecl::Module),
++        BlobHome::Device => {
++            let len = module_bytes(blob.bytes.len() as u64) / 4;
++            let words = u32::try_from(len).map_err(|_| BuildError::IdSpaceExhausted)?;
++            Ok(BlobDecl::Device { words })
++        }
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan/src/memory/plan.rs b/crates/metal2vulkan/src/memory/plan.rs
+index a1fb6a2ad..ab2bc85c7 100644
+--- a/crates/metal2vulkan/src/memory/plan.rs
++++ b/crates/metal2vulkan/src/memory/plan.rs
+@@ -369,6 +369,13 @@ pub struct MemoryPlan {
+     /// ([`MemoryPlan::const_global`]).
+     pub const_index: Vec<(GlobalId, u32)>,
+     pub blob: Option<ConstantBlob>,
++    /// Quince (L-343): the blob lives in the runtime's memory (`memory::blob::BlobHome::Device`),
++    /// and every constant some access indexes at run time is in it: a kernel under the identity
++    /// domains on a device whose Function storage is below the floor (a pre-Turing NVIDIA device),
++    /// whose private bytes pass that storage with its constants held per thread
++    /// ([`Planner::plan`]). Its constants then count nothing toward
++    /// [`MemoryPlan::private_bytes`].
++    pub blob_device: bool,
+     pub needs: MemNeeds,
+     /// Which allocas forward the pointers stored into them (pointer cells).
+     pub cells: CellFacts,
+@@ -777,11 +784,25 @@ impl Planner<'_> {
+         let slots = self.slots(dynamic, m)?;
+         // The unshared type size the function's typed objects may still declare.
+         let mut room = super::alloca::MAX_UNSHARED;
+-        let (const_globals, blob) = self.const_globals(&mut room, m)?;
++        let (mut const_globals, mut blob) = self.const_globals(&mut room, false, m)?;
+         let tg_arena = self.threadgroup_arena(&[], m)?;
+         let consts = (&const_globals[..], blob.as_ref());
+-        let (priv_arena, typed_allocas, fragment_values, private_bytes) =
+-            self.private_memory(&mut room, consts, m)?;
++        let (mut priv_arena, mut typed_allocas, mut fragment_values, mut private_bytes) =
++            self.private_memory(&mut room, consts, false, m)?;
++        // Quince (L-343): a kernel past a pre-Turing NVIDIA device's Function storage with its
++        // run-time-indexed constants held per thread places them again, in the blob in the
++        // runtime's memory, and its private memory with them out. Every other function, and
++        // every other device, keeps the plan above: its module is unchanged. The first placing's
++        // charges stay on the meter (shortcut: at most twice one function's constants, on these
++        // devices only; upstream would decide the home before placing once).
++        let blob_device = self.blob_to_device(&const_globals, private_bytes);
++        if blob_device {
++            room = super::alloca::MAX_UNSHARED;
++            (const_globals, blob) = self.const_globals(&mut room, true, m)?;
++            let consts = (&const_globals[..], blob.as_ref());
++            (priv_arena, typed_allocas, fragment_values, private_bytes) =
++                self.private_memory(&mut room, consts, true, m)?;
++        }
+         let tg_metal_static = tg_arena.static_size;
+         let (tg_arena, typed_shared) = self.typed_threadgroup(tg_arena, &mut room, m)?;
+         let Reprs {
+@@ -813,6 +834,7 @@ impl Planner<'_> {
+             const_globals,
+             const_index,
+             blob,
++            blob_device,
+             needs: MemNeeds {
+                 dynamic_roots: dynamic,
+                 handle_table,
+@@ -836,11 +858,12 @@ impl Planner<'_> {
+         &self,
+         room: &mut u64,
+         consts: (&[ConstGlobalPlan], Option<&ConstantBlob>),
++        blob_device: bool,
+         m: &mut Meter,
+     ) -> Result<(ArenaLayout, Vec<AllocaPlan>, Vec<InstId>, u64), Error> {
+         let start = *room;
+         let (arena, typed, values) = self.allocas(room, false, m)?;
+-        let bytes = self.private_bytes(&arena, &typed, consts, m)?;
++        let bytes = self.private_bytes(&arena, &typed, consts, blob_device, m)?;
+         let kernel = super::static_root::stage_of(self.e) == crate::pipeline::sym::Stage::Kernel;
+         // Quince: the device's Function storage where it holds less than the floor (a pre-Turing
+         // NVIDIA device), so such a kernel's arrays leave its scratch.
+@@ -852,7 +875,7 @@ impl Planner<'_> {
+         *room = start;
+         let (mut arena, typed, values) = self.allocas(room, true, m)?;
+         arena.device = true;
+-        let bytes = self.private_bytes(&arena, &typed, consts, m)?;
++        let bytes = self.private_bytes(&arena, &typed, consts, blob_device, m)?;
+         Ok((arena, typed, values, bytes))
+     }
+ 
+@@ -868,6 +891,7 @@ impl Planner<'_> {
+         arena: &ArenaLayout,
+         typed: &[AllocaPlan],
+         (consts, blob): (&[ConstGlobalPlan], Option<&ConstantBlob>),
++        blob_device: bool,
+         m: &mut Meter,
+     ) -> Result<u64, Error> {
+         let mut bytes = if arena.device { 0 } else { arena.static_size };
+@@ -904,7 +928,9 @@ impl Planner<'_> {
+             u.indexed || u.merged || u.stored
+         };
+         let in_blob = |c: &&ConstGlobalPlan| matches!(c.form, ConstGlobalForm::Blob { .. });
+-        if let Some(blob) = blob.filter(|_| crate::lower::access::identity(self.p)) {
++        // Quince: a blob in the runtime's memory ([`MemoryPlan::blob_device`]) is no thread's.
++        let module = crate::lower::access::identity(self.p) && !blob_device;
++        if let Some(blob) = blob.filter(|_| module) {
+             if consts.iter().filter(in_blob).any(run_time) {
+                 let size = super::blob::module_bytes(blob.bytes.len() as u64);
+                 bytes = bytes.saturating_add(size);
+@@ -913,6 +939,27 @@ impl Planner<'_> {
+         Ok(bytes)
+     }
+ 
++    /// Quince (L-343): whether a function whose constants are placed as `consts` and whose
++    /// private bytes are `bytes` keeps its blob in the runtime's memory
++    /// ([`MemoryPlan::blob_device`]): a kernel under the identity domains, on a device whose
++    /// Function storage is below the floor (a pre-Turing NVIDIA device: no other device holds less
++    /// than the floor), whose bytes pass that storage, and some of whose constants an access
++    /// reaches at an offset only the run knows. Such a kernel is refused otherwise
++    /// (`Unsupported{PrivateMemory}`).
++    fn blob_to_device(&self, consts: &[ConstGlobalPlan], bytes: u64) -> bool {
++        let storage = self.p.function_storage().bytes();
++        let kernel = super::static_root::stage_of(self.e) == crate::pipeline::sym::Stage::Kernel;
++        let run_time = |c: &ConstGlobalPlan| {
++            let u = self.uses(Root::Global(c.global));
++            u.indexed || u.merged || u.stored
++        };
++        kernel
++            && crate::lower::access::identity(self.p)
++            && storage < crate::device::function_storage::FLOOR
++            && bytes > storage
++            && consts.iter().any(run_time)
++    }
++
+     /// The root set of every buffer (device or constant space, not handle class) pointer.
+     fn buffer_root_sets(&self) -> impl Iterator<Item = RootSetId> + '_ {
+         let types = self.e.module.types();
+@@ -1139,13 +1186,14 @@ impl Planner<'_> {
+     fn const_globals(
+         &self,
+         room: &mut u64,
++        device: bool,
+         m: &mut Meter,
+     ) -> Result<(Vec<ConstGlobalPlan>, Option<ConstantBlob>), Error> {
+         let mut out = Vec::new();
+         // Each blob-form constant's initializer, type, and offset, and the blob's length.
+         let mut placed: Vec<(ConstId, TypeId, usize)> = Vec::new();
+         let mut len = 0usize;
+-        self.place_consts(room, &mut out, &mut placed, &mut len, m)?;
++        self.place_consts(room, device, &mut out, &mut placed, &mut len, m)?;
+         if placed.is_empty() {
+             return Ok((out, None));
+         }
+@@ -1161,6 +1209,8 @@ impl Planner<'_> {
+ 
+     /// Decide the form of each program-scope constant into `out`, and place each blob-form one
+     /// at its offset in `placed`, `len` the blob's length so far.
++    /// With `device` (Quince, [`MemoryPlan::blob_device`]) every constant indexed at run time is
++    /// placed in the blob.
+     ///
+     /// Every blob-form constant's initializer is checked for the writer's refusals
+     /// ([`Planner::blob_nodes`]) before any constant's bytes are charged, and only then are the
+@@ -1171,6 +1221,7 @@ impl Planner<'_> {
+     fn place_consts(
+         &self,
+         room: &mut u64,
++        device: bool,
+         out: &mut Vec<ConstGlobalPlan>,
+         placed: &mut Vec<(ConstId, TypeId, usize)>,
+         len: &mut usize,
+@@ -1203,8 +1254,11 @@ impl Planner<'_> {
+                 let closed = !u.merged && !u.escapes && !u.stored && !u.cross_compare && !u.write;
+                 // A type no typed object holds stays `Private`: selection refuses it, as before,
+                 // which only sends a typed object past the room to the blob.
++                // Quince: with the blob in the runtime's memory ([`MemoryPlan::blob_device`]), a
++                // constant indexed at run time goes in it, not in a per-thread `Private` copy.
++                let typed = u.typed && !(device && u.indexed);
+                 let form =
+-                    if closed && u.typed && self.fit(global.value_ty, room, m)? != Fit::OverRoom {
++                    if closed && typed && self.fit(global.value_ty, room, m)? != Fit::OverRoom {
+                         ConstGlobalForm::Private
+                     } else {
+                         let align = self.global_align(g, global.value_ty)?;
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index f3b44a47c..1e86ad52f 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -3269,9 +3269,9 @@ fn lower_bounded<K>(
+         strategies: census(&plan),
+         stats,
+         // The module's own blob (the identity domains) is in its words: the artifact carries a
+-        // bound blob's bytes alone.
++        // bound blob's bytes, and (Quince) those the runtime copies for a device-homed one.
+         blob: (plan.families.access.blob.as_ref())
+-            .filter(|b| b.home == crate::memory::blob::BlobHome::Bound)
++            .filter(|b| b.home != crate::memory::blob::BlobHome::Module)
+             .map(|b| b.bytes.clone()),
+         requirements,
+         variant_bits: 0,
+diff --git a/crates/metal2vulkan/src/pipeline/sym.rs b/crates/metal2vulkan/src/pipeline/sym.rs
+index 976b35e16..9f82b96c1 100644
+--- a/crates/metal2vulkan/src/pipeline/sym.rs
++++ b/crates/metal2vulkan/src/pipeline/sym.rs
+@@ -998,6 +998,13 @@ pub enum PushField {
+     /// dispatch that may run beside it reaches those slots. Nothing is zeroed: the arena's bytes
+     /// are undefined until the thread writes them, as Metal's private memory is.
+     PrivateArenaAddress,
++    /// Quince (L-343): under the identity domains, the device address (`u64`, a multiple of 16)
++    /// of a copy of the kernel's constant blob (`memory::blob::BlobHome::Device`), the bytes the
++    /// artifact carries (`FunctionArtifact::blob`) zero-padded to a multiple of 16, which the
++    /// runtime writes where the dispatch reads it and nothing writes while it runs. Only a kernel
++    /// on a device whose Function storage is below the floor (a pre-Turing NVIDIA device) pushes
++    /// it, where its constant tables would pass that storage as per-thread `Private` copies.
++    ConstantBlobAddress,
+     // The check's fields come last in the order: what every access reads is placed ahead of what
+     // only a checked access reads, so where a function's fields spill into its parameter block
+     // they are the first to go.
+diff --git a/crates/metal2vulkan/src/tests/engine_private_memory.rs b/crates/metal2vulkan/src/tests/engine_private_memory.rs
+index 3485d43dc..aa89ec939 100644
+--- a/crates/metal2vulkan/src/tests/engine_private_memory.rs
++++ b/crates/metal2vulkan/src/tests/engine_private_memory.rs
+@@ -505,3 +505,228 @@ fn a_pre_turing_nvidia_device_holds_8_kib_a_thread() {
+     let rtx50 = compile(&bitcode, "words", &tables("nvidia-rtx50-linux"));
+     rtx50.unwrap_or_else(|e| panic!("rtx50: {e}"));
+ }
++
++/// Words of [`tables`]'s large table: 9 KiB, past a pre-Turing NVIDIA device's 8 KiB.
++const TABLE_WORDS: u32 = 2304;
++
++/// Word `i` of [`tables`]'s large table.
++fn table_word(i: u32) -> u32 {
++    i.wrapping_mul(2_654_435_761) ^ 0x5A5A
++}
++
++/// The kernel `tables` (Quince): `out[gid] = big[(7 · gid) % 2304] + small[gid & 7]`, two
++/// `constant` tables read at run-time indices, as Apple's `astc` kernel reads its lookup tables:
++/// 9,248 bytes of tables and no other private memory.
++fn tables() -> Option<Vec<u8>> {
++    let big: Vec<String> = (0..TABLE_WORDS)
++        .map(|i| format!("i32 {}", table_word(i) as i32))
++        .collect();
++    let text = format!(
++        r#"; Owned synthetic kernel: two constant tables indexed at run time.
++source_filename = "private_tables.metal"
++
++@big = internal addrspace(2) constant [{TABLE_WORDS} x i32] [{big}], align 4
++@small = internal addrspace(2) constant [8 x i32] [i32 3, i32 1, i32 4, i32 1, i32 5, i32 9, i32 2, i32 6], align 4
++
++define void @tables(ptr addrspace(1) %out, i32 %gid) {{
++entry:
++  %r = mul i32 %gid, 7
++  %i = urem i32 %r, {TABLE_WORDS}
++  %q = getelementptr inbounds [{TABLE_WORDS} x i32], ptr addrspace(2) @big, i32 0, i32 %i
++  %x = load i32, ptr addrspace(2) %q, align 4
++  %j = and i32 %gid, 7
++  %s = getelementptr inbounds [8 x i32], ptr addrspace(2) @small, i32 0, i32 %j
++  %y = load i32, ptr addrspace(2) %s, align 4
++  %z = add i32 %x, %y
++  %g = zext i32 %gid to i64
++  %o = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %g
++  store i32 %z, ptr addrspace(1) %o, align 4
++  ret void
++}}
++
++!air.kernel = !{{!0}}
++!0 = !{{ptr @tables, !1, !2}}
++!1 = !{{}}
++!2 = !{{!3, !4}}
++!3 = !{{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}}
++!4 = !{{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}}
++"#,
++        big = big.join(", ")
++    );
++    match metal2vulkan_devtools::llvm_assemble_text(&text) {
++        Ok(b) => Some(b),
++        Err(AssembleError::Missing(why)) => {
++            eprintln!("SKIPPED: {why}");
++            None
++        }
++        Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected the kernel: {why}"),
++    }
++}
++
++/// Quince (L-343, C2): under the identity domains a pre-Turing NVIDIA device's kernel whose
++/// private memory passes the device's 8 KiB only with its run-time-indexed `constant` tables
++/// counted reads those tables from the runtime's memory, at the address the dispatch pushes
++/// (`PushField::ConstantBlobAddress`, the artifact carrying the bytes), not from per-thread
++/// `Private` copies: `tables` (9,248 bytes of tables) compiles on Pascal's profile holding no
++/// private bytes and no arena, where it was refused needing 9,248 of 8,192. Every other device
++/// keeps the tables in its module as before: the RTX 50's and the UHD 770's profiles hold the
++/// 9,248 bytes, push no blob address and carry no blob; and on Pascal a kernel within the 8 KiB
++/// (`lookup`, an 8-word table) keeps its table in its module too.
++#[test]
++fn a_pre_turing_nvidia_kernel_reads_its_constant_tables_from_the_runtimes_memory() {
++    let identity = DevicePolicy {
++        pointer_domain: PointerDomain::Identity,
++        handle_domain: HandleDomain::Identity,
++        ..DevicePolicy::RESIDENT_TABLES
++    };
++    let Some(bitcode) = tables() else {
++        return;
++    };
++    let blob_address = |plan: &crate::lower::select::Plan| {
++        (plan.push.fields.iter()).any(|f| f.field == PushField::ConstantBlobAddress)
++    };
++    let pascal = profile("nvidia-pascal-linux", identity).expect("profile");
++    let (a, plan, _) =
++        compile_kept(&bitcode, "tables", &pascal).unwrap_or_else(|e| panic!("pascal: {e}"));
++    assert_eq!(plan.private_bytes, 0, "pascal");
++    assert!(!plan.families.access.local.private_device, "pascal");
++    assert!(blob_address(&plan), "pascal: {:?}", plan.push.fields);
++    let blob = a
++        .blob
++        .as_deref()
++        .expect("pascal: the artifact carries the tables");
++    assert!(
++        blob.len() >= 4 * TABLE_WORDS as usize + 32,
++        "pascal: {}",
++        blob.len()
++    );
++    for stem in ["nvidia-rtx50-linux", "intel-uhd770-rpls-anv"] {
++        let p = profile(stem, identity).expect("profile");
++        let (a, plan, _) =
++            compile_kept(&bitcode, "tables", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        assert_eq!(
++            plan.private_bytes,
++            4 * u64::from(TABLE_WORDS) + 32,
++            "{stem}"
++        );
++        assert!(!blob_address(&plan), "{stem}");
++        assert_eq!(a.blob, None, "{stem}");
++    }
++    let Some(small) = module(16) else {
++        return;
++    };
++    let (a, plan, _) =
++        compile_kept(&small, "lookup", &pascal).unwrap_or_else(|e| panic!("lookup: {e}"));
++    assert_eq!(plan.private_bytes, 32, "lookup");
++    assert!(!blob_address(&plan), "lookup");
++    assert_eq!(a.blob, None, "lookup");
++}
++
++/// Quince (L-343, C2): on the CPU interpreter `tables` on Pascal's profile reads its tables from
++/// the bytes the artifact carries, at the address pushed in `PushField::ConstantBlobAddress`:
++/// each of 64 threads stores `big[(7 · gid) % 2304] + small[gid & 7]`.
++#[test]
++fn a_pre_turing_nvidia_kernel_reads_the_pushed_tables_on_the_interpreter() {
++    use super::engine_word_phases::{identity_profiles, slot_word};
++    use crate::lower::dispatch::region_bytes;
++    use crate::pipeline::interface::PushLoc;
++    use crate::spirv::interp::{run, Buffer, Config, Resources};
++    const THREADS: u32 = 64;
++    const OUT: u64 = 0x2_0000_1000;
++    const BLOB: u64 = 0x3_0000_0000;
++    const ZERO: u64 = 0x7_0000_0000;
++    let Some(bitcode) = tables() else {
++        return;
++    };
++    let (_, p) = (identity_profiles().into_iter())
++        .find(|(stem, _)| stem == "nvidia-pascal-linux")
++        .expect("pascal");
++    let (a, plan, module) =
++        compile_kept(&bitcode, "tables", &p).unwrap_or_else(|e| panic!("pascal: {e}"));
++    let blob = a
++        .blob
++        .as_deref()
++        .expect("the artifact carries the tables")
++        .to_vec();
++    let mut push = vec![0u8; plan.push.push_range.map_or(0, |(_, end)| end as usize)];
++    for f in &plan.push.fields {
++        let PushLoc::Push { offset } = f.loc else {
++            panic!("{f:?} spilled");
++        };
++        let o = offset as usize;
++        match f.field {
++            PushField::SlotGuestBase(_) => {
++                push[o..o + 8].copy_from_slice(&slot_word(OUT).to_le_bytes());
++            }
++            PushField::SlotBounds(_) => {
++                push[o + 4..o + 8].copy_from_slice(&(4 * THREADS).to_le_bytes());
++            }
++            PushField::ZeroAddress => push[o..o + 8].copy_from_slice(&ZERO.to_le_bytes()),
++            PushField::ConstantBlobAddress => {
++                push[o..o + 8].copy_from_slice(&BLOB.to_le_bytes());
++            }
++            PushField::DispatchRegion => {
++                let region = region_bytes([0; 3], [THREADS, 1, 1], [THREADS, 1, 1]).expect("packs");
++                push[o..o + 32].copy_from_slice(&region);
++            }
++            _ => panic!("unexpected push field {f:?}"),
++        }
++    }
++    let buffer = |address: u64, bytes: Vec<u8>| Buffer {
++        slot: None,
++        address: Some(address),
++        bytes,
++    };
++    let res = Resources {
++        buffers: vec![
++            buffer(OUT, vec![0; 4 * THREADS as usize]),
++            buffer(BLOB, blob),
++            buffer(ZERO, vec![0; 16]),
++        ],
++        push,
++        spec: std::collections::BTreeMap::from(crate::pipeline::threadgroup_constants([
++            THREADS, 1, 1,
++        ])),
++    };
++    let got = run(&module, &Config::default(), res).unwrap_or_else(|e| panic!("run: {e}"));
++    let small = [3u32, 1, 4, 1, 5, 9, 2, 6];
++    for (t, w) in got.buffers[0].chunks(4).enumerate() {
++        let t = t as u32;
++        let want = table_word((7 * t) % TABLE_WORDS).wrapping_add(small[(t & 7) as usize]);
++        assert_eq!(
++            u32::from_le_bytes([w[0], w[1], w[2], w[3]]),
++            want,
++            "thread {t}"
++        );
++    }
++}
++
++/// Quince (L-343, C2): a tile function, whose pipeline pushes no blob address, keeps the refusal:
++/// `tables` lowered as a tile function on Pascal's profile under the identity domains is refused
++/// needing its private bytes and its 9,248 bytes of tables (9,248) of the 8,192 there.
++#[test]
++fn a_pre_turing_nvidia_tile_function_keeps_its_tables_refusal() {
++    use crate::pipeline::testing::compile_kept_with;
++    let identity = DevicePolicy {
++        pointer_domain: PointerDomain::Identity,
++        handle_domain: HandleDomain::Identity,
++        ..DevicePolicy::RESIDENT_TABLES
++    };
++    let Some(bitcode) = tables() else {
++        return;
++    };
++    let pascal = profile("nvidia-pascal-linux", identity).expect("profile");
++    let inputs = LowerInputs {
++        tile_attachments: Some([(0, crate::metal::PixelFormat::R32Float)].into()),
++        ..LowerInputs::new()
++    };
++    let tile = compile_kept_with(&bitcode, "tables", &pascal, &inputs);
++    let refused = match tile {
++        Err(Error::Unsupported(u)) => Err(Error::Unsupported(Unsupported {
++            location: None,
++            ..u
++        })),
++        other => other.map(|_| ()),
++    };
++    assert_eq!(refused, needs(4 * u64::from(TABLE_WORDS) + 32, 8 * 1024));
++}
+diff --git a/crates/metal2vulkan/src/tests/mod.rs b/crates/metal2vulkan/src/tests/mod.rs
+index 813472d67..0c7c69417 100644
+--- a/crates/metal2vulkan/src/tests/mod.rs
++++ b/crates/metal2vulkan/src/tests/mod.rs
+@@ -220,6 +220,7 @@ mod library_hash_beside;
+ mod module_version_1;
+ mod profile_fingerprint_derived;
+ mod public_fixtures_engine;
++mod quince_recorded_astc;
+ mod relocated_once;
+ mod stage_in_element_bytes;
+ mod stage_in_unread_key;
+diff --git a/crates/metal2vulkan/src/tests/quince_recorded_astc.rs b/crates/metal2vulkan/src/tests/quince_recorded_astc.rs
+new file mode 100644
+index 000000000..9e00c5332
+--- /dev/null
++++ b/crates/metal2vulkan/src/tests/quince_recorded_astc.rs
+@@ -0,0 +1,43 @@
++//! Quince (L-343, C2): the recorded `astc` kernel of the iOS Simulator (Apple's, not committed: its
++//! library at `$M2V_ASTC_BC`; skipped without it) fits a pre-Turing NVIDIA device's 8 KiB a
++//! thread under the identity domains, its constant tables read from the runtime's memory; the RTX
++//! 50's and the UHD 770's profiles keep it as before, 13,482 bytes a thread with its tables in
++//! the module.
++
++use crate::device::profile::{HandleDomain, PointerDomain};
++use crate::device::DevicePolicy;
++use crate::memory::blob::BlobHome;
++use crate::pipeline::testing::{compile_kept, profile};
++
++#[test]
++fn the_recorded_astc_kernel_fits_a_pre_turing_nvidia_device() {
++    let Ok(path) = std::env::var("M2V_ASTC_BC") else {
++        eprintln!("SKIPPED: M2V_ASTC_BC names no recorded astc library");
++        return;
++    };
++    let bc = std::fs::read(path).expect("the recorded library");
++    let identity = DevicePolicy {
++        pointer_domain: PointerDomain::Identity,
++        handle_domain: HandleDomain::Identity,
++        ..DevicePolicy::RESIDENT_TABLES
++    };
++    for (stem, bytes, home) in [
++        ("nvidia-pascal-linux", None, BlobHome::Device),
++        ("nvidia-rtx50-linux", Some(13_482), BlobHome::Module),
++        ("intel-uhd770-rpls-anv", Some(13_482), BlobHome::Module),
++    ] {
++        let p = profile(stem, identity).expect("profile");
++        let (_, plan, _) = compile_kept(&bc, "astc", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        eprintln!("astc {stem}: {} bytes a thread", plan.private_bytes);
++        match bytes {
++            Some(bytes) => assert_eq!(plan.private_bytes, bytes, "{stem}"),
++            None => assert!(
++                plan.private_bytes <= 8 * 1024,
++                "{stem}: {}",
++                plan.private_bytes
++            ),
++        }
++        let blob = plan.families.access.blob.as_ref().expect("a blob");
++        assert_eq!(blob.home, home, "{stem}");
++    }
++}
