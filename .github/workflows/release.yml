@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version without the v: CMake VERSION plus QUINCE_VERSION_SUFFIX (e.g. 0.1.0-beta.3)'
+        description: 'Version without the v: CMake VERSION plus QUINCE_VERSION_SUFFIX (e.g. 0.2.0, or 0.1.0-beta.3 for a pre-release)'
         required: true
         type: string
 

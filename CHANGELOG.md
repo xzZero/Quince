@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+First stable release: 0.1.0-beta.3 promoted, with no new features.
+
+- Version `0.2.0` with no pre-release suffix (`QUINCE_VERSION_SUFFIX` is empty).
+- The public repository keeps only user and community documents; the open limits are in
+  [docs/limitations.md](docs/limitations.md) (PR #51).
+- Measured on beta.3 (Terminal redraw on Tahoe): `quinced` CPU per frame 2.15 to 1.44 ms (−33 %), capture CPU per
+  frame 1.94 to 1.21 ms (−38 %). `[experimental] dirtyWindowsOnly` measured no gain and stays off by default.
+- Notes: [docs/release/0.2.0-notes.md](docs/release/0.2.0-notes.md).
+
 ## Unreleased
 
 - Fork of WSM 0.2.6 as WSMac. Roadmap, analysis and agent instructions added.

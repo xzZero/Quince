@@ -49,7 +49,7 @@ int main(int argc, char** argv) {
     }
 
     CHECK(wsm::product::kApiPort == 17621);
-    CHECK(std::string(wsm::kWsmVersion) == "0.1.0-beta.3");
+    CHECK(std::string(wsm::kWsmVersion) == "0.2.0");
     CHECK(std::string(wsm::product::kUserCliExe) == "quince");
     CHECK(std::string(wsm::product::kDaemonExe) == "quinced");
     CHECK(std::string(wsm::product::kDaemonUnit) == "quinced.service");
