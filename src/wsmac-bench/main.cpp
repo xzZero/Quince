@@ -4,6 +4,8 @@
 // replace the Win32 process, thread, memory and adapter calls.
 //
 //   quince-bench <scenario> [options] [--label <text>] [--settle <s>] [--out <file>]
+//   --settle <s>: wait at least <s> seconds, then until the guest 1-min load < 1.5, at most 600 s
+//   (or <s> if larger); env.settle_wait_s is the real wait.
 //   idle --seconds 120 [--window <bundle id>]   frames --seconds 10   keys --count 50
 //   launch --app <registry id> --bundle <bundle id> --proc <process> --runs 5 [--cold]
 //   api --count 200   trace --seconds 900 --interval 10   setup-phases <provision.log>
@@ -99,10 +101,11 @@ std::string run_capture(const std::vector<std::string>& argv, int* rc = nullptr,
     return text;
 }
 
-// A guest command through the `quince` beside this tool: "quince -e <words>" (no guest shell; a
-// script goes as "sh", "-c", <script>).
+// A guest command through the `quince` beside this tool: "quince --cd ~ -e <words>" (no guest
+// shell; a script goes as "sh", "-c", <script>). --cd ~: started outside a shared folder, quince
+// would print its "not in a shared folder" notice into the captured output.
 std::string guest(const std::vector<std::string>& words, int* rc = nullptr) {
-    std::vector<std::string> argv = {(wsm::core::exe_dir() / wsm::product::kUserCliExe).string(), "-e"};
+    std::vector<std::string> argv = {(wsm::core::exe_dir() / wsm::product::kUserCliExe).string(), "--cd", "~", "-e"};
     argv.insert(argv.end(), words.begin(), words.end());
     return run_capture(argv, rc, std::chrono::minutes(10));
 }
@@ -127,13 +130,8 @@ std::vector<std::string> nul_list(const fs::path& p) {
     return out;
 }
 
-// The guest's 1-minute load average ("{ 1.23 1.10 0.98 }"), -1 when unknown.
-double guest_load() {
-    const std::string s = guest({"sysctl", "-n", "vm.loadavg"});
-    double a = -1;
-    if (std::sscanf(s.c_str(), " { %lf", &a) != 1) return -1;
-    return a;
-}
+// The guest's 1-minute load average, -1 when unknown.
+double guest_load() { return parse_guest_load(guest({"sysctl", "-n", "vm.loadavg"})); }
 
 // Top 5 by CPU: the second sample of top -l 2 (the first has no CPU deltas).
 json guest_top5() {
@@ -733,7 +731,8 @@ json run_scenario(const std::string& name, const std::vector<std::string>& a, co
 int main(int argc, char** argv) {
     std::vector<std::string> a(argv + 1, argv + argc);
     if (a.empty() || a[0] == "--help") {
-        std::cout << "usage: quince-bench <idle|frames|keys|launch|api|trace|setup-phases|pixels|boot|disk> [options] [--label <text>] [--out <file>]\n"
+        std::cout << "usage: quince-bench <idle|frames|keys|launch|api|trace|setup-phases|pixels|boot|disk> [options] [--label <text>] [--settle <s>] [--out <file>]\n"
+                     "  --settle <s>: wait at least <s> s, then until the guest 1-min load < 1.5, at most 600 s\n"
                      "See docs/roadmap/reports/P5-bench/README.md.\n";
         return a.empty() ? 2 : 0;
     }
@@ -761,7 +760,11 @@ int main(int argc, char** argv) {
         }
         const Install in = find_install();
         const KeepAlive keep;
-        result["env"] = environment(in, label, num(a, "--settle", 0));
+        // Settle before env: env.guest_load_1min_start is the load the scenario starts from.
+        const double settled = settle_wait(
+            num(a, "--settle", 0), 600, 1.5, 10, [] { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); },
+            [](double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }, guest_load);
+        result["env"] = environment(in, label, settled);
         result["metrics"] = run_scenario(scenario, a, in);
     }
     const std::string text = result.dump(2);
