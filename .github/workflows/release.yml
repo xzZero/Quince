@@ -174,14 +174,17 @@ jobs:
       - name: Run headless tests
         run: ctest --test-dir build/quince --output-on-failure --timeout 300
 
-      # appimagetool and runtime-x86_64 are "continuous" release assets (L-805): upstream may replace them, and a
-      # hash that differs from build-appimage.sh's pin then fails here until the pins or the hosting change.
+      # P8-W1 (L-805): upstream replaces its "continuous" appimagetool and runtime-x86_64 at will, so the owner's
+      # prerelease appimage-tools-20261106 holds the copies pinned in build-appimage.sh (the continuous assets of
+      # 2026-11-06 and 2026-10-19). sha256sum fails closed on a missing or changed file; a new pin needs a new tag.
       - name: Fetch pinned AppImage tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN_TAG: appimage-tools-20261106
         run: |
           t=$RUNNER_TEMP/appimage-tools; mkdir -p "$t"
+          gh release download "$PIN_TAG" -R "$GITHUB_REPOSITORY" -p appimagetool-x86_64.AppImage -p runtime-x86_64 -D "$t"
           get() { curl --fail --silent --show-error --location --proto '=https' --retry 3 -o "$t/$1" "$2"; }
-          get appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          get runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
           get excludelist https://raw.githubusercontent.com/AppImage/pkg2appimage/c6b215fdd8b3d4df8de5e78debbe34ebea454259/excludelist
           pin() { sed -n "s/^$1=\([0-9a-f]\{64\}\)$/\1/p" packaging/build-appimage.sh; }
           printf '%s  %s\n' "$(pin APPIMAGETOOL_SHA256)" "$t/appimagetool-x86_64.AppImage" "$(pin RUNTIME_SHA256)" "$t/runtime-x86_64" \
