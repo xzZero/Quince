@@ -10,7 +10,6 @@ WSMac history: see upstream.
 
 ### P0
 
-- **L-001 reims GPU VM refused on kernel 7.0.** `reims-ctl doctor`: "a VM on reims-vgpu's GPU needs Linux 7.2 or later: before 7.2 a udmabuf over large pages is malformed, and an AMD GPU is bound to the wrong pages". Host runs 7.0 (owner: no kernel upgrade). Workaround: none yet; owner decision pending (7.0 workaround without large pages, side-by-side 7.2 kernel, or CLI-only). Fix: P0 gate A3.
 - **L-002 reims QEMU not built.** `make qemu` stops building SDL3: no XTEST dev package. Workaround: none. Fix: owner-approved apt X11 dev packages, then A3 G1.
 - **L-005 Most host sources not built on Linux.** The P1 part was resolved by `phase/P1-core` (the headless core builds as `quince-core` and `quinced`); the P2 and P3 sources are still `port` rows in `docs/quince-analysis/porting-map.md`. Fix: P2-P3.
 
@@ -110,6 +109,7 @@ Numbered from L-601 (P6 plan, Global Constraints).
 
 ## Resolved
 
+- **L-001** resolved in 5254059 and 5687946 (P8 decision D-1, 2026-12-11): the kernel-7.0 patches `qemu-reims-kernel70.patch` and `reims-ctl-kernel70.patch` ship in the AppImage, and `AppRun` sets `QUINCE_REIMS_KERNEL_70=1` on a kernel below 7.2 when no AMD GPU is present, so a reims GPU VM runs on Ubuntu 24.04's 7.0 kernel with guest RAM on 4 KiB pages. What remains is tracked as L-801 (tested on 7.0.0-34 and 7.0.0-44 only) and L-804 (an AMD GPU still needs Linux 7.2 or later).
 - **L-111** resolved in c61dfa8 and 84be40b (limits batch 2): for reims-vgpu graphics only (vmware-svga, the CLI-only display, needs no Vulkan), setup's create step runs `reims-ctl gpus` first and, when it says "No Vulkan GPU found" (it exits 0), refuses with the no-Vulkan driver text before any create or download. Test: `wsmac_setup_payload_tests` (the fake reims-ctl with `no-vulkan`).
 - **L-406** resolved in 38e2014 and 0e7ccf0 (limits batch 2): the export and clone free-space check reads `qemu-img info --backing-chain` and counts the sum of `actual-size` over the whole chain, an upper bound for the flattened copy. Test: `wsmac_wsmd_routes_instances_tests` (a small overlay over a 2 TiB backing image is refused). T2 pending (queued): an overlay export on a real lane.
 - **L-407** resolved in e95fc94 and c5177e6 (limits batch 2): the import reads the checksum manifest first (tar seeks to it), then extracts in one `tar -xO` pass that writes and hashes each member and stops at the first mismatch. The gain is one read pass instead of two (the `sha256sum` re-read of the extracted export is gone; the final check uses the streamed hashes). Damage in `disk.qcow2`, the first member and nearly the whole export, is still found only after it is written, so the full free space is still needed; only a damaged later member stops before the rest is read. A cut-off tar fails at the listing, before anything is written: "The export is damaged: the file ends early." The stream reads have no time limit (the old extraction had 10 h): a stalled source blocks the serial job queue until quinced stops. Tests: `wsmac_instance_archive_tests`. T2 pending (queued): the 27 GB damaged export timing.
