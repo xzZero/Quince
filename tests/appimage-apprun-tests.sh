@@ -53,6 +53,9 @@ has() { grep -q -- "$2" <<<"$1" || fail "$3: no '$2' in: $1"; }
 
 # apprun_dispatch
 has "$(ar ARGV0=quince -- a b)" "STUB quince a b" dispatch-argv0
+# `quince check` (the installed symlink) is the host check the docs name, not a guest command; more words go to the guest.
+has "$(ar ARGV0=quince -- check)" "OK\|MISSING" quince-check-host
+has "$(ar ARGV0=quince -- check x)" "STUB quince check x" quince-check-args
 has "$(ar ARGV0=/x/y/quince-debug -- doctor)" "STUB quince-debug doctor" dispatch-path
 has "$(ar ARGV0=Quince.AppImage -- quinced)" "STUB quinced $" dispatch-arg1
 has "$(ar ARGV0=Quince.AppImage -- quince-launch x)" "STUB quince-launch x" dispatch-launch
