@@ -41,6 +41,10 @@
       "sha256": "3d251f453985cced36bb7bec3123fc8312a531aa0e291d3cad8c9a1c7d7de34e"
     },
     {
+      "name": "metal2vulkan-constant-tables.patch",
+      "sha256": "f6f2874af789127d703d08e44323b7f7587106871d041962739f600ce98f23c4"
+    },
+    {
       "name": "reims-vgpu-use-patched-metal2vulkan.patch",
       "sha256": "765774416cd2068580786bdc1db9180431124f32b8d134120edd7f05b6666a3a"
     },
