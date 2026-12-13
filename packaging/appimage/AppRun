@@ -16,7 +16,7 @@ tools="quince quinced quince-manager quince-launch quince-debug"
 unit=quinced.service
 
 usage() {
-  echo "usage: $(basename "${ARGV0:-$0}") [quince|quinced|quince-manager|quince-launch|quince-debug|install|uninstall [--purge [--yes]]|check|--version] [args...]" >&2
+  echo "usage: $(basename "${ARGV0:-$0}") [quince|quinced|quince-manager|quince-launch|quince-debug|install|uninstall [--purge [--yes]]|update --version <v> [--when-stopped]|update --rollback|check|--version] [args...]" >&2
 }
 
 kernel=${QUINCE_TEST_UNAME:-$(uname -r)}
@@ -191,10 +191,96 @@ record_mount() {
 }
 do_stop_post() {   # always 0: a cleanup failure must not fail the stop
   local f m fm
+  apply_staged
   f=$(mount_record) && [[ -f $f ]] || return 0
   read -r m <"$f"; rm -f "$f"
   own_mount "$m" || { echo "quince: ignoring a bad mount record: $m" >&2; return 0; }
   fm=$(command -v fusermount3 || command -v fusermount) && "$fm" -u -q "$m"
+  return 0
+}
+
+# Auto-update (0.3.0). `update --version <v> [--when-stopped]` downloads Quince <v> from the one release URL built
+# from <v>, verifies the owner's signature on SHA256SUMS-<v>.txt with gpgv against the keyring built into this
+# AppImage, then the AppImage's SHA-256 against it, then runs it once to confirm its version. Only then is it
+# swapped in (a rename on the same filesystem; the old file stays as Quince.AppImage.prev) and the unit restarted.
+# --when-stopped (macOS runs) leaves the verified update in .update/<v> with .update/ready -> <v>; stop-post or a
+# later `update --version <v>` applies it, verifying again. Any failure removes .update/<v> and changes nothing.
+# Exit 0 ok, 1 download or verify failure, 2 usage.
+update_dir=$app_dir/.update
+keyring=$APPDIR/usr/share/quince/release-key.gpg
+release_dl=https://github.com/xzZero/Quince/releases/download
+valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; }
+version_of() { "$1" --version 2>/dev/null </dev/null | sed -n 's/^Quince version: //p' | head -n1; }
+fetch() {   # fetch <url> <file> <user agent>: https only (redirects too), bounded
+  local ua=$3
+  if command -v curl >/dev/null; then curl -fsSL --proto =https --proto-redir =https --connect-timeout 20 --max-time 1800 -A "$ua" -o "$2" "$1"
+  elif command -v wget >/dev/null; then wget -q --https-only --timeout=20 -U "$ua" -O "$2" "$1"
+  else echo "quince: update needs curl or wget" >&2; return 1; fi
+}
+# verify_update <dir> <v>: the signature, then the AppImage's own checksum line, then its reported version.
+verify_update() {
+  local w=$1 v=$2 img=Quince-$2-x86_64.AppImage sums=SHA256SUMS-$2.txt want got
+  [[ -r $keyring ]] || { echo "quince: update: no release key in this AppImage ($keyring)" >&2; return 1; }
+  gpgv --keyring "$keyring" "$w/$sums.asc" "$w/$sums" >/dev/null 2>&1 || { echo "quince: update: the signature on $sums does not verify" >&2; return 1; }
+  want=$(awk -v f="$img" '$2 == f || $2 == "*" f { print $1 }' "$w/$sums")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "quince: update: $sums has no single checksum for $img" >&2; return 1; }
+  got=$(sha256sum <"$w/$img") && [[ ${got%% *} == "$want" ]] || { echo "quince: update: $img does not match its checksum" >&2; return 1; }
+  chmod 0755 "$w/$img" && [[ $(version_of "$w/$img") == "$v" ]] || { echo "quince: update: the downloaded AppImage is not Quince $v" >&2; return 1; }
+}
+swap_in() {   # swap_in <new file>: $dest.prev = the old file (a hard link), then one rename puts the new one in place
+  ln -f -- "$dest" "$dest.prev.tmp" && mv -f -- "$dest.prev.tmp" "$dest.prev" && mv -f -- "$1" "$dest"
+}
+apply_staged() {   # stop-post: the staged update, verified again; never fails the stop
+  local v; v=$(readlink "$update_dir/ready" 2>/dev/null) || return 0
+  rm -f -- "$update_dir/ready"
+  valid_version "$v" || { echo "quince: ignoring a bad staged update: $v" >&2; return 0; }   # never a path from the link
+  if [[ -f $dest ]] && verify_update "$update_dir/$v" "$v" && swap_in "$update_dir/$v/Quince-$v-x86_64.AppImage"; then
+    echo "Quince $v installed"
+  else
+    echo "quince: the staged update was not applied" >&2
+  fi
+  rm -rf -- "${update_dir:?}/$v"
+  return 0
+}
+do_update() {
+  local v="" when_stopped=0 rollback=0 w f ua
+  while (( $# )); do
+    case $1 in
+      --version) (( $# >= 2 )) || { usage; return 2; }; v=$2; shift 2 ;;
+      --when-stopped) when_stopped=1; shift ;;
+      --rollback) rollback=1; shift ;;
+      *) usage; return 2 ;;
+    esac
+  done
+  if (( rollback )); then
+    [[ -z $v ]] && (( !when_stopped )) || { usage; return 2; }
+    [[ -f $dest && -f $dest.prev ]] || { echo "quince: no previous version to go back to" >&2; return 1; }
+    ln -f -- "$dest" "$dest.rb.tmp" && mv -f -- "$dest.prev" "$dest" && mv -f -- "$dest.rb.tmp" "$dest.prev" || { echo "quince: rollback failed" >&2; return 1; }
+    rm -rf -- "$update_dir"   # a staged update would undo the rollback at the next stop
+    echo "Quince $(version_of "$dest") is back. It runs from the next start of Quince (quit macOS, then: systemctl --user restart $unit)."
+    return 0
+  fi
+  valid_version "$v" || { echo "quince: update: '$v' is not a version" >&2; usage; return 2; }
+  [[ -f $dest ]] || { echo "quince: update: Quince is not installed ($dest); run install first" >&2; return 1; }
+  w=$update_dir/$v
+  if [[ $(readlink "$update_dir/ready" 2>/dev/null) != "$v" ]]; then   # else: staged earlier, verified again below
+    rm -rf -- "$w" "$update_dir/ready"
+    mkdir -p -m 0700 "$w" || return 1
+    ua="Quince/$(version_of "$APPDIR/usr/bin/quince")"   # the only identifying data sent
+    for f in "SHA256SUMS-$v.txt" "SHA256SUMS-$v.txt.asc" "Quince-$v-x86_64.AppImage"; do
+      fetch "$release_dl/v$v/$f" "$w/$f" "$ua" || { rm -rf -- "$w"; echo "quince: update: could not download $f; nothing was changed" >&2; return 1; }
+    done
+  fi
+  verify_update "$w" "$v" || { rm -rf -- "$w" "$update_dir/ready"; echo "quince: update: nothing was changed" >&2; return 1; }
+  if (( when_stopped )); then
+    ln -sfn -- "$v" "$update_dir/ready" || { rm -rf -- "$w"; return 1; }
+    echo "Quince $v is ready. Applies when macOS next shuts down."
+    return 0
+  fi
+  swap_in "$w/Quince-$v-x86_64.AppImage" || { rm -rf -- "$w" "$update_dir/ready"; echo "quince: update: could not replace $dest" >&2; return 1; }
+  rm -rf -- "$w" "$update_dir/ready"
+  echo "Quince $v installed"
+  sctl --no-block try-restart "$unit"   # last: the restart ends quinced and this process with it
   return 0
 }
 
@@ -220,5 +306,6 @@ case $cmd in
   uninstall) do_uninstall "$@"; exit $? ;;
   check) do_check; exit $? ;;
   stop-post) do_stop_post; exit $? ;;
+  update) do_update "$@"; exit $? ;;
   *) run_tool "$cmd" "$@"; usage; exit 2 ;;
 esac

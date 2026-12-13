@@ -1,0 +1,2 @@
+#!/bin/sh
+[ "$1" = --version ] && echo "Quince version: 9.9.9"
