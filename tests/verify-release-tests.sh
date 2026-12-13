@@ -129,6 +129,8 @@ mkcase foreign_url 'printf "\177ELF\0https://evil.example/xzZero/Quince/releases
 mkcase foreign_url_apprun 'printf "#!/bin/bash\nu=https://github.com/someone/Quince/releases/download\n" >"$c/tree/AppRun"'; expect foreign_url_apprun 1 "FAIL updater" "AppRun"
 mkcase foreign_api 'printf "\177ELF\0https://api.github.com/repos/other/Quince/releases\0" >"$c/tree/usr/bin/u"'; expect foreign_api 1 "FAIL updater"
 mkcase other_project 'printf "\177ELF\0https://github.com/macports/macports-base/releases/download/v2.12.7/x.pkg\0" >"$c/tree/usr/bin/u"'; expect other_project 0 "PASS updater"
+mkcase merged_literal 'printf "\177ELF\0https://github.com/xzZero/Quince/releases/downloe/releases\0" >"$c/tree/usr/bin/u"'; expect merged_literal 0 "PASS updater"
+mkcase lookalike_repo 'printf "\177ELF\0https://github.com/xzZero/Quince-evil/releases/download/v\0" >"$c/tree/usr/bin/u"'; expect lookalike_repo 1 "FAIL updater" "usr/bin/u"
 mkcase allowed_urls 'printf "\177ELF\0https://api.github.com/repos/xzZero/Quince/releases\0https://github.com/xzZero/Quince/releases/tag/v\0" >"$c/tree/usr/bin/u"; printf "#!/bin/bash\nu=https://github.com/xzZero/Quince/releases/download\n" >"$c/tree/AppRun"'
 expect allowed_urls 0 "PASS updater"
 # SHA256SUMS-<v>.txt.asc, when uploaded, must verify (gpgv) against the checkout's packaging/release-key.asc.
