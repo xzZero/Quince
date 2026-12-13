@@ -171,14 +171,26 @@ Quince has no terminal app of its own. There are three ways to get a macOS shell
 - **Updates:** Quince checks GitHub once a day for a newer release and the Manager shows "Quince X.Y.Z is
   available" with **Update**, **Later** and **What's new**. From a terminal: `quince --update` installs it,
   `quince --update --check` only reports, and `quince --update --rollback` goes back to the version before.
-  Quince installs an update only when the owner's signature on its `SHA256SUMS` verifies against the release key
-  built into Quince and the AppImage matches its checksum; otherwise nothing changes. While macOS runs, the update
-  waits and applies when macOS next shuts down, so open Mac apps are never closed. Your macOS and its data are
-  kept. The check is one request to `api.github.com` with the User-Agent `Quince/<version>`, nothing else; turn the
-  daily check off in Settings › General or with `quince --config set update.check off` (`quince --update` still
+  Quince first downloads the update and checks it: the owner's signature on its `SHA256SUMS` must verify against the
+  release key built into Quince, and the AppImage must match its checksum; otherwise nothing changes. It then
+  replaces Quince and restarts its service only when no macOS runs and nothing else is busy. While macOS runs, the
+  update waits and applies when macOS next shuts down, so open Mac apps are never closed. Your macOS and its data
+  are kept. The check is one request to `api.github.com` with the User-Agent `Quince/<version>`, nothing else; turn
+  the daily check off in Settings › General or with `quince --config set update.check off` (`quince --update` still
   checks when you run it). The download comes from `github.com/xzZero/Quince/releases/download/`, over https only,
-  following at most 3 redirects and only to GitHub's file host (`*.githubusercontent.com`). You can still update by hand: download
-  the new AppImage, check it as in [Install](#install), and run `install` again.
+  and follows at most 3 redirects, each checked before it is followed, only to GitHub's file host
+  (`*.githubusercontent.com`). You can still update by hand: download the new AppImage, check it as in
+  [Install](#install), and run `install` again.
+- **If Quince won't start after an update**, the version before it is kept beside it. Go back with that one:
+
+  ```bash
+  ~/.local/share/quince/app/Quince.AppImage.prev update --rollback
+  systemctl --user restart quinced
+  ```
+
+  or by hand: `mv ~/.local/share/quince/app/Quince.AppImage.prev ~/.local/share/quince/app/Quince.AppImage`.
+- **Release key expiry.** The release key expires on 2029-12-12. It will be extended, and an update carrying the
+  extended key released, before that date, so installed copies keep updating.
 - **Uninstall:** `./Quince-<version>-x86_64.AppImage uninstall` removes Quince and keeps your macOS machines.
   `uninstall --purge` deletes them too.
 

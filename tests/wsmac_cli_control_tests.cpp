@@ -117,8 +117,10 @@ static int run() {
         std::lock_guard<std::mutex> l(mu);
         return json_response(200, update_status);
     }});
+    std::atomic<bool> update_busy{false};
     router.add({"POST", "/api/update/install", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
+        if (update_busy) return json_response(409, {{"ok", false}, {"error", "An update is already running."}});
         return json_response(202, {{"ok", true}, {"job", 9}});
     }});
     router.add({"GET", "/api/jobs", [&](const HttpRequest& r, const nlohmann::json&) {
@@ -620,6 +622,11 @@ static int run() {
             set_update(newer, nullptr);   // /api/health answers 9.8.7
             up = ctl({"--update"}, tok, port);
             CHECK(up.rc == 0 && has(up.out, "Quince 9.8.7 is installed.") && calls.back() == "GET /api/health");
+            // One update at a time: a second --update while one runs says so.
+            update_busy = true;
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 1 && has(up.err, "An update is already running.") && calls.back() == "POST /api/update/install");
+            update_busy = false;
             // --rollback runs the installed AppImage's verb; without APPIMAGE there is none.
             std::ostringstream rb;
             CHECK(wsmac::update_rollback(nullptr, rb) == 1 && has(rb.str(), "run it from the installed Quince"));

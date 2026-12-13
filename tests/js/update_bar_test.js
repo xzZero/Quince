@@ -15,6 +15,7 @@ const newer = { ...base, latest: "0.4.0", available: true, is_signed: true, page
 (async () => {
   let status = newer;
   let installResult = { ok: true, version: "0.4.0", staged: false };
+  let healthVersion = "0.3.0";
   const posts = [];
   const store = new Map();
   const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -23,10 +24,10 @@ const newer = { ...base, latest: "0.4.0", available: true, is_signed: true, page
     if (init.method === "POST") posts.push([p, init.body ? JSON.parse(init.body) : null]);
     if (p === "/api/update/status") return reply(status);
     if (p === "/api/update/install") return reply({ ok: true, job: 41 }, 202);
-    if (p === "/api/jobs?id=41") return reply({ id: 41, state: "done", result: installResult });
+    if (p === "/api/jobs?id=41") return installResult ? reply({ id: 41, state: "done", result: installResult }) : reply({ error: "Unknown job." }, 404);
     if (p === "/api/settings/wsmacconfig" && init.method === "POST") return reply({ ok: true, applies: "now" });
     if (p === "/api/settings/wsmacconfig") return reply({ values: { "update.check": "daily", "update.channel": "stable" }, applies: {} });
-    if (p === "/api/health") return reply({ version: "0.3.0" });
+    if (p === "/api/health") return reply({ version: healthVersion });
     if (p === "/api/apps" || p === "/api/windows" || p === "/api/apps/quit-unconfirmed") return reply([]);
     return reply({});
   };
@@ -84,6 +85,16 @@ const newer = { ...base, latest: "0.4.0", available: true, is_signed: true, page
   await w.document.getElementById("update-now").click(); await settle();
   check(w.document.getElementById("toast").textContent === installResult.error, "a failed install is shown: " + w.document.getElementById("toast").textContent);
   check(!w.document.getElementById("update-now").disabled, "Update can be pressed again after a failure");
+  // update_lost_result: the apply restarts quinced, so the job's answer is lost; the new service's version tells.
+  installResult = null; healthVersion = "0.4.0";
+  w.document.getElementById("toast").textContent = "";
+  await w.document.getElementById("update-now").click(); await settle(200);
+  check(text() === "Quince 0.4.0 is installed. Quince restarts with it." && w.document.getElementById("toast").textContent === "", "lost result, new version running: " + text());
+  // ... and when the old version still answers, the failure is shown
+  healthVersion = "0.3.0"; await refresh();
+  await w.document.getElementById("update-now").click(); await settle(2000);
+  check(w.document.getElementById("toast").textContent !== "" && !/installed/.test(text()), "lost result, old version: an error: " + text());
+  installResult = { ok: true, version: "0.4.0", staged: false };
 
   // settings_rows: Check for updates and Include pre-releases save update.check and update.channel
   await w.ctx.refreshWsmacConfig(); await settle();

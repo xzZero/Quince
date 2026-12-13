@@ -1050,7 +1050,16 @@ $("update-now").onclick = async () => {
   let r; try { r = await apiJob("/api/update/install", {}); } catch { r = null; }
   b.disabled = false;
   if (r && r.ok && r.staged) { updateStatus = { ...updateStatus, staged: true }; renderUpdate(); return; }
-  if (r && r.ok) { $("update-text").textContent = `Quince ${v} is installed. Quince restarts with it.`; b.hidden = true; return; }
+  const installed = () => { $("update-text").textContent = `Quince ${v} is installed. Quince restarts with it.`; b.hidden = true; };
+  if (r && r.ok) { installed(); return; }
+  // The apply restarts quinced, which can take the job's answer with it: the new service's version tells (60 s).
+  if (!r || r.error === "Unknown job.") {   // no answer, or a restarted quinced that never ran this job
+    for (let i = 0; i < 120; i++) {
+      let h = null; try { h = await api("/api/health"); } catch {}
+      if (h && h.version === v) { installed(); return; }
+      await new Promise((done) => setTimeout(done, 500));
+    }
+  }
   toast((r && r.error) || "Quince couldn't install the update. Nothing was changed.", "bad");
   renderUpdate();
 };
