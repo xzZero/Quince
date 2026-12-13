@@ -718,6 +718,7 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
         out << "State: " << j->value("state", std::string("unknown")) << "\n";
         if (j->contains("ssh_port") && (*j)["ssh_port"].is_number_integer())
             out << "SSH port: " << (*j)["ssh_port"].get<int>() << "\n";
+        if (j->contains("gpu_lost") && (*j)["gpu_lost"] == true) out << "Graphics device lost: restart macOS (quince --shutdown, then open an app).\n";
         // Best effort: a wsmacd without /api/forwards just prints nothing here.
         const auto fw = wsm::api::request("GET", "/api/forwards", token, {}, 5000, port);
         const json fj = json::parse(fw.body, nullptr, false);

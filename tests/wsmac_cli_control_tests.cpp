@@ -82,11 +82,13 @@ static int run() {
     std::atomic<bool> stop_ok{true};
     std::atomic<bool> guest_up{true};
     std::atomic<bool> paused{false};
+    std::atomic<bool> gpu_lost{false};
     auto record = [&](const HttpRequest& r) { std::lock_guard<std::mutex> l(mu); calls.push_back(r.method + " " + r.path); };
     wsm::http::ApiRouter router(tok, port);
     router.add({"GET", "/api/vm/status", [&](const HttpRequest& r, const nlohmann::json&) {
         record(r);
-        return json_response(200, {{"state", paused ? "paused" : guest_up ? "running" : "waiting_for_guest"}, {"ssh_port", 53223}, {"instance", "sequoia-t"}, {"guest_connected", guest_up.load()}});
+        return json_response(200, {{"state", paused ? "paused" : guest_up ? "running" : "waiting_for_guest"}, {"ssh_port", 53223}, {"instance", "sequoia-t"}, {"guest_connected", guest_up.load()},
+                                   {"gpu_lost", gpu_lost.load()}});
     }});
     // L-228: start on a paused (crashed) runtime is what makes wsmacd restart it.
     std::atomic<bool> start_fails{false};   // set: the start job (id 8) fails and nothing boots
@@ -288,6 +290,10 @@ static int run() {
     auto st = ctl({"--status"}, tok, port);
     CHECK(st.rc == 0 && has(st.out, "running") && has(st.out, "53223"));
     CHECK(has(st.out, "Forwarded ports: 3000, 5173"));
+    CHECK(!has(st.out, "Graphics device lost"));
+    gpu_lost = true;   // P7: reims lost its GPU device; only a restart of macOS brings it back
+    CHECK(has(ctl({"--status"}, tok, port).out, "Graphics device lost: restart macOS (quince --shutdown, then open an app).\n"));
+    gpu_lost = false;
     auto bad = ctl({"--status"}, std::string(64, 'b'), port);
     CHECK(bad.rc == 1 && has(bad.err, "token"));
 

@@ -44,6 +44,20 @@ int main() {
     CHECK(gpu_refused("InvalidDescriptor(DeviceDescription { detail: _ })"));
     CHECK(!gpu_refused("the rt platform's device: NVIDIA GeForce GTX 1050 Ti (10de:1c82), driver NVIDIA 560.94\n"));
     CHECK(!gpu_refused("Unable to find a Vulkan driver"));
+    // P7 (Xid 13 on a Quadro M2200): reims's own lines from the 2026-12-12 baseline qemu.log. The loss
+    // line sets it; the in-flight lines and the exit counters alone do not; a later start clears it.
+    const std::string start = "reims-ctl 0.1.0 started p7-tahoe at 2026-12-12 19:28:20 +0100\n";
+    const std::string lost = "reims-vgpu: the rt platform's device on Quadro M2200 (10de:1436) was lost at vkQueueSubmit2 "
+        "(ERROR_DEVICE_LOST), with 44 command buffers committed and not complete: every command buffer fails from here on, "
+        "and nothing makes the device again (rt-device-lost)\n";
+    const std::string in_flight = "reims-vgpu: the guest's command buffer 0x420000001377 was lost in flight on the rt platform's "
+        "device on Quadro M2200 (10de:1436), its encoders' first compute pipeline state 0x420000001293 and first render "
+        "pipeline state none (rt-device-lost-in-flight)\n";
+    CHECK(!gpu_lost_after(start + in_flight, false));
+    CHECK(gpu_lost_after(start + lost + in_flight, false));
+    CHECK(gpu_lost_after(in_flight, true));                 // a later chunk keeps it
+    CHECK(!gpu_lost_after(lost + start, false));            // macOS restarted after the loss
+    CHECK(gpu_lost_after(start + lost.substr(0, lost.size() - 1), false));   // no final newline yet
 
     const auto root = fs::temp_directory_path() / ("wsmac-gpu-" + std::to_string(getpid()));
     fs::create_directories(root);

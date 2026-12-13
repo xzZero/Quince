@@ -449,7 +449,8 @@ function world(over = {}) {
   // ---- P3 M3: banners from /api/vm/status ----
   const s3 = world();
   const base = s3.fetch;
-  s3.fetch = async (url, init) => (/\/api\/vm\/status$/.test(url) ? reply({ state: "ready", graphics: "vmware-svga", display: false }) : /\/api\/apps\/launch$/.test(url) ? reply({ ok: false, error: "x" }) : base(url, init));
+  const vm3 = { state: "ready", graphics: "vmware-svga", display: false };
+  s3.fetch = async (url, init) => (/\/api\/vm\/status$/.test(url) ? reply(vm3) : /\/api\/apps\/launch$/.test(url) ? reply({ ok: false, error: "x" }) : base(url, init));
   const w3 = load(file, { fetch: s3.fetch, expose: ["openApp"], extra: { quinceHost: { postMessage() {}, addEventListener() {} } } });
   w3.ctx.renderApps = () => {};   // the fake DOM cannot build the System Apps folder
   await settle(); await w3.ctx.refreshRuntime(); await settle();
@@ -458,6 +459,17 @@ function world(over = {}) {
   check(dp.hidden === true, "display banner waits for a failed launch");
   await w3.exposed.openApp({ id: "com.apple.Safari", name: "Safari" }); await settle();
   check(dp.hidden === false && dp.textContent === "Open Quince from your desktop session to show Mac apps.", "display banner: " + dp.textContent);
+  // P7: reims lost its GPU device (Xid 13): a banner says so, and its Restart macOS stops and starts macOS.
+  const gl = w3.document.getElementById("banner-gpu-lost");
+  check(gl.hidden === true, "no GPU-lost banner while the device works");
+  vm3.gpu_lost = true; await w3.ctx.refreshRuntime(); await settle();
+  check(gl.hidden === false && w3.document.getElementById("banner-gpu-lost-text").textContent ===
+    "The graphics device stopped working. Mac windows may show garbage until macOS restarts.", "GPU-lost banner: " + w3.document.getElementById("banner-gpu-lost-text").textContent);
+  await w3.document.getElementById("gpu-lost-restart").click(); await settle();
+  const restartPosts = s3.posts.map((p) => p.path).filter((p) => /^\/api\/vm\/(stop|start)$/.test(p));
+  check(JSON.stringify(restartPosts) === JSON.stringify(["/api/vm/stop", "/api/vm/start"]), "Restart macOS = stop then start: " + restartPosts);
+  vm3.gpu_lost = false; await w3.ctx.refreshRuntime(); await settle();
+  check(gl.hidden === true, "the banner goes once macOS restarted");
 
   // ---- G1: General, Resources, Storage sharing, Interop, Developer and About from a fake API, with the Settings map's badges ----
   {
