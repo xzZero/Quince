@@ -1,0 +1,243 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's and metal2vulkan's terms)
+Quince backlog 6 (L-343): a pre-Turing NVIDIA device (no VK_EXT_mesh_shader) holds 8 KiB of Function
+storage a thread, not the 16 KiB floor. A kernel past it keeps its indexed arrays in the runtime's arena;
+one still past it (Apple's astc kernel: 9,496 bytes of constant tables) is refused at pipeline creation
+instead of faulting the GPU (Xid 13 SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE on a Quadro M2200). Applies after
+metal2vulkan-vk-incomplete.patch and metal2vulkan-pascal.patch. The pascal column of
+tests/golden_hashes.tsv needs a bless (its profile fingerprint moves).
+diff --git a/crates/metal2vulkan/src/device/derive.rs b/crates/metal2vulkan/src/device/derive.rs
+index be4654fdb..0a65d855a 100644
+--- a/crates/metal2vulkan/src/device/derive.rs
++++ b/crates/metal2vulkan/src/device/derive.rs
+@@ -67,12 +67,13 @@ impl Device {
+     /// (`InvalidDescriptor`), and the identity domains on a device without `bufferDeviceAddress`
+     /// and `shaderInt64` (`Unsupported{IdentityDomains}`).
+     ///
+-    /// No identity decides anything: the description's `driver_id`, `driver_version`,
+-    /// `vendor_id`, `device_id` and `device_name` are not read. The rasterizer splits clipped
++    /// No identity decides anything but one: the description's `driver_id`, `driver_version`,
++    /// `device_id` and `device_name` are not read, and `vendor_id` only to hold a pre-Turing
++    /// NVIDIA device to 8 KiB of Function storage a thread (`function_storage::assumed`, Quince). The rasterizer splits clipped
+     /// coverage and the tessellator orders triangles as the device does (each module records its
+     /// static note, `PrecisionNote::ClippedCoverageSplit` and
+     /// `PrecisionNote::TessellationTriangleOrder`), `InterpolateAtOffset` reads from the pixel's center as GLSL.std.450 states, and a thread's
+-    /// Function storage is the 16 KiB floor. Every stage output is 32-bit: a `half` color output
++    /// Function storage is the 16 KiB floor (8 KiB on a pre-Turing NVIDIA device). Every stage output is 32-bit: a `half` color output
+     /// reaches the device widened to `float`, whatever `storageInputOutput16` says.
+     pub fn from_queries(desc: DeviceDescription, policy: DevicePolicy) -> Result<Device, Error> {
+         if desc.api_version < ApiVersion::V1_2 {
+@@ -280,8 +281,9 @@ fn derive_fields(desc: &DeviceDescription, policy: &DevicePolicy) -> ProfileFiel
+         enabled: enabled_caps(desc),
+         // The planes of a two-plane YCbCr texture read in place on every device.
+         ycbcr_in_place: true,
+-        // The floor: no Vulkan query states how much a thread holds.
+-        function_storage: FunctionStorage::Assumed(function_storage::FLOOR),
++        // The floor, less on a pre-Turing NVIDIA device: no Vulkan query states how much a thread
++        // holds.
++        function_storage: FunctionStorage::Assumed(function_storage::assumed(desc)),
+         // Vulkan's rule, the device's own reading of the gradients handed to it.
+     }
+ }
+diff --git a/crates/metal2vulkan/src/device/function_storage.rs b/crates/metal2vulkan/src/device/function_storage.rs
+index 3083487b5..f62f56d54 100644
+--- a/crates/metal2vulkan/src/device/function_storage.rs
++++ b/crates/metal2vulkan/src/device/function_storage.rs
+@@ -31,6 +31,28 @@ const KIB: u64 = 1024;
+ /// The Function storage every device holds, a thread: 16 KiB (the module docs).
+ pub(crate) const FLOOR: u64 = 16 * KIB;
+ 
++/// Quince: the Function storage a thread of a pre-Turing NVIDIA device holds, 8 KiB, half the
++/// floor. The Quadro M2200 (Maxwell, NVIDIA 580) took Xid 13 `SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE`
++/// and lost its device on Apple's `astc` kernel at 13,482 bytes a thread, within the floor. Not
++/// measured: below what failed, and what is left of `astc` once its arrays move to the arena.
++pub(crate) const PRE_TURING_NVIDIA: u64 = 8 * KIB;
++
++/// The Function storage a device described by `desc` is assumed to hold, a thread: [`FLOOR`], but
++/// [`PRE_TURING_NVIDIA`] on an NVIDIA device without `VK_EXT_mesh_shader`, which every NVIDIA GPU
++/// from Turing on lists (Maxwell, Pascal and Volta do not). The one identity this crate reads.
++/// Read from the mesh limits, which the query fills wherever the device lists the extension and
++/// `DeviceDescription::with_enabled` keeps; it drops the extension itself, which the runtime does
++/// not enable.
++pub(crate) fn assumed(desc: &crate::device::DeviceDescription) -> u64 {
++    let nvidia = desc.vendor_id == 0x10de;
++    let mesh = desc.limits.mesh.max_mesh_output_vertices != 0;
++    if nvidia && !mesh {
++        PRE_TURING_NVIDIA
++    } else {
++        FLOOR
++    }
++}
++
+ /// The most Function storage a thread was measured to hold on Metal: the Apple M3 Max and M4 hold
+ /// 192 KiB and refuse 256 KiB at pipeline creation. A vertex or fragment function may keep this
+ /// much, past [`FLOOR`] with `PrecisionNote::FunctionStorageAssumed` (the module docs).
+diff --git a/crates/metal2vulkan/src/device/tests/from_queries.rs b/crates/metal2vulkan/src/device/tests/from_queries.rs
+index f6bbded42..bfb60c6d4 100644
+--- a/crates/metal2vulkan/src/device/tests/from_queries.rs
++++ b/crates/metal2vulkan/src/device/tests/from_queries.rs
+@@ -39,11 +39,17 @@ fn identities() -> [(Option<vk::DriverId>, u32, u32, vk::PhysicalDeviceType); 5]
+ }
+ 
+ /// On every committed profile, descriptions that differ only in `driver_id`, `vendor_id`,
+-/// `device_id` and the device type give one profile, which reads YCbCr planes in place.
++/// `device_id` and the device type give one profile, which reads YCbCr planes in place. Quince:
++/// but under the NVIDIA identity a device without `VK_EXT_mesh_shader` holds 8 KiB of Function
++/// storage (`function_storage::assumed`), which is checked and then taken as the floor here.
+ #[test]
+ fn from_queries_derives_one_profile_whatever_the_identity() {
++    use crate::device::profile::FunctionStorage;
++    let floor = crate::device::function_storage::FLOOR;
++    let pre_turing = crate::device::function_storage::PRE_TURING_NVIDIA;
+     for (stem, _) in committed_profiles() {
+         let desc = profile(&stem);
++        let mesh = desc.limits.mesh.max_mesh_output_vertices != 0;
+         let derived: Vec<Option<DeviceProfile>> = identities()
+             .into_iter()
+             .map(|(driver, vendor, device, kind)| {
+@@ -54,7 +60,15 @@ fn from_queries_derives_one_profile_whatever_the_identity() {
+                 other.device_type = Some(kind);
+                 Device::from_queries(other, DevicePolicy::RESIDENT_TABLES)
+                     .ok()
+-                    .map(|d| d.profile().clone())
++                    .map(|d| {
++                        let mut p = d.profile().clone();
++                        if vendor == 0x10de && !mesh {
++                            let held = FunctionStorage::Assumed(pre_turing);
++                            assert_eq!(p.function_storage(), held, "{stem}");
++                            p.edit(|f| f.function_storage = FunctionStorage::Assumed(floor));
++                        }
++                        p
++                    })
+             })
+             .collect();
+         for profile in &derived[1..] {
+@@ -67,6 +81,33 @@ fn from_queries_derives_one_profile_whatever_the_identity() {
+     }
+ }
+ 
++/// Quince: the runtime describes its device after `with_enabled`, which drops `VK_EXT_mesh_shader`
++/// (never enabled there), so a Turing+ NVIDIA device is told by its mesh limits, which stay: the
++/// RTX 50 without the extension listed holds the floor, the Pascal profile 8 KiB.
++#[test]
++fn a_turing_nvidia_device_without_the_mesh_extension_listed_holds_the_floor() {
++    use crate::device::function_storage::{FLOOR, PRE_TURING_NVIDIA};
++    use crate::device::profile::FunctionStorage;
++    use crate::device::requirements::{VkExtension, VkFeature};
++    for (stem, held) in [
++        ("nvidia-rtx50-linux", FLOOR),
++        ("nvidia-pascal-linux", PRE_TURING_NVIDIA),
++    ] {
++        let mut desc = profile(stem);
++        desc.vendor_id = 0x10de;
++        // As `with_enabled` leaves it: the extension and its features dropped.
++        desc.extensions.remove(&VkExtension::ExtMeshShader);
++        desc.features.remove(&VkFeature::TaskShader);
++        desc.features.remove(&VkFeature::MeshShader);
++        let d = Device::from_queries(desc, DevicePolicy::default()).expect(stem);
++        assert_eq!(
++            d.profile().function_storage(),
++            FunctionStorage::Assumed(held),
++            "{stem}"
++        );
++    }
++}
++
+ /// The owned synthetic kernel of `from_queries_keeps_the_narrow_mask_on_ga10x`: two loaded words'
+ /// low 16 bits sign-extended, summed, clamped by `llvm.smin` then `llvm.smax` to exactly 16 bits'
+ /// range, truncated and zero-extended.
+diff --git a/crates/metal2vulkan/src/lower/access/local.rs b/crates/metal2vulkan/src/lower/access/local.rs
+index 4362dd73d..0687f3282 100644
+--- a/crates/metal2vulkan/src/lower/access/local.rs
++++ b/crates/metal2vulkan/src/lower/access/local.rs
+@@ -667,7 +667,8 @@ fn device_arena(cx: &mut SelectCx<'_>, size: u64) -> Result<(), Error> {
+         let limit = Capability::Limit {
+             limit: crate::device::VkLimit::FunctionStorageBytesPerThread,
+             required: slot.saturating_add(cx.memory.private_bytes),
+-            available: crate::device::function_storage::FLOOR,
++            available: (cx.profile.function_storage().bytes())
++                .min(crate::device::function_storage::FLOOR),
+         };
+         return Err(Unsupported::needs(Feature::PrivateMemory, limit).into());
+     }
+diff --git a/crates/metal2vulkan/src/memory/plan.rs b/crates/metal2vulkan/src/memory/plan.rs
+index 6f78f26e8..a1fb6a2ad 100644
+--- a/crates/metal2vulkan/src/memory/plan.rs
++++ b/crates/metal2vulkan/src/memory/plan.rs
+@@ -827,10 +827,11 @@ impl Planner<'_> {
+     /// ([`Planner::allocas`]) and the private bytes ([`Planner::private_bytes`]). Under the
+     /// identity domains, whose consumer supplies the memory (`PushField::PrivateArenaAddress`), a
+     /// kernel without a call stack whose private bytes pass the floor every device holds
+-    /// (`device::function_storage::FLOOR`) keeps its private memory in device memory instead: every
+-    /// alloca an access indexes at run time goes in the arena, which lives in the runtime's memory
+-    /// ([`ArenaLayout::device`]) and leaves the private bytes. The kernel's own bytes decide, never
+-    /// a device fact; the bytes left are held to the floor as before.
++    /// (`device::function_storage::FLOOR`), or the device's Function storage where that is less
++    /// (a pre-Turing NVIDIA device, Quince), keeps its private memory in device memory instead:
++    /// every alloca an access indexes at run time goes in the arena, which lives in the runtime's
++    /// memory ([`ArenaLayout::device`]) and leaves the private bytes. The bytes left are held to
++    /// the device's Function storage as before.
+     fn private_memory(
+         &self,
+         room: &mut u64,
+@@ -841,7 +842,9 @@ impl Planner<'_> {
+         let (arena, typed, values) = self.allocas(room, false, m)?;
+         let bytes = self.private_bytes(&arena, &typed, consts, m)?;
+         let kernel = super::static_root::stage_of(self.e) == crate::pipeline::sym::Stage::Kernel;
+-        let floor = crate::device::function_storage::FLOOR;
++        // Quince: the device's Function storage where it holds less than the floor (a pre-Turing
++        // NVIDIA device), so such a kernel's arrays leave its scratch.
++        let floor = (self.p.function_storage().bytes()).min(crate::device::function_storage::FLOOR);
+         let identity = crate::lower::access::identity(self.p);
+         if !kernel || !identity || self.e.call_stack.is_some() || bytes <= floor {
+             return Ok((arena, typed, values, bytes));
+diff --git a/crates/metal2vulkan/src/tests/engine_private_memory.rs b/crates/metal2vulkan/src/tests/engine_private_memory.rs
+index 37a26657e..3485d43dc 100644
+--- a/crates/metal2vulkan/src/tests/engine_private_memory.rs
++++ b/crates/metal2vulkan/src/tests/engine_private_memory.rs
+@@ -462,3 +462,46 @@ fn a_tile_kernel_holds_only_the_corner_its_tile_sizes_reach() {
+     let rows = kernel("private_reach_rows").map(|_| ());
+     assert_eq!(rows, needs(32 * 32 * 4 * 4 * 4 * 4, 16 * 1024));
+ }
++
++/// Quince (`metal2vulkan-maxwell-scratch.patch`): a pre-Turing NVIDIA device, one without
++/// `VK_EXT_mesh_shader` (the committed Pascal profile), holds 8 KiB a thread, not the 16 KiB floor.
++/// The Quadro M2200 (Maxwell) took Xid 13 `SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE` and lost the device
++/// on Apple's `astc` kernel, 13,482 bytes a thread here. Under the identity domains the `words`
++/// kernel of 9 KiB (2304 words) keeps its array in the runtime's arena there and holds no private
++/// bytes, while the RTX 50's profile keeps it as before; under the resident-table domains, with no
++/// arena, it is refused needing its 9 KiB of the 8 KiB there and compiles on the RTX 50.
++#[test]
++fn a_pre_turing_nvidia_device_holds_8_kib_a_thread() {
++    let identity = DevicePolicy {
++        pointer_domain: PointerDomain::Identity,
++        handle_domain: HandleDomain::Identity,
++        ..DevicePolicy::RESIDENT_TABLES
++    };
++    let n = 2304u32;
++    let Some(bitcode) = module(n) else {
++        return;
++    };
++    for (stem, arena) in [("nvidia-pascal-linux", true), ("nvidia-rtx50-linux", false)] {
++        let p = profile(stem, identity).expect("profile");
++        let (_, plan, _) =
++            compile_kept(&bitcode, "words", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        assert_eq!(plan.families.access.local.private_device, arena, "{stem}");
++        assert_eq!(
++            plan.private_bytes,
++            if arena { 0 } else { 4 * u64::from(n) },
++            "{stem}"
++        );
++        let fact = RuntimeFact::PrivateArena { slot_bytes: 4 * n };
++        assert_eq!(
++            plan.facts.contains(&fact),
++            arena,
++            "{stem}: {:?}",
++            plan.facts
++        );
++    }
++    let tables = |stem: &str| profile(stem, DevicePolicy::RESIDENT_TABLES).expect("profile");
++    let pascal = compile(&bitcode, "words", &tables("nvidia-pascal-linux"));
++    assert_eq!(pascal.map(|_| ()), needs(4 * u64::from(n), 8 * 1024));
++    let rtx50 = compile(&bitcode, "words", &tables("nvidia-rtx50-linux"));
++    rtx50.unwrap_or_else(|e| panic!("rtx50: {e}"));
++}
