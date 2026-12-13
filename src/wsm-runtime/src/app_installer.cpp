@@ -174,10 +174,13 @@ AppInstaller::~AppInstaller() {
     if (worker_.joinable()) worker_.join();
 }
 
-uint64_t AppInstaller::begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform) {
+uint64_t AppInstaller::begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform, bool user) {
+    std::unique_lock<std::mutex> lk(mu_);
+    // P8-021: a user's install outwaits the app sync's add (each is a few seconds), not another user's.
+    if (user) idle_.wait_for(lk, user_wait, [&] { return !busy_.load() || user_job_; });
     if (busy_.exchange(true)) return 0;
+    user_job_ = user;
     const uint64_t job = next_job_.fetch_add(1);
-    std::lock_guard<std::mutex> lk(mu_);
     st_ = InstallStatus{};
     st_.job = job;
     st_.running = true;
@@ -190,7 +193,7 @@ uint64_t AppInstaller::begin(const std::string& file, bool open_after, bool xcod
 }
 
 uint64_t AppInstaller::start(const InstallSource& src, bool open_after, bool accept_xcode_license, bool ios_platform) {
-    const uint64_t job = begin(src.display_name, open_after, accept_xcode_license, ios_platform);
+    const uint64_t job = begin(src.display_name, open_after, accept_xcode_license, ios_platform, true);
     if (!job) return 0;
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread(&AppInstaller::run, this, src, std::string(), open_after, accept_xcode_license, ios_platform, true);
@@ -199,7 +202,7 @@ uint64_t AppInstaller::start(const InstallSource& src, bool open_after, bool acc
 
 uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after, bool user) {
     if (!is_guest_app_path(a)) return 0;
-    const uint64_t job = begin(guest_app_name(a), open_after, true, false);
+    const uint64_t job = begin(guest_app_name(a), open_after, true, false, user);
     if (!job) return 0;
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread(&AppInstaller::run, this, InstallSource{}, a, open_after, true, false, user);
@@ -237,7 +240,13 @@ void AppInstaller::fail(const std::string& error) {
 }
 
 void AppInstaller::run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform, bool user) {
-    struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
+    struct Release {
+        AppInstaller& i;
+        ~Release() {
+            { std::lock_guard<std::mutex> lk(i.mu_); i.busy_.store(false); }
+            i.idle_.notify_all();
+        }
+    } release{*this};
     std::error_code ec;
 
     // 1. Runtime awake and the guest reachable.
