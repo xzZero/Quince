@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+Patch release after 0.3.1. Theme: a passwordless-sudo switch for macOS.
+
+- Settings › Interop: passwordless sudo in macOS can be turned off (`user.passwordlessSudo`, on by default); Quince
+  answers its own sudo prompts with the password it keeps (L-812, PR #71).
+- Tests: the title-bar tests draw synthetic frames instead of shipping macOS screenshots (PR #73).
+- Version `0.3.2`. Notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
 ## 0.3.1
 
 Patch release after 0.3.0. Theme: the iOS Simulator on older NVIDIA GPUs.
