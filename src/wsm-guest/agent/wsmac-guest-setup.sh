@@ -217,8 +217,16 @@ put_sudoers() {
 }
 install_payload quince_payload_sudo "$root/usr/local/wsmac/sudo/sudo" 755 || exit 1
 install_payload quince_payload_askpass "$libexec/quince-askpass" 755 || exit 1
+hash -r   # sh found sudo before the wrapper existed: look it up again, so the probe goes through it
+# Only a file Quince wrote (or none) is managed; one changed by hand is left as it is. ("x": keeps the last newline.)
+nopasswd=$(quince_payload_nopasswd; echo x) probe=$(quince_payload_probe; echo x) current=
+if [ -e "$sudoers" ]; then current=$($sudo cat "$sudoers" && echo x) || exit 1; fi
+if [ -n "$current" ] && [ "$current" != "$nopasswd" ] && [ "$current" != "$probe" ]; then
+    echo "wsmac-guest-setup: warning: /etc/sudoers.d/wsm was changed outside Quince; Passwordless sudo leaves it as it is" >&2
+    exit 0
+fi
 if [ "${WSMAC_PASSWORDLESS_SUDO-}" = false ]; then
-    [ -e "$sudoers" ] || exit 0
+    [ -n "$current" ] || exit 0
     put_sudoers quince_payload_probe || exit 1
     # Through the wrapper when the host sent the password; plain sudo (refused) when it has none.
     if sudo -n -k /usr/bin/true < /dev/null > /dev/null 2>&1; then
@@ -228,8 +236,7 @@ if [ "${WSMAC_PASSWORDLESS_SUDO-}" = false ]; then
         echo "wsmac-guest-setup: warning: passwordless sudo kept: Quince's saved password was not accepted" >&2
     fi
 else
-    quince_payload_nopasswd > "$tmp/nopasswd"
-    $sudo cat "$sudoers" 2>/dev/null | cmp -s - "$tmp/nopasswd" || put_sudoers quince_payload_nopasswd || exit 1
+    [ "$current" = "$nopasswd" ] || put_sudoers quince_payload_nopasswd || exit 1
 fi
 ) || echo "wsmac-guest-setup: warning: passwordless sudo was not fully set" >&2
 

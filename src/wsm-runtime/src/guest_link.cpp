@@ -10,6 +10,7 @@
 #include "wsm/wsmac_config.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 namespace wsm::runtime {
@@ -38,12 +39,25 @@ bool deploy_guest_setup(const std::string& root, const GuestSsh& g, const WsmacC
     }
     std::vector<Share> shares;
     if (share_on) shares = effective_shares(load_shares(root));
+    // Setup always gets the stored password: with the switch back on it may have to restore the NOPASSWD file.
+    GuestSsh with_password = g;
+    with_password.sudo_password = guest_sudo_password(root);
+    const fs::path marker = sudo_password_marker(root);
+    std::error_code ec;
+    if (!cfg.user_passwordless_sudo && !fs::exists(marker, ec)) std::ofstream(marker).flush();   // before the file can go
     try {
-        const int rc = run_guest_setup(g, guest_setup_stdin(
+        const int rc = run_guest_setup(with_password, guest_setup_stdin(
             *files, shares, cfg.interop_append_host_path, token, wsm::core::api_port(), wsm::kWsmVersion,
             effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [] { return read_host_proxy(); }),
             cfg.interop_enabled && cfg.interop_git_credentials, cfg.user_passwordless_sudo), 60000, spawn);
         runtime_log_line(root, "Guest setup (helpers, share links, interop token) exited with " + std::to_string(rc));
+        // Switch on again: stop sending the password once plain sudo -n works (the file is back).
+        if (rc == 0 && cfg.user_passwordless_sudo && fs::exists(marker, ec)) {
+            GuestSsh plain = g;
+            plain.sudo_password.clear();
+            if (detail::guest_run(plain, "/usr/bin/sudo -n -k /usr/bin/true", 15000, {}, nullptr, false, -1, spawn) == 0)
+                fs::remove(marker, ec);
+        }
         return rc == 0;
     } catch (const std::invalid_argument& e) {
         runtime_log_line(root, std::string("Guest setup not sent: ") + e.what());

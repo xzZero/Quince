@@ -858,6 +858,40 @@ struct FakeGuest {
     }
 };
 
+// Passwordless sudo off: quick() sends the password after each command, never at the shell's start,
+// and a changed password goes with the next command in the same shell. Switch on: nothing is sent.
+void test_quick_sudo_password() {
+    FakeSink sink;
+    GuestLink link = idle_link();
+    const auto root = temp_root("quickpw");
+    GuestSsh g = pinned_ssh(root);
+    std::mutex g_mu;
+    WindowStreamer ws(sink, root.string(), [&] { std::lock_guard<std::mutex> l(g_mu); return std::optional<GuestSsh>(g); }, link);
+    const fs::path lines = root / "shell-stdin";
+    std::atomic<int> shells{0};
+    std::string spawned;
+    ws.set_spawn_for_tests([&](const std::vector<std::string>& a, int* out, int* in, bool merge) -> pid_t {
+        ++shells;
+        for (const auto& s : a) spawned += s + " ";
+        return wsm::runtime::detail::spawn_ssh({"/bin/sh", "-c", "while IFS= read -r l; do printf '%s\\n' \"$l\" >> '" + lines.string() +
+            "'; case $l in *__WSM_RC__*) echo '__WSM_RC__ 0';; esac; done"}, out, in, merge);
+    });
+    const auto slurp = [&] { std::ifstream f(lines); std::stringstream s; s << f.rdbuf(); return s.str(); };
+    CHECK(ws.quick("true") == 0);
+    CHECK(slurp() == "true 2>&1; echo \"__WSM_RC__ $?\"\n");
+    { std::lock_guard<std::mutex> l(g_mu); g.sudo_password = "pw one"; }
+    CHECK(ws.quick("sudo -n true # note") == 0);
+    { std::lock_guard<std::mutex> l(g_mu); g.sudo_password = "pw two"; }
+    CHECK(ws.quick("sudo -n true") == 0);
+    const std::string all = slurp();
+    CHECK(all.find("\n(IFS= read -r QUINCE_SUDO_PW; ") != std::string::npos);
+    CHECK(all.find("sudo -n true # note\n) 2>&1; echo \"__WSM_RC__ $?\"\npw one\n") != std::string::npos);
+    CHECK(all.find(") 2>&1; echo \"__WSM_RC__ $?\"\npw two\n") != std::string::npos);
+    CHECK(shells.load() == 1 && spawned.find("QUINCE") == std::string::npos && spawned.find("pw one") == std::string::npos);
+    ws.stop();
+    fs::remove_all(root);
+}
+
 void test_launch_token() {
     FakeSink sink;
     GuestLink link = idle_link();
@@ -1350,6 +1384,7 @@ int main() {
     test_title_hit_and_rules();
     test_popups_focus_configure();
     test_launch_token();
+    test_quick_sudo_password();
     test_title_bar_close_and_scale();
     test_reconnect_repaints();
     test_parse_uri_list();

@@ -40,7 +40,8 @@ EOF
 chmod +x "$base/bin/networksetup"
 # visudo and sudo stubs (passwordless sudo): visudo checks, sudo is the probe; each logs and exits as told.
 printf '#!/bin/sh\necho "visudo $*" >> "%s/sudo.log"\nexit ${WSMAC_STUB_VISUDO_RC:-0}\n' "$base" > "$base/bin/visudo"
-printf '#!/bin/sh\necho "sudo $*" >> "%s/sudo.log"\nexit ${WSMAC_STUB_SUDO_RC:-0}\n' "$base" > "$base/bin/sudo"
+# sudo [-A] -- cmd... runs cmd (WSMAC_SUDO="sudo --" below); anything else is the probe.
+printf '#!/bin/sh\necho "sudo $*" >> "%s/sudo.log"\n[ "$1" = -A ] && shift\n[ "$1" = -- ] && { shift; exec "$@"; }\nexit ${WSMAC_STUB_SUDO_RC:-0}\n' "$base" > "$base/bin/sudo"
 chmod +x "$base/bin/visudo" "$base/bin/sudo"
 mkdir -p "$base/private/etc/sudoers.d"
 export PATH="$base/bin:$PATH" WSMAC_NS_LOG="$base/ns.log"
@@ -138,6 +139,22 @@ check test ! -e "$sudoers" -a ! -e "$sudoers.quince"
 check grep -q 'passwordless sudo was not fully set' "$base/out-sudo3"
 # On again: the file is back.
 sh -s < "$first" > /dev/null 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
+# A file changed by hand is left as it is, switch off or on, with a warning.
+rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true\n' > "$sudoers"
+off | sh -s > "$base/out-sudo4" 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
+check grep -q 'changed outside Quince' "$base/out-sudo4"
+sh -s < "$first" > /dev/null 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
+rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\n' > "$sudoers"
+# First run of this version with the switch already off: sh looked sudo up before the wrapper existed,
+# yet the probe goes through the wrapper (here pointed at the stub instead of /usr/bin/sudo).
+rm -f "$base/usr/local/wsmac/sudo/sudo"
+: > "$base/sudo.log"
+off | sed "s|exec /usr/bin/sudo -A|exec '$base/bin/sudo' -A|" |
+    PATH="$base/usr/local/wsmac/sudo:$PATH" WSMAC_SUDO="sudo --" WSMAC_STUB_SUDO_RC=1 sh -s > "$base/out-sudo5" 2>&1
+check grep -qx 'sudo -A -k /usr/bin/true' "$base/sudo.log"
 check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
 
 # Second run: share Quince-share only, interop shims off PATH. data and "proj b" go; nothing else in /Volumes changes.

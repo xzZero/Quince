@@ -277,6 +277,28 @@ static int run(const fs::path& base) {
         fs::remove(log);
         wsm::runtime::mount_guest_share(root, g, "http://x/'q", true);   // a quote never reaches the guest
         CHECK(!fs::exists(log));
+        // Passwordless sudo: setup always gets the stored password first on stdin. Off leaves the marker
+        // (Quince's commands keep sending it); on again removes it once plain sudo -n works.
+        setenv("XDG_CONFIG_HOME", (base / "xdg").c_str(), 1);
+        const fs::path marker = wsm::runtime::sudo_password_marker(root);
+        fs::create_directories(marker.parent_path());
+        { std::ofstream(marker.parent_path() / "password") << "pw secret"; }
+        fs::permissions(marker.parent_path() / "password", fs::perms::owner_read | fs::perms::owner_write);
+        fs::create_directories(wsm::runtime::wsmac_config_path().parent_path());
+        { std::ofstream(wsm::runtime::wsmac_config_path()) << "[user]\npasswordlessSudo = false\n"; }
+        fs::remove(log);
+        CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
+        CHECK(fs::exists(marker) && slurp(log).find("--stdin--\npw secret\n") != std::string::npos);
+        fs::remove(wsm::runtime::wsmac_config_path());
+        setenv("WSMAC_FAKE_SSH_PROBE_RC", "1", 1);   // the file is not back yet: the marker stays
+        CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
+        CHECK(fs::exists(marker));
+        setenv("WSMAC_FAKE_SSH_PROBE_RC", "0", 1);
+        fs::remove(log);
+        CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
+        CHECK(!fs::exists(marker) && slurp(log).find("arg:/usr/bin/sudo -n -k /usr/bin/true\n") != std::string::npos);
+        unsetenv("WSMAC_FAKE_SSH_PROBE_RC");
+        unsetenv("XDG_CONFIG_HOME");
         setenv("WSMAC_FAKE_SSH_RC", "1", 1);   // the guest setup fails: the caller is told, to try again
         CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
         setenv("WSMAC_FAKE_SSH_RC", "0", 1);

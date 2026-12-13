@@ -570,18 +570,22 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
             untrack(sh_pid_.exchange(-1));
             close_shell();
         }
+        const auto g = ssh_();   // each command: the switch or the stored password may have changed
+        if (!g) return -1;
         if (sh_pid_ <= 0) {
-            const auto g = ssh_();
-            const auto argv = g ? detail::guest_argv(*g, guest_sudo_wrap(*g, "exec /bin/zsh -s"), false) : std::nullopt;
+            const auto argv = detail::guest_argv(*g, "exec /bin/zsh -s", false);
             if (!argv) return -1;
             int in = -1, o = -1;
             const pid_t pid = spawn_tracked(*argv, &o, &in, false);
             if (pid <= 0) return -1;
             sh_pid_ = pid; sh_in_ = in; sh_out_ = o;
-            // guest_sudo_wrap's first line: this shell's sudo (xcodebuild, restart) works with passwordlessSudo off.
-            if (!g->sudo_password.empty() && !write_all(sh_in_, g->sudo_password + "\n")) { close_shell(); continue; }
         }
-        const std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
+        // Passwordless sudo off: the command runs in a subshell that reads the password line sent after it
+        // (guest_sudo_wrap), so its sudo works and the password is gone from the shell once it ends.
+        // The newline before ")" keeps a trailing comment in the command from swallowing it.
+        const std::string line = g->sudo_password.empty()
+            ? command + " 2>&1; echo \"__WSM_RC__ $?\"\n"
+            : "(" + guest_sudo_wrap(*g, command) + "\n) 2>&1; echo \"__WSM_RC__ $?\"\n" + g->sudo_password + "\n";
         if (!write_all(sh_in_, line)) { close_shell(); continue; }
         std::string buf;
         const int64_t deadline = now_ms() + timeout_ms;

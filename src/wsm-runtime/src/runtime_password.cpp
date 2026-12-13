@@ -48,6 +48,8 @@ bool read_runtime_password(const std::string& root, std::string& password, std::
     return true;
 }
 
+std::filesystem::path sudo_password_marker(const std::string& root) { return path_for(root, "sudo-password-needed"); }
+
 bool runtime_password_pending(const std::string& root) {
     std::error_code ec;
     return std::filesystem::exists(path_for(root, "password.pending"), ec);
@@ -112,7 +114,8 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
     if (!reconcile_runtime_password_with_runner(root, error, runner)) return false;
     // The saved password is only needed to keep the login keychain in step. The account itself
     // is reset with WSM's passwordless sudo, so a saved password that no longer matches macOS
-    // (the "shown password doesn't work" reports) can always be replaced.
+    // (the "shown password doesn't work" reports) can be replaced, unless [user] passwordlessSudo
+    // is off: then sudo needs that very password, and the script exits 12 (L-812).
     std::string old, ignored;
     if (!read_runtime_password(root, old, ignored)) old.clear();
     const std::string pending = path_for(root, "password.pending");
@@ -135,6 +138,7 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "sudo -n /bin/cp \"$tmp\" \"$dest\" && sudo -n /bin/chmod 600 \"$dest\" && "
         "sudo -n /usr/sbin/chown root:wheel \"$dest\" || exit 13\n"
         "sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" || exit 15\n"
+        "QUINCE_SUDO_PW=$new\n"   // passwordlessSudo off: a later sudo here asks quince-askpass, now with the new one
         "if ! sudo -n /bin/mv -f \"$dest\" /private/etc/kcpassword; then\n"
         "  [ \"$old_ok\" = 1 ] && sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" && exit 14\n"
         "  exit 15\nfi\n"
@@ -146,7 +150,10 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
     if (rc != 0) {
         if (rc >= 11 && rc <= 14) {
             std::error_code ec; std::filesystem::remove(pending, ec);
-            error = rc == 12 ? "The runtime account can't make changes right now. Restart the runtime and try again."
+            error = rc == 12 && guest_sudo_needs_password(root)
+                ? "macOS no longer accepts Quince's saved password, and Passwordless sudo is off, so Quince can't change it. "
+                  "Change the macOS password back to the saved one, or turn passwordless sudo back on (see L-812 in docs/limitations.md)."
+                : rc == 12 ? "The runtime account can't make changes right now. Restart the runtime and try again."
                              : "The password could not be changed. Start the runtime and try again.";
         } else {
             error = "The connection to the runtime was interrupted. WSMac will check which password macOS accepted the next time you open or change it.";
