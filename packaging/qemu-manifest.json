@@ -42,7 +42,7 @@
     },
     {
       "name": "metal2vulkan-constant-tables.patch",
-      "sha256": "f6f2874af789127d703d08e44323b7f7587106871d041962739f600ce98f23c4"
+      "sha256": "e41f3a64ae9fa99eca5e14f54db86a04f7b83fdacb4585ca13d01c276aaf2c28"
     },
     {
       "name": "reims-vgpu-use-patched-metal2vulkan.patch",

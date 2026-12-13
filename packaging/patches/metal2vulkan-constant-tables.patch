@@ -4,8 +4,9 @@ NVIDIA device, metal2vulkan-maxwell-scratch.patch) whose private memory passes t
 with its run-time-indexed constant tables copied per thread keeps those tables in one blob in device memory:
 the artifact carries the bytes, each dispatch copies them to the parameter ring and pushes the address
 (PushField::ConstantBlobAddress), and the module reads them through a read-only PhysicalStorageBuffer place,
-contained against their length. Apple's astc kernel then keeps 3,986 bytes a thread instead of being
-refused. Every other kernel and device is unchanged (their artifacts byte-identical); the pre-Turing profile
+contained against their length (a tile function, whose pipeline pushes no address, stays refused). Apple's
+astc kernel then keeps 3,986 bytes a thread instead of being refused. Every other kernel and device is
+unchanged (their artifacts byte-identical); the pre-Turing profile
 fingerprint takes a tag so cached 0.3.1 lowerings and refusals miss. Applies after
 metal2vulkan-maxwell-scratch.patch. Upstream adoption would bump the cache versions and the runtime-sources
 hash instead.
@@ -63,8 +64,23 @@ index 8956eb18f..ef59fb8b4 100644
          if let Some(at) = parameters.block_address {
              let address = self.write_ring(&parameters.block)?;
              let at = at as usize;
+diff --git a/crates/metal2vulkan-runtime/src/error.rs b/crates/metal2vulkan-runtime/src/error.rs
+index a8e8a4014..98512b154 100644
+--- a/crates/metal2vulkan-runtime/src/error.rs
++++ b/crates/metal2vulkan-runtime/src/error.rs
+@@ -1750,6 +1750,10 @@ pub enum KernelInputKind {
+     /// An entry point whose name holds a NUL byte, which names no Vulkan entry point. Metal's
+     /// counterpart is the function's name.
+     EntryPoint,
++    /// Quince (L-343): a constant blob the kernel reads at a pushed address
++    /// (`PushField::ConstantBlobAddress`) that its stage does not carry, or that is past one chunk
++    /// of the runtime's ring. Metal's counterpart is the kernel's `constant` data.
++    ConstantBlob,
+ }
+ 
+ /// The form of a kernel's `[[stage_in]]` the runtime does not build ([`Gap::StageIn`]). Every
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 810b53918..d1c38b374 100644
+index 810b53918..33fca7dac 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
 @@ -754,6 +754,10 @@ pub(crate) struct Interface {
@@ -123,7 +139,7 @@ index 810b53918..d1c38b374 100644
 +                padded.resize(bytes.len().next_multiple_of(16), 0);
 +                Some(Arc::from(padded))
 +            }
-+            _ => return Err(KernelInputKind::PushField),
++            _ => return Err(KernelInputKind::ConstantBlob),
 +        },
 +    };
      Ok(Interface {
@@ -196,7 +212,7 @@ index ae7bd774e..b0b9602f8 100644
          assert_eq!(dev.profile().fingerprint(), materialized, "{stem}");
      }
 diff --git a/crates/metal2vulkan/src/lower/access/blob.rs b/crates/metal2vulkan/src/lower/access/blob.rs
-index 2a0066417..f358867ed 100644
+index 2a0066417..000e66ff3 100644
 --- a/crates/metal2vulkan/src/lower/access/blob.rs
 +++ b/crates/metal2vulkan/src/lower/access/blob.rs
 @@ -8,7 +8,8 @@
@@ -218,7 +234,7 @@ index 2a0066417..f358867ed 100644
  use crate::memory::contain;
  use crate::memory::leaf::{self, k32, Leaf, WordMem, WordOps};
  use crate::memory::plan::{ConstGlobalForm, MemoryPlan};
-@@ -154,13 +155,21 @@ pub fn use_blob(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+@@ -154,13 +155,34 @@ pub fn use_blob(cx: &mut SelectCx<'_>) -> Result<(), Error> {
          Some(b) => Arc::clone(&b.bytes),
          None => return Err(cx.invariant("a blob pointer without a blob")),
      };
@@ -230,6 +246,19 @@ index 2a0066417..f358867ed 100644
 +        (true, true) => BlobHome::Device,
 +        (false, _) => BlobHome::Bound,
      };
++    // Quince: a tile function's pipeline pushes no blob address (`render_encoder::fill_push`):
++    // it keeps the refusal of private memory past the device's storage, as `local::device_arena`.
++    if home == BlobHome::Device && super::tile::is_tile(cx) {
++        let limit = crate::error::Capability::Limit {
++            limit: crate::device::VkLimit::FunctionStorageBytesPerThread,
++            required: (cx.memory.private_bytes)
++                .saturating_add(crate::memory::blob::module_bytes(bytes.len() as u64)),
++            available: cx.profile.function_storage().bytes(),
++        };
++        return Err(
++            crate::error::Unsupported::needs(crate::error::Feature::PrivateMemory, limit).into(),
++        );
++    }
      cx.families.access.blob = Some(BlobUse { bytes, home });
 -    if home == BlobHome::Bound {
 -        cx.descriptors.storage_buffers = cx.descriptors.storage_buffers.saturating_add(1);
@@ -245,7 +274,7 @@ index 2a0066417..f358867ed 100644
      }
      Ok(())
  }
-@@ -300,14 +309,29 @@ pub fn load_at(
+@@ -300,14 +322,29 @@ pub fn load_at(
      let Some(decl) = cx.decl.families.access.blob else {
          return Err(cx.fail("the constant blob is not declared"));
      };
@@ -278,7 +307,7 @@ index 2a0066417..f358867ed 100644
      leaf: &Leaf,
      off: SValue,
  ) -> BResult<SValue> {
-@@ -322,6 +346,15 @@ pub fn load_decl(
+@@ -322,6 +359,15 @@ pub fn load_decl(
              let size = k32(fb, words.words.saturating_mul(4))?;
              contained(fb, &mut words, leaf, off, size)
          }
@@ -699,10 +728,10 @@ index 976b35e16..9f82b96c1 100644
      // only a checked access reads, so where a function's fields spill into its parameter block
      // they are the first to go.
 diff --git a/crates/metal2vulkan/src/tests/engine_private_memory.rs b/crates/metal2vulkan/src/tests/engine_private_memory.rs
-index 3485d43dc..707cc8083 100644
+index 3485d43dc..aa89ec939 100644
 --- a/crates/metal2vulkan/src/tests/engine_private_memory.rs
 +++ b/crates/metal2vulkan/src/tests/engine_private_memory.rs
-@@ -505,3 +505,198 @@ fn a_pre_turing_nvidia_device_holds_8_kib_a_thread() {
+@@ -505,3 +505,228 @@ fn a_pre_turing_nvidia_device_holds_8_kib_a_thread() {
      let rtx50 = compile(&bitcode, "words", &tables("nvidia-rtx50-linux"));
      rtx50.unwrap_or_else(|e| panic!("rtx50: {e}"));
  }
@@ -900,6 +929,36 @@ index 3485d43dc..707cc8083 100644
 +            "thread {t}"
 +        );
 +    }
++}
++
++/// Quince (L-343, C2): a tile function, whose pipeline pushes no blob address, keeps the refusal:
++/// `tables` lowered as a tile function on Pascal's profile under the identity domains is refused
++/// needing its private bytes and its 9,248 bytes of tables (9,248) of the 8,192 there.
++#[test]
++fn a_pre_turing_nvidia_tile_function_keeps_its_tables_refusal() {
++    use crate::pipeline::testing::compile_kept_with;
++    let identity = DevicePolicy {
++        pointer_domain: PointerDomain::Identity,
++        handle_domain: HandleDomain::Identity,
++        ..DevicePolicy::RESIDENT_TABLES
++    };
++    let Some(bitcode) = tables() else {
++        return;
++    };
++    let pascal = profile("nvidia-pascal-linux", identity).expect("profile");
++    let inputs = LowerInputs {
++        tile_attachments: Some([(0, crate::metal::PixelFormat::R32Float)].into()),
++        ..LowerInputs::new()
++    };
++    let tile = compile_kept_with(&bitcode, "tables", &pascal, &inputs);
++    let refused = match tile {
++        Err(Error::Unsupported(u)) => Err(Error::Unsupported(Unsupported {
++            location: None,
++            ..u
++        })),
++        other => other.map(|_| ()),
++    };
++    assert_eq!(refused, needs(4 * u64::from(TABLE_WORDS) + 32, 8 * 1024));
 +}
 diff --git a/crates/metal2vulkan/src/tests/mod.rs b/crates/metal2vulkan/src/tests/mod.rs
 index 813472d67..0c7c69417 100644
