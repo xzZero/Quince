@@ -1,0 +1,356 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later (reims-vgpu's and metal2vulkan's terms)
+Quince L-343 (C2, follow-up to metal2vulkan-constant-tables.patch, applied after it): a command buffer
+copies a kernel's constant blob to the parameter ring once, at its first dispatch of it, and every later
+dispatch of that kernel in the command buffer (in any encoder, each arena piece, indirect dispatches)
+reads the same copy at the same address. The ring's blocks are never freed and live in device-local
+host-visible memory (a 256 MiB BAR on Maxwell), so a copy per dispatch (astc: about 9.5 KB) grew the ring
+for good under many dispatches in one command buffer. The copies are keyed by the blob's Arc, held in the
+command buffer's ring writes until it retires. Runtime tests: the blob read at a pushed address and copied
+once across encoders, an indirect dispatch and arena pieces, then anew in the next command buffer; its
+address written in a spilled parameter block before the block; the 16-byte padding and the refusal past
+one ring chunk (`padded_constant_blob`). The device tests' interface helper gains `constant_blob`.
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index e3f501cf9..ca3e92f9e 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -1538,6 +1538,21 @@ impl Building {
+         Ok(self.write_ring_placed(bytes)?.address)
+     }
+ 
++    /// Quince (L-343): the address of `blob`, a kernel's constant blob, in the parameter ring,
++    /// copied at the command buffer's first dispatch of it and found at every later one, in any
++    /// of its encoders, piece or indirect dispatch: no command writes the copy, and the command
++    /// buffer keeps its chunk until it retires. The ring's blocks are never freed, so a copy per
++    /// dispatch would grow the ring for good under many dispatches of one command buffer.
++    pub(crate) fn write_ring_once(&mut self, blob: &Arc<[u8]>) -> Result<u64, Error> {
++        let blobs = &self.gpu.ring.blobs;
++        if let Some(&(_, address)) = blobs.iter().find(|(b, _)| Arc::ptr_eq(b, blob)) {
++            return Ok(address);
++        }
++        let address = self.write_ring(blob)?;
++        self.gpu.ring.blobs.push((Arc::clone(blob), address));
++        Ok(address)
++    }
++
+     /// Copies `bytes` into the parameter ring, returning where they lie.
+     pub(crate) fn write_ring_placed(&mut self, bytes: &[u8]) -> Result<Placed, Error> {
+         self.tally.count(Metric::RingWrites);
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index ef59fb8b4..7dafe99d3 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2234,11 +2234,11 @@ impl Building {
+         launch: &Launch<'_>,
+     ) -> Result<(), Error> {
+         let device = &core.device;
+-        // Quince (L-343): the kernel's constant blob, copied to the ring for this dispatch (the
+-        // command buffer keeps the chunk until it retires), its address where the module reads
+-        // it: in the window, or in the block, which is written after it.
++        // Quince (L-343): the kernel's constant blob, copied to the ring once a command buffer
++        // (`write_ring_once`), its address where the module reads it: in the window, or in the
++        // block, which is written after it.
+         if let Some((place, blob)) = &parameters.blob {
+-            let address = self.write_ring(blob)?.to_le_bytes();
++            let address = self.write_ring_once(blob)?.to_le_bytes();
+             match *place {
+                 Place::Push(at) => {
+                     parameters.push[at as usize..at as usize + 8].copy_from_slice(&address)
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index d1c38b374..0c341ba0b 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -756,7 +756,8 @@ pub(crate) struct Interface {
+     pub(crate) private_arena: Option<u32>,
+     /// Quince (L-343): the kernel's constant blob, zero-padded to a multiple of 16, where it reads
+     /// it at a pushed address ([`FieldValue::ConstantBlob`]): the stage's `constant_blob`, which
+-    /// each dispatch copies to the ring (at most a chunk: the translator holds a blob to 64 KiB).
++    /// a command buffer copies to the ring once (at most a chunk: the translator holds a blob to
++    /// 64 KiB).
+     pub(crate) constant_blob: Option<Arc<[u8]>>,
+     /// The bytes of each cell of the kernel's explicit imageblock (`RuntimeFact::ImageblockSize`),
+     /// where it reaches one. Its extent is what `setImageblockWidth:height:` sets, which each
+@@ -952,7 +953,7 @@ pub(crate) enum FieldValue {
+     /// (`PushField::PrivateArenaAddress`).
+     PrivateArena,
+     /// Quince (L-343): a `u64`, the address of the dispatch's copy of the kernel's constant blob
+-    /// ([`Interface::constant_blob`]), written to the ring for each dispatch
++    /// ([`Interface::constant_blob`]), written to the ring once a command buffer
+     /// (`PushField::ConstantBlobAddress`).
+     ConstantBlob,
+     /// A `u32`: the viewports the render encoder set (`setViewports:count:`, at least 1), at or
+@@ -1648,6 +1649,18 @@ fn unbuilt_stage_in(inputs: &LoweringInputs) -> Option<StageInKind> {
+     })
+ }
+ 
++/// Quince (L-343): a kernel's constant blob as the ring takes it, `bytes` zero-padded to a
++/// multiple of 16 as its module bounds its reads; none past one ring chunk, the most one ring
++/// write holds (the translator holds a blob to 64 KiB, so none is refused today).
++pub(crate) fn padded_constant_blob(bytes: &[u8]) -> Option<Arc<[u8]>> {
++    if bytes.len() as u64 > crate::ring::CHUNK {
++        return None;
++    }
++    let mut padded = bytes.to_vec();
++    padded.resize(bytes.len().next_multiple_of(16), 0);
++    Some(Arc::from(padded))
++}
++
+ /// The runtime's view of the translator's kernel, or what the kernel reads that the compute
+ /// encoder does not supply ([`Gap::KernelInput`] of that kind), the first this finds, on a device
+ /// whose push window is `window` bytes (`DeviceProfile::push_window`).
+@@ -1998,14 +2011,11 @@ pub(crate) fn interface(
+         .any(|f| matches!(f.value, FieldValue::ConstantBlob))
+     {
+         false => None,
+-        true => match &stage.constant_blob {
+-            Some(bytes) if bytes.len() as u64 <= crate::ring::CHUNK => {
+-                let mut padded = bytes.to_vec();
+-                padded.resize(bytes.len().next_multiple_of(16), 0);
+-                Some(Arc::from(padded))
+-            }
+-            _ => return Err(KernelInputKind::PushField),
+-        },
++        true => Some(
++            (stage.constant_blob.as_deref())
++                .and_then(padded_constant_blob)
++                .ok_or(KernelInputKind::PushField)?,
++        ),
+     };
+     Ok(Interface {
+         constant_blob,
+diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
+index afc1e3c78..938daa99b 100644
+--- a/crates/metal2vulkan-runtime/src/ring.rs
++++ b/crates/metal2vulkan-runtime/src/ring.rs
+@@ -431,6 +431,10 @@ pub(crate) struct Writes {
+     chunks: Vec<Chunk>,
+     /// Bytes used of the last chunk.
+     used: u64,
++    /// Quince (L-343): each kernel's constant blob copied here, with its address
++    /// (`Building::write_ring_once`). Held, so no other blob takes its allocation while the
++    /// command buffer may still find its copy; dropped with the chunks as it retires.
++    pub(crate) blobs: Vec<(std::sync::Arc<[u8]>, u64)>,
+ }
+ 
+ impl Writes {
+diff --git a/crates/metal2vulkan-runtime/src/tests/compute.rs b/crates/metal2vulkan-runtime/src/tests/compute.rs
+index 42aa4ed7e..2c5934da9 100644
+--- a/crates/metal2vulkan-runtime/src/tests/compute.rs
++++ b/crates/metal2vulkan-runtime/src/tests/compute.rs
+@@ -20,6 +20,8 @@ pub(crate) mod on_device {
+         RenderPassDescriptor, StoreAction, TextureDescriptor, TextureType, TextureUsage,
+     };
+     use metal2vulkan::pipeline::{Axis, SpecKey};
++    use std::sync::atomic::Ordering::Relaxed;
++    use std::sync::Arc;
+ 
+     /// Words in each test buffer: 256 bytes.
+     pub(crate) const WORDS: usize = 64;
+@@ -57,6 +59,7 @@ pub(crate) mod on_device {
+             fields,
+             stage_in_region: false,
+             private_arena: None,
++            constant_blob: None,
+             imageblock: None,
+             constants: vec![
+                 (0, Constant::Threadgroup(SpecKey::LocalSize(Axis::X))),
+@@ -1386,4 +1389,200 @@ pub(crate) mod on_device {
+             run(name, &command_buffer);
+         });
+     }
++
++    /// Quince (L-343): [`kernels::ADD`] reading `b` at its pushed address as it is, as a module
++    /// reads its constant blob's (`PushField::ConstantBlobAddress`), not less 2^31 as a buffer
++    /// slot's: its `p.b + BIAS` (`OpIAdd`) becomes `p.b & p.b` (`OpBitwiseAnd`), same length.
++    fn add_raw_b() -> Vec<u32> {
++        const AT: usize = 512;
++        let mut words = kernels::ADD.to_vec();
++        // `%76 = OpIAdd %u64 %75 %BIAS`, `%75` the load of `p.b` (push member 2).
++        assert_eq!(
++            words[AT..AT + 5],
++            [(5 << 16) | 128, 12, 76, 75, 58],
++            "ADD's p.b + BIAS"
++        );
++        words[AT] = (5 << 16) | 199;
++        words[AT + 4] = 75;
++        words
++    }
++
++    /// Quince (L-343): `o = a + blob` ([`add_raw_b`]), its second address that of the kernel's
++    /// constant blob (`FieldValue::ConstantBlob`) in the push window, whose bytes are `blob`.
++    fn add_blob(device: &Device, blob: &Arc<[u8]>, arena: Option<u32>) -> ComputePipelineState {
++        let fields = vec![
++            region(),
++            address(0, Place::Push(32)),
++            Field {
++                place: Place::Push(40),
++                value: FieldValue::ConstantBlob,
++            },
++            address(2, Place::Push(48)),
++        ];
++        let mut with_blob = interface(vec![(0, Access::Read), (2, Access::Write)], fields, 56);
++        with_blob.constant_blob = Some(Arc::clone(blob));
++        with_blob.private_arena = arena;
++        ComputePipelineState::for_test(device, &add_raw_b(), with_blob).expect("the add kernel")
++    }
++
++    /// Quince (L-343): a command buffer copies a kernel's constant blob to the ring once, at its
++    /// first dispatch, and every later dispatch of it reads that copy: two in one encoder, one in
++    /// a second encoder and an indirect one there. A kernel of its own blob, whose dispatch the
++    /// private arena splits in two pieces, copies its own once. The next command buffer copies
++    /// anew.
++    #[test]
++    fn every_device_copies_a_constant_blob_once_a_command_buffer() {
++        each_device("compute_constant_blob_once", |name, _, device| {
++            let mut arena = Arena::new(&device);
++            let a = arena.buffer();
++            write_words(&a, |index| index);
++            let arguments = arena.buffer();
++            write_words(&arguments, |index| match index {
++                4 => 4,
++                5 | 6 => 1,
++                _ => 0,
++            });
++            let blob: Arc<[u8]> = (0..WORDS as u32)
++                .flat_map(|index| (1000 * index).to_le_bytes())
++                .collect();
++            let state = add_blob(&device, &blob, None);
++            // 16 bytes a slot: two threadgroups of 16 a piece under a budget of 512.
++            let pieced = add_blob(&device, &Arc::from(&blob[..]), Some(16));
++            let queue = device.new_command_queue(4).expect("a queue");
++            let expected: Vec<u32> = (0..WORDS as u32).map(|index| 1001 * index).collect();
++            let writes = || device.counters().metrics().ring_writes;
++            let pieces = || device.counters().metrics().private_arena_pieces;
++
++            let (before, pieces_before) = (writes(), pieces());
++            device.core().arena_budget.store(512, Relaxed);
++            let outs: Vec<Buffer> = (0..5).map(|_| arena.buffer()).collect();
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut encoder = command_buffer
++                .compute_command_encoder(DispatchType::Serial)
++                .expect("an encoder");
++            dispatch(&mut encoder, &state, &[&a, &a, &outs[0]]);
++            dispatch(&mut encoder, &state, &[&a, &a, &outs[1]]);
++            encoder.end_encoding();
++            let mut encoder = command_buffer
++                .compute_command_encoder(DispatchType::Serial)
++                .expect("an encoder");
++            dispatch(&mut encoder, &state, &[&a, &a, &outs[2]]);
++            encoder.set_buffer(Some(&outs[3]), 0, 2).expect("a buffer");
++            encoder
++                .dispatch_threadgroups_with_indirect_buffer(&arguments, 16, [16, 1, 1])
++                .expect("an indirect dispatch");
++            dispatch(&mut encoder, &pieced, &[&a, &a, &outs[4]]);
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            device.core().arena_budget.store(0, Relaxed);
++            for (at, out) in outs[..4].iter().enumerate() {
++                assert_eq!(words(out), expected, "{name}: dispatch {at}");
++            }
++            // `add` indexes by its piece's invocation, not Metal's grid: each piece writes the
++            // first 32 words, the second, after the first's barrier, last.
++            let mut half = expected.clone();
++            half[32..].fill(0);
++            assert_eq!(words(&outs[4]), half, "{name}: the pieced dispatch");
++            assert_eq!(pieces() - pieces_before, 2, "{name}: the arena's pieces");
++            assert_eq!(writes() - before, 2, "{name}: one copy of each blob");
++
++            let before = writes();
++            let out = arena.buffer();
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut encoder = command_buffer
++                .compute_command_encoder(DispatchType::Serial)
++                .expect("an encoder");
++            dispatch(&mut encoder, &state, &[&a, &a, &out]);
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            assert_eq!(words(&out), expected, "{name}: the next command buffer");
++            assert_eq!(writes() - before, 1, "{name}: a copy of its own");
++        });
++    }
++
++    /// Quince (L-343): a constant blob's address in a parameter block past the push window. Its
++    /// kernel reads `b` at the block's address ([`add_raw_b`] with the block's address where
++    /// [`add_blob`] has the blob's), so it adds the block's words: the blob's address, which the
++    /// block holds once written to the ring, then zeros. A second kernel of the same blob, its
++    /// address in the window, reads the same copy at the same address, and the blob's bytes there.
++    #[test]
++    fn every_device_writes_a_constant_blob_s_address_in_the_block_before_the_block() {
++        each_device("compute_constant_blob_block", |name, _, device| {
++            let mut arena = Arena::new(&device);
++            let a = arena.buffer();
++            write_words(&a, |index| index);
++            let blob: Arc<[u8]> = (0..WORDS as u32)
++                .flat_map(|index| (1000 * index).to_le_bytes())
++                .collect();
++            let fields = vec![
++                region(),
++                address(0, Place::Push(32)),
++                address(2, Place::Push(48)),
++                Field {
++                    place: Place::Block(0),
++                    value: FieldValue::ConstantBlob,
++                },
++            ];
++            let mut blocked = interface(vec![(0, Access::Read), (2, Access::Write)], fields, 56);
++            blocked.block_len = 4 * WORDS as u32;
++            blocked.block_address = 40;
++            blocked.constant_blob = Some(Arc::clone(&blob));
++            let in_block = ComputePipelineState::for_test(&device, &add_raw_b(), blocked)
++                .expect("the add kernel");
++            let in_window = add_blob(&device, &blob, None);
++            let (o, p) = (arena.buffer(), arena.buffer());
++            let queue = device.new_command_queue(4).expect("a queue");
++            let before = device.counters().metrics().ring_writes;
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut encoder = command_buffer
++                .compute_command_encoder(DispatchType::Serial)
++                .expect("an encoder");
++            dispatch(&mut encoder, &in_block, &[&a, &a, &o]);
++            let address = u64::from_le_bytes(encoder.blocked()[..8].try_into().expect("8 bytes"));
++            dispatch(&mut encoder, &in_window, &[&a, &a, &p]);
++            let pushed = u64::from_le_bytes(encoder.pushed()[40..48].try_into().expect("8 bytes"));
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            assert_ne!(address, 0, "{name}: the block holds the blob's address");
++            assert_eq!(address % 16, 0, "{name}: at a multiple of 16");
++            assert_eq!(pushed, address, "{name}: one copy of the blob");
++            let mut expected: Vec<u32> = (0..WORDS as u32).collect();
++            expected[0] += address as u32;
++            expected[1] += (address >> 32) as u32;
++            assert_eq!(
++                words(&o),
++                expected,
++                "{name}: the block as the kernel read it"
++            );
++            let expected: Vec<u32> = (0..WORDS as u32).map(|index| 1001 * index).collect();
++            assert_eq!(
++                words(&p),
++                expected,
++                "{name}: the blob as the kernel read it"
++            );
++            // The blob once and the block.
++            let writes = device.counters().metrics().ring_writes - before;
++            assert_eq!(writes, 2, "{name}: ring writes");
++        });
++    }
++}
++
++/// Quince (L-343): a kernel's constant blob goes to the ring zero-padded to a multiple of 16, as
++/// its module bounds its reads; past one ring chunk, the most one ring write holds, it is refused.
++#[test]
++fn a_constant_blob_is_padded_to_16_and_refused_past_a_ring_chunk() {
++    use crate::pipeline::padded_constant_blob;
++    use crate::ring::CHUNK;
++    assert_eq!(padded_constant_blob(&[]).expect("empty").len(), 0);
++    let padded = padded_constant_blob(&[7; 17]).expect("17 bytes");
++    assert_eq!(padded.len(), 32);
++    assert_eq!(&padded[..17], &[7; 17]);
++    assert!(padded[17..].iter().all(|&byte| byte == 0));
++    assert_eq!(padded_constant_blob(&[1; 16]).expect("16 bytes").len(), 16);
++    let chunk = vec![1; CHUNK as usize];
++    assert_eq!(
++        padded_constant_blob(&chunk).expect("a chunk").len(),
++        CHUNK as usize
++    );
++    assert!(padded_constant_blob(&vec![1; CHUNK as usize + 1]).is_none());
+ }

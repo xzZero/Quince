@@ -41,6 +41,9 @@ metal2vulkan-constant-tables.patch f6f2874af789127d703d08e44323b7f7587106871d041
   (Quince L-343, C2: on those GPUs a kernel past 8 KiB only because its constant lookup tables are copied
   into every thread reads them from one copy in device memory, pushed per dispatch: Apple's astc keeps
   3,986 bytes a thread and runs instead of being refused; other GPUs and kernels unchanged)
+metal2vulkan-constant-tables-ring.patch 1a5116ab84c40ff5c554f6da6af9c613dfee98f222a1013cb235f201aab140ca
+  (Quince L-343: a command buffer copies a kernel's constant blob to the parameter ring once, not per
+  dispatch, so many astc dispatches in one command buffer no longer grow the never-freed ring)
 reims-vgpu-use-patched-metal2vulkan.patch 765774416cd2068580786bdc1db9180431124f32b8d134120edd7f05b6666a3a
   (a Cargo [patch] in reims-vgpu to that local copy)
 The library is linked statically into qemu-system-x86_64. Built by scripts/build-qemu-reims.sh
