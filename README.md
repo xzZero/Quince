@@ -147,6 +147,18 @@ quince --shutdown              # shut macOS down
 `quince --help` lists everything: instances, snapshots, clones, export and import, disk and storage moves,
 keychains for code signing, and Xcode installs.
 
+### A macOS terminal
+
+Quince has no terminal app of its own. There are three ways to get a macOS shell:
+
+- **Your Linux terminal.** Type `quince` in GNOME Terminal or any other terminal. Colours, resizing and Ctrl+C
+  work as in a local shell.
+- **The Quince shell launcher.** Run `quince --integrate` once. It adds **Quince (macOS shell)** to the app grid,
+  which opens your desktop's terminal with a macOS shell, and an ssh entry, so `ssh quince-guest` and tools that use
+  ssh (such as VS Code Remote-SSH) reach macOS. `quince --integrate --remove` takes both away. The launcher is
+  tested on GNOME only.
+- **macOS Terminal.** Open **System Apps › Terminal** in the Manager. It opens in its own window, like any Mac app.
+
 ## Update and uninstall
 
 - **Update:** download the new AppImage and run `install` again. Your macOS and its data are kept. There is no
