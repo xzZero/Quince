@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.3
+
+Patch release after 0.3.2. Theme: fixes to the passwordless-sudo switch.
+
+- Setup applies the switch shortly after macOS starts (usually within a minute); with the sudoers file missing and no
+  restore mark (e.g. after a purge and reinstall with the switch on) it retries once with the saved password; setup and
+  ssh errors reach `runtime.log` (L-812, PR #76).
+- Tests: the Setup Assistant tests draw synthetic frames instead of shipping macOS screenshots (PR #78).
+- Version `0.3.3`. Notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
+
 ## 0.3.2
 
 Patch release after 0.3.1. Theme: a passwordless-sudo switch for macOS.
