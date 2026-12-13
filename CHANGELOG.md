@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+Patch release after 0.3.0. Theme: the iOS Simulator on older NVIDIA GPUs.
+
+- On pre-Turing NVIDIA GPUs (no `VK_EXT_mesh_shader`), QEMU's metal2vulkan holds a Metal kernel to 8 KiB of private
+  memory per thread and refuses one that needs more, instead of faulting the GPU (`NVRM: Xid 13`); the Simulator's
+  `astc` decoder no longer makes reims lose the device (L-343, PR #66). New QEMU pin.
+- Version `0.3.1`. Notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
 ## 0.3.0
 
 Minor release after 0.2.1. Theme: automatic updates.
