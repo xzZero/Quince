@@ -148,6 +148,13 @@ check grep -q 'changed outside Quince' "$base/out-sudo4"
 sh -s < "$first" > /dev/null 2>&1
 check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
 rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\n' > "$sudoers"
+# Pin, not a fix: on, with the probe file an off run left when cut short, the on path writes NOPASSWD back
+# without the probe (on macOS the probe file's NOPASSWD: ALL lets setup's own sudo do it; rules not modelled here).
+rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\nwsm ALL=(root) PASSWD: /usr/bin/true\n' > "$sudoers"
+: > "$base/sudo.log"
+WSMAC_STUB_SUDO_RC=1 sh -s < "$first" > "$base/out-sudo6" 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
+check sh -c "! grep -q -e true -e 'changed outside' -e 'not fully set' '$base/sudo.log' '$base/out-sudo6'"
 # First run of this version with the switch already off: sh looked sudo up before the wrapper existed,
 # yet the probe goes through the wrapper (here pointed at the stub instead of /usr/bin/sudo).
 rm -f "$base/usr/local/wsmac/sudo/sudo"
