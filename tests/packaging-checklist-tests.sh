@@ -12,6 +12,9 @@ for s in 'SHA256SUMS' 'gpg --verify' 'F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 A
   grep -qF -- "$s" "$n" || fail "notes lack '$s'"
 done
 # Every limit the notes cite is an open entry of limitations.md (not a resolved or missing number).
+# release.yml needs the notes file of the full version (suffix included); catch its absence before the tag.
+v=$(sed -n 's/^project(Quince VERSION \([0-9.]*\).*/\1/p' "$root/CMakeLists.txt")$(sed -n 's/^set(QUINCE_VERSION_SUFFIX "\([^"]*\)".*/\1/p' "$root/CMakeLists.txt")
+[[ -f $root/docs/release/$v-notes.md ]] || fail "docs/release/$v-notes.md is missing (release.yml needs it)"
 lim=$root/docs/limitations.md
 [[ -s $lim ]] || fail "docs/limitations.md is missing"
 for l in $(grep -ohE 'L-[0-9]{3}' "$n" | sort -u); do
