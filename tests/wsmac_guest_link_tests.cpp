@@ -300,6 +300,21 @@ static int run(const fs::path& base) {
         fs::remove(log);   // on, the file back: setup gets no password (the default never sends it)
         CHECK(wsm::runtime::mount_guest_share(root, g, url, true));
         CHECK(slurp(log).find("pw secret") == std::string::npos);
+        // On, no marker (the host root purged after an off run), the file gone: setup fails without the
+        // password and plain sudo -n is refused (1), so the marker is set and setup runs again with it.
+        setenv("WSMAC_FAKE_SSH_RC", "1", 1);
+        setenv("WSMAC_FAKE_SSH_PROBE_RC", "1", 1);
+        fs::remove(log);
+        CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
+        CHECK(fs::exists(marker) && slurp(log).find("--stdin--\n#pw secret\n") != std::string::npos);
+        fs::remove(marker);   // ssh down (255) or another failure with sudo -n working: no retry, no marker
+        for (const char* rc : {"255", "0"}) {
+            setenv("WSMAC_FAKE_SSH_PROBE_RC", rc, 1);
+            fs::remove(log);
+            CHECK(!wsm::runtime::mount_guest_share(root, g, url, true));
+            CHECK(!fs::exists(marker) && slurp(log).find("pw secret") == std::string::npos);
+        }
+        setenv("WSMAC_FAKE_SSH_RC", "0", 1);
         unsetenv("WSMAC_FAKE_SSH_PROBE_RC");
         unsetenv("XDG_CONFIG_HOME");
         setenv("WSMAC_FAKE_SSH_RC", "1", 1);   // the guest setup fails: the caller is told, to try again
