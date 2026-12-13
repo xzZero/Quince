@@ -155,7 +155,11 @@ do_uninstall() {
       echo "quince: --purge without a terminal needs --yes; nothing was removed" >&2; return 1
     fi
   fi
-  # Auto-update: a staged update goes first, so the stop below (stop-post) does not apply what is being removed.
+  # Auto-update: never beside an update step (same lock, not waited for); a staged update goes first, so the stop
+  # below (stop-post) does not apply what is being removed.
+  if [[ -d $app_dir ]]; then
+    { exec 9>>"$app_dir/.update.lock" && flock -n 9; } 2>/dev/null || { echo "quince: an update is running; try again in a minute" >&2; return 1; }
+  fi
   [[ -d $app_dir/.update && ! -L $app_dir/.update ]] && rm -rf -- "$app_dir/.update" && echo "removed $app_dir/.update"
   sctl stop "$unit" 2>/dev/null; sctl disable "$unit" 2>/dev/null
   # M6: the ssh entry and shell launcher (`quince --integrate`), then the launchers quinced wrote (they carry its marker).
@@ -216,7 +220,14 @@ update_lock=$app_dir/.update.lock
 keyring=$APPDIR/usr/share/quince/release-key.gpg
 release_dl=https://github.com/xzZero/Quince/releases/download
 valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; }
-version_of() { "$1" --version 2>/dev/null </dev/null 9>&- | sed -n 's/^Quince version: //p' | head -n1; }
+# version_of <AppImage or tool>: its "Quince version: <v>", bounded (60 s; QUINCE_TEST_VERSION_TIMEOUT in tests). The
+# output goes to a file, not a pipe, so a child it leaves behind cannot hold the read open; a hang reads as no version.
+version_of() {
+  local f v=
+  f=$(mktemp "${app_dir}/.version.XXXXXX" 2>/dev/null || mktemp) || return 0
+  timeout -k 5 "${QUINCE_TEST_VERSION_TIMEOUT:-60}" "$1" --version >"$f" 2>/dev/null </dev/null 9>&- && v=$(sed -n 's/^Quince version: //p' "$f" | head -n1)
+  rm -f -- "$f"; printf '%s\n' "$v"
+}
 # update_locked: takes the lock on fd 9 for the rest of this process (children get 9>&- where they may outlive it).
 update_locked() {
   mkdir -p "$app_dir" && exec 9>>"$update_lock" && flock -n 9 && return 0

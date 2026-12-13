@@ -177,6 +177,12 @@ printf '[Desktop Entry]\nName=foreign\n' >"$H/.local/share/applications/quince.f
 # uninstall_removes_updater_files (N3): the previous version, the stage and the lock go too; the app dir with them.
 AD=$H/.local/share/quince/app; echo prev >"$AD/Quince.AppImage.prev"; mkdir -p "$AD/.update/0.3.0"; echo x >"$AD/.update/0.3.0/f"
 ln -sfn 0.3.0 "$AD/.update/ready"; : >"$AD/.update.lock"
+# uninstall_waits_for_update (R2): while an update holds the lock, uninstall refuses and removes nothing.
+( exec 8>>"$AD/.update.lock"; flock -n 8 && exec sleep 30 ) & holder=$!; sleep 0.3   # the holder is the process killed below
+: >"$t/syslog"; out=$(ar -- uninstall); code=$?
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+[[ $code == 1 ]] || fail "uninstall during an update: exit $code"; has "$out" "an update is running; try again in a minute" uninstall-busy-msg
+[[ -e $DEST && -e $AD/.update/ready && -e $AD/Quince.AppImage.prev && -e $U && ! -s $t/syslog ]] || fail "uninstall during an update removed something or stopped the unit"
 : >"$t/syslog"; out=$(ar -- uninstall); code=$?
 [[ $code == 0 ]] || fail "uninstall exit $code: $out"
 [[ ! -e $AD/Quince.AppImage.prev && ! -e $AD/.update && ! -e $AD/.update.lock && ! -e $AD ]] || fail "uninstall left updater files: $(ls -A "$AD" 2>/dev/null)"
@@ -259,6 +265,11 @@ ar CURL_FAIL=x86_64.AppImage -- update --version 0.3.0 >/dev/null; code=$?
 # update-version-check: a verified file that is not Quince <v> is refused
 mkrel 0.3.0 0.2.9; ar -- update --version 0.3.0 >/dev/null; code=$?
 [[ $code == 1 ]] || fail "update-version-check: exit $code"; same_dest old "" update-version-check
+# update-version-timeout (R3): a new AppImage whose --version hangs is a verify failure after the bound (60 s; 2 s here)
+mkrel 0.3.0 0.3.0 30; t0=$SECONDS
+out=$(ar QUINCE_TEST_VERSION_TIMEOUT=2 -- update --version 0.3.0); code=$?
+[[ $code == 1 ]] || fail "update-version-timeout: exit $code"; same_dest old "" update-version-timeout
+(( SECONDS - t0 < 20 )) || fail "update-version-timeout: took $((SECONDS - t0)) s"
 # update-redirect-host: a redirect is read before it is followed (--max-redirs 0, %{redirect_url}); only https to
 # *.githubusercontent.com is followed, at most 3 hops. A refused target is never requested.
 mkrel 0.3.0
