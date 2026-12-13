@@ -348,6 +348,18 @@ int main() {
     server.start();
     std::cout << "[quinced] listening on http://127.0.0.1:" << port << std::endl;
 
+    // Auto-update (0.3.0): the daily check (check_for_update sends nothing within 24 h of the last one, or with
+    // [update] check = off), and an update staged while macOS ran, applied once macOS is off and nothing else
+    // runs (the AppRun verb verifies it again and restarts quinced). Detached, like the supervisor below.
+    std::thread([&] {
+        pthread_setname_np(pthread_self(), "wsmac-update");
+        std::this_thread::sleep_for(std::chrono::minutes(2));
+        for (; !quitting.load(); std::this_thread::sleep_for(std::chrono::minutes(10))) {
+            wsm::runtime::check_for_update(ctx, false);
+            if (!jobs.any_running() && !installer.busy() && !provisioner.busy()) wsm::runtime::apply_staged_update(ctx);
+        }
+    }).detach();
+
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few idle minutes. Detached and never joined: main ends with _exit, so the

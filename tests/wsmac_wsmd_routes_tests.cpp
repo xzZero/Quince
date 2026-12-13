@@ -222,7 +222,131 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(router.dispatch(req("POST", "/api/settings/ports", with(H, json_ct), "{}")).status == 404);          // P3 (beta.1 import)
     CHECK(router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), "{}")).status == 404);         // P2 (beta.1 import)
     CHECK(router.dispatch(req("GET", "/api/instances", H)).status != 404);                                      // P4 R1: built
-    CHECK(router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")).status == 404);          // updater deleted
+    {   // Auto-update (0.3.0): the check through a fake fetch (no network), the status, and the install job
+        // through a fake updater (no AppImage runs).
+        int fetches = 0, fetch_rc = 0;
+        std::string fetch_body, fetched_url;
+        ctx.fetch = [&](const std::string& url, std::string* body) { ++fetches; fetched_url = url; *body = fetch_body; return fetch_rc; };
+        std::vector<std::vector<std::string>> updater;
+        ctx.run_updater = [&](const std::vector<std::string>& a) { updater.push_back(a); return 0; };
+        const fs::path app = base / "app";
+        fs::create_directories(app);
+        ctx.appimage = app / "Quince.AppImage";
+        const auto release = [](const std::string& v, bool asc) {
+            nlohmann::json assets = nlohmann::json::array({{{"name", "Quince-" + v + "-x86_64.AppImage"}}});
+            if (asc) assets.push_back({{"name", "SHA256SUMS-" + v + ".txt.asc"}});
+            return nlohmann::json::array({{{"tag_name", "v" + v}, {"draft", false}, {"prerelease", false}, {"assets", assets}}}).dump();
+        };
+        const auto status = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/update/status", H)).body); };
+        const auto check = [&] { return nlohmann::json::parse(router.dispatch(req("POST", "/api/update/check", with(H, json_ct), "{}")).body); };
+        const auto install = [&] { return router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")); };
+        const auto wait_job = [&](const wsm::http::HttpResponse& r) {
+            const auto id = nlohmann::json::parse(r.body).at("job").get<uint64_t>();
+            nlohmann::json t;
+            for (int i = 0; i < 100; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                std::this_thread::sleep_for(50ms);
+            }
+            return t;
+        };
+        // Nothing checked yet: nothing available, nothing to install, nothing sent.
+        auto s = status();
+        CHECK(s.at("available") == false && s.at("staged") == false && s.at("current") == wsm::kWsmVersion && fetches == 0);
+        CHECK(install().status == 409 && updater.empty());
+        // available_signed_installs: a job runs the AppRun verb with the version, built from nothing but the version.
+        fetch_body = release("99.0.0", true);
+        s = check();
+        CHECK(fetches == 1 && fetched_url == "https://api.github.com/repos/xzZero/Quince/releases");
+        CHECK(s.at("available") == true && s.at("latest") == "99.0.0" && s.at("is_signed") == true && s.at("error").is_null());
+        CHECK(s.at("page_url") == "https://github.com/xzZero/Quince/releases/tag/v99.0.0" && s.at("last_check").get<int64_t>() > 0);
+        CHECK(status() == s && fetches == 1);   // GET never fetches
+        CHECK(fs::exists(root_path / "update.json"));
+        auto in = install();
+        CHECK(in.status == 202);
+        auto job = wait_job(in);
+        CHECK(job.at("state") == "done" && job.at("result").at("ok") == true && job.at("result").at("staged") == false);
+        CHECK(updater == (std::vector<std::vector<std::string>>{{"--version", "99.0.0"}}));
+        // install_while_macos_runs_stages: --when-stopped, so the swap waits for macOS to stop.
+        const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
+        fs::create_directories(pid_file.parent_path());
+        std::ofstream(pid_file) << getpid();
+        job = wait_job(install());
+        fs::remove(pid_file);
+        CHECK(job.at("result").at("ok") == true && job.at("result").at("staged") == true);
+        CHECK(updater.back() == (std::vector<std::string>{"--version", "99.0.0", "--when-stopped"}));
+        ctx.run_updater = [&](const std::vector<std::string>& a) { updater.push_back(a); return 1; };
+        job = wait_job(install());
+        CHECK(job.at("result").at("ok") == false && !job.at("result").at("error").get<std::string>().empty());
+        // staged: .update/ready next to the installed AppImage.
+        fs::create_directories(app / ".update");
+        fs::create_symlink("99.0.0", app / ".update" / "ready");
+        CHECK(status().at("staged") == true);
+        // apply_staged_update: only once macOS is off, and only the staged version.
+        fs::create_directories(pid_file.parent_path());
+        std::ofstream(pid_file) << getpid();
+        auto runs = updater.size();
+        CHECK(!wsm::runtime::apply_staged_update(ctx) && updater.size() == runs);
+        fs::remove(pid_file);
+        ctx.run_updater = [&](const std::vector<std::string>& a) { updater.push_back(a); return 0; };
+        CHECK(wsm::runtime::apply_staged_update(ctx) && updater.back() == (std::vector<std::string>{"--version", "99.0.0"}));
+        fs::remove(app / ".update" / "ready");
+        fs::create_symlink("../../x", app / ".update" / "ready");
+        runs = updater.size();
+        CHECK(!wsm::runtime::apply_staged_update(ctx) && updater.size() == runs);   // never a path from the link
+        fs::remove(app / ".update" / "ready");
+        CHECK(!wsm::runtime::apply_staged_update(ctx) && updater.size() == runs);
+        // unsigned_refused: shown, never installed.
+        fetch_body = release("99.0.1", false);
+        s = check();
+        CHECK(s.at("available") == true && s.at("latest") == "99.0.1" && s.at("is_signed") == false);
+        const auto n = updater.size();
+        CHECK(install().status == 409 && updater.size() == n);
+        // fetch_fails_keeps_last: no network, a timeout, or GitHub's 403 (curl -f exits 22): "error", the last good result kept.
+        for (const auto& [rc, body] : std::vector<std::pair<int, std::string>>{{6, ""}, {28, ""}, {22, ""},
+                                                                                 {0, R"({"message":"API rate limit exceeded"})"}, {0, "<html>"}}) {
+            fetch_rc = rc;
+            fetch_body = body;
+            s = check();
+            CHECK(s.at("error").is_string() && !s.at("error").get<std::string>().empty());
+            CHECK(s.at("latest") == "99.0.1" && s.at("available") == true);
+        }
+        fetch_rc = 0;
+        // same_or_older_never_available: a pulled release leaves only the running version.
+        fetch_body = release(wsm::kWsmVersion, true);
+        s = check();
+        CHECK(s.at("available") == false && s.at("error").is_null() && install().status == 409);
+        // daily: a check within 24 h without force sends nothing; an old last_check sends one.
+        int before = fetches;
+        wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before);
+        auto state = nlohmann::json::parse(slurp(root_path / "update.json"));
+        state["last_check"] = state["last_check"].get<int64_t>() - 25 * 3600;
+        std::ofstream(root_path / "update.json") << state.dump();
+        wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before + 1);
+        // check_off_sends_nothing: not on the timer, not when forced.
+        const fs::path conf = base / "config" / "quince" / "quince.conf";
+        fs::create_directories(conf.parent_path());
+        const std::string conf_before = fs::exists(conf) ? slurp(conf) : std::string();
+        std::ofstream(conf, std::ios::app) << "\n[update]\ncheck = off\n";
+        before = fetches;
+        state["last_check"] = 0;
+        std::ofstream(root_path / "update.json") << state.dump();
+        wsm::runtime::check_for_update(ctx, false);
+        s = check();
+        CHECK(fetches == before && s.at("error").get<std::string>().find("off") != std::string::npos);
+        std::ofstream(conf) << conf_before;
+        // A damaged state file is a fresh start, not a crash.
+        std::ofstream(root_path / "update.json") << "{not json";
+        CHECK(status().at("available") == false);
+        // Guest-unreachable like every settings route.
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)}, {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        CHECK(router.dispatch(req("GET", "/api/update/status", guest)).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/update/install", guest, "{}")).status == 403);
+        ctx.fetch = nullptr;
+        ctx.run_updater = nullptr;
+    }
     CHECK(router.dispatch(req("GET", "/api/apps", H)).status == 200);                                           // A6 library route is core
     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
     auto term = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}"));     // P2 A2: hard stop
@@ -941,6 +1065,11 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"key":"input.scrollDirection","value":"traditional"})").status == 200 && scroll == std::vector<bool>({true, false}));
         CHECK(post(R"({"key":"user.default","value":"kb2"})").status == 200 && scroll.size() == 2);   // other keys do not touch it
         ctx.apply_scroll = nullptr;
+        // Auto-update [update]: shown and saved like any settable key.
+        CHECK(get().at("values").at("update.check") == "daily" && get().at("values").at("update.channel") == "stable");
+        CHECK(post(R"({"key":"update.check","value":"off"})").status == 200 && get().at("values").at("update.check") == "off");
+        CHECK(post(R"({"key":"update.channel","value":"beta"})").status == 400);
+        CHECK(post(R"({"key":"update.check","value":"daily"})").status == 200);
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;

@@ -34,6 +34,7 @@
 #include "wsm/share_policy.hpp"
 #include "wsm/storage_move.hpp"
 #include "wsm/wsmac_config.hpp"
+#include "wsm/update_check.hpp"
 #include "wsm/resource_change.hpp"
 
 #include <fcntl.h>
@@ -348,6 +349,143 @@ HostProxy host_proxy_for(WsmdContext& ctx) {
 
 bool auto_start_enabled(WsmdContext& ctx) {
     return ctx.auto_start_enabled ? ctx.auto_start_enabled() : systemctl_user({"is-enabled", "--quiet"}) == 0;
+}
+
+// Auto-update (0.3.0). The check is one GET of GitHub's release list with a generic User-Agent; the install is
+// the AppRun verb `update`, which alone downloads and verifies (gpgv, SHA-256) before anything is replaced.
+namespace {
+
+constexpr const char* kReleasesApi = "https://api.github.com/repos/xzZero/Quince/releases";
+
+// The host proxy for curl, wget and the AppRun verb, as the Manager shows it (proxy.mode, else GNOME).
+std::vector<std::pair<std::string, std::string>> update_proxy_env(WsmdContext& ctx) {
+    const auto cfg = load_wsmac_config(wsmac_config_path());
+    const auto eff = effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, [&ctx] { return host_proxy_for(ctx); });
+    std::vector<std::pair<std::string, std::string>> env;
+    if (!eff.https.empty()) env.emplace_back("https_proxy", "http://" + eff.https);
+    std::string bypass;
+    for (const auto& b : eff.bypass) bypass += (bypass.empty() ? "" : ",") + b;
+    if (!env.empty() && !bypass.empty()) env.emplace_back("no_proxy", bypass);
+    return env;
+}
+
+// curl, else wget, into a file under the data root (no pipe to fill), 20 s; the body capped at 8 MiB.
+int fetch_default(WsmdContext& ctx, const std::string& url, std::string* body) {
+    namespace fs = std::filesystem;
+    const std::string ua = std::string("Quince/") + wsm::kWsmVersion;
+    const std::string tmp = (fs::path(ctx.root) / "update-fetch.tmp").string();
+    std::vector<std::string> argv;
+    std::error_code ec;
+    if (fs::exists("/usr/bin/curl", ec))
+        argv = {"/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "-A", ua, "-o", tmp, url};
+    else if (fs::exists("/usr/bin/wget", ec))
+        argv = {"/usr/bin/wget", "-q", "--https-only", "--tries=1", "--timeout=20", "-U", ua, "-O", tmp, url};
+    else return -1;
+    SpawnOptions o;
+    o.env = update_proxy_env(ctx);
+    const pid_t pid = spawn_owned(argv, o);
+    const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::seconds(30));
+    if (pid >= 0 && !rc) kill_owned(pid, std::chrono::milliseconds(200));
+    if (rc && *rc == 0 && fs::file_size(tmp, ec) <= (8u << 20)) *body = read_file_text(tmp);
+    fs::remove(tmp, ec);
+    return rc.value_or(-1);
+}
+
+std::filesystem::path installed_appimage(const WsmdContext& ctx) {
+    if (!ctx.appimage.empty()) return ctx.appimage;
+    const char* a = std::getenv("APPIMAGE");
+    return a && *a == '/' ? std::filesystem::path(a) : std::filesystem::path();
+}
+
+int run_updater_default(WsmdContext& ctx, const std::vector<std::string>& args) {
+    const auto img = installed_appimage(ctx);
+    if (img.empty()) return -1;
+    std::vector<std::string> argv = {img.string(), "update"};
+    argv.insert(argv.end(), args.begin(), args.end());
+    SpawnOptions o;   // its output goes to quinced's journal
+    o.env = update_proxy_env(ctx);
+    const pid_t pid = spawn_owned(argv, o);
+    // Three downloads of up to 30 minutes each (AppRun's curl --max-time), then the checks.
+    const auto rc = pid < 0 ? std::nullopt : wait_owned(pid, std::chrono::hours(2));
+    if (pid >= 0 && !rc) kill_owned(pid, std::chrono::seconds(2));
+    return rc.value_or(-1);
+}
+
+std::filesystem::path update_state_file(const WsmdContext& ctx) { return std::filesystem::path(ctx.root) / "update.json"; }
+
+// The stored state (a missing or damaged file: a fresh one) plus what is true now: the running version,
+// "available" (only a version above it) and "staged" (.update/ready beside the installed AppImage).
+json update_status(const WsmdContext& ctx) {
+    json st = json::parse(read_file_text(update_state_file(ctx).string()), nullptr, false);
+    if (!st.is_object()) st = json::object();
+    const auto str = [&st](const char* k) { return st.contains(k) && st[k].is_string() ? st[k].get<std::string>() : std::string(); };
+    json out{{"last_check", st.contains("last_check") && st["last_check"].is_number_integer() ? st["last_check"].get<int64_t>() : 0},
+             {"current", wsm::kWsmVersion}, {"latest", str("latest")}, {"page_url", str("page_url")},
+             {"is_signed", st.contains("is_signed") && st["is_signed"] == true},
+             {"error", st.contains("error") && st["error"].is_string() ? st["error"] : json()}};
+    out["available"] = is_valid_version(out["latest"].get<std::string>()) && compare_versions(out["latest"].get<std::string>(), wsm::kWsmVersion) > 0;
+    const auto img = installed_appimage(ctx);
+    std::error_code ec;
+    out["staged"] = !img.empty() && std::filesystem::is_symlink(img.parent_path() / ".update" / "ready", ec);
+    return out;
+}
+
+bool write_update_state(const WsmdContext& ctx, const json& st) {
+    const auto file = update_state_file(ctx);
+    const auto tmp = file.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!(f << st.dump())) return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, file, ec);
+    return !ec;
+}
+
+} // namespace
+
+bool apply_staged_update(WsmdContext& ctx) {
+    const auto img = installed_appimage(ctx);
+    std::error_code ec;
+    const auto v = img.empty() ? std::filesystem::path() : std::filesystem::read_symlink(img.parent_path() / ".update" / "ready", ec);
+    if (ec || v.empty() || !is_valid_version(v.string()) || wsm::runtime::running_instance(ctx.root)) return false;
+    // The exact version the user chose: never a newer one nobody asked for.
+    const std::vector<std::string> args = {"--version", v.string()};
+    return (ctx.run_updater ? ctx.run_updater(args) : run_updater_default(ctx, args)) == 0;
+}
+
+json check_for_update(WsmdContext& ctx, bool force) {
+    static std::mutex mu;   // the daily timer and POST /api/update/check
+    std::lock_guard<std::mutex> lock(mu);
+    json st = update_status(ctx);
+    const auto cfg = load_wsmac_config(wsmac_config_path());
+    if (!cfg.update_check_daily) {
+        st["error"] = "Update checks are off (Settings > General).";
+        return st;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    const int64_t last = st["last_check"].get<int64_t>();
+    if (!force && last > 0 && now - last < 24 * 3600 && now >= last) return st;
+    std::string body;
+    const int rc = ctx.fetch ? ctx.fetch(kReleasesApi, &body) : fetch_default(ctx, kReleasesApi, &body);
+    const json releases = rc == 0 ? json::parse(body, nullptr, false) : json();
+    st["last_check"] = now;   // a failure waits for the next day too
+    if (rc != 0) {
+        st["error"] = "Quince couldn't reach GitHub to check for updates. It tries again tomorrow.";
+    } else if (!releases.is_array()) {   // GitHub's rate limit answers an object with a message
+        st["error"] = "GitHub didn't send the release list. Quince tries again tomorrow.";
+    } else {
+        const auto u = pick_update(releases, wsm::kWsmVersion, cfg.update_prerelease);
+        st["latest"] = u ? u->version : std::string();
+        st["is_signed"] = u && u->is_signed;
+        st["page_url"] = u ? u->page_url : std::string();
+        st["error"] = nullptr;
+    }
+    json stored = st;
+    for (const char* k : {"available", "staged", "current"}) stored.erase(k);
+    stored["current"] = wsm::kWsmVersion;
+    if (!write_update_state(ctx, stored)) return st;
+    return update_status(ctx);
 }
 
 std::string ui_scale_setting(const std::string& root) {
@@ -685,6 +823,33 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!open_with_default(ctx, file.parent_path()))
             return wsm::http::json_response(500, {{"ok", false}, {"error", "The folder couldn't be opened."}});
         return wsm::http::json_response(200, {{"ok", true}});
+    }, kDefault, true, false});
+
+    // Auto-update (0.3.0). status never sends anything; check asks GitHub now (unless [update] check = off);
+    // install runs the installed AppImage's `update` verb as a job, staged (--when-stopped) while macOS runs.
+    r.add({"GET", "/api/update/status", [&ctx](const HttpRequest&, const json&) {
+        return wsm::http::json_response(200, update_status(ctx));
+    }, kDefault, false, false});
+    r.add({"POST", "/api/update/check", [&ctx](const HttpRequest&, const json&) {
+        return wsm::http::json_response(200, check_for_update(ctx, true));
+    }, std::chrono::seconds(45), false, false});
+    r.add({"POST", "/api/update/install", [&ctx](const HttpRequest&, const json&) {
+        const auto st = update_status(ctx);
+        const std::string v = st["latest"].get<std::string>();
+        const auto refuse = [](const std::string& why) { return wsm::http::json_response(409, json{{"ok", false}, {"error", why}}); };
+        if (st["available"] != true) return refuse("There is no newer Quince to install.");
+        if (st["is_signed"] != true)
+            return refuse("Quince " + v + " is available. It isn't signed, so Quince won't install it: download it from the release page.");
+        if (!ctx.run_updater && installed_appimage(ctx).empty()) return refuse("Quince updates itself only when it runs from its AppImage.");
+        std::vector<std::string> args = {"--version", v};
+        const bool staged = wsm::runtime::running_instance(ctx.root).has_value();   // never close Mac apps
+        if (staged) args.push_back("--when-stopped");
+        const uint64_t id = ctx.jobs.start("update", [&ctx, args, staged, v] {
+            const int rc = ctx.run_updater ? ctx.run_updater(args) : run_updater_default(ctx, args);
+            if (rc != 0) return json{{"ok", false}, {"error", "Quince " + v + " wasn't installed: the download or its check failed. Nothing was changed."}};
+            return json{{"ok", true}, {"version", v}, {"staged", staged}};
+        });
+        return wsm::http::json_response(202, json{{"ok", true}, {"job", id}});
     }, kDefault, true, false});
 
     r.add({"GET", "/api/health", [&ctx](const HttpRequest& req, const json& j) {
