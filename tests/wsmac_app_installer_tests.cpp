@@ -388,6 +388,28 @@ static int run(const fs::path& tmp) {
         CHECK(!app_sync_start_next(p, registry, registry_mu, hidden, [&](const std::string& path) { started.push_back(path); return uint64_t{0}; }));
         CHECK(started.size() == 1);
     }
+    {   // P8-021: a user install waits for the app sync's background add, never for another user install.
+        setenv("WSMAC_FAKE_SSH_SLEEP_MS", "300", 1);   // each guest call 300 ms: an add takes over a second
+        const auto settle = [&] { return eventually([&] { return installer.status().done && !installer.busy(); }); };
+        installer.user_wait = 10s;
+        CHECK(installer.start_builtin("/Applications/Safari.app", false) != 0);   // the app sync's add
+        const uint64_t job = installer.start(ok);
+        CHECK(job != 0);                                                        // waited, then took the slot
+        CHECK(settle());
+        CHECK(installer.status().job == job && installer.status().file == "My App (1).dmg");   // the user's ran
+        installer.user_wait = 50ms;                                             // the add outlasts the cap: 409
+        CHECK(installer.start_builtin("/Applications/Safari.app", false) != 0);
+        CHECK(installer.start(ok) == 0);
+        CHECK(settle());
+        installer.user_wait = 10s;                                              // another user install: 409 at once
+        CHECK(installer.start(ok) != 0);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(installer.start(ok) == 0);
+        CHECK(installer.start_builtin("/Applications/Safari.app", true, true) == 0);
+        CHECK(std::chrono::steady_clock::now() - t0 < 1s);
+        CHECK(settle());
+        unsetenv("WSMAC_FAKE_SSH_SLEEP_MS");
+    }
     return 0;
 }
 

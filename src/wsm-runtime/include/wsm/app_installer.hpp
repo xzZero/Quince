@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -101,6 +102,7 @@ public:
     ~AppInstaller();
 
     // Starts installing a checked source. Returns the job id, or 0 when another install is running.
+    // A user job (start, start_builtin with user) first waits up to user_wait for a background add.
     // accept_xcode_license: an Xcode in it gets its licence accepted and first-launch components
     // (WSM's drop-in behaviour, kept by the owner, Q-P4-2); ios_platform: also the iOS platform.
     uint64_t start(const InstallSource& src, bool open_after = true, bool accept_xcode_license = true, bool ios_platform = false);
@@ -115,9 +117,12 @@ public:
     // Set before start(); runs on the install thread after a successful install. P3 makes the
     // launchers and, when open_after, opens the first app.
     std::function<void(const std::vector<std::string>& ids, bool open_after)> on_installed;
+    // P8-021: how long a user install waits for the app sync's background add to end before 409.
+    // Below the 30 s HTTP timeout of `quince --xcode-install`, so it still gets the 409 text.
+    std::chrono::milliseconds user_wait = std::chrono::seconds(25);
 
 private:
-    uint64_t begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform);
+    uint64_t begin(const std::string& file, bool open_after, bool xcode_license, bool ios_platform, bool user);
     void run(InstallSource src, std::string builtin, bool open_after, bool xcode_license, bool ios_platform, bool user);
     void set(int percent, const std::string& stage);
     void fail(const std::string& error);
@@ -131,7 +136,9 @@ private:
 
     mutable std::mutex mu_;
     InstallStatus st_;
-    std::atomic<bool> busy_{false};
+    std::atomic<bool> busy_{false};   // set and cleared under mu_, so idle_ never misses a wake-up
+    bool user_job_ = false;           // the running job is a user's (mu_)
+    std::condition_variable idle_;    // busy_ cleared
     std::atomic<uint64_t> next_job_{1};
     std::thread worker_;
 };
