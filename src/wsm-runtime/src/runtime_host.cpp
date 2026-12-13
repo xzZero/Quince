@@ -123,6 +123,25 @@ bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeo
     return wsm::core::QmpUnixClient(qmp_socket()).execute(json, resp, timeout_ms);
 }
 
+bool RuntimeHost::gpu_lost() const {
+    std::lock_guard<std::mutex> l(gpu_mu_);
+    const std::string log = qemu_log_path(vm_dir());
+    std::error_code ec;
+    const auto size = fs::file_size(log, ec);
+    // Another instance's log, or a log cut or replaced: read it from the start.
+    if (ec || log != gpu_log_ || size < gpu_log_at_) { gpu_log_ = log; gpu_log_at_ = 0; gpu_lost_ = false; }
+    if (ec || size == gpu_log_at_) return gpu_lost_;
+    std::ifstream f(log, std::ios::binary);
+    f.seekg(static_cast<std::streamoff>(gpu_log_at_));
+    std::string text(size - gpu_log_at_, '\0');
+    f.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(f.gcount()));
+    text.resize(text.rfind('\n') + 1);   // whole lines only: a line still being written is read next time
+    gpu_lost_ = gpu_lost_after(text, gpu_lost_);
+    gpu_log_at_ += text.size();
+    return gpu_lost_;
+}
+
 RtStatus RuntimeHost::status() const {
     RtStatus s;
     s.instance = vm_name();

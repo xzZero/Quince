@@ -23,6 +23,11 @@ std::vector<GpuInfo> parse_reims_gpus(std::string_view out);
 // QEMU's or metal2vulkan's refusal of the GPU, in reims-ctl's start output or qemu.log.
 bool gpu_refused(std::string_view log);
 
+// P7 (Xid 13): whether reims has lost its GPU device for good, after the qemu.log text `log` (whole
+// lines). `lost` is the answer for the text before it. reims's loss line ("nothing makes the device
+// again") sets it; reims-ctl's "reims-ctl <ver> started <vm> at ..." line, at each start, clears it.
+bool gpu_lost_after(std::string_view log, bool lost);
+
 // The GPU after `failed` in reims-ctl's order; the first one when `failed` is empty (the
 // automatic choice); nullopt when none is left.
 std::optional<int> next_gpu(const std::vector<GpuInfo>& gpus, std::optional<int> failed);

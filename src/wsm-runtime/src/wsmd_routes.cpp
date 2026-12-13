@@ -849,7 +849,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         // P3 W7: Mac windows on the desktop now, and whether a host display is connected (never connects).
                         {"open_windows", ctx.open_windows ? ctx.open_windows() : size_t{0}},
                         {"display", ctx.display_connected && ctx.display_connected()},
-                        {"graphics", graphics_for(prof, load_wsmac_config(wsmac_config_path()).runtime_graphics)}};
+                        {"graphics", graphics_for(prof, load_wsmac_config(wsmac_config_path()).runtime_graphics)},
+                        // P7: reims lost the GPU device (Xid 13); only a restart of macOS brings it back.
+                        {"gpu_lost", rt.pid != 0 && ctx.runtime.gpu_lost()}};
         resp = wsm::http::json_response(200, body);
         return resp;
     }, kDefault, false, false});

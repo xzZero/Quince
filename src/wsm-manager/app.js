@@ -641,6 +641,7 @@ async function restartMacos() {
 }
 $("restart-now").onclick = () => restartMacos();
 $("restart-later").onclick = () => { $("restart-banner").hidden = true; };
+$("gpu-lost-restart").onclick = () => restartMacos();
 
 async function restartRuntime() {
   await apiJob("/api/vm/start");
@@ -1618,7 +1619,7 @@ async function refreshRuntime() {
     const was = state.runtime, wasInstance = state.instance;
     state.runtime = vm.vm_exists === false ? "not_installed" : vm.state;
     state.instance = vm.instance || "";   // the instance wsmacd runs (B-1)
-    state.graphics = vm.graphics; state.display = vm.display;
+    state.graphics = vm.graphics; state.display = vm.display; state.gpuLost = vm.gpu_lost === true;
     // P6 U2: the list is asked for on a change of name (and by the Instances page); a failed ask is retried on the next poll.
     // shortcut: a default changed with the CLI while wsmacd keeps its instance shows on the next change of name or Instances visit.
     if (state.instance !== wasInstance || state.instanceCount === undefined) { const l = await api("/api/instances").catch(() => null); if (l && Array.isArray(l.instances)) { state.instanceCount = l.instances.length; state.defaultInstance = l.default; } }
@@ -1756,4 +1757,6 @@ function renderBanners() {
   $("banner-display").textContent = "Open Quince from your desktop session to show Mac apps.";
   $("banner-graphics").hidden = state.graphics !== "vmware-svga";   // CLI-only mode: no Metal
   $("banner-display").hidden = !(state.display === false && state.launchFailed);   // quinced has no desktop session
+  $("banner-gpu-lost-text").textContent = "The graphics device stopped working. Mac windows may show garbage until macOS restarts.";
+  $("banner-gpu-lost").hidden = !state.gpuLost;   // P7: reims lost its GPU device; a restart of macOS brings it back
 }

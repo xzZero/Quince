@@ -357,8 +357,26 @@ static int port_rule_checks(const fs::path& fake_reims, const fs::path& root_pat
         pass();
         CHECK(qmp.lines().size() == 2);   // the same QEMU: nothing again
         CHECK((log == std::vector<std::string>{"rule tcp:2222:22 applied", "rule udp:5000:5001:lan applied"}));
-        kill(qpid, SIGKILL);
-        waitpid(qpid, nullptr, 0);
+        {   // P7: reims's device-loss line in this run's qemu.log is "gpu_lost" until the next start's line.
+            const fs::path qlog = fs::path(runtime.current().vm_dir()) / "logs" / "qemu.log";
+            fs::create_directories(qlog.parent_path());
+            const auto gpu_lost = [&] { return json::parse(router.dispatch(req("GET", "/api/vm/status", H)).body).value("gpu_lost", false); };
+            std::ofstream(qlog, std::ios::binary) << "reims-ctl 0.1.0 started sonoma at 2026-12-12 19:28:20 +0100\n";
+            CHECK(!gpu_lost());
+            std::ofstream(qlog, std::ios::binary | std::ios::app)
+                << "reims-vgpu: the rt platform's device on Quadro M2200 (10de:1436) was lost at vkQueueSubmit2 (ERROR_DEVICE_LOST), "
+                   "with 44 command buffers committed and not complete: every command buffer fails from here on, and nothing makes "
+                   "the device again (rt-device-lost)\n";
+            CHECK(gpu_lost());
+            CHECK(gpu_lost());   // still lost on the next poll
+            std::ofstream(qlog, std::ios::binary | std::ios::app) << "reims-ctl 0.1.0 started sonoma at 2026-12-12 20:00:00 +0100\n";
+            CHECK(!gpu_lost());  // macOS restarted
+            std::ofstream(qlog, std::ios::binary | std::ios::app) << "nothing makes the device again (rt-device-lost)\n";
+            CHECK(gpu_lost());
+            kill(qpid, SIGKILL);
+            waitpid(qpid, nullptr, 0);
+            CHECK(!gpu_lost());  // macOS is off: nothing to restart
+        }
         fs::remove(fs::path(runtime.current().vm_dir()) / "qemu.pid");
         // The supervise loop must call it: quinced's wiring is port_rule_pass, not a copy of the tick.
         // WSM_SOURCE_DIR, not __FILE__: -ffile-prefix-map (P8) rewrites __FILE__ to /quince-src.

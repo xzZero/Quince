@@ -35,6 +35,18 @@ bool gpu_refused(std::string_view log) {
            log.find("InvalidDescriptor(DeviceDescription") != std::string_view::npos;
 }
 
+bool gpu_lost_after(std::string_view log, bool lost) {
+    for (size_t pos = 0; pos < log.size();) {
+        size_t end = log.find('\n', pos);
+        if (end == std::string_view::npos) end = log.size();
+        const auto line = log.substr(pos, end - pos);
+        if (line.rfind("reims-ctl ", 0) == 0 && line.find(" started ") != std::string_view::npos) lost = false;
+        else if (line.find("nothing makes the device again") != std::string_view::npos) lost = true;
+        pos = end + 1;
+    }
+    return lost;
+}
+
 std::optional<int> next_gpu(const std::vector<GpuInfo>& gpus, std::optional<int> failed) {
     if (!failed) return gpus.empty() ? std::nullopt : std::optional<int>(gpus.front().index);
     for (size_t i = 0; i + 1 < gpus.size(); ++i)
