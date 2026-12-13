@@ -127,7 +127,8 @@ std::optional<std::string> portal_response_path(const std::string& line, const s
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
 // Auto-update: asks GitHub for a newer release when [update] check is daily and the last check is 24 h old
 // (force: whatever its age), keeps the answer in <root>/update.json (an error keeps the last good result) and
-// returns GET /api/update/status's answer. [update] check = off sends nothing, forced or not.
+// returns GET /api/update/status's answer. [update] check = off stops the automatic checks only: force (the user
+// asked: POST /api/update/check, quince --update) always asks.
 nlohmann::json check_for_update(WsmdContext& ctx, bool force);
 // A staged update (.update/ready -> <v>, from an install while macOS ran) once no instance runs: the AppRun verb
 // verifies it again, swaps it in and restarts quinced. False (nothing run) when none is staged or macOS runs.

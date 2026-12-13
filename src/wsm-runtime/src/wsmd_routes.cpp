@@ -369,7 +369,8 @@ std::vector<std::pair<std::string, std::string>> update_proxy_env(WsmdContext& c
     return env;
 }
 
-// curl, else wget, into a file under the data root (no pipe to fill), 20 s; the body capped at 8 MiB.
+// curl, else wget, into a file under the data root (no pipe to fill), 20 s, no redirect: only api.github.com answers.
+// The body is capped at 8 MiB; a redirect's body is no release list, so the check reports an error.
 int fetch_default(WsmdContext& ctx, const std::string& url, std::string* body) {
     namespace fs = std::filesystem;
     const std::string ua = std::string("Quince/") + wsm::kWsmVersion;
@@ -377,9 +378,9 @@ int fetch_default(WsmdContext& ctx, const std::string& url, std::string* body) {
     std::vector<std::string> argv;
     std::error_code ec;
     if (fs::exists("/usr/bin/curl", ec))
-        argv = {"/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "-A", ua, "-o", tmp, url};
+        argv = {"/usr/bin/curl", "-fsS", "--proto", "=https", "--max-time", "20", "-A", ua, "-o", tmp, url};   // no redirect followed
     else if (fs::exists("/usr/bin/wget", ec))
-        argv = {"/usr/bin/wget", "-q", "--https-only", "--tries=1", "--timeout=20", "-U", ua, "-O", tmp, url};
+        argv = {"/usr/bin/wget", "-q", "--https-only", "--max-redirect=0", "--tries=1", "--timeout=20", "-U", ua, "-O", tmp, url};
     else return -1;
     SpawnOptions o;
     o.env = update_proxy_env(ctx);
@@ -459,13 +460,10 @@ json check_for_update(WsmdContext& ctx, bool force) {
     std::lock_guard<std::mutex> lock(mu);
     json st = update_status(ctx);
     const auto cfg = load_wsmac_config(wsmac_config_path());
-    if (!cfg.update_check_daily) {
-        st["error"] = "Update checks are off (Settings > General).";
-        return st;
-    }
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     const int64_t last = st["last_check"].get<int64_t>();
-    if (!force && last > 0 && now - last < 24 * 3600 && now >= last) return st;
+    // Automatic checks only when daily and due; an explicit one (force: the user asked) always asks.
+    if (!force && (!cfg.update_check_daily || (last > 0 && now - last < 24 * 3600 && now >= last))) return st;
     std::string body;
     const int rc = ctx.fetch ? ctx.fetch(kReleasesApi, &body) : fetch_default(ctx, kReleasesApi, &body);
     const json releases = rc == 0 ? json::parse(body, nullptr, false) : json();
@@ -825,7 +823,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(200, {{"ok", true}});
     }, kDefault, true, false});
 
-    // Auto-update (0.3.0). status never sends anything; check asks GitHub now (unless [update] check = off);
+    // Auto-update (0.3.0). status never sends anything; check asks GitHub now (an explicit check, also with [update] check = off);
     // install runs the installed AppImage's `update` verb as a job, staged (--when-stopped) while macOS runs.
     r.add({"GET", "/api/update/status", [&ctx](const HttpRequest&, const json&) {
         return wsm::http::json_response(200, update_status(ctx));

@@ -78,7 +78,7 @@ Setup and Recovery never use the mouse wheel, so this setting does not change th
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `[update] check` | Settings > General ("Check for updates"), `quince.conf`, `quince --config set update.check off` | `daily` | `daily`: quinced asks GitHub (`api.github.com`, one unauthenticated request with the User-Agent `Quince/<version>`, nothing else) at most once a day whether a newer Quince is out, and the Manager shows it. `off`: Quince sends nothing, not even for `quince --update`. Applies at once. |
+| `[update] check` | Settings > General ("Check for updates"), `quince.conf`, `quince --config set update.check off` | `daily` | `daily`: quinced asks GitHub (`api.github.com`, one unauthenticated request with the User-Agent `Quince/<version>`, nothing else) at most once a day whether a newer Quince is out, and the Manager shows it. `off`: no automatic check; Quince asks only when you do (`quince --update`, `quince --update --check`). Applies at once. |
 | `[update] channel` | Settings > General ("Include pre-releases"), `quince.conf` | `stable` | `stable`: only releases. `prerelease`: betas and release candidates too. Applies at the next check. |
 
 ## Network and ports

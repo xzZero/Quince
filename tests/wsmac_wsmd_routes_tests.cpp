@@ -325,7 +325,7 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         std::ofstream(root_path / "update.json") << state.dump();
         wsm::runtime::check_for_update(ctx, false);
         CHECK(fetches == before + 1);
-        // check_off_sends_nothing: not on the timer, not when forced.
+        // check_off: no automatic check (the timer sends nothing); an explicit check (POST, quince --update) still asks.
         const fs::path conf = base / "config" / "quince" / "quince.conf";
         fs::create_directories(conf.parent_path());
         const std::string conf_before = fs::exists(conf) ? slurp(conf) : std::string();
@@ -334,8 +334,9 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         state["last_check"] = 0;
         std::ofstream(root_path / "update.json") << state.dump();
         wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before);
         s = check();
-        CHECK(fetches == before && s.at("error").get<std::string>().find("off") != std::string::npos);
+        CHECK(fetches == before + 1 && s.at("error").is_null() && s.at("available") == false);
         std::ofstream(conf) << conf_before;
         // A damaged state file is a fresh start, not a crash.
         std::ofstream(root_path / "update.json") << "{not json";
