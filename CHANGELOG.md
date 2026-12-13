@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+Minor release after 0.2.1. Theme: automatic updates.
+
+- Automatic updates: a daily check, the Manager's update bar and `quince --update [--check|--rollback]`; an update is
+  verified against the release key and its checksum, and applies only when no macOS runs (L-811, PR #62).
+- Installing an app right after a first start waits for the built-in app sync instead of failing (PR #63).
+- Version `0.3.0` (release candidates `0.3.0-rc.N`). Notes: [docs/release/0.3.0-notes.md](docs/release/0.3.0-notes.md).
+
 ## 0.2.1
 
 Patch release after 0.2.0. Theme: the iOS Simulator on the reims GPU.
