@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.1
+
+Patch release after 0.2.0. Theme: the iOS Simulator on the reims GPU.
+
+- iOS Simulator on the reims GPU: <!-- P7 verdict: Simulator status and GPU advice, filled after the 2026-12-13 VM tests -->
+- "Graphics device lost" notice: <!-- gpu-lost notice: PR feat/gpu-lost-notice -->
+- Release signing: `SHA256SUMS-<version>.txt` is signed with the Quince release key (`packaging/release-key.asc`,
+  fingerprint `F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8`); README and SECURITY.md say how to verify it.
+  L-802 resolved (PR #59).
+- Release CI fetches appimagetool and the AppImage runtime from the `appimage-tools-20261106` pin release instead of
+  upstream "continuous" URLs (L-805, PR #57).
+- `quince-bench` (dev tool): `--settle` really waits, and the guest load survives the CLI's shared-folder notice
+  (PR #58).
+- Version `0.2.1`. Notes: [docs/release/0.2.1-notes.md](docs/release/0.2.1-notes.md).
+
 ## 0.2.0
 
 First stable release: 0.1.0-beta.3 promoted, with no new features and one fix.

@@ -614,7 +614,7 @@ static int run() {
     }
 
     auto ver = ctl({"--version"}, tok, port);
-    CHECK(ver.rc == 0 && has(ver.out, "Quince version: 0.2.0") && has(ver.out, "quinced: 9.8.7"));
+    CHECK(ver.rc == 0 && has(ver.out, "Quince version: 0.2.1") && has(ver.out, "quinced: 9.8.7"));
     {   // G1: quince --config list | get | set.
         auto list = ctl({"--config", "list"}, tok, port);
         CHECK(list.rc == 0 && has(list.out, "# /home/u/.config/quince/quince.conf\n") &&
@@ -644,7 +644,7 @@ static int run() {
     auto down = ctl({"--status"}, tok, port);
     CHECK(down.rc == 255 && has(down.err, std::to_string(port)));
     auto ver_down = ctl({"--version"}, tok, port);                 // works without the service
-    CHECK(ver_down.rc == 0 && has(ver_down.out, "Quince version: 0.2.0") && !has(ver_down.out, "quinced"));
+    CHECK(ver_down.rc == 0 && has(ver_down.out, "Quince version: 0.2.1") && !has(ver_down.out, "quinced"));
 
     auto help = ctl({"--help"}, {}, port);
     CHECK(help.rc == 0);

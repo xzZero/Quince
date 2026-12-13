@@ -3,10 +3,10 @@
 # docs/limitations.md. (The release checklist moved to the private repo in 0.2.0; its checks went with it.)
 set -u
 root=${1:-.}
-n=$root/docs/release/0.2.0-notes.md
+n=$root/docs/release/0.2.1-notes.md
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
-for s in 'SHA256SUMS' 'L-802' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
+for s in 'SHA256SUMS' 'gpg --verify' 'F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8' 'L-803' 'libwebkitgtk-6.0-4' 'libadwaita' 'libvulkan1' 'openssh-client' 'kernel' '7.2' 'L-801' 'L-804' \
          'Tahoe' 'Sequoia' 'Sonoma' 'L-340' 'L-403' '--appimage-extract-and-run' 'No automatic updates' 'iOS Simulator (experimental)' \
          '## What' '## Install' '## Known issues' '## Source'; do
   grep -qF -- "$s" "$n" || fail "notes lack '$s'"

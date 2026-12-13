@@ -1,7 +1,7 @@
 name: Quince release
 
-# Builds the release assets and creates a DRAFT GitHub release; the owner reviews and publishes it (L-802: the
-# release is unsigned, users check SHA256SUMS). Never publishes, edits or un-drafts a release.
+# Builds the release assets and creates a DRAFT GitHub release; the owner reviews and publishes it (the owner
+# signs SHA256SUMS-<v>.txt by hand, D-7; L-802 resolved). Never publishes, edits or un-drafts a release.
 # Assets: Quince-<v>-x86_64.AppImage, Quince-<v>-gpl-sources.tar.xz, SHA256SUMS-<v>.txt.
 # Job build (contents: read) builds, verifies (verify-release.sh) and uploads the assets, and outputs the hash of
 # SHA256SUMS. Job release (contents: write) executes nothing from the artifact: it checks that hash and the sums
