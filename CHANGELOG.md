@@ -4,8 +4,8 @@
 
 Patch release after 0.2.0. Theme: the iOS Simulator on the reims GPU.
 
-- iOS Simulator on the reims GPU: <!-- P7 verdict: Simulator status and GPU advice, filled after the 2026-12-13 VM tests -->
-- "Graphics device lost" notice: <!-- gpu-lost notice: PR feat/gpu-lost-notice -->
+- iOS Simulator on the reims GPU: the Simulator works on an Intel GPU (HD 630, 15 min stable); on Maxwell NVIDIA GPUs Apple's ASTC decoder triggers NVRM Xid 13 and reims loses the device: use the integrated GPU (Settings › Resources › Graphics).
+- "Graphics device lost" notice: the Manager and `quince --status` say when reims lost the graphics device, with Restart macOS (L-343, PR #61).
 - Release signing: `SHA256SUMS-<version>.txt` is signed with the Quince release key (`packaging/release-key.asc`,
   fingerprint `F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8`); README and SECURITY.md say how to verify it.
   L-802 resolved (PR #59).
