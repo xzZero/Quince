@@ -50,7 +50,7 @@ std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::pat
 
 std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Share>& shares, bool append_path,
                               const std::string& token, uint16_t api_port, const std::string& version,
-                              const HostProxy& proxy, bool git_credentials) {
+                              const HostProxy& proxy, bool git_credentials, bool passwordless_sudo) {
     for (const auto& s : shares) {
         // One plain path segment: it becomes /Volumes/<name> and a line of the share table.
         const bool control = std::any_of(s.name.begin(), s.name.end(), [](unsigned char c) { return c < 32 || c == 127; });
@@ -75,6 +75,7 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
            "\nWSMAC_PROXY_BYPASS=" + guest_shell_quote(proxy.empty() ? "" : bypass) +
            "\nWSMAC_PROXY_PAC=" + guest_shell_quote(proxy.pac_url) + "\n";
     out += "WSMAC_GIT_CREDENTIALS=" + guest_shell_quote(git_credentials ? "true" : "false") + "\n";
+    out += "WSMAC_PASSWORDLESS_SUDO=" + guest_shell_quote(passwordless_sudo ? "true" : "false") + "\n";
     out += payload_function("wsmac_payload_wsmacpath", files.wsmacpath);
     out += payload_function("wsmac_payload_sim", files.sim);
     out += payload_function("wsmac_payload_interop", files.interop);

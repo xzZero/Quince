@@ -57,6 +57,7 @@ struct WsmacConfig {
     std::vector<uint16_t> network_exclude_ports;   // network.excludePorts: E1 excluded
     std::vector<PortRule> port_rules;          // ports.rules: B-5 manual rules
     std::string user_default = "wsm";          // user.default: default -u for the CLI
+    bool user_passwordless_sudo = true;        // user.passwordlessSudo: wsm's sudo needs no password (guest setup)
     std::string proxy_mode = "auto";           // proxy.mode: auto (follow Windows), manual, off
     std::string proxy_server;                  // proxy.server: manual only, "host:port" or "http=a:1;https=b:2"
     std::string proxy_bypass;                  // proxy.bypass: manual only, host patterns
@@ -165,6 +166,7 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         else if (key == "interop.appendHostPath") set_bool(cfg.interop_append_host_path);
         else if (key == "interop.gitCredentials") set_bool(cfg.interop_git_credentials);
         else if (key == "network.localhostForwarding") set_bool(cfg.network_localhost_forwarding);
+        else if (key == "user.passwordlessSudo") set_bool(cfg.user_passwordless_sudo);
         else if (key == "experimental.textInput") set_bool(cfg.experimental.text_input);
         else if (key == "experimental.horizontalScroll") set_bool(cfg.experimental.horizontal_scroll);
         else if (key == "experimental.quietWatcher") set_bool(cfg.experimental.quiet_watcher);
@@ -284,6 +286,7 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"network.localhostForwarding", false},// the port watcher's session
     {"network.excludePorts", false},
     {"user.default", true},                // read by each wsmac run
+    {"user.passwordlessSudo", false},      // guest setup: /etc/sudoers.d/wsm
     {"proxy.mode", false},                 // wsmac sessions at once; the system proxy at the next start
     {"proxy.server", false},
     {"proxy.bypass", false},

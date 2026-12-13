@@ -1144,7 +1144,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         {"interop.enabled", cfg.interop_enabled},
                         {"interop.appendHostPath", cfg.interop_append_host_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
-                        {"user.default", cfg.user_default}, {"runtime.graphics", cfg.runtime_graphics}, {"proxy.mode", cfg.proxy_mode},
+                        {"user.default", cfg.user_default}, {"user.passwordlessSudo", cfg.user_passwordless_sudo}, {"runtime.graphics", cfg.runtime_graphics}, {"proxy.mode", cfg.proxy_mode},
                         {"proxy.server", cfg.proxy_server}, {"proxy.bypass", cfg.proxy_bypass},
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"

@@ -38,6 +38,12 @@ printf '%s|' "$@" >> "$WSMAC_NS_LOG"; echo >> "$WSMAC_NS_LOG"
 exit 0
 EOF
 chmod +x "$base/bin/networksetup"
+# visudo and sudo stubs (passwordless sudo): visudo checks, sudo is the probe; each logs and exits as told.
+printf '#!/bin/sh\necho "visudo $*" >> "%s/sudo.log"\nexit ${WSMAC_STUB_VISUDO_RC:-0}\n' "$base" > "$base/bin/visudo"
+# sudo [-A] -- cmd... runs cmd (WSMAC_SUDO="sudo --" below); anything else is the probe.
+printf '#!/bin/sh\necho "sudo $*" >> "%s/sudo.log"\n[ "$1" = -A ] && shift\n[ "$1" = -- ] && { shift; exec "$@"; }\nexit ${WSMAC_STUB_SUDO_RC:-0}\n' "$base" > "$base/bin/sudo"
+chmod +x "$base/bin/visudo" "$base/bin/sudo"
+mkdir -p "$base/private/etc/sudoers.d"
 export PATH="$base/bin:$PATH" WSMAC_NS_LOG="$base/ns.log"
 : > "$base/ns.log"
 # P4 E3: git may be the Command Line Tools stub (it opens an install dialog): the setup never calls it.
@@ -99,6 +105,57 @@ WSMAC_NS_FAIL_BYPASS=1 sh -s < "$first" > "$base/out1b" 2>&1 || { echo "FAIL byp
 check grep -qF -- '-setproxybypassdomains|USB LAN|' "$base/ns.log"
 check test "$(grep -c -e '^-setwebproxy|' -e '^-setsecurewebproxy|' -e '^-setautoproxyurl|' "$base/ns.log")" = 0
 check grep -qF 'bypass list not set for USB LAN' "$base/out1b"
+
+# Passwordless sudo, on by default: the NOPASSWD file (checked by visudo), the wrapper and askpass.
+sudoers=$base/private/etc/sudoers.d/wsm
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
+check test "$(stat -c %a "$sudoers")" = 440
+check test ! -e "$sudoers.quince"
+check grep -q '^visudo -cf ' "$base/sudo.log"
+check test -x "$base/usr/local/wsmac/sudo/sudo" -a -x "$base/usr/local/wsmac/libexec/quince-askpass"
+# The wrapper drops -n from sudo's own options only, keeps option values and the command's own -n.
+sed "s|exec /usr/bin/sudo -A|exec printf '%s,' -A|" "$base/usr/local/wsmac/sudo/sudo" > "$base/shim"
+check test "$(sh "$base/shim" -n -u alice sort -n x)" = '-A,-u,alice,sort,-n,x,'
+check test "$(sh "$base/shim" -n -k /usr/bin/true)" = '-A,-k,/usr/bin/true,'
+check test "$(sh "$base/shim" -n -- -n)" = '-A,--,-n,'
+check test "$(QUINCE_SUDO_PW='p w\x' sh "$base/usr/local/wsmac/libexec/quince-askpass")" = 'p w\x'
+check sh -c "! env -u QUINCE_SUDO_PW sh '$base/usr/local/wsmac/libexec/quince-askpass'"
+off() { sed "s/^WSMAC_PASSWORDLESS_SUDO=.*/WSMAC_PASSWORDLESS_SUDO='false'/" "$first"; }
+# Off, the probe refused (no or wrong saved password): NOPASSWD is back, with a warning.
+: > "$base/sudo.log"
+off | WSMAC_STUB_SUDO_RC=1 sh -s > "$base/out-sudo1" 2>&1
+check grep -qx 'sudo -n -k /usr/bin/true' "$base/sudo.log"
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
+check grep -q 'passwordless sudo kept' "$base/out-sudo1"
+# Off, the probe answered with the saved password: the file goes; off again leaves it gone.
+off | sh -s > "$base/out-sudo2" 2>&1
+check test ! -e "$sudoers" -a ! -e "$sudoers.quince"
+: > "$base/sudo.log"
+off | sh -s > /dev/null 2>&1
+check test ! -e "$sudoers" -a ! -s "$base/sudo.log"
+# On again, but visudo refuses the file: nothing is installed, with a warning.
+WSMAC_STUB_VISUDO_RC=1 sh -s < "$first" > "$base/out-sudo3" 2>&1
+check test ! -e "$sudoers" -a ! -e "$sudoers.quince"
+check grep -q 'passwordless sudo was not fully set' "$base/out-sudo3"
+# On again: the file is back.
+sh -s < "$first" > /dev/null 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
+# A file changed by hand is left as it is, switch off or on, with a warning.
+rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true\n' > "$sudoers"
+off | sh -s > "$base/out-sudo4" 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
+check grep -q 'changed outside Quince' "$base/out-sudo4"
+sh -s < "$first" > /dev/null 2>&1
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: /usr/bin/true'
+rm -f "$sudoers"; printf 'wsm ALL=(ALL) NOPASSWD: ALL\n' > "$sudoers"
+# First run of this version with the switch already off: sh looked sudo up before the wrapper existed,
+# yet the probe goes through the wrapper (here pointed at the stub instead of /usr/bin/sudo).
+rm -f "$base/usr/local/wsmac/sudo/sudo"
+: > "$base/sudo.log"
+off | sed "s|exec /usr/bin/sudo -A|exec '$base/bin/sudo' -A|" |
+    PATH="$base/usr/local/wsmac/sudo:$PATH" WSMAC_SUDO="sudo --" WSMAC_STUB_SUDO_RC=1 sh -s > "$base/out-sudo5" 2>&1
+check grep -qx 'sudo -A -k /usr/bin/true' "$base/sudo.log"
+check test "$(cat "$sudoers")" = 'wsm ALL=(ALL) NOPASSWD: ALL'
 
 # Second run: share Quince-share only, interop shims off PATH. data and "proj b" go; nothing else in /Volumes changes.
 # No proxy now: only what WSMac set is turned off, macOS's default bypass list is back, and the marker goes.

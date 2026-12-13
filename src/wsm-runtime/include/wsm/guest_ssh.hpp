@@ -4,11 +4,13 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/process_identity.hpp"
+#include "wsm/runtime_password.hpp"
 #include "wsm/product.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/tcp_owner.hpp"
+#include "wsm/wsmac_config.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -38,7 +40,27 @@ struct GuestSsh {
     std::filesystem::path known_hosts;  // pinned guest host key, under kGuestHostKeyAlias
     int port = wsm::product::kSshDefaultPort;
     std::filesystem::path qemu_exe;     // Quince's QEMU, which must serve `port` before the key is pinned
+    // The stored wsm password, or empty. Set only while [user] passwordlessSudo is off (or macOS may still
+    // lack its NOPASSWD file, guest_sudo_needs_password): every guest_run command then reads it from its
+    // first stdin line, so Quince's own sudo works (guest_sudo_wrap). Never in argv.
+    std::string sudo_password;
 };
+
+// The stored wsm password when it fits on one stdin line, else "" (none yet: setup, an imported disk).
+inline std::string guest_sudo_password(const std::string& root) {
+    std::string password, error;
+    if (!read_runtime_password(root, password, error) || password.find_first_of(std::string("\n\0", 2)) != std::string::npos)
+        return {};
+    return password;
+}
+
+// Quince's own commands need the password for sudo: [user] passwordlessSudo is off, or it was off at the
+// last guest setup and macOS may not have its NOPASSWD file back yet (the marker; deploy_guest_setup).
+// With the switch on (the default) nothing is sent, so no wsm process can read the password.
+inline bool guest_sudo_needs_password(const std::string& root) {
+    std::error_code ec;
+    return !load_wsmac_config(wsmac_config_path()).user_passwordless_sudo || std::filesystem::exists(sudo_password_marker(root), ec);
+}
 
 // known_hosts is P1 E3's pinned file; setup forgets it when the VM is re-created (TD-12).
 inline GuestSsh guest_ssh_for_root(const std::string& root) {
@@ -48,6 +70,7 @@ inline GuestSsh guest_ssh_for_root(const std::string& root) {
     g.known_hosts = guest_known_hosts(root);
     g.port = runtime_ssh_port(root);
     g.qemu_exe = runtime_qemu_executable(root);
+    if (guest_sudo_needs_password(root)) g.sudo_password = guest_sudo_password(root);
     return g;
 }
 
@@ -103,6 +126,20 @@ private:
     std::string pending_;
 };
 
+// The password line guest_sudo_wrap reads. The "#" makes it a comment if a shell ever reads its script
+// ahead and runs the line itself: nothing runs and no error message repeats the password.
+inline std::string guest_sudo_line(const GuestSsh& g) { return "#" + g.sudo_password + "\n"; }
+
+// With a stored password, remote first reads it from stdin into QUINCE_SUDO_PW, and Quince's sudo
+// wrapper (/usr/local/wsmac/sudo/sudo, from guest setup) comes first on PATH: its sudo -A asks
+// quince-askpass, which prints that variable. So the existing "sudo -n ..." commands keep working
+// when [user] passwordlessSudo is off. The caller sends guest_sudo_line(g) before any other stdin.
+inline std::string guest_sudo_wrap(const GuestSsh& g, const std::string& remote) {
+    if (g.sudo_password.empty()) return remote;
+    return "IFS= read -r QUINCE_SUDO_PW; QUINCE_SUDO_PW=${QUINCE_SUDO_PW#\\#}; export QUINCE_SUDO_PW SUDO_ASKPASS=/usr/local/wsmac/libexec/quince-askpass "
+           "PATH=/usr/local/wsmac/sudo:$PATH; " + remote;
+}
+
 // How a guest ssh is started: detail::spawn_ssh, or a test stub (P3 W2, WindowStreamer::set_spawn_for_tests).
 using GuestSpawn = std::function<pid_t(const std::vector<std::string>& argv, int* stdout_read, int* stdin_write, bool merge_stderr)>;
 
@@ -132,7 +169,12 @@ inline std::optional<std::vector<std::string>> guest_argv(const GuestSsh& g, con
 inline int guest_run(const GuestSsh& g, const std::string& remote, uint32_t timeout_ms,
                      const std::function<void(std::string_view)>& sink, const std::string* stdin_text, bool merge_stderr,
                      int timeout_rc = -1, const GuestSpawn* spawn = nullptr) {
-    const auto planned = guest_argv(g, remote, !stdin_text);
+    std::string with_password;   // guest_sudo_wrap's first stdin line, then the caller's text
+    if (!g.sudo_password.empty()) {
+        with_password = guest_sudo_line(g) + (stdin_text ? *stdin_text : std::string());
+        stdin_text = &with_password;
+    }
+    const auto planned = guest_argv(g, guest_sudo_wrap(g, remote), !stdin_text);
     if (!planned) return -1;
     const auto& argv = *planned;
 

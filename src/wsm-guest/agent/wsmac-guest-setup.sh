@@ -14,6 +14,8 @@
 #                        (all empty: no proxy. [proxy] in .wsmacconfig; the host's proxy by default)
 #   WSMAC_GIT_CREDENTIALS "true": the Git credential helper and its ~/.gitconfig block (P4 E3,
 #                        [interop] gitCredentials); anything else removes both
+#   WSMAC_PASSWORDLESS_SUDO "false": wsm's sudo asks for the password ([user] passwordlessSudo);
+#                        anything else keeps /etc/sudoers.d/wsm (NOPASSWD), as every install has it
 #   wsmac_payload_wsmacpath, wsmac_payload_sim, wsmac_payload_interop, wsmac_payload_boot, wsmac_payload_plist,
 #   wsmac_payload_git_credential
 #                        functions that print the files to install
@@ -41,7 +43,7 @@ install_payload() {
     [ -n "$root" ] || $sudo chown root:wheel "$2"
 }
 
-$sudo mkdir -p "$bin" "$shims" "$libexec" "$root/etc/paths.d" "$root/Library/WSM" "$root/Library/LaunchDaemons" || exit 1
+$sudo mkdir -p "$bin" "$shims" "$libexec" "$root/usr/local/wsmac/sudo" "$root/etc/paths.d" "$root/Library/WSM" "$root/Library/LaunchDaemons" || exit 1
 
 install_payload wsmac_payload_wsmacpath "$bin/quincepath" 755 || exit 1
 $sudo rm -f "$bin/wsmacpath" "$shims/code.exe" "$shims/explorer.exe"   # names of the Windows-era install
@@ -161,6 +163,82 @@ elif [ -e "$proxy_marker" ]; then
     done || echo "wsmac-guest-setup: warning: the proxy was not fully turned off" >&2
     $sudo rm -f "$proxy_marker"
 fi
+
+# Passwordless sudo for wsm ([user] passwordlessSudo, on by default). Off: /etc/sudoers.d/wsm goes and
+# sudo asks for the password, like on any Mac. Quince's own commands still work: the host sends the
+# stored password as their first stdin line (guest_sudo_wrap) and puts the wrapper below first on
+# PATH, so their "sudo -n ..." becomes "sudo -A ..." answered by quince-askpass. The file goes only
+# once that path is proven (a probe rule that needs the password for /usr/bin/true), so a missing or
+# wrong stored password keeps NOPASSWD. Every new file passes visudo -cf before an atomic mv.
+# Failures only warn (in a subshell).
+quince_payload_sudo() {
+cat <<'QUINCE_SUDO_END'
+#!/bin/sh
+# Quince's sudo wrapper: first on PATH in Quince's own commands only (never in a user's shell).
+# "-n" is dropped from sudo's own options, and -A asks quince-askpass, so a password prompt is
+# answered instead of refused. Arguments after the command (sort -n) are passed as they are.
+opts=1 n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1; shift; n=$((n - 1))
+    if [ "$opts" = 1 ]; then
+        case $a in
+            -n) continue ;;
+            -u|-g|-p|-C|-D|-r|-t|-T|-U)
+                [ "$n" -gt 0 ] || { set -- "$@" "$a"; break; }
+                set -- "$@" "$a" "$1"; shift; n=$((n - 1)); continue ;;
+            --) opts=0 ;;
+            -*) ;;
+            *) opts=0 ;;
+        esac
+    fi
+    set -- "$@" "$a"
+done
+exec /usr/bin/sudo -A "$@"
+QUINCE_SUDO_END
+}
+quince_payload_askpass() {
+cat <<'QUINCE_ASKPASS_END'
+#!/bin/sh
+# sudo -A's helper in Quince's own commands: the password the host sent on their stdin.
+[ -n "${QUINCE_SUDO_PW-}" ] || exit 1
+printf '%s\n' "$QUINCE_SUDO_PW"
+QUINCE_ASKPASS_END
+}
+quince_payload_nopasswd() { printf 'wsm ALL=(ALL) NOPASSWD: ALL\n'; }
+quince_payload_probe() { printf 'wsm ALL=(ALL) NOPASSWD: ALL\nwsm ALL=(root) PASSWD: /usr/bin/true\n'; }
+(
+sudoers=$root/private/etc/sudoers.d/wsm
+# put_sudoers <payload function>: checked, then moved in whole (a name with a dot is never read by sudo).
+put_sudoers() {
+    "$1" > "$tmp/sudoers" && $sudo visudo -cf "$tmp/sudoers" > /dev/null || return 1
+    $sudo cp "$tmp/sudoers" "$sudoers.quince" && $sudo chmod 440 "$sudoers.quince" || return 1
+    [ -n "$root" ] || $sudo chown root:wheel "$sudoers.quince" || return 1
+    $sudo mv -f "$sudoers.quince" "$sudoers"
+}
+install_payload quince_payload_sudo "$root/usr/local/wsmac/sudo/sudo" 755 || exit 1
+install_payload quince_payload_askpass "$libexec/quince-askpass" 755 || exit 1
+hash -r   # sh found sudo before the wrapper existed: look it up again, so the probe goes through it
+# Only a file Quince wrote (or none) is managed; one changed by hand is left as it is. ("x": keeps the last newline.)
+nopasswd=$(quince_payload_nopasswd; echo x) probe=$(quince_payload_probe; echo x) current=
+if [ -e "$sudoers" ]; then current=$($sudo cat "$sudoers" && echo x) || exit 1; fi
+if [ -n "$current" ] && [ "$current" != "$nopasswd" ] && [ "$current" != "$probe" ]; then
+    echo "wsmac-guest-setup: warning: /etc/sudoers.d/wsm was changed outside Quince; Passwordless sudo leaves it as it is" >&2
+    exit 0
+fi
+if [ "${WSMAC_PASSWORDLESS_SUDO-}" = false ]; then
+    [ -n "$current" ] || exit 0
+    put_sudoers quince_payload_probe || exit 1
+    # Through the wrapper when the host sent the password; plain sudo (refused) when it has none.
+    if sudo -n -k /usr/bin/true < /dev/null > /dev/null 2>&1; then
+        $sudo rm -f "$sudoers" || exit 1
+    else
+        put_sudoers quince_payload_nopasswd
+        echo "wsmac-guest-setup: warning: passwordless sudo kept: Quince's saved password was not accepted" >&2
+    fi
+else
+    [ "$current" = "$nopasswd" ] || put_sudoers quince_payload_nopasswd || exit 1
+fi
+) || echo "wsmac-guest-setup: warning: passwordless sudo was not fully set" >&2
 
 printf '%s\n' "${WSMAC_VERSION-}" > "$tmp/version"
 $sudo cp "$tmp/version" "$root/Library/WSM/wsmac-guest-version" || exit 1

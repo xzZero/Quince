@@ -558,6 +558,17 @@ int main() {
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
+    CHECK(error.find("Restart the runtime") != std::string::npos);
+    // L-812: with passwordless sudo off, exit 12 means macOS refused the saved password: say so, not "restart".
+    setenv("XDG_CONFIG_HOME", (root / "xdg").c_str(), 1);
+    fs::create_directories(wsmac_config_path().parent_path());
+    { std::ofstream(wsmac_config_path()) << "[user]\npasswordlessSudo = false\n"; }
+    error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
+    CHECK(error.find("no longer accepts Quince's saved password") != std::string::npos && !fs::exists(pending_file));
+    CHECK(captured_script.find("|| exit 15\nQUINCE_SUDO_PW=$new\n") != std::string::npos);
+    fs::remove(wsmac_config_path());
+    unsetenv("XDG_CONFIG_HOME");
     // A saved password that macOS no longer accepts must not block a change (sudo resets it).
     CHECK(captured_script.find("authonly wsm \"$old\" >/dev/null 2>&1 || exit") == std::string::npos);
     guest_result = 255; error.clear();

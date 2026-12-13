@@ -135,6 +135,43 @@ static int run(const fs::path& base) {
     CHECK(std::find(args.begin(), args.end(), "-n") == args.end() && args[0] == "-T");
     CHECK(with_stdin.find("--stdin--\nx--end--") != npos);
 
+    // Passwordless sudo off: the stored password goes first on stdin, never in argv, and the remote
+    // command reads it before anything else; a command that had no stdin gets the line alone (no -n).
+    g.sudo_password = "pw secret";
+    fs::remove(log);
+    CHECK(guest_exec(g, "/bin/sh -s", 10000, nullptr, &x) == 7);
+    const std::string wrapped = slurp(log);
+    args = logged_args(wrapped);
+    CHECK(wrapped.find("--stdin--\n#pw secret\nx--end--") != npos);
+    CHECK(args.back().rfind("IFS= read -r QUINCE_SUDO_PW; ", 0) == 0 && args.back().size() > 10 &&
+          args.back().compare(args.back().size() - 10, 10, "/bin/sh -s") == 0);
+    CHECK(args.back().find("PATH=/usr/local/wsmac/sudo:$PATH") != npos);
+    for (const auto& a : args) CHECK(a.find("secret") == npos);
+    fs::remove(log);
+    CHECK(guest_exec(g, "true", 10000) == 7);
+    const std::string no_stdin = slurp(log);
+    args = logged_args(no_stdin);
+    CHECK(std::find(args.begin(), args.end(), "-n") == args.end() && no_stdin.find("--stdin--\n#pw secret\n--end--") != npos);
+    CHECK(guest_sudo_wrap(g, "true") == args.back());
+    g.sudo_password.clear();
+    CHECK(guest_sudo_wrap(g, "true") == "true");
+    // guest_ssh_for_root loads the password only with the switch off or the marker: on (the default) sends nothing.
+    setenv("XDG_CONFIG_HOME", (base / "xdg").c_str(), 1);
+    const fs::path pw_file = sudo_password_marker(root).parent_path() / "password";
+    fs::create_directories(pw_file.parent_path());
+    { std::ofstream(pw_file) << "pw secret"; }
+    fs::permissions(pw_file, fs::perms::owner_read | fs::perms::owner_write);
+    CHECK(guest_ssh_for_root(root).sudo_password.empty());
+    fs::create_directories(wsmac_config_path().parent_path());
+    { std::ofstream(wsmac_config_path()) << "[user]\npasswordlessSudo = false\n"; }
+    CHECK(guest_ssh_for_root(root).sudo_password == "pw secret");
+    fs::remove(wsmac_config_path());
+    { std::ofstream(sudo_password_marker(root)).flush(); }
+    CHECK(guest_ssh_for_root(root).sudo_password == "pw secret");
+    fs::remove(sudo_password_marker(root));
+    CHECK(guest_ssh_for_root(root).sudo_password.empty());
+    unsetenv("XDG_CONFIG_HOME");
+
     // A guest that exits 0 without reading all its stdin gives -1: a truncated script failed.
     setenv("WSMAC_FAKE_SSH_SKIP_STDIN", "1", 1);
     setenv("WSMAC_FAKE_SSH_RC", "0", 1);

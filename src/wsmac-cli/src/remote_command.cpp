@@ -88,7 +88,8 @@ std::string build_remote_command(const RemoteSpec& spec) {
         cmd += cd + wait + " || { printf 'quince: cannot cd to %s; using home\\n' " + cwd + " >&2; cd; }; ";
     }
     // sudo resets the environment, so the target user's shell gets LANG and QUINCEENV's variables through env.
-    if (spec.user) cmd += "sudo -n -H -u " + guest_shell_quote(*spec.user) + " /usr/bin/env" + env_args + " ";
+    // No -n: with [user] passwordlessSudo off, sudo asks for the Mac password on a terminal (it fails at once without one).
+    if (spec.user) cmd += "sudo -H -u " + guest_shell_quote(*spec.user) + " /usr/bin/env" + env_args + " ";
     cmd += "/bin/zsh -l";
     if (!spec.words.empty()) {
         if (spec.exec) {

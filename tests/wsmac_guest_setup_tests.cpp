@@ -56,6 +56,9 @@ int main() {
     // P4 E3: Git credential sharing on (the first run) and off by default (the second).
     CHECK(in.find("WSMAC_GIT_CREDENTIALS='true'\n") != std::string::npos && in.find("wsmac_payload_git_credential() {") != std::string::npos);
     CHECK(guest_setup_stdin(*files, kSecond, true, kToken, 17521, "v").find("WSMAC_GIT_CREDENTIALS='false'\n") != std::string::npos);
+    // Passwordless sudo: on by default, off when asked.
+    CHECK(in.find("WSMAC_PASSWORDLESS_SUDO='true'\n") != std::string::npos);
+    CHECK(guest_setup_stdin(*files, kSecond, true, kToken, 17521, "v", {}, false, false).find("WSMAC_PASSWORDLESS_SUDO='false'\n") != std::string::npos);
     CHECK(in.rfind("WSMAC_SHARES='Quince-share\t/home/u/Quince-share\ndata\t/home/u/data\nproj b\t/home/u/Code/proj b\n.dot\t/srv/.dot\n'\n", 0) == 0);
     // The host proxy (loopback as 10.0.2.2); with none, every proxy variable is empty.
     // The bypass list always starts with 10.0.2.2, so the share URL and its token skip the proxy (A2-7 M1).

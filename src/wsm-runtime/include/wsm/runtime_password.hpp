@@ -1,5 +1,6 @@
 #pragma once
 #include <cctype>
+#include <filesystem>
 #include <sstream>
 #include <string>
 
@@ -8,6 +9,9 @@ bool read_runtime_password(const std::string& root, std::string& password, std::
 bool change_runtime_password(const std::string& root, const std::string& password, std::string& error);
 // True while an interrupted change left password.pending behind.
 bool runtime_password_pending(const std::string& root);
+// Present while macOS may lack wsm's NOPASSWD sudoers file: [user] passwordlessSudo was off at the last
+// guest setup. Quince's commands then send the stored password (guest_sudo_needs_password).
+std::filesystem::path sudo_password_marker(const std::string& root);
 // Asks macOS which password it accepts and keeps that one (needs the runtime awake).
 bool reconcile_runtime_password(const std::string& root, std::string& error);
 // /etc/kcpassword as `od -An -v -tx1` prints it, back to the automatic-login password; "" when
