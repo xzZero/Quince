@@ -32,7 +32,7 @@ metal2vulkan-pascal.patch bd26dba48e9afef40c1b04839a0e866cc909e1cfc48f76c51c926f
   (WSMac P3 M3.6, L-01: NVIDIA 560.94 on Pascal (GTX 1050 Ti) lists VK_KHR_shader_quad_control
   without VK_KHR_shader_maximal_reconvergence, which it requires; with the patch, quad control is
   taken only beside maximal reconvergence)
-metal2vulkan-maxwell-scratch.patch bbf1c2d5adaf3b0b9ae97ae15fbd4aa55372d71f470178b0b6abe73420661850
+metal2vulkan-maxwell-scratch.patch 3d251f453985cced36bb7bec3123fc8312a531aa0e291d3cad8c9a1c7d7de34e
   (Quince backlog 6, L-343: a pre-Turing NVIDIA device, one without VK_EXT_mesh_shader, holds 8 KiB of
   private memory a thread, not 16 KiB: a kernel past it keeps its arrays in the runtime's arena, and one
   still past it (Apple's astc ASTC decoder) is refused at pipeline creation instead of faulting the

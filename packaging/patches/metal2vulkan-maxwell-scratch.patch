@@ -39,10 +39,10 @@ index be4654fdb..0a65d855a 100644
      }
  }
 diff --git a/crates/metal2vulkan/src/device/function_storage.rs b/crates/metal2vulkan/src/device/function_storage.rs
-index 3083487b5..c395eda97 100644
+index 3083487b5..f62f56d54 100644
 --- a/crates/metal2vulkan/src/device/function_storage.rs
 +++ b/crates/metal2vulkan/src/device/function_storage.rs
-@@ -31,6 +31,25 @@ const KIB: u64 = 1024;
+@@ -31,6 +31,28 @@ const KIB: u64 = 1024;
  /// The Function storage every device holds, a thread: 16 KiB (the module docs).
  pub(crate) const FLOOR: u64 = 16 * KIB;
  
@@ -55,9 +55,12 @@ index 3083487b5..c395eda97 100644
 +/// The Function storage a device described by `desc` is assumed to hold, a thread: [`FLOOR`], but
 +/// [`PRE_TURING_NVIDIA`] on an NVIDIA device without `VK_EXT_mesh_shader`, which every NVIDIA GPU
 +/// from Turing on lists (Maxwell, Pascal and Volta do not). The one identity this crate reads.
++/// Read from the mesh limits, which the query fills wherever the device lists the extension and
++/// `DeviceDescription::with_enabled` keeps; it drops the extension itself, which the runtime does
++/// not enable.
 +pub(crate) fn assumed(desc: &crate::device::DeviceDescription) -> u64 {
 +    let nvidia = desc.vendor_id == 0x10de;
-+    let mesh = (desc.extensions).contains(&crate::device::requirements::VkExtension::ExtMeshShader);
++    let mesh = desc.limits.mesh.max_mesh_output_vertices != 0;
 +    if nvidia && !mesh {
 +        PRE_TURING_NVIDIA
 +    } else {
@@ -69,37 +72,93 @@ index 3083487b5..c395eda97 100644
  /// 192 KiB and refuse 256 KiB at pipeline creation. A vertex or fragment function may keep this
  /// much, past [`FLOOR`] with `PrecisionNote::FunctionStorageAssumed` (the module docs).
 diff --git a/crates/metal2vulkan/src/device/tests/from_queries.rs b/crates/metal2vulkan/src/device/tests/from_queries.rs
-index f6bbded42..c5718e1c6 100644
+index f6bbded42..bfb60c6d4 100644
 --- a/crates/metal2vulkan/src/device/tests/from_queries.rs
 +++ b/crates/metal2vulkan/src/device/tests/from_queries.rs
-@@ -39,9 +39,13 @@ fn identities() -> [(Option<vk::DriverId>, u32, u32, vk::PhysicalDeviceType); 5]
+@@ -39,11 +39,17 @@ fn identities() -> [(Option<vk::DriverId>, u32, u32, vk::PhysicalDeviceType); 5]
  }
  
  /// On every committed profile, descriptions that differ only in `driver_id`, `vendor_id`,
 -/// `device_id` and the device type give one profile, which reads YCbCr planes in place.
 +/// `device_id` and the device type give one profile, which reads YCbCr planes in place. Quince:
-+/// but for the Function storage of a pre-Turing NVIDIA device (`function_storage::assumed`), which
-+/// is taken as the floor here.
++/// but under the NVIDIA identity a device without `VK_EXT_mesh_shader` holds 8 KiB of Function
++/// storage (`function_storage::assumed`), which is checked and then taken as the floor here.
  #[test]
  fn from_queries_derives_one_profile_whatever_the_identity() {
 +    use crate::device::profile::FunctionStorage;
 +    let floor = crate::device::function_storage::FLOOR;
++    let pre_turing = crate::device::function_storage::PRE_TURING_NVIDIA;
      for (stem, _) in committed_profiles() {
          let desc = profile(&stem);
++        let mesh = desc.limits.mesh.max_mesh_output_vertices != 0;
          let derived: Vec<Option<DeviceProfile>> = identities()
-@@ -54,7 +58,11 @@ fn from_queries_derives_one_profile_whatever_the_identity() {
+             .into_iter()
+             .map(|(driver, vendor, device, kind)| {
+@@ -54,7 +60,15 @@ fn from_queries_derives_one_profile_whatever_the_identity() {
                  other.device_type = Some(kind);
                  Device::from_queries(other, DevicePolicy::RESIDENT_TABLES)
                      .ok()
 -                    .map(|d| d.profile().clone())
 +                    .map(|d| {
 +                        let mut p = d.profile().clone();
-+                        p.edit(|f| f.function_storage = FunctionStorage::Assumed(floor));
++                        if vendor == 0x10de && !mesh {
++                            let held = FunctionStorage::Assumed(pre_turing);
++                            assert_eq!(p.function_storage(), held, "{stem}");
++                            p.edit(|f| f.function_storage = FunctionStorage::Assumed(floor));
++                        }
 +                        p
 +                    })
              })
              .collect();
          for profile in &derived[1..] {
+@@ -67,6 +81,33 @@ fn from_queries_derives_one_profile_whatever_the_identity() {
+     }
+ }
+ 
++/// Quince: the runtime describes its device after `with_enabled`, which drops `VK_EXT_mesh_shader`
++/// (never enabled there), so a Turing+ NVIDIA device is told by its mesh limits, which stay: the
++/// RTX 50 without the extension listed holds the floor, the Pascal profile 8 KiB.
++#[test]
++fn a_turing_nvidia_device_without_the_mesh_extension_listed_holds_the_floor() {
++    use crate::device::function_storage::{FLOOR, PRE_TURING_NVIDIA};
++    use crate::device::profile::FunctionStorage;
++    use crate::device::requirements::{VkExtension, VkFeature};
++    for (stem, held) in [
++        ("nvidia-rtx50-linux", FLOOR),
++        ("nvidia-pascal-linux", PRE_TURING_NVIDIA),
++    ] {
++        let mut desc = profile(stem);
++        desc.vendor_id = 0x10de;
++        // As `with_enabled` leaves it: the extension and its features dropped.
++        desc.extensions.remove(&VkExtension::ExtMeshShader);
++        desc.features.remove(&VkFeature::TaskShader);
++        desc.features.remove(&VkFeature::MeshShader);
++        let d = Device::from_queries(desc, DevicePolicy::default()).expect(stem);
++        assert_eq!(
++            d.profile().function_storage(),
++            FunctionStorage::Assumed(held),
++            "{stem}"
++        );
++    }
++}
++
+ /// The owned synthetic kernel of `from_queries_keeps_the_narrow_mask_on_ga10x`: two loaded words'
+ /// low 16 bits sign-extended, summed, clamped by `llvm.smin` then `llvm.smax` to exactly 16 bits'
+ /// range, truncated and zero-extended.
+diff --git a/crates/metal2vulkan/src/lower/access/local.rs b/crates/metal2vulkan/src/lower/access/local.rs
+index 4362dd73d..0687f3282 100644
+--- a/crates/metal2vulkan/src/lower/access/local.rs
++++ b/crates/metal2vulkan/src/lower/access/local.rs
+@@ -667,7 +667,8 @@ fn device_arena(cx: &mut SelectCx<'_>, size: u64) -> Result<(), Error> {
+         let limit = Capability::Limit {
+             limit: crate::device::VkLimit::FunctionStorageBytesPerThread,
+             required: slot.saturating_add(cx.memory.private_bytes),
+-            available: crate::device::function_storage::FLOOR,
++            available: (cx.profile.function_storage().bytes())
++                .min(crate::device::function_storage::FLOOR),
+         };
+         return Err(Unsupported::needs(Feature::PrivateMemory, limit).into());
+     }
 diff --git a/crates/metal2vulkan/src/memory/plan.rs b/crates/metal2vulkan/src/memory/plan.rs
 index 6f78f26e8..a1fb6a2ad 100644
 --- a/crates/metal2vulkan/src/memory/plan.rs

@@ -38,7 +38,7 @@
     },
     {
       "name": "metal2vulkan-maxwell-scratch.patch",
-      "sha256": "bbf1c2d5adaf3b0b9ae97ae15fbd4aa55372d71f470178b0b6abe73420661850"
+      "sha256": "3d251f453985cced36bb7bec3123fc8312a531aa0e291d3cad8c9a1c7d7de34e"
     },
     {
       "name": "reims-vgpu-use-patched-metal2vulkan.patch",
