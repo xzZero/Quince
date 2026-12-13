@@ -2,13 +2,14 @@
 
 ## 0.2.0
 
-First stable release: 0.1.0-beta.3 promoted, with no new features.
+First stable release: 0.1.0-beta.3 promoted, with no new features and one fix.
 
+- Fixed: `quince check` runs the host check (it ran `check` in macOS before; PR #56).
 - Version `0.2.0` with no pre-release suffix (`QUINCE_VERSION_SUFFIX` is empty).
 - The public repository keeps only user and community documents; the open limits are in
   [docs/limitations.md](docs/limitations.md) (PR #51).
 - Measured on beta.3 (Terminal redraw on Tahoe): `quinced` CPU per frame 2.15 to 1.44 ms (−33 %), capture CPU per
-  frame 1.94 to 1.21 ms (−38 %). `[experimental] dirtyWindowsOnly` measured no gain and stays off by default.
+  frame 1.94 to 1.22 ms (−37 %). `[experimental] dirtyWindowsOnly` measured no gain and stays off by default. The default `writeback` disk cache stays (direct was slower on a hard disk).
 - Notes: [docs/release/0.2.0-notes.md](docs/release/0.2.0-notes.md).
 
 ## Unreleased
