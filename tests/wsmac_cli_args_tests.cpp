@@ -203,6 +203,14 @@ int main() {
         CHECK(P({"--xcode-install"}).error == "usage: quince --xcode-install <Xcode.xip> --accept-license");
     }
 
+    {   // Auto-update: --update [--check | --rollback] is the whole command line.
+        const auto u = P({"--update"});
+        CHECK(u.error.empty() && u.opt.verb == Verb::Update && u.opt.args.empty());
+        CHECK(P({"--update", "--check"}).opt.verb == Verb::Update && P({"--update", "--check"}).opt.args == Args{"--check"});
+        CHECK(P({"--update", "--rollback"}).opt.args == Args{"--rollback"});
+        CHECK(P({"--update", "--force"}).error == "usage: quince --update [--check | --rollback]");
+        CHECK(is_error({"--update", "--check", "--rollback"}) && is_error({"-l", "--update"}) && is_error({"--update", "x"}));
+    }
     {   // P6 U4: --export-diagnostics [<dir>] is the whole command line.
         const auto d = P({"--export-diagnostics"});
         CHECK(d.error.empty() && d.opt.verb == Verb::Diagnostics && d.opt.args.empty());

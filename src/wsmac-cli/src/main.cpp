@@ -136,6 +136,8 @@ int main(int argc, char** argv) {
         if (ok) std::cout << (parsed.opt.remove ? "Removed" : "Added") << " the ssh entry \"" << wsm::product::kGuestHostKeyAlias << "\" and the Quince shell launcher.\n";
         return ok ? 0 : 1;
     }
+    // Auto-update: the rollback is the installed AppImage's own verb; it needs no service.
+    if (verb == Verb::Update && parsed.opt.args == std::vector<std::string>{"--rollback"}) return wsmac::update_rollback(std::getenv("APPIMAGE"), std::cerr);
     if (verb == Verb::Quit) {
         // P5 Q1: never starts the service it is asked to stop; only this install's quinced counts
         // (by file identity, never by name; in an AppImage by the unit's MainPID).

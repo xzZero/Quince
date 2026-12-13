@@ -110,8 +110,22 @@ static int run() {
         record(r);
         return json_response(202, {{"job", 7}});
     }});
+    // Auto-update: the check answers update_status; the install is job 9, answering update_job (null: lost, 404).
+    nlohmann::json update_status, update_job;
+    router.add({"POST", "/api/update/check", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        std::lock_guard<std::mutex> l(mu);
+        return json_response(200, update_status);
+    }});
+    router.add({"POST", "/api/update/install", [&](const HttpRequest& r, const nlohmann::json&) {
+        record(r);
+        return json_response(202, {{"ok", true}, {"job", 9}});
+    }});
     router.add({"GET", "/api/jobs", [&](const HttpRequest& r, const nlohmann::json&) {
         std::lock_guard<std::mutex> l(mu);
+        if (r.query == "id=9")
+            return update_job.is_null() ? json_response(404, {{"error", "Unknown job."}})
+                                        : json_response(200, {{"id", 9}, {"state", "done"}, {"result", update_job}});
         if (r.query == "id=8")
             return json_response(200, {{"id", 8}, {"state", "done"},
                                        {"result", start_fails ? nlohmann::json{{"ok", false}, {"error", "x-start-failed"}}
@@ -562,6 +576,53 @@ static int run() {
             auto nodir = ctl({"--export-diagnostics", "/nope"}, tok, port);
             CHECK(nodir.rc == 1 && has(nodir.err, "Choose an existing folder"));
             { std::lock_guard<std::mutex> l(mu); job_result = nullptr; }
+            // Auto-update: --update --check reports; --update installs only a newer signed release.
+            const auto set_update = [&](nlohmann::json st, nlohmann::json job) {
+                std::lock_guard<std::mutex> l(mu);
+                update_status = std::move(st);
+                update_job = std::move(job);
+            };
+            const nlohmann::json none = {{"current", "0.3.0"}, {"latest", ""}, {"available", false}, {"is_signed", false},
+                                         {"page_url", ""}, {"error", nullptr}, {"staged", false}};
+            nlohmann::json newer = none;
+            newer.update({{"latest", "9.8.7"}, {"available", true}, {"is_signed", true}, {"page_url", "https://github.com/xzZero/Quince/releases/tag/v9.8.7"}});
+            set_update(none, nullptr);
+            auto up = ctl({"--update", "--check"}, tok, port);
+            CHECK(up.rc == 0 && up.out == "Quince 0.3.0 is up to date.\n" && calls.back() == "POST /api/update/check");
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 0 && up.out == "Quince 0.3.0 is up to date.\n" && calls.back() == "POST /api/update/check");
+            set_update(newer, nullptr);
+            up = ctl({"--update", "--check"}, tok, port);
+            CHECK(up.rc == 0 && up.out == "Quince 9.8.7 is available (https://github.com/xzZero/Quince/releases/tag/v9.8.7).\n" &&
+                  calls.back() == "POST /api/update/check");
+            nlohmann::json unsigned_rel = newer;
+            unsigned_rel["is_signed"] = false;
+            set_update(unsigned_rel, nullptr);
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 1 && has(up.err, "Quince 9.8.7 is available. It isn't signed, so Quince won't install it: download it from the release page.") &&
+                  calls.back() == "POST /api/update/check");
+            nlohmann::json failed = none;
+            failed["error"] = "Quince couldn't reach GitHub to check for updates. It tries again tomorrow.";
+            set_update(failed, nullptr);
+            up = ctl({"--update", "--check"}, tok, port);
+            CHECK(up.rc == 1 && has(up.err, "couldn't reach GitHub") && up.out.empty());
+            set_update(newer, {{"ok", true}, {"version", "9.8.7"}, {"staged", true}});
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 0 && calls.back() == "POST /api/update/install" &&
+                  has(up.out, "Downloading and verifying Quince 9.8.7") && has(up.out, "Quince 9.8.7 is ready. Applies when macOS next shuts down."));
+            set_update(newer, {{"ok", true}, {"version", "9.8.7"}, {"staged", false}});
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 0 && has(up.out, "Quince 9.8.7 is installed."));
+            set_update(newer, {{"ok", false}, {"error", "Quince 9.8.7 wasn't installed: the download or its check failed. Nothing was changed."}});
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 1 && has(up.err, "Nothing was changed."));
+            // The service restarts as the install's last step, so the job can be lost: the new service's version tells.
+            set_update(newer, nullptr);   // /api/health answers 9.8.7
+            up = ctl({"--update"}, tok, port);
+            CHECK(up.rc == 0 && has(up.out, "Quince 9.8.7 is installed.") && calls.back() == "GET /api/health");
+            // --rollback runs the installed AppImage's verb; without APPIMAGE there is none.
+            std::ostringstream rb;
+            CHECK(wsmac::update_rollback(nullptr, rb) == 1 && has(rb.str(), "run it from the installed Quince"));
             // P5 Q1: waits for this install's wsmacd to exit; a deadline ends the wait.
             int probes = 0;
             std::ostringstream qo, qe;
