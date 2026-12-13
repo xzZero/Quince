@@ -74,6 +74,13 @@ reach the box.
 
 Setup and Recovery never use the mouse wheel, so this setting does not change them.
 
+### Updates
+
+| Setting | Where | Default | Effect |
+| --- | --- | --- | --- |
+| `[update] check` | Settings > General ("Check for updates"), `quince.conf`, `quince --config set update.check off` | `daily` | `daily`: quinced asks GitHub (`api.github.com`, one unauthenticated request with the User-Agent `Quince/<version>`, nothing else) at most once a day whether a newer Quince is out, and the Manager shows it. `off`: no automatic check; Quince asks only when you do (`quince --update`, `quince --update --check`). Applies at once. |
+| `[update] channel` | Settings > General ("Include pre-releases"), `quince.conf` | `stable` | `stable`: only releases. `prerelease`: betas and release candidates too. Applies at the next check. |
+
 ## Network and ports
 
 | Setting | Where | Default | Effect |
@@ -161,7 +168,7 @@ The switch only controls access from this computer. Remote Login in macOS always
 | Diagnostic report | Settings > Developer | Saves logs with your user name and file paths removed (job), then "Show in folder" opens the report's folder. |
 | Repair | Settings > Developer | Reinstalls the macOS runtime. Files in the shared folders are kept. |
 | Open quince.conf | Settings > Developer | Opens your `quince.conf` in the default editor (creating it with a comment header when it is missing). Settings also shows the file's path and its warnings. |
-| About | Settings > About | Quince's version (from `GET /api/health`), its licences, "Quince is not affiliated with Apple", and "Quince has no updater: update it with your package". |
+| About | Settings > About | Quince's version (from `GET /api/health`), its licences, "Quince is not affiliated with Apple", and "Quince checks for updates daily (Settings › General)". |
 
 ## Experimental
 

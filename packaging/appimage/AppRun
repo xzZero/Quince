@@ -16,7 +16,7 @@ tools="quince quinced quince-manager quince-launch quince-debug"
 unit=quinced.service
 
 usage() {
-  echo "usage: $(basename "${ARGV0:-$0}") [quince|quinced|quince-manager|quince-launch|quince-debug|install|uninstall [--purge [--yes]]|check|--version] [args...]" >&2
+  echo "usage: $(basename "${ARGV0:-$0}") [quince|quinced|quince-manager|quince-launch|quince-debug|install|uninstall [--purge [--yes]]|update --version <v>|update --apply|update --rollback|check|--version] [args...]" >&2
 }
 
 kernel=${QUINCE_TEST_UNAME:-$(uname -r)}
@@ -155,6 +155,12 @@ do_uninstall() {
       echo "quince: --purge without a terminal needs --yes; nothing was removed" >&2; return 1
     fi
   fi
+  # Auto-update: never beside an update step (same lock, not waited for); a staged update goes first, so the stop
+  # below (stop-post) does not apply what is being removed.
+  if [[ -d $app_dir ]]; then
+    { exec 9>>"$app_dir/.update.lock" && flock -n 9; } 2>/dev/null || { echo "quince: an update is running; try again in a minute" >&2; return 1; }
+  fi
+  [[ -d $app_dir/.update && ! -L $app_dir/.update ]] && rm -rf -- "$app_dir/.update" && echo "removed $app_dir/.update"
   sctl stop "$unit" 2>/dev/null; sctl disable "$unit" 2>/dev/null
   # M6: the ssh entry and shell launcher (`quince --integrate`), then the launchers quinced wrote (they carry its marker).
   "$APPDIR/usr/bin/quince" --integrate --remove || echo "quince: could not remove the ssh entry; run 'quince --integrate --remove'" >&2
@@ -165,7 +171,7 @@ do_uninstall() {
     if [[ -L $bindir/$n && $(readlink "$bindir/$n") == "$dest" ]]; then rm -f "$bindir/$n" && echo "removed $bindir/$n"
     elif [[ -e $bindir/$n || -L $bindir/$n ]]; then echo "kept $bindir/$n (not ours)"; fi
   done
-  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
+  for n in "$unit_file" "$desktop_file" "$data_home/applications/quince-manager.desktop" "$dest" "$dest.prev" "$app_dir/.update.lock"; do [[ -e $n ]] && rm -f "$n" && echo "removed $n"; done
   rm -f "$data_home"/icons/hicolor/*/apps/quince.png
   rmdir "$app_dir" 2>/dev/null
   sctl daemon-reload
@@ -191,10 +197,131 @@ record_mount() {
 }
 do_stop_post() {   # always 0: a cleanup failure must not fail the stop
   local f m fm
+  stop_post_apply
   f=$(mount_record) && [[ -f $f ]] || return 0
   read -r m <"$f"; rm -f "$f"
   own_mount "$m" || { echo "quince: ignoring a bad mount record: $m" >&2; return 0; }
   fm=$(command -v fusermount3 || command -v fusermount) && "$fm" -u -q "$m"
+  return 0
+}
+
+# Auto-update (0.3.0). One flock ($app_dir/.update.lock) serialises every step below; a second run fails at once.
+#   update --version <v>  downloads Quince <v> into a private .update/.tmp.* dir from the one release URL built from
+#                         <v>, verifies the owner's signature on SHA256SUMS-<v>.txt with gpgv against the keyring built
+#                         into this AppImage, then the AppImage's SHA-256, then runs it once to confirm its version.
+#                         Only a verified dir becomes the stage: .update/<v> with .update/ready -> <v>. Never swaps,
+#                         never restarts: quinced decides when (no macOS, nothing busy) and runs `update --apply`.
+#   update --apply        verifies the stage again, swaps it in (the old file stays as Quince.AppImage.prev) and
+#                         restarts the unit. stop-post applies the same way, without a restart (the unit is stopping).
+#   update --rollback     trades .prev and the installed file; drops any stage.
+# Any failure removes the run's own dir and changes nothing else. Exit 0 ok, 1 failure or busy, 2 usage.
+update_dir=$app_dir/.update
+update_lock=$app_dir/.update.lock
+keyring=$APPDIR/usr/share/quince/release-key.gpg
+release_dl=https://github.com/xzZero/Quince/releases/download
+valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; }
+# version_of <AppImage or tool>: its "Quince version: <v>", bounded (60 s; QUINCE_TEST_VERSION_TIMEOUT in tests). The
+# output goes to a file, not a pipe, so a child it leaves behind cannot hold the read open; a hang reads as no version.
+version_of() {
+  local f v=
+  f=$(mktemp "${app_dir}/.version.XXXXXX" 2>/dev/null || mktemp) || return 0
+  timeout -k 5 "${QUINCE_TEST_VERSION_TIMEOUT:-60}" "$1" --version >"$f" 2>/dev/null </dev/null 9>&- && v=$(sed -n 's/^Quince version: //p' "$f" | head -n1)
+  rm -f -- "$f"; printf '%s\n' "$v"
+}
+# update_locked: takes the lock on fd 9 for the rest of this process (children get 9>&- where they may outlive it).
+update_locked() {
+  mkdir -p "$app_dir" && exec 9>>"$update_lock" && flock -n 9 && return 0
+  echo "quince: another update is running; try again when it is done" >&2; return 1
+}
+# fetch <url> <file> <user agent>: curl only (wget cannot check a redirect before following it), ~/.curlrc ignored (-q),
+# https only. Each redirect is read first (--max-redirs 0, %{redirect_url}) and followed only to https on
+# *.githubusercontent.com (GitHub's file host), at most 3 hops: a refused host is never contacted.
+fetch() {
+  local url=$1 next host hop
+  command -v curl >/dev/null || { echo "quince: update needs curl (wget cannot check where a download is redirected); install curl" >&2; return 1; }
+  for hop in 0 1 2 3; do
+    next=$(curl -q -fsS --proto =https --max-redirs 0 --connect-timeout 20 --max-time 1800 -A "$3" -w '%{redirect_url}' -o "$2" "$url" 9>&-) || return 1
+    [[ -z $next ]] && return 0
+    host=${next#https://}; host=${host%%[/?#]*}
+    if [[ $next != https://* || ! $host =~ ^[a-z0-9-]+([.][a-z0-9-]+)*[.]githubusercontent[.]com$ || $hop == 3 ]]; then
+      rm -f -- "$2"; echo "quince: update: refused a redirect to ${host:-$next} (only GitHub's file host, at most 3 hops)" >&2; return 1
+    fi
+    url=$next
+  done
+}
+# verify_update <dir> <v>: the signature, then the AppImage's own checksum line, then its reported version.
+verify_update() {
+  local w=$1 v=$2 img=Quince-$2-x86_64.AppImage sums=SHA256SUMS-$2.txt want got
+  [[ -r $keyring ]] || { echo "quince: update: no release key in this AppImage ($keyring)" >&2; return 1; }
+  gpgv --keyring "$keyring" "$w/$sums.asc" "$w/$sums" >/dev/null 2>&1 || { echo "quince: update: the signature on $sums does not verify" >&2; return 1; }
+  want=$(awk -v f="$img" '$2 == f || $2 == "*" f { print $1 }' "$w/$sums")
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "quince: update: $sums has no single checksum for $img" >&2; return 1; }
+  got=$(sha256sum <"$w/$img") && [[ ${got%% *} == "$want" ]] || { echo "quince: update: $img does not match its checksum" >&2; return 1; }
+  chmod 0755 "$w/$img" && [[ $(version_of "$w/$img") == "$v" ]] || { echo "quince: update: the downloaded AppImage is not Quince $v" >&2; return 1; }
+}
+# swap_in <new file>: on disk first (sync), $dest.prev = the old file (a hard link), then one rename puts it in place.
+swap_in() {
+  sync -- "$1" && ln -f -- "$dest" "$dest.prev.tmp" && mv -f -- "$dest.prev.tmp" "$dest.prev" && mv -f -- "$1" "$dest" && sync -- "$app_dir"
+}
+apply_staged() {   # the stage, verified again, swapped in; 0 when applied. The caller holds the lock.
+  local v; v=$(readlink "$update_dir/ready" 2>/dev/null) || { echo "quince: no update is staged" >&2; return 1; }
+  rm -f -- "$update_dir/ready"
+  valid_version "$v" || { echo "quince: ignoring a bad staged update: $v" >&2; return 1; }   # never a path from the link
+  if [[ -f $dest ]] && verify_update "$update_dir/$v" "$v" && swap_in "$update_dir/$v/Quince-$v-x86_64.AppImage"; then
+    rm -rf -- "${update_dir:?}/$v"; echo "Quince $v installed"; return 0
+  fi
+  rm -rf -- "${update_dir:?}/$v"; echo "quince: the staged update was not applied" >&2; return 1
+}
+stop_post_apply() {   # stop-post: the unit is stopping, so macOS is down; never fails the stop
+  [[ -L $update_dir/ready ]] || return 0
+  ( update_locked && apply_staged ) || true
+}
+do_update() {
+  local v="" apply=0 rollback=0 w f ua n
+  while (( $# )); do
+    case $1 in
+      --version) (( $# >= 2 )) || { usage; return 2; }; v=$2; shift 2 ;;
+      --apply) apply=1; shift ;;
+      --rollback) rollback=1; shift ;;
+      *) usage; return 2 ;;
+    esac
+  done
+  (( apply + rollback + (${#v} > 0) == 1 )) || { usage; return 2; }
+  [[ -z $v ]] || valid_version "$v" || { echo "quince: update: '$v' is not a version" >&2; usage; return 2; }
+  update_locked || return 1
+  if (( rollback )); then
+    [[ -f $dest && -f $dest.prev ]] || { echo "quince: no previous version to go back to" >&2; return 1; }
+    ln -f -- "$dest" "$dest.rb.tmp" && mv -f -- "$dest.prev" "$dest" && mv -f -- "$dest.rb.tmp" "$dest.prev" && sync -- "$app_dir" \
+      || { echo "quince: rollback failed" >&2; return 1; }
+    rm -rf -- "$update_dir"   # a staged update would undo the rollback at the next stop
+    echo "Quince $(version_of "$dest") is back. It runs from the next start of Quince (quit macOS, then: systemctl --user restart $unit)."
+    return 0
+  fi
+  if (( apply )); then
+    apply_staged || return 1
+    sctl --no-block try-restart "$unit" 9>&-   # last: the restart ends quinced
+    return 0
+  fi
+  [[ -f $dest ]] || { echo "quince: update: Quince is not installed ($dest); run install first" >&2; return 1; }
+  mkdir -p -m 0700 "$update_dir" || return 1
+  rm -rf -- "$update_dir"/.tmp.*   # orphans of a run that died: the lock says none runs now
+  if [[ $(readlink "$update_dir/ready" 2>/dev/null) == "$v" ]] && verify_update "$update_dir/$v" "$v"; then
+    echo "Quince $v is ready."; return 0   # staged earlier: verified again, not downloaded again
+  fi
+  w=$(mktemp -d "$update_dir/.tmp.XXXXXX") || return 1
+  ua="Quince/$(version_of "$APPDIR/usr/bin/quince")"   # the only identifying data sent
+  for f in "SHA256SUMS-$v.txt" "SHA256SUMS-$v.txt.asc" "Quince-$v-x86_64.AppImage"; do
+    fetch "$release_dl/v$v/$f" "$w/$f" "$ua" || { rm -rf -- "$w"; echo "quince: update: could not download $f; nothing was changed" >&2; return 1; }
+  done
+  verify_update "$w" "$v" || { rm -rf -- "$w"; echo "quince: update: nothing was changed" >&2; return 1; }
+  # Only now does the verified dir replace a stage: the old stage and every other dir go.
+  sync -- "$w"/* "$w" && rm -rf -- "${update_dir:?}/$v" && mv -T -- "$w" "$update_dir/$v" && ln -sfn -- "$v" "$update_dir/ready.tmp" \
+    && mv -T -- "$update_dir/ready.tmp" "$update_dir/ready" && sync -- "$update_dir" || { rm -rf -- "$w"; return 1; }
+  for n in "$update_dir"/* "$update_dir"/.[!.]*; do
+    [[ -e $n || -L $n ]] || continue
+    case ${n##*/} in "$v"|ready) ;; *) rm -rf -- "$n" ;; esac
+  done
+  echo "Quince $v is ready."
   return 0
 }
 
@@ -220,5 +347,6 @@ case $cmd in
   uninstall) do_uninstall "$@"; exit $? ;;
   check) do_check; exit $? ;;
   stop-post) do_stop_post; exit $? ;;
+  update) do_update "$@"; exit $? ;;
   *) run_tool "$cmd" "$@"; usage; exit 2 ;;
 esac

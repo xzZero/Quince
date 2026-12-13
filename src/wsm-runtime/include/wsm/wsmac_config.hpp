@@ -65,6 +65,8 @@ struct WsmacConfig {
     std::string runtime_disk_cache = "writeback";   // runtime.diskCache: writeback (QEMU default) or direct (O_DIRECT, P5 K1); file only
     KeyboardMap keyboard;                      // [keyboard] (KB-1)
     bool scroll_natural = false;               // input.scrollDirection: WSMac B-6, traditional (false) or natural
+    bool update_check_daily = true;            // update.check: daily (true) or off; off sends nothing (auto-update, 0.3.0)
+    bool update_prerelease = false;            // update.channel: stable (false) or prerelease
     Experimental experimental;                 // [experimental]
     std::vector<std::string> warnings;
 };
@@ -237,6 +239,12 @@ inline WsmacConfig parse_wsmac_config(std::string_view text) {
         } else if (key == "input.scrollDirection") {
             if (value == "traditional" || value == "natural") cfg.scroll_natural = value == "natural";
             else warn("'" + value + "' is not traditional or natural; default kept");
+        } else if (key == "update.check") {
+            if (value == "daily" || value == "off") cfg.update_check_daily = value == "daily";
+            else warn("'" + value + "' is not daily or off; default kept");
+        } else if (key == "update.channel") {
+            if (value == "stable" || value == "prerelease") cfg.update_prerelease = value == "prerelease";
+            else warn("'" + value + "' is not stable or prerelease; default kept");
         } else if (key == "keyboard.preset") {
             if (value == "pc-style" || value == "mac-style") cfg.keyboard.mac_style = value == "mac-style";
             else warn("'" + value + "' is not pc-style or mac-style; default kept");
@@ -292,6 +300,8 @@ inline const std::vector<WsmacSettableKey> kWsmacSettableKeys = {
     {"keyboard.translateShortcuts", true},
     {"keyboard.captureSystemKeys", true},
     {"input.scrollDirection", true},       // WSMac B-6: given to the wheel path when saved
+    {"update.check", true},                // auto-update: read by each check
+    {"update.channel", true},
     {"experimental.textInput", false},     // textInput, horizontalScroll: read when Quince connects to the desktop
     {"experimental.horizontalScroll", false},
     {"experimental.quietWatcher", false},

@@ -49,6 +49,10 @@ public:
     // Writes (on) or removes vm's maintenance marker under the same lock as a start (security
     // review DL2): a start in progress finishes first, and a later one sees the marker and refuses.
     void set_maintenance(const VmPaths& vm, bool on);
+    // Auto-update: while why is set, every start (ensure_running) refuses with it. Set under the same lock as a
+    // start, so a start in progress finishes first and a later one refuses. "" lifts it.
+    void block_starts(const std::string& why);
+    std::string start_block() const;
     bool pause(std::string& err);
     bool resume(std::string& err);
     bool shutdown(std::string& err);           // graceful, falls back to power-off after timeout
@@ -98,6 +102,7 @@ private:
     VmPaths sel_;                  // guarded by sel_mu_; changed only by select()
     mutable std::mutex sel_mu_;
     mutable std::mutex mu_;
+    std::string start_block_;      // guarded by mu_ (block_starts)
     mutable std::mutex gpu_mu_;            // guards the five below (gpu_lost)
     mutable std::string gpu_log_;          // the qemu.log read so far, and its file's identity
     mutable uint64_t gpu_log_dev_ = 0, gpu_log_ino_ = 0;

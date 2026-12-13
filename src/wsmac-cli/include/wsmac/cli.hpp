@@ -23,14 +23,14 @@ namespace wsmac {
 enum class Verb { Help, Version, Status, Shutdown, Terminate, Run, Shell, SshProxy, Integrate, PathTool, List, SetDefault,
                    Unregister, Export, Import, ImportInPlace, Repair, Install, FileAccess,
                    MoveStorage, ResizeDisk, SetResources, Devtools, XcodeInstall, Quit,
-                   KeychainImport, KeychainUnlock, Snapshot, Restore, SnapshotDelete, Clone, Config, Diagnostics };
+                   KeychainImport, KeychainUnlock, Snapshot, Restore, SnapshotDelete, Clone, Config, Diagnostics, Update };
 
 struct Options {
     Verb verb = Verb::Shell;
     bool exec = false;                    // -e / --exec: no shell interpretation
     std::optional<std::string> cd;        // --cd <dir>; "~" = guest home
     std::optional<std::string> user;      // -u / --user, already checked against ^[a-z_][a-z0-9_-]{0,31}$
-    std::vector<std::string> args;        // command words; PathTool: {mode (-g|-l), path}; Config: {"list"} | {"get", key} | {"set", key, value}; Diagnostics: {} | {dir}
+    std::vector<std::string> args;        // command words; PathTool: {mode (-g|-l), path}; Config: {"list"} | {"get", key} | {"set", key, value}; Diagnostics: {} | {dir}; Update: {} | {"--check"} | {"--rollback"}
     bool remove = false;                  // --integrate --remove
     bool verbose = false;                 // -l -v: state and macOS columns (P3 L1)
     bool online = false;                  // -l -o / --list --online: macOS versions
@@ -100,6 +100,9 @@ inline constexpr const char* kXcodeLicenseText =
     "Installing Xcode accepts Apple's Xcode licence. Run again with --accept-license.";
 // --quit (P5 Q1, L-12): POST /api/quit, then waits until daemon_running() is false (this install's
 // wsmacd exited), checked every 500 ms for at most timeout. 0 exited, 1 no reply or still running.
+// Auto-update: `quince --update --rollback` execs <appimage> update --rollback (AppRun swaps Quince.AppImage.prev
+// back); returns 1 with a message when appimage is not an absolute path or cannot run.
+int update_rollback(const char* appimage, std::ostream& err);
 int run_quit(const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
              const std::function<bool()>& daemon_running, std::chrono::milliseconds timeout = std::chrono::seconds(180));
 // The text of the usage error for --devtools without --accept-license.

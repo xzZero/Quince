@@ -28,7 +28,7 @@ foreach(_t wsmac_host_proxy_tests wsmac_http_message_tests
         wsmac_http_server_tests wsmac_api_client_tests
         wsmac_job_runner_tests wsmac_log_rotation_tests wsmac_guest_clock_tests wsmac_runtime_sockets_tests
         wsm_app_sync_tests wsmac_webdav_tests wsmac_app_registry_json_tests wsmac_lifecycle_tests
-        wsmac_input_map_tests wsmac_storage_move_tests)
+        wsmac_input_map_tests wsmac_storage_move_tests wsmac_update_check_tests)
     add_executable(${_t} ${_t}.cpp)
     target_link_libraries(${_t} PRIVATE quince-core)
     add_test(NAME ${_t} COMMAND ${_t})
@@ -245,7 +245,7 @@ find_program(QUINCE_TEST_NODE NAMES node)
 if(QUINCE_TEST_NODE)
     foreach(_j IN ITEMS setup_install:setup.js quit_notice:app.js settings:app.js setup_access:setup.js
             settings_nav:app.js settings_sync:app.js settings_pages:app.js linux_wording:app.js contrast:styles.css
-            settings_keyboard:app.js version_badge:app.js ssh_page:app.js instances:app.js new_instance:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css)
+            settings_keyboard:app.js version_badge:app.js ssh_page:app.js instances:app.js new_instance:app.js library_menu:app.js a11y:styles.css theme_tokens:styles.css update_bar:app.js)
         string(REPLACE ":" ";" _p "${_j}")
         list(GET _p 0 _n)
         list(GET _p 1 _f)

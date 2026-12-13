@@ -7,7 +7,8 @@
 # that is not the build's version (CMake VERSION plus QUINCE_VERSION_SUFFIX), and a tool whose SHA-256 differs from its pin below.
 # --dry-run stages only; --tools is then optional and QUINCE_EXCLUDELIST stands in for the upstream list.
 # Licence inputs (QUINCE_UBUNTU_LOCK, QUINCE_CARGO_MANIFEST, ...) pass through to copy-notices.sh.
-# Test hooks: QUINCE_LDD, QUINCE_READELF, QUINCE_FILE.
+# The updater's keyring (usr/share/quince/release-key.gpg) is packaging/release-key.asc dearmored; a missing key refuses too.
+# Test hooks: QUINCE_LDD, QUINCE_READELF, QUINCE_FILE, QUINCE_RELEASE_KEY.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 APPIMAGETOOL_SHA256=e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03
@@ -55,6 +56,8 @@ if [[ -n $tools ]]; then
   excludelist=$tools/excludelist
 fi
 [[ -f $excludelist ]] || die "no excludelist: --tools, or QUINCE_EXCLUDELIST with --dry-run"
+release_key=${QUINCE_RELEASE_KEY:-$root/packaging/release-key.asc}
+[[ -s $release_key ]] || die "release key $release_key is missing: the updater could verify nothing"
 
 # --- the stage (a symlinked stage, or one holding a link that leaves it, is refused, not deleted: WSMac L-13)
 stage=$dist/stage
@@ -77,6 +80,7 @@ for t in $tools_list; do [[ -f $build/bin/$t ]] || die "$build/bin/$t is missing
 cp -a "$qemu/bin" "$qemu/share" "$rt/"
 for s in guest manager icons; do cp -rL "$build/share/quince/$s" "$sq/"; done
 cp "$root/packaging/systemd/quinced.service.in" "$sq/"
+gpg --batch --dearmor <"$release_key" >"$sq/release-key.gpg" || die "gpg --dearmor $release_key failed"
 
 # --- library closure: system prerequisites (excludelists) stay out, the rest goes to runtime/lib
 excl=()

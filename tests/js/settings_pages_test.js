@@ -478,12 +478,12 @@ function world(over = {}) {
     const page = (id) => { const a = html.indexOf(`id="page-${id}"`); return html.slice(a, html.indexOf("</section>", a)); };
     const badges = (id) => [...page(id).matchAll(/data-applies="([a-z-]+)"/g)].map((m) => m[1]);
     // The Settings map's "Applies" column: General now; Resources next start; Interop now / next start / now.
-    check(badges("general").length === 4 && badges("general").every((b) => b === "now"), "General badges: " + badges("general"));
+    check(badges("general").length === 6 && badges("general").every((b) => b === "now"), "General badges: " + badges("general"));   // + the two update rows (0.3.0)
     check(badges("resources").length === 3 && badges("resources").every((b) => b === "next-start"), "Resources badges: " + badges("resources"));
     check(JSON.stringify(badges("interop")) === JSON.stringify(["now", "next-start", "now"]), "Interop badges: " + badges("interop"));
     check(!/data-applies="restart"/.test(html), "no badge says restart: next-start is the one word");
-    check(!/update-action|update-auto|Check now/.test(html), "no updater controls");
-    check(page("about").includes("Quince has no updater: update it with your package.") && page("about").includes("not affiliated with Apple"), "About texts");
+    check(!/update-auto|Install automatically/.test(html), "no automatic install control: updates install only on Update (0.3.0)");
+    check(page("about").includes("Quince checks for updates daily (Settings › General).") && page("about").includes("not affiliated with Apple"), "About texts");
     check(/Apache-2\.0/.test(page("about")) && /GPL/.test(page("about")), "About names the licences");
     check(!/drive letter|Share a whole drive/.test(html + fsx.readFileSync(file, "utf8")), "no whole-drive share offer on Linux");
 

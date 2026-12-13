@@ -54,3 +54,6 @@ F3C6 D46E 8E93 50E0 5D8F  7C4C 6E48 0CC9 AD6F DAF8
 The public key is [packaging/release-key.asc](packaging/release-key.asc). A release whose checksum file has no
 `.asc`, or whose signature does not verify against this fingerprint, did not come from the Quince maintainer:
 do not install it, and report it as above.
+
+The key's expiry will be extended before 2029-12-12, and a release that carries the extended key published before
+that date, so Quince's updater (which verifies against the key built into the installed copy) keeps working.

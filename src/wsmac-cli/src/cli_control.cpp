@@ -14,8 +14,10 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <iterator>
+#include <thread>
 
 #include <termios.h>
 #include <unistd.h>
@@ -65,6 +67,10 @@ constexpr const char* kUsage =
     "                      Import a signing identity (.p12, .pfx; asks for its password) or a\n"
     "                      provisioning profile (.mobileprovision) into macOS for codesign and Xcode\n"
     "  --keychain-unlock   Unlock the macOS login keychain for codesign over quince\n"
+    "  --update [--check | --rollback]\n"
+    "                      Install a newer Quince from GitHub once its signature and checksum\n"
+    "                      verify (while macOS runs, when macOS next shuts down); --check only\n"
+    "                      reports; --rollback goes back to the version before the last update\n"
     "  --export-diagnostics [<dir>]\n"
     "                      Save a diagnostics archive for a bug report (logs, settings, host and\n"
     "                      setup state; no tokens, keys or passwords) to <dir>, else ~/Downloads\n"
@@ -338,6 +344,42 @@ std::string reply_error(const wsm::api::Reply& r) {
 // --config (G1): the Manager's routes. list prints "# <file>" and "key = value" per settable key;
 // get prints one value (rc 1 for an unknown key); set sends "true"/"false" as a JSON bool, like the
 // Manager, and prints when it applies, or quinced's 400 reason (rc 1).
+// Auto-update: quinced checks (POST /api/update/check) and installs (the job runs the AppRun verb, which verifies).
+int update_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
+    const auto st = call("POST", "/api/update/check", token, port, 60000, err);
+    if (!st) return call_failed();
+    const auto text = [&st](const char* k) { return st->contains(k) && (*st)[k].is_string() ? (*st)[k].get<std::string>() : std::string(); };
+    const std::string latest = text("latest");
+    if (!text("error").empty()) { err << "quince: " << text("error") << "\n"; return 1; }
+    if (!st->value("available", false)) { out << "Quince " << text("current") << " is up to date.\n"; return 0; }
+    if (o.args == std::vector<std::string>{"--check"}) { out << "Quince " << latest << " is available (" << text("page_url") << ").\n"; return 0; }
+    if (!st->value("is_signed", false)) {
+        err << "quince: Quince " << latest << " is available. It isn't signed, so Quince won't install it: download it from the release page.\n"
+            << "  " << text("page_url") << "\n";
+        return 1;
+    }
+    out << "Downloading and verifying Quince " << latest << "...\n" << std::flush;
+    const auto j = wsm::api::run_job("/api/update/install", json::object(), token, 2 * 3600 * 1000, port);
+    const auto installed = [&] { out << "Quince " << latest << " is installed. Quince's service restarts with it.\n"; return 0; };
+    if (j && j->value("ok", false)) {
+        if (j->value("staged", false)) { out << "Quince " << latest << " is ready. Applies when macOS next shuts down.\n"; return 0; }
+        return installed();
+    }
+    // The install ends by restarting quinced, which can take the job's answer with it: the new service's version tells.
+    if (!j || j->value("error", std::string()) == "The operation's result was lost.") {
+        for (int i = 0; i < 60; ++i) {
+            const auto h = wsm::api::request("GET", "/api/health", token, {}, 2000, port);
+            const json hj = json::parse(h.body, nullptr, false);
+            if (h.status == 200 && hj.is_object() && hj.value("version", std::string()) == latest) return installed();
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        err << "quince: Quince's service stopped answering during the update; run quince --version to see which version runs.\n";
+        return 1;
+    }
+    err << "quince: " << j->value("error", std::string("the update failed")) << "\n";
+    return 1;
+}
+
 int config_command(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err) {
     const auto text = [](const json& v) { return v.is_string() ? v.get<std::string>() : v.dump(); };
     if (o.args[0] == "set") {
@@ -697,6 +739,16 @@ Heartbeat::~Heartbeat() {
     thread_.join();
 }
 
+int update_rollback(const char* appimage, std::ostream& err) {
+    if (!appimage || appimage[0] != '/') {
+        err << "quince: --update --rollback: run it from the installed Quince (APPIMAGE is not set).\n";
+        return 1;
+    }
+    execl(appimage, appimage, "update", "--rollback", static_cast<char*>(nullptr));
+    err << "quince: cannot run " << appimage << ": " << std::strerror(errno) << "\n";
+    return 1;
+}
+
 int run_control(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                 const std::vector<wsm::runtime::Share>& shares) {
     switch (o.verb) {
@@ -792,6 +844,8 @@ int run_control(const Options& o, const std::string& token, uint16_t port, std::
     }
     case Verb::Config:
         return config_command(o, token, port, out, err);
+    case Verb::Update:
+        return update_command(o, token, port, out, err);
     case Verb::Run:
     case Verb::Shell:
     case Verb::SshProxy:

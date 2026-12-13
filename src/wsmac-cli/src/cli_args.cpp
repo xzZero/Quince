@@ -81,6 +81,13 @@ ParseResult parse_args(const std::vector<std::string>& argv) {
             o.verb = Verb::Config;
             o.args = rest;
             return r;
+        } else if (a == "--update") {
+            // Auto-update: --update [--check | --rollback] is the whole command line.
+            if (i != 0 || argv.size() > 2 || (argv.size() == 2 && argv[1] != "--check" && argv[1] != "--rollback"))
+                return fail("usage: quince --update [--check | --rollback]");
+            o.verb = Verb::Update;
+            if (argv.size() == 2) o.args = {argv[1]};
+            return r;
         } else if (a == "--export-diagnostics") {
             // P6 U4: --export-diagnostics [<dir>] is the whole command line.
             if (i != 0 || argv.size() > 2 || (argv.size() == 2 && (argv[1].empty() || argv[1][0] == '-')))

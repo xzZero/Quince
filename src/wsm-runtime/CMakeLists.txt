@@ -34,6 +34,7 @@ add_library(quince-core STATIC
     src/shell_integration.cpp
     src/uri_list.cpp
     src/storage_move.cpp
+    src/update_check.cpp
     src/vm_paths.cpp
     src/vm_toml.cpp
     src/webdav_server.cpp

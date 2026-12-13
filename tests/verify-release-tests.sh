@@ -7,7 +7,14 @@ shift; RB=("$@")   # built quince, quinced, quince-debug (CTest passes them)
 rc=0
 fail() { echo "FAIL $*"; rc=1; }
 t=${TMPDIR:-$HOME/Working_2/.quince-dev/tmp}/verify-release.$$; rm -rf "$t"; mkdir -p "$t"
-trap 'rm -rf "$t"' EXIT
+# The .asc cases need a key that signs the case's own SHA256SUMS: a throwaway one made here (the fixture key in
+# tests/fixtures/update has no secret part). Its agent is stopped and its home deleted with $t.
+G=$t/gnupg; mkdir -m 700 -p "$G"
+trap 'gpgconf --homedir "$G" --kill gpg-agent 2>/dev/null; rm -rf "$t"' EXIT
+GNUPGHOME=$G gpg --batch --quiet --passphrase '' --quick-gen-key 'Quince verify-release test <test@example.invalid>' ed25519 sign never 2>/dev/null \
+  || { echo "FAIL gpg cannot make the test key"; exit 1; }
+GNUPGHOME=$G gpg --batch --armor --export >"$t/signer.asc"
+sign() { GNUPGHOME=$G gpg --batch --quiet --yes --armor --detach-sign -o "$2" "$1"; }   # sign FILE ASC
 [[ -x $root/packaging/verify-release.sh ]] || { echo "FAIL packaging/verify-release.sh missing or not executable"; exit 1; }
 h() { sha256sum "$1" | cut -d' ' -f1; }
 V=0.1.0-alpha.1
@@ -19,7 +26,7 @@ mkcase() {
   c=$t/$1; rm -rf "$c"
   mkdir -p "$c/root/packaging/patches" "$c/root/scripts" "$c/dir" "$c/tree/usr/bin" "$c/tree/usr/lib/quince/runtime/"{bin,lib} \
     "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1" "$c/b/"{archives,ubuntu-sources,patches,type2-runtime,build/packaging}
-  cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$c/root/packaging/"
+  cp "$root/packaging/verify-release.sh" "$root/packaging/qemu-gate.sh" "$root/packaging/release-key.asc" "$c/root/packaging/"
   echo 'project(Quince VERSION 0.1.0 LANGUAGES C CXX)' >"$c/root/CMakeLists.txt"
   printf 'REIMS_REV=3731afd9b13416a24f74ec27a90b3913aef2dcc0\nQEMU_REV=4571bc5fecb039e8cfd6837e077810fbe074e11b\nM2V_REV=0b0ac58eb0f69ed3b37007fbdf3b135a46f90699\nUTIL_REV=7867384c0ab703b4c6aae36cbbb1a35fcffc8321\n' >"$c/root/scripts/reims-pins.env"
   echo "fake type2-runtime" >"$c/dir/$APP"
@@ -44,6 +51,8 @@ mkcase() {
   # the tree
   printf '#!/bin/sh\necho "Quince version: %s"\n' "$V" >"$c/tree/usr/bin/quince"; chmod +x "$c/tree/usr/bin/quince"
   printf '\177ELF\0GLIBC_2.38\0GLIBC_2.2.5\0' >"$c/tree/usr/bin/fakeelf"
+  # Auto-update: the release key gpgv uses, dearmored from the repo's packaging/release-key.asc (as build-appimage.sh does).
+  gpg --batch --dearmor <"$root/packaging/release-key.asc" >"$c/tree/usr/share/quince/release-key.gpg"
   L=$c/tree/usr/share/quince/licenses
   for f in LICENSE NOTICE THIRD_PARTY_NOTICES.md GPL-SOURCES.txt rust-crates.txt ubuntu/libfoo1/copyright; do echo "$f" >"$L/$f"; done
   # the bundle
@@ -75,7 +84,7 @@ expect() {
 }
 
 mkcase good : :
-expect good 0 "PASS checksums" "PASS package" "PASS layout" "PASS runtime" "PASS GPL source bundle" "PASS secrets" "PASS version" "PASS notices" "PASS glibc" "PASS no updater"
+expect good 0 "PASS checksums" "PASS package" "PASS layout" "PASS runtime" "PASS GPL source bundle" "PASS secrets" "PASS version" "PASS notices" "PASS glibc" "PASS updater"
 ! grep -q '^FAIL' <<<"$last" || fail "good: a FAIL line"
 [[ -d $t/tmp && -z $(ls -A "$t/tmp") ]] || fail "good: temp dir left behind: $(ls -A "$t/tmp")"
 ! grep -qE '^(PASS|FAIL).*(/home/|\.quince-dev)' <<<"$last" || fail "good: output leaks a path"
@@ -86,7 +95,7 @@ mkcase traversal : 'echo "$(h "$c/dir/$APP")  ../$APP" >>"$c/dir/$SUMS"'; expect
 mkcase malformed : 'echo "not a sum line" >>"$c/dir/$SUMS"'; expect malformed 1 "FAIL checksums"
 mkcase dup_line : 'head -1 "$c/dir/$SUMS" >>"$c/dir/$SUMS"'; expect dup_line 1 "FAIL checksums"
 mkcase extra_asset : 'echo x >"$c/dir/extra.bin"';       expect extra_asset 1 "FAIL checksums"
-mkcase zsync : 'echo x >"$c/dir/$APP.zsync"';            expect zsync 1 "FAIL no updater"
+mkcase zsync : 'echo x >"$c/dir/$APP.zsync"';            expect zsync 1 "FAIL updater"
 mkcase missing_asset : 'rm "$c/dir/$BUN"';               expect missing_asset 1 "FAIL checksums"
 mkcase missing_patch 'rm "$c/b/patches/qemu-a.patch"';     expect missing_patch 1 "FAIL GPL source bundle"
 mkcase extra_patch 'echo x >"$c/b/patches/extra.patch"';   expect extra_patch 1 "FAIL GPL source bundle"
@@ -109,7 +118,26 @@ mkcase glibc 'printf "\177ELF\0GLIBC_2.40\0" >"$c/tree/usr/bin/bad"'; expect gli
 mkcase glibc_ok 'printf "\177ELF\0GLIBC_2.39\0" >"$c/tree/usr/bin/ok"'; expect glibc_ok 0
 mkcase no_copyright 'rm "$c/tree/usr/share/quince/licenses/ubuntu/libfoo1/copyright"'; expect no_copyright 1 "FAIL notices" "libfoo1"
 mkcase no_notice 'rm "$c/tree/usr/share/quince/licenses/NOTICE"'; expect no_notice 1 "FAIL notices"
-mkcase updater 'printf "\177ELF\0https://api.github.com/repos/x/y/releases/latest\0" >"$c/tree/usr/bin/u"'; expect updater 1 "FAIL no updater"
+mkcase updater 'printf "\177ELF\0https://api.github.com/repos/x/y/releases/latest\0" >"$c/tree/usr/bin/u"'; expect updater 1 "FAIL updater"
+# Auto-update: the keyring must be there and hold exactly the release key; an update URL names only the two allowed hosts.
+mkcase no_keyring 'rm "$c/tree/usr/share/quince/release-key.gpg"'; expect no_keyring 1 "FAIL updater" "release-key.gpg"
+mkcase other_key 'gpg --batch --dearmor <"$root/tests/fixtures/update/test-key.asc" >"$c/tree/usr/share/quince/release-key.gpg"'
+expect other_key 1 "FAIL updater" "fingerprint"
+mkcase two_keys 'gpg --batch --dearmor <"$root/tests/fixtures/update/test-key.asc" >>"$c/tree/usr/share/quince/release-key.gpg"'
+expect two_keys 1 "FAIL updater" "fingerprint"
+mkcase foreign_url 'printf "\177ELF\0https://evil.example/xzZero/Quince/releases/download/v\0" >"$c/tree/usr/bin/u"'; expect foreign_url 1 "FAIL updater" "usr/bin/u"
+mkcase foreign_url_apprun 'printf "#!/bin/bash\nu=https://github.com/someone/Quince/releases/download\n" >"$c/tree/AppRun"'; expect foreign_url_apprun 1 "FAIL updater" "AppRun"
+mkcase foreign_api 'printf "\177ELF\0https://api.github.com/repos/other/Quince/releases\0" >"$c/tree/usr/bin/u"'; expect foreign_api 1 "FAIL updater"
+mkcase other_project 'printf "\177ELF\0https://github.com/macports/macports-base/releases/download/v2.12.7/x.pkg\0" >"$c/tree/usr/bin/u"'; expect other_project 0 "PASS updater"
+mkcase allowed_urls 'printf "\177ELF\0https://api.github.com/repos/xzZero/Quince/releases\0https://github.com/xzZero/Quince/releases/tag/v\0" >"$c/tree/usr/bin/u"; printf "#!/bin/bash\nu=https://github.com/xzZero/Quince/releases/download\n" >"$c/tree/AppRun"'
+expect allowed_urls 0 "PASS updater"
+# SHA256SUMS-<v>.txt.asc, when uploaded, must verify (gpgv) against the checkout's packaging/release-key.asc.
+mkcase signed 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed 0 "PASS checksums"
+mkcase signed_foreign : 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed_foreign 1 "FAIL checksums" "signature does not verify"
+mkcase signed_garbage 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'echo sig >"$c/dir/$SUMS.asc"'; expect signed_garbage 1 "FAIL checksums" "signature does not verify"
+mkcase signed_other 'cp "$t/signer.asc" "$c/root/packaging/release-key.asc"' 'echo other >"$t/other"; sign "$t/other" "$c/dir/$SUMS.asc"'
+expect signed_other 1 "FAIL checksums" "signature does not verify"
+mkcase signed_no_key 'rm "$c/root/packaging/release-key.asc"' 'sign "$c/dir/$SUMS" "$c/dir/$SUMS.asc"'; expect signed_no_key 1 "FAIL checksums" "release-key.asc"
 mkcase bad_runtime : 'echo other >"$c/dir/$APP"; ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )'; expect bad_runtime 1 "FAIL runtime"
 # appimagetool_runtime: a real-shaped runtime (ELF with .digest_md5 and .upd_info). appimagetool fills .digest_md5,
 # so the pin is compared with it zeroed; an all-zero .upd_info (several dump lines) is no update information.
@@ -121,9 +149,9 @@ rtpost() { # UPD: .upd_info content file
   objcopy --update-section .digest_md5="$t/d1" "$t/rt" "$c/dir/$APP"
   ( cd "$c/dir" && sha256sum "$APP" "$BUN" >"$SUMS" )
 }
-mkcase appimagetool_runtime : rtpost; expect appimagetool_runtime 0 "PASS runtime" "PASS no updater"
+mkcase appimagetool_runtime : rtpost; expect appimagetool_runtime 0 "PASS runtime" "PASS updater"
 { printf 'https://x/y.zsync'; head -c 1007 /dev/zero; } >"$t/u1"
-UPD=$t/u1 mkcase runtime_upd_info : rtpost; expect runtime_upd_info 1 "FAIL no updater"
+UPD=$t/u1 mkcase runtime_upd_info : rtpost; expect runtime_upd_info 1 "FAIL updater"
 mkcase version_mismatch 'sed -i "s/alpha.1/alpha.2/" "$c/tree/usr/bin/quince"'; expect version_mismatch 1 "FAIL version"
 mkcase cmake_mismatch 'echo "project(Quince VERSION 0.2.0 LANGUAGES C)" >"$c/root/CMakeLists.txt"'; expect cmake_mismatch 1 "FAIL version"
 mkcase gate_fail 'echo changed >"$c/tree/usr/lib/quince/runtime/bin/qemu-img"'; expect gate_fail 1 "FAIL package"
@@ -158,6 +186,9 @@ mkcase host_key_line 'echo "host.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOM
 if (( ${#RB[@]} == 3 )); then
   mkcase real_bins 'mkdir -p "$c/tree/usr/lib/quince/real"; cp "${RB[@]}" "$c/tree/usr/lib/quince/real/"'
   out=$(run); grep -q "^PASS secrets" <<<"$out" || fail "real_bins: $out"
+  # In usr/bin, as in the AppImage: quinced's update URLs pass, and its MacPorts downloads are not update URLs.
+  mkcase real_bins_updater 'cp "${RB[@]}" "$c/tree/usr/bin/"'
+  out=$(run); grep -q "^PASS updater" <<<"$out" || fail "real_bins_updater: $out"
 else fail "real_bins: pass the built quince, quinced and quince-debug as arguments 2-4"; fi
 # third-party libs and QEMU may carry /home/ and PEM header strings; Quince's own files may not
 mkcase thirdparty_strings 'printf "\177ELF\0/home/x/a.svg\0-----BEGIN RSA PRIVATE KEY-----\0" >"$c/tree/usr/lib/quince/runtime/lib/libfoo.so.1"'; expect thirdparty_strings 0 "PASS secrets"

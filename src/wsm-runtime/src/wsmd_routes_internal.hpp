@@ -69,6 +69,9 @@ inline JobKind fixed_kind(const char* kind) {
 // job of another kind (L-106); both checks run inside exclusive routes, so they cannot race.
 inline wsm::http::Handler as_job(WsmdContext& ctx, JobKind kind, wsm::http::Handler work, bool serial = false) {
     return [&ctx, kind = std::move(kind), work = std::move(work), serial](const wsm::http::HttpRequest& req, const nlohmann::json& j) {
+        // Auto-update: no job begins while an update is being applied (the restart would end it).
+        std::lock_guard<std::mutex> gate(ctx.update_gate);
+        if (const auto why = ctx.runtime.start_block(); !why.empty()) return wsm::http::json_response(409, {{"ok", false}, {"error", why}});
         if (serial && ctx.provisioner.busy()) return busy_response();
         const uint64_t id = ctx.jobs.start(kind(j), [work, req, j] {
             const wsm::http::HttpResponse r = work(req, j);

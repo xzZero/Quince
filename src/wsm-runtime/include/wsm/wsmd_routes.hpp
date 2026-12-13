@@ -98,6 +98,15 @@ struct WsmdContext {
     // P4 R1: qemu-img for the instances group (export, import, snapshot, clone). Empty (default):
     // the bundled qemu-img (wsm::core::tool_path) through run_reims; tests stand in for it.
     RunTool qemu_img;
+    // Auto-update (0.3.0): /api/update/* and check_for_update. Tests replace fetch and run_updater.
+    std::function<int(const std::string& url, std::string* body)> fetch;
+        // GET url into body; the exit code (0 = ok). Default: curl, else wget, 20 s, User-Agent Quince/<version>
+    std::function<int(const std::vector<std::string>& args)> run_updater;
+        // the installed AppImage's `update <args>` (AppRun); the exit code. Default: spawns appimage
+    std::filesystem::path appimage;   // the installed AppImage; empty (default): $APPIMAGE from quinced's environment
+    // Held by apply_staged_update across "hold starts, check nothing runs, register the serial apply job", and by
+    // every job route and setup begin/repair across "check the hold, start": nothing begins between the check and the apply.
+    std::mutex update_gate;
 };
 
 // The Display setting (runtime/config/ui-scale): "auto" or a percentage 100..300 in steps of 25.
@@ -119,6 +128,16 @@ inline constexpr const char* kDirectoryOption = "{'directory': <true>}";
 std::optional<std::string> portal_response_path(const std::string& line, const std::string& handle);
 
 void register_wsmd_routes(wsm::http::ApiRouter& router, WsmdContext& ctx);
+// Auto-update: asks GitHub for a newer release when [update] check is daily and the last check is 24 h old
+// (force: whatever its age), keeps the answer in <root>/update.json (an error keeps the last good result) and
+// returns GET /api/update/status's answer. [update] check = off stops the automatic checks only: force (the user
+// asked: POST /api/update/check, quince --update) always asks.
+nlohmann::json check_for_update(WsmdContext& ctx, bool force);
+// A staged update (.update/ready -> <v>): holds macOS starts (and, through update_gate, every job route and setup),
+// then, if no macOS runs and no other job, app install or setup is busy, runs the AppRun verb `update --apply` as a
+// serial job (verifies again, swaps, restarts quinced). Starts are free again unless it was Applied.
+enum class ApplyResult { None, Held, Applied, Failed };   // nothing staged; kept staged; swapped in; --apply failed
+ApplyResult apply_staged_update(WsmdContext& ctx);
 // GET /api/settings/auto-start's answer: ctx.auto_start_enabled, else systemctl --user is-enabled quinced.service.
 bool auto_start_enabled(WsmdContext& ctx);
 // P2 D1: /api/interop/exec and /api/interop/git-credential (guest-reachable, interop token only),

@@ -14,7 +14,7 @@ trap 'rm -rf "$t"' EXIT
 
 A=$t/appdir; H=$t/home; mkdir -p "$A/usr/bin" "$A/usr/share/quince" "$A/usr/share/icons/hicolor/48x48/apps" "$t/bin" "$H" "$t/sys/class/drm" "$t/dev"
 for n in quince quinced quince-manager quince-launch quince-debug; do
-  printf '#!/bin/sh\necho "STUB %s $*"\necho "K70=${QUINCE_REIMS_KERNEL_70-unset} LD=${LD_LIBRARY_PATH-unset} QEMU=${REIMS_CTL_QEMU-unset} SCOPE=${REIMS_CTL_SCOPE-unset}"\necho $$ >"${PIDFILE:-/dev/null}"\n' "$n" >"$A/usr/bin/$n"
+  printf '#!/bin/sh\n[ "$1" = --version ] && echo "Quince version: 0.2.0"\necho "STUB %s $*"\necho "K70=${QUINCE_REIMS_KERNEL_70-unset} LD=${LD_LIBRARY_PATH-unset} QEMU=${REIMS_CTL_QEMU-unset} SCOPE=${REIMS_CTL_SCOPE-unset}"\necho $$ >"${PIDFILE:-/dev/null}"\n' "$n" >"$A/usr/bin/$n"
   chmod +x "$A/usr/bin/$n"
 done
 cp "$root/packaging/systemd/quinced.service.in" "$A/usr/share/quince/"
@@ -174,8 +174,18 @@ mkdir -p "$H/.local/share/applications"
 printf '[Desktop Entry]\nX-Quince-Bundle=com.a\n' >"$H/.local/share/applications/quince.com.a.desktop"
 printf '[Desktop Entry]\nX-Quince-Bundle=quince-install\n' >"$H/.local/share/applications/quince-install.desktop"
 printf '[Desktop Entry]\nName=foreign\n' >"$H/.local/share/applications/quince.foreign.desktop"
+# uninstall_removes_updater_files (N3): the previous version, the stage and the lock go too; the app dir with them.
+AD=$H/.local/share/quince/app; echo prev >"$AD/Quince.AppImage.prev"; mkdir -p "$AD/.update/0.3.0"; echo x >"$AD/.update/0.3.0/f"
+ln -sfn 0.3.0 "$AD/.update/ready"; : >"$AD/.update.lock"
+# uninstall_waits_for_update (R2): while an update holds the lock, uninstall refuses and removes nothing.
+( exec 8>>"$AD/.update.lock"; flock -n 8 && exec sleep 30 ) & holder=$!; sleep 0.3   # the holder is the process killed below
+: >"$t/syslog"; out=$(ar -- uninstall); code=$?
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+[[ $code == 1 ]] || fail "uninstall during an update: exit $code"; has "$out" "an update is running; try again in a minute" uninstall-busy-msg
+[[ -e $DEST && -e $AD/.update/ready && -e $AD/Quince.AppImage.prev && -e $U && ! -s $t/syslog ]] || fail "uninstall during an update removed something or stopped the unit"
 : >"$t/syslog"; out=$(ar -- uninstall); code=$?
 [[ $code == 0 ]] || fail "uninstall exit $code: $out"
+[[ ! -e $AD/Quince.AppImage.prev && ! -e $AD/.update && ! -e $AD/.update.lock && ! -e $AD ]] || fail "uninstall left updater files: $(ls -A "$AD" 2>/dev/null)"
 [[ -e $H/.local/share/quince/vms/x ]] || fail "uninstall removed data"
 [[ $(readlink "$H/.local/bin/quince") == /elsewhere ]] || fail "foreign link removed"
 [[ ! -e $H/.local/bin/quince-manager && ! -e $DEST && ! -e $U && ! -e $H/.local/share/applications/io.github.xzzero.Quince.desktop && ! -e $H/.local/share/icons/hicolor/48x48/apps/quince.png ]] || fail "uninstall left files"
@@ -197,6 +207,146 @@ out=$(ar -- uninstall --purge); code=$?
 [[ $code == 1 && -e $H/.local/share/quince/vms/x ]] || fail "purge without --yes: exit $code"
 out=$(ar -- uninstall --purge --yes); code=$?
 [[ $code == 0 && ! -e $H/.local/share/quince ]] || fail "purge --yes: exit $code: $out"
+
+# Auto-update (0.3.0): `update` on a stub curl (serves $t/rel, never the network) and a stub gpgv; the real sha256sum.
+# `update --version <v>` only downloads, verifies and stages (.update/<v>, .update/ready -> <v>); `update --apply`
+# (quinced's apply step) and stop-post swap a staged update in; one flock serialises them all.
+UD=$H/.local/share/quince/app/.update; R=$t/rel; mkdir -p "$R" "${DEST%/*}"; : >"$A/usr/share/quince/release-key.gpg"
+mkrel() {   # mkrel <ver> [<version it reports>] [<seconds its --version takes>]: the release files for <ver>
+  printf '#!/bin/sh\nsleep %s\n[ "$1" = --version ] && echo "Quince version: %s"\n# GOOD\n' "${3:-0}" "${2:-$1}" >"$R/Quince-$1-x86_64.AppImage"
+  (cd "$R" && sha256sum "Quince-$1-x86_64.AppImage" >"SHA256SUMS-$1.txt"); echo sig >"$R/SHA256SUMS-$1.txt.asc"
+}
+# The stub serves github.com/xzZero/Quince/releases/download/v*/<file> from $R. CURL_REDIRECT=<prefix>: the github.com
+# URL answers a redirect to <prefix>/<file> (-w %{redirect_url}); a URL under a *.githubusercontent.com prefix serves
+# the same file. CURL_FAIL=<suffix>: that download is cut short. CURL_SLOW: an AppImage download stalls.
+cat >"$t/bin/curl" <<'CU'
+#!/bin/bash
+echo "$*" >"$T/curlargs"
+out= url= w=; while (( $# )); do case $1 in -o) out=$2; shift ;; -A) echo "$2" >"$T/ua" ;; -w) w=$2; shift ;; https://*|http://*) url=$1 ;; esac; shift; done
+echo "$url" >>"$T/curllog"
+f=${url##*/}
+[[ -n ${CURL_FAIL:-} && $url == *"$CURL_FAIL" ]] && { printf part >"$out"; exit 23; }
+if [[ $url == https://github.com/xzZero/Quince/releases/download/v*/* && -n ${CURL_REDIRECT:-} ]]; then
+  printf 'moved' >"$out"; [[ $w == '%{redirect_url}' ]] && printf '%s' "$CURL_REDIRECT/$f"; exit 0
+fi
+[[ ( $url == https://github.com/xzZero/Quince/releases/download/v*/* || $url == https://*.githubusercontent.com/* ) && -f $T/rel/$f ]] || exit 22
+[[ -n ${CURL_SLOW:-} && $f == *.AppImage ]] && { printf PARTIAL >"$out"; sleep "$CURL_SLOW"; exit 28; }
+cp "$T/rel/$f" "$out"
+exit 0
+CU
+printf '#!/bin/sh\necho "$*" >>"$T/gpgvlog"\n[ -z "${GPGV_FAIL:-}" ]\n' >"$t/bin/gpgv"; chmod +x "$t/bin/curl" "$t/bin/gpgv"
+left() { ls -A "$UD" 2>/dev/null | tr '\n' ' '; }
+same_dest() { [[ $(cat "$DEST") == "$1" && $(left) == "${2:-}" ]] || fail "$3: installed copy $(head -c 20 "$DEST") or .update holds '$(left)' (want '${2:-}')"; }
+staged_is() { [[ $(readlink "$UD/ready") == "$1" ]] && cmp -s "$UD/$1/Quince-$1-x86_64.AppImage" "$R/Quince-$1-x86_64.AppImage"; }
+echo old >"$DEST"; rm -f "$DEST.prev"; mkrel 0.3.0
+# update-bad-version: usage errors exit 2 and touch nothing
+for a in "--version ../x" "--version 1.2junk" "--version 1.2" "--version" "" "--bogus" "--rollback --version 0.3.0" "--apply --version 0.3.0" "--version 0.3.0 --when-stopped"; do
+  # shellcheck disable=SC2086
+  ar -- update $a >/dev/null; code=$?; [[ $code == 2 ]] || fail "update $a: exit $code"
+done
+[[ ! -s $t/curllog ]] || fail "a bad version reached the download"
+# update-verifies: a bad signature changes nothing and leaves nothing
+out=$(ar GPGV_FAIL=1 -- update --version 0.3.0); code=$?
+[[ $code == 1 ]] || fail "update-verifies: exit $code"; has "$out" "signature" update-verifies-msg; same_dest old "" update-verifies
+grep -qE -- "^--keyring $A/usr/share/quince/release-key.gpg $UD/\.tmp\.[A-Za-z0-9]+/SHA256SUMS-0.3.0.txt.asc $UD/\.tmp\.[A-Za-z0-9]+/SHA256SUMS-0.3.0.txt$" "$t/gpgvlog" || fail "gpgv args: $(cat "$t/gpgvlog")"
+has "$(cat "$t/ua")" "^Quince/0.2.0$" update-user-agent
+has "$(cat "$t/curlargs")" "^-q " update-curl-ignores-curlrc
+has "$(cat "$t/curlargs")" "--proto =https --max-redirs 0" update-curl-no-redirect
+# update-unsigned: no .asc, nothing staged
+mv "$R/SHA256SUMS-0.3.0.txt.asc" "$R/asc"; ar -- update --version 0.3.0 >/dev/null; code=$?
+[[ $code == 1 ]] || fail "update-unsigned: exit $code"; same_dest old "" update-unsigned; mv "$R/asc" "$R/SHA256SUMS-0.3.0.txt.asc"
+# update-sha-mismatch
+cp "$R/SHA256SUMS-0.3.0.txt" "$t/sums"; printf '%064d  Quince-0.3.0-x86_64.AppImage\n' 0 >"$R/SHA256SUMS-0.3.0.txt"
+out=$(ar -- update --version 0.3.0); code=$?; [[ $code == 1 ]] || fail "update-sha-mismatch: exit $code"
+has "$out" "checksum" update-sha-msg; same_dest old "" update-sha-mismatch; cp "$t/sums" "$R/SHA256SUMS-0.3.0.txt"
+# update-partial-download: curl cut short (23) leaves no partial file
+ar CURL_FAIL=x86_64.AppImage -- update --version 0.3.0 >/dev/null; code=$?
+[[ $code == 1 ]] || fail "update-partial-download: exit $code"; same_dest old "" update-partial-download
+# update-version-check: a verified file that is not Quince <v> is refused
+mkrel 0.3.0 0.2.9; ar -- update --version 0.3.0 >/dev/null; code=$?
+[[ $code == 1 ]] || fail "update-version-check: exit $code"; same_dest old "" update-version-check
+# update-version-timeout (R3): a new AppImage whose --version hangs is a verify failure after the bound (60 s; 2 s here)
+mkrel 0.3.0 0.3.0 30; t0=$SECONDS
+out=$(ar QUINCE_TEST_VERSION_TIMEOUT=2 -- update --version 0.3.0); code=$?
+[[ $code == 1 ]] || fail "update-version-timeout: exit $code"; same_dest old "" update-version-timeout
+(( SECONDS - t0 < 20 )) || fail "update-version-timeout: took $((SECONDS - t0)) s"
+# update-redirect-host: a redirect is read before it is followed (--max-redirs 0, %{redirect_url}); only https to
+# *.githubusercontent.com is followed, at most 3 hops. A refused target is never requested.
+mkrel 0.3.0
+for to in https://evil.example "https://evil.example/a.githubusercontent.com" "https://u@objects.githubusercontent.com.evil.example" \
+          "http://objects.githubusercontent.com" "https://githubusercontent.com" "https://objects.githubusercontent.com:8443"; do
+  : >"$t/curllog"; out=$(ar CURL_REDIRECT="$to" -- update --version 0.3.0); code=$?
+  [[ $code == 1 ]] || fail "update-redirect-host $to: exit $code"; has "$out" "redirect" update-redirect-msg; same_dest old "" "update-redirect-host $to"
+  grep -q -- "^$to" "$t/curllog" && fail "update-redirect-host: the refused target $to was requested"
+done
+# update-stages: verified and staged, nothing swapped, the unit never restarted by the verb; GitHub's file host serves it
+: >"$t/syslog"; : >"$t/curllog"
+out=$(ar CURL_REDIRECT=https://release-assets.githubusercontent.com/github-production-release-asset/1 -- update --version 0.3.0); code=$?
+[[ $code == 0 ]] && staged_is 0.3.0 || fail "update-stages: exit $code: $out ($(left))"
+has "$out" "Quince 0.3.0 is ready." update-staged-msg; same_dest old "0.3.0 ready " update-stages-no-swap
+[[ ! -s $t/syslog ]] || fail "update restarted the unit: $(cat "$t/syslog")"
+[[ $(grep -c "^https://release-assets.githubusercontent.com/" "$t/curllog") == 3 ]] || fail "update-stages: downloads: $(cat "$t/curllog")"
+grep -vE "^https://(github.com/xzZero/Quince/releases/download/v0.3.0/|release-assets.githubusercontent.com/)" "$t/curllog" && fail "update fetched another URL"
+# a second request for the staged version does not download again (it verifies again)
+: >"$t/curllog"; ar -- update --version 0.3.0 >/dev/null; [[ ! -s $t/curllog ]] && staged_is 0.3.0 || fail "staged update downloaded again"
+# update-keeps-good-stage (I1): a newer version that fails to verify leaves the staged 0.3.0 alone and its own dir gone
+mkrel 0.3.1; ar GPGV_FAIL=1 -- update --version 0.3.1 >/dev/null; code=$?
+[[ $code == 1 ]] && staged_is 0.3.0 && [[ $(left) == "0.3.0 ready " ]] || fail "a failed update dropped the good stage: exit $code ($(left))"
+# update-cleans (I1): orphans of crashed runs and an older stage go once a newer version verifies
+mkdir -p "$UD/.tmp.crashed" "$UD/0.2.9"; echo x >"$UD/.tmp.crashed/Quince-0.3.1-x86_64.AppImage"
+ar -- update --version 0.3.1 >/dev/null; code=$?
+[[ $code == 0 ]] && staged_is 0.3.1 && [[ $(left) == "0.3.1 ready " ]] || fail "update-cleans: exit $code ($(left))"
+# update-concurrent (C1): a second run while one holds the lock is refused at once; the stage is always a verified file
+mkrel 0.3.2 0.3.2 3
+ar -- update --version 0.3.2 >"$t/a.out" 2>&1 & pa=$!
+sleep 1.5
+out=$(ar CURL_SLOW=10 -- update --version 0.3.2); code=$?
+wait "$pa"; ca=$?
+[[ $code == 1 ]] || fail "update-concurrent: the second run was not refused: exit $code: $out"; has "$out" "another update" update-concurrent-msg
+[[ $ca == 0 ]] && staged_is 0.3.2 && grep -q GOOD "$UD/0.3.2/Quince-0.3.2-x86_64.AppImage" || fail "update-concurrent: first run exit $ca: $(cat "$t/a.out"); stage: $(left)"
+same_dest old "0.3.2 ready " update-concurrent-no-swap
+# update-apply: swaps the staged file in (old kept as .prev), drops the stage, restarts the unit if it runs
+: >"$t/syslog"; out=$(ar -- update --apply); code=$?
+[[ $code == 0 ]] && cmp -s "$DEST" "$R/Quince-0.3.2-x86_64.AppImage" && [[ $(cat "$DEST.prev") == old && -x $DEST ]] || fail "update-apply: exit $code: $out"
+same_dest "$(cat "$R/Quince-0.3.2-x86_64.AppImage")" "" update-apply-cleans
+grep -q -- "--no-block try-restart quinced.service" "$t/syslog" || fail "update-apply: no restart: $(cat "$t/syslog")"
+ar -- update --apply >/dev/null; [[ $? == 1 ]] || fail "update --apply with nothing staged"
+# update-apply-busy: apply waits for no lock: refused while an update runs
+mkrel 0.3.3 0.3.3 3; ar -- update --version 0.3.3 >/dev/null 2>&1 & pa=$!; sleep 1.5
+out=$(ar -- update --apply); code=$?; wait "$pa"
+[[ $code == 1 ]] || fail "update --apply during an update: exit $code"; has "$out" "another update" update-apply-busy-msg
+# stop-post: a staged file that no longer verifies is not applied (stop-post still exits 0); a good one is
+ar GPGV_FAIL=1 -- stop-post >/dev/null; code=$?
+[[ $code == 0 && -z $(left) ]] && cmp -s "$DEST" "$R/Quince-0.3.2-x86_64.AppImage" || fail "stop-post with a bad staged update: exit $code ($(left))"
+ar -- update --version 0.3.3 >/dev/null; : >"$t/syslog"; ar -- stop-post >/dev/null; code=$?
+[[ $code == 0 ]] && cmp -s "$DEST" "$R/Quince-0.3.3-x86_64.AppImage" && cmp -s "$DEST.prev" "$R/Quince-0.3.2-x86_64.AppImage" || fail "stop-post did not apply the staged update"
+[[ -z $(left) && ! -s $t/syslog ]] || fail "stop-post left the stage or restarted the unit ($(left))"
+mkdir -p "$UD"; ln -sfn ../../../x "$UD/ready"; ar -- stop-post >/dev/null; [[ ! -e $UD/ready ]] || fail "stop-post kept a bad ready link"
+# update-rollback: .prev and the installed file trade places; a pending staged update is dropped
+ar -- update --version 0.3.3 >/dev/null 2>&1
+out=$(ar -- update --rollback); code=$?
+[[ $code == 0 ]] && cmp -s "$DEST" "$R/Quince-0.3.2-x86_64.AppImage" && cmp -s "$DEST.prev" "$R/Quince-0.3.3-x86_64.AppImage" || fail "update-rollback: exit $code: $out"
+[[ ! -e $UD/ready ]] || fail "rollback kept a staged update"
+rm -f "$DEST.prev"; ar -- update --rollback >/dev/null; [[ $? == 1 ]] || fail "rollback without .prev"
+# not installed: nothing to update
+rm -f "$DEST"; ar -- update --version 0.3.0 >/dev/null; [[ $? == 1 && ! -e $DEST ]] || fail "update without an install"
+# update-real-gpgv: the real gpgv on a release signed by a throwaway test key (tests/fixtures/update; its secret
+# key was deleted after signing). The built-in keyring path is the same; only its content is the test key.
+rm -f "$t/bin/gpgv"; F=$root/tests/fixtures/update
+if command -v gpg >/dev/null && command -v gpgv >/dev/null; then
+  cp "$F"/*-9.9.9* "$R/"; echo old >"$DEST"; rm -rf "$UD"
+  gpg --batch --dearmor <"$root/packaging/release-key.asc" >"$A/usr/share/quince/release-key.gpg"
+  ar -- update --version 9.9.9 >/dev/null; code=$?   # the owner's key: the test signature is refused
+  [[ $code == 1 ]] || fail "real gpgv accepted a signature by another key: exit $code"; same_dest old "" real-gpgv-other-key
+  gpg --batch --dearmor <"$F/test-key.asc" >"$A/usr/share/quince/release-key.gpg"
+  echo "# x" >>"$R/SHA256SUMS-9.9.9.txt"; ar -- update --version 9.9.9 >/dev/null; code=$?
+  [[ $code == 1 ]] || fail "real gpgv accepted an altered SHA256SUMS: exit $code"; same_dest old "" real-gpgv-altered
+  cp "$F/SHA256SUMS-9.9.9.txt" "$R/"; out=$(ar -- update --version 9.9.9 && ar -- update --apply); code=$?
+  [[ $code == 0 ]] && cmp -s "$DEST" "$F/Quince-9.9.9-x86_64.AppImage" || fail "real gpgv: a good release was not installed: exit $code: $out"
+else
+  fail "update-real-gpgv: gpg and gpgv are needed"
+fi
+rm -rf "$H/.local/share/quince" "$t/curllog" "$t/gpgvlog" "$t/bin/curl" "$A/usr/share/quince/release-key.gpg"
 
 # check
 printf '\tlibvulkan.so.1 (libc6,x86-64) => /x\n\tlibadwaita-1.so.0 (libc6,x86-64) => /x\n' >"$t/ldconf"

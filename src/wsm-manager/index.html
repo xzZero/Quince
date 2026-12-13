@@ -58,6 +58,12 @@
       <span class="banner-actions"><button class="btn primary" id="gpu-lost-restart" type="button">Restart macOS</button></span>
     </section>
 
+    <section class="note update-bar" id="update-bar" role="status" aria-live="polite" hidden>
+      <span id="update-text"></span>
+      <a class="link" id="update-notes" href="https://github.com/xzZero/Quince/releases" target="_blank" rel="noopener">What's new</a>
+      <span class="update-actions"><button class="btn primary" id="update-now" type="button">Update</button><button class="btn" id="update-later" type="button">Later</button></span>
+    </section>
+
     <section class="quit-notices" id="quit-notices" aria-label="Apps that did not quit" aria-live="polite" hidden>
       <p id="quit-hint">macOS asks whether Quince may quit your Mac apps. Allow it, and closing an app's last window quits it without this notice.</p>
     </section>
@@ -151,6 +157,14 @@
           <div class="row">
             <div><div class="row-title" id="t-assoc">Open .dmg and .pkg files with Quince</div><div class="row-sub" id="d-assoc">Double-click a .dmg or .pkg in Files to install it into macOS. Off leaves your other apps as the default.</div><span class="badge" data-applies="now">Applies now</span></div>
             <button class="switch" id="file-assoc-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="t-assoc" aria-describedby="d-assoc">Off</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-update-check">Check for updates</div><div class="row-sub" id="d-update-check">Once a day, ask GitHub whether a newer Quince is out. Quince installs it only when you choose Update, and only after its signature checks out. Off: no automatic check.</div><span class="badge" id="cfg-update-check-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-update-check" type="button" role="switch" aria-checked="true" aria-labelledby="t-update-check" aria-describedby="d-update-check">On</button>
+          </div>
+          <div class="row">
+            <div><div class="row-title" id="t-update-prerelease">Include pre-releases</div><div class="row-sub" id="d-update-prerelease">Also offer betas and release candidates.</div><span class="badge" id="cfg-update-prerelease-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-update-prerelease" type="button" role="switch" aria-checked="false" aria-labelledby="t-update-prerelease" aria-describedby="d-update-prerelease">Off</button>
           </div>
           <p class="row-sub page-foot">Quince keeps running in the background while Mac apps are open. Use Quit Quince in the library header to stop it.</p>
         </section>
@@ -641,7 +655,7 @@
           <p class="row-sub" id="about-macos"></p>
           <p class="row-sub" id="about-credits">Runs macOS apps on Linux. Based on WSMac. Quince is not affiliated with Apple Inc. macOS is a trademark of Apple Inc.</p>
           <p class="row-sub" id="about-licences">Licences: Quince code, and the code it is built on, is under Apache-2.0. Third-party parts keep their own licences, such as QEMU (GPL-2.0) and reims; see THIRD_PARTY_NOTICES.md and LICENSES/ in Quince's source.</p>
-          <p class="row-sub" id="about-update">Quince has no updater: update it with your package.</p>
+          <p class="row-sub" id="about-update">Quince checks for updates daily (Settings › General).</p>
         </section>
       </div>
     </div>

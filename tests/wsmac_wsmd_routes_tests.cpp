@@ -222,7 +222,234 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
     CHECK(router.dispatch(req("POST", "/api/settings/ports", with(H, json_ct), "{}")).status == 404);          // P3 (beta.1 import)
     CHECK(router.dispatch(req("POST", "/api/keychain/import", with(H, json_ct), "{}")).status == 404);         // P2 (beta.1 import)
     CHECK(router.dispatch(req("GET", "/api/instances", H)).status != 404);                                      // P4 R1: built
-    CHECK(router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")).status == 404);          // updater deleted
+    {   // Auto-update (0.3.0): the check through a fake fetch (no network), the status, and the install job
+        // through a fake updater (no AppImage runs).
+        int fetches = 0, fetch_rc = 0;
+        std::string fetch_body, fetched_url;
+        ctx.fetch = [&](const std::string& url, std::string* body) { ++fetches; fetched_url = url; *body = fetch_body; return fetch_rc; };
+        // The fake AppRun: `--version <v>` stages (ready -> v), `--apply` drops the stage; on_stage / on_apply run inside.
+        std::mutex up_mu;
+        std::vector<std::vector<std::string>> updater;
+        int stage_rc = 0, apply_rc = 0;
+        std::function<void()> on_stage, on_apply;
+        ctx.run_updater = [&](const std::vector<std::string>& a) {
+            { std::lock_guard<std::mutex> l(up_mu); updater.push_back(a); }
+            const fs::path u = base / "app" / ".update";
+            if (a.size() == 2 && a[0] == "--version") {
+                if (on_stage) on_stage();
+                if (stage_rc == 0) { fs::create_directories(u); fs::remove(u / "ready"); fs::create_symlink(a[1], u / "ready"); }
+                return stage_rc;
+            }
+            if (on_apply) on_apply();
+            fs::remove(u / "ready");   // AppRun's apply drops the link whether it applies or fails
+            return apply_rc;
+        };
+        const auto runs = [&] { std::lock_guard<std::mutex> l(up_mu); return updater; };
+        const fs::path app = base / "app";
+        fs::create_directories(app);
+        ctx.appimage = app / "Quince.AppImage";
+        const auto release = [](const std::string& v, bool asc) {
+            nlohmann::json assets = nlohmann::json::array({{{"name", "Quince-" + v + "-x86_64.AppImage"}}});
+            if (asc) assets.push_back({{"name", "SHA256SUMS-" + v + ".txt.asc"}});
+            return nlohmann::json::array({{{"tag_name", "v" + v}, {"draft", false}, {"prerelease", false}, {"assets", assets}}}).dump();
+        };
+        const auto status = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/update/status", H)).body); };
+        const auto check = [&] { return nlohmann::json::parse(router.dispatch(req("POST", "/api/update/check", with(H, json_ct), "{}")).body); };
+        const auto install = [&] { return router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}")); };
+        const auto wait_job = [&](const wsm::http::HttpResponse& r) {
+            const auto id = nlohmann::json::parse(r.body).at("job").get<uint64_t>();
+            nlohmann::json t;
+            for (int i = 0; i < 100; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                std::this_thread::sleep_for(50ms);
+            }
+            return t;
+        };
+        // Nothing checked yet: nothing available, nothing to install, nothing sent.
+        auto s = status();
+        CHECK(s.at("available") == false && s.at("staged") == false && s.at("current") == wsm::kWsmVersion && fetches == 0);
+        CHECK(install().status == 409 && runs().empty());
+        // available_signed_installs: a job runs the AppRun verb with the version, built from nothing but the version.
+        fetch_body = release("99.0.0", true);
+        s = check();
+        CHECK(fetches == 1 && fetched_url == "https://api.github.com/repos/xzZero/Quince/releases");
+        CHECK(s.at("available") == true && s.at("latest") == "99.0.0" && s.at("is_signed") == true && s.at("error").is_null());
+        CHECK(s.at("page_url") == "https://github.com/xzZero/Quince/releases/tag/v99.0.0" && s.at("last_check").get<int64_t>() > 0);
+        CHECK(status() == s && fetches == 1);   // GET never fetches
+        CHECK(fs::exists(root_path / "update.json"));
+        const auto pid_file = runtime.current().vm_dir() / "qemu.pid";
+        const auto macos_runs = [&](bool on) {
+            if (on) { fs::create_directories(pid_file.parent_path()); std::ofstream(pid_file) << getpid(); }
+            else fs::remove(pid_file);
+        };
+        const auto start_error = [&] { std::string e; ctx.runtime.ensure_running(e); return e; };
+        using wsm::runtime::ApplyResult;
+        const auto stage_again = [&] { fs::create_directories(app / ".update"); fs::remove(app / ".update" / "ready"); fs::create_symlink("99.0.0", app / ".update" / "ready"); };
+        // install_idle_applies: the job stages (--version), then quinced applies at once (--apply): nothing runs.
+        // During the apply and after it, until quinced restarts, a macOS start is refused (C2).
+        // N1: during the apply, setup (begin, repair) and every job route (serial or not) answer 409 too.
+        std::string start_err_during_apply;
+        int begin_during_apply = 0, repair_during_apply = 0, job_during_apply = 0;
+        std::string begin_error, job_error;
+        on_apply = [&] {
+            start_err_during_apply = start_error();
+            auto b = router.dispatch(req("POST", "/api/setup/begin", with(H, json_ct), R"({"license_accepted":true})"));
+            begin_during_apply = b.status;
+            begin_error = nlohmann::json::parse(b.body, nullptr, false).value("error", "");
+            repair_during_apply = router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), "{}")).status;
+            auto t = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}"));   // a serial job
+            job_during_apply = t.status;
+            job_error = nlohmann::json::parse(t.body, nullptr, false).value("error", "");
+        };
+        auto in = install();
+        CHECK(in.status == 202);
+        auto job = wait_job(in);
+        CHECK(job.at("state") == "done" && job.at("result").at("ok") == true && job.at("result").at("applied") == true &&
+              job.at("result").at("staged") == false);
+        CHECK(runs() == (std::vector<std::vector<std::string>>{{"--version", "99.0.0"}, {"--apply"}}));
+        CHECK(start_err_during_apply.find("Quince is updating") != std::string::npos);
+        CHECK(begin_during_apply == 409 && begin_error == "Quince is updating, try again in a minute." && !provisioner.busy());
+        CHECK(repair_during_apply == 409 && job_during_apply == 409 && job_error == "Quince is updating, try again in a minute.");
+        CHECK(start_error().find("Quince is updating") != std::string::npos);
+        auto vm_start = router.dispatch(req("POST", "/api/vm/start", with(H, json_ct), "{}"));
+        CHECK(vm_start.status == 409 && nlohmann::json::parse(vm_start.body).at("error") == "Quince is updating, try again in a minute.");
+        // R1: after the apply (until quinced restarts) the storage move and the disk resize are refused too.
+        for (const auto& [path, body] : std::vector<std::pair<std::string, std::string>>{
+                 {"/api/settings/storage/move", R"({"destination":"/nonexistent-dest"})"},
+                 {"/api/settings/storage/move/resume", "{}"}, {"/api/settings/storage/move/rollback", "{}"},
+                 {"/api/settings/storage/cleanup", "{}"}, {"/api/settings/disk", R"({"size_gib":200})"}}) {
+            auto rr = router.dispatch(req("POST", path, with(H, json_ct), body));
+            CHECK(rr.status == 409 && nlohmann::json::parse(rr.body, nullptr, false).value("error", "") == "Quince is updating, try again in a minute.");
+        }
+        ctx.runtime.block_starts("");   // the test's quinced is not restarted
+        on_apply = nullptr;
+        // macos_starts_during_download: the stage completes, but macOS now runs: no apply, "staged" (C2).
+        on_stage = [&] { macos_runs(true); };
+        job = wait_job(install());
+        on_stage = nullptr;
+        CHECK(job.at("result").at("ok") == true && job.at("result").at("staged") == true && job.at("result").at("applied") == false);
+        CHECK(runs().back() == (std::vector<std::string>{"--version", "99.0.0"}));
+        CHECK(status().at("staged") == true);
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");   // still runs
+        // N4: while macOS runs, a held start check never refuses: it is already running.
+        {
+            const auto toml = runtime.current().vm_dir() / "vm.toml";   // an installed runtime, so its QEMU counts as up
+            const bool had = fs::exists(toml);
+            if (!had) std::ofstream(toml) << "";
+            ctx.runtime.block_starts("Quince is updating, try again in a minute.");
+            std::string e;
+            const bool ok = ctx.runtime.ensure_running(e);
+            CHECK(ok && e.find("Quince is updating") == std::string::npos);
+            ctx.runtime.block_starts("");
+            if (!had) fs::remove(toml);
+        }
+        macos_runs(false);
+        CHECK(start_error().find("Quince is updating") == std::string::npos);   // a refused apply lifts the block
+        // apply_refused_while_a_job_runs: another job (an install, a storage move...) holds the apply off.
+        std::atomic<bool> hold{true};
+        const auto other = ctx.jobs.start("other", [&] { while (hold) std::this_thread::sleep_for(5ms); return nlohmann::json{{"ok", true}}; });
+        CHECK(other != 0 && wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");
+        hold = false;
+        for (int i = 0; i < 100 && ctx.jobs.running("other"); ++i) std::this_thread::sleep_for(10ms);
+        // N1: a serial job (storage move, disk resize, an instance job) holds it off as well.
+        hold = true;
+        const auto serial = ctx.jobs.start("other-serial", [&] { while (hold) std::this_thread::sleep_for(5ms); return nlohmann::json{{"ok", true}}; }, true);
+        CHECK(serial != 0 && wsm::runtime::apply_staged_update(ctx) == ApplyResult::Held && runs().back().at(0) == "--version");
+        hold = false;
+        for (int i = 0; i < 100 && ctx.jobs.running("other-serial"); ++i) std::this_thread::sleep_for(10ms);
+        // a failed apply lifts the block and says so; then a good one applies the staged version.
+        apply_rc = 1;
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Failed && runs().back() == std::vector<std::string>{"--apply"});
+        CHECK(start_error().find("Quince is updating") == std::string::npos);
+        apply_rc = 0;
+        stage_again();
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::Applied && runs().back() == std::vector<std::string>{"--apply"});
+        ctx.runtime.block_starts("");
+        CHECK(status().at("staged") == false && wsm::runtime::apply_staged_update(ctx) == ApplyResult::None);   // nothing staged: nothing run
+        fs::create_directories(app / ".update");
+        fs::create_symlink("../../x", app / ".update" / "ready");
+        auto n = runs().size();
+        CHECK(wsm::runtime::apply_staged_update(ctx) == ApplyResult::None && runs().size() == n);   // never a path from the link
+        fs::remove(app / ".update" / "ready");
+        // one_update_at_a_time (C1): a second install while the first job runs answers 409.
+        std::atomic<bool> stage_hold{true};
+        on_stage = [&] { while (stage_hold) std::this_thread::sleep_for(5ms); };
+        auto first = install();
+        CHECK(first.status == 202);
+        for (int i = 0; i < 100 && !ctx.jobs.running("update"); ++i) std::this_thread::sleep_for(5ms);
+        auto second = install();
+        CHECK(second.status == 409 && nlohmann::json::parse(second.body).at("error") == "An update is already running.");
+        stage_hold = false;
+        job = wait_job(first);
+        on_stage = nullptr;
+        ctx.runtime.block_starts("");
+        // N2: the stage verified but --apply failed: a failure, and no stage left to promise.
+        apply_rc = 1;
+        job = wait_job(install());
+        CHECK(job.at("result").at("ok") == false && job.at("result").at("staged") == false &&
+              job.at("result").at("error").get<std::string>().find("couldn't be put in place") != std::string::npos);
+        CHECK(start_error().find("Quince is updating") == std::string::npos);
+        apply_rc = 0;
+        // a failed stage: nothing applied
+        stage_rc = 1;
+        n = runs().size();
+        job = wait_job(install());
+        CHECK(job.at("result").at("ok") == false && !job.at("result").at("error").get<std::string>().empty() && runs().size() == n + 1);
+        stage_rc = 0;
+        fs::remove_all(app / ".update");
+        // unsigned_refused: shown, never installed.
+        fetch_body = release("99.0.1", false);
+        s = check();
+        CHECK(s.at("available") == true && s.at("latest") == "99.0.1" && s.at("is_signed") == false);
+        n = runs().size();
+        CHECK(install().status == 409 && runs().size() == n);
+        // fetch_fails_keeps_last: no network, a timeout, or GitHub's 403 (curl -f exits 22): "error", the last good result kept.
+        for (const auto& [rc, body] : std::vector<std::pair<int, std::string>>{{6, ""}, {28, ""}, {22, ""},
+                                                                                 {0, R"({"message":"API rate limit exceeded"})"}, {0, "<html>"}}) {
+            fetch_rc = rc;
+            fetch_body = body;
+            s = check();
+            CHECK(s.at("error").is_string() && !s.at("error").get<std::string>().empty());
+            CHECK(s.at("latest") == "99.0.1" && s.at("available") == true);
+        }
+        fetch_rc = 0;
+        // same_or_older_never_available: a pulled release leaves only the running version.
+        fetch_body = release(wsm::kWsmVersion, true);
+        s = check();
+        CHECK(s.at("available") == false && s.at("error").is_null() && install().status == 409);
+        // daily: a check within 24 h without force sends nothing; an old last_check sends one.
+        int before = fetches;
+        wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before);
+        auto state = nlohmann::json::parse(slurp(root_path / "update.json"));
+        state["last_check"] = state["last_check"].get<int64_t>() - 25 * 3600;
+        std::ofstream(root_path / "update.json") << state.dump();
+        wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before + 1);
+        // check_off: no automatic check (the timer sends nothing); an explicit check (POST, quince --update) still asks.
+        const fs::path conf = base / "config" / "quince" / "quince.conf";
+        fs::create_directories(conf.parent_path());
+        const std::string conf_before = fs::exists(conf) ? slurp(conf) : std::string();
+        std::ofstream(conf, std::ios::app) << "\n[update]\ncheck = off\n";
+        before = fetches;
+        state["last_check"] = 0;
+        std::ofstream(root_path / "update.json") << state.dump();
+        wsm::runtime::check_for_update(ctx, false);
+        CHECK(fetches == before);
+        s = check();
+        CHECK(fetches == before + 1 && s.at("error").is_null() && s.at("available") == false);
+        std::ofstream(conf) << conf_before;
+        // A damaged state file is a fresh start, not a crash.
+        std::ofstream(root_path / "update.json") << "{not json";
+        CHECK(status().at("available") == false);
+        // Guest-unreachable like every settings route.
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)}, {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        CHECK(router.dispatch(req("GET", "/api/update/status", guest)).status == 403);
+        CHECK(router.dispatch(req("POST", "/api/update/install", guest, "{}")).status == 403);
+        ctx.fetch = nullptr;
+        ctx.run_updater = nullptr;
+    }
     CHECK(router.dispatch(req("GET", "/api/apps", H)).status == 200);                                           // A6 library route is core
     CHECK(router.dispatch(req("POST", "/api/setup/repair", with(H, json_ct), R"({"ssh_port":70000})")).status == 400);
     auto term = router.dispatch(req("POST", "/api/vm/terminate", with(H, json_ct), "{}"));     // P2 A2: hard stop
@@ -941,6 +1168,11 @@ static int run(const std::filesystem::path& base, const std::filesystem::path& f
         CHECK(post(R"({"key":"input.scrollDirection","value":"traditional"})").status == 200 && scroll == std::vector<bool>({true, false}));
         CHECK(post(R"({"key":"user.default","value":"kb2"})").status == 200 && scroll.size() == 2);   // other keys do not touch it
         ctx.apply_scroll = nullptr;
+        // Auto-update [update]: shown and saved like any settable key.
+        CHECK(get().at("values").at("update.check") == "daily" && get().at("values").at("update.channel") == "stable");
+        CHECK(post(R"({"key":"update.check","value":"off"})").status == 200 && get().at("values").at("update.check") == "off");
+        CHECK(post(R"({"key":"update.channel","value":"beta"})").status == 400);
+        CHECK(post(R"({"key":"update.check","value":"daily"})").status == 200);
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;
